@@ -9163,6 +9163,56 @@
         "title": "CreateLateFeePolicyInput",
         "type": "object"
       },
+      "CreateLeaseLateFeeWaiverInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "internalNotes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Internalnotes"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "waiveOpenAssessments": {
+            "default": false,
+            "title": "Waiveopenassessments",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "reason",
+          "confirmed"
+        ],
+        "title": "CreateLeaseLateFeeWaiverInput",
+        "type": "object"
+      },
       "CreateProviderInput": {
         "additionalProperties": false,
         "properties": {
@@ -10532,6 +10582,7 @@
         "type": "object"
       },
       "DepositActivity": {
+        "additionalProperties": false,
         "properties": {
           "approved_settlement_count": {
             "title": "Approved Settlement Count",
@@ -10924,6 +10975,7 @@
         "type": "object"
       },
       "DepositObligations": {
+        "additionalProperties": false,
         "properties": {
           "account_count": {
             "title": "Account Count",
@@ -16011,6 +16063,7 @@
         "type": "object"
       },
       "Filters": {
+        "additionalProperties": false,
         "properties": {
           "from_on": {
             "title": "From On",
@@ -19208,6 +19261,229 @@
         "title": "LateFeeAssessmentDetailResponse",
         "type": "object"
       },
+      "LateFeeAssessmentListItemResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "accrualDays": {
+            "minimum": 1.0,
+            "title": "Accrualdays",
+            "type": "integer"
+          },
+          "accrualEndsOn": {
+            "format": "date",
+            "title": "Accrualendson",
+            "type": "string"
+          },
+          "accrualStartsOn": {
+            "format": "date",
+            "title": "Accrualstartson",
+            "type": "string"
+          },
+          "asOfDate": {
+            "format": "date",
+            "title": "Asofdate",
+            "type": "string"
+          },
+          "assessedAmountMinor": {
+            "minimum": 1.0,
+            "title": "Assessedamountminor",
+            "type": "integer"
+          },
+          "assessedAt": {
+            "format": "date-time",
+            "title": "Assessedat",
+            "type": "string"
+          },
+          "assessedByActor": {
+            "title": "Assessedbyactor",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "internalNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Internalnotes"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "occurrenceNumber": {
+            "minimum": 1.0,
+            "title": "Occurrencenumber",
+            "type": "integer"
+          },
+          "paidAmountMinor": {
+            "minimum": 0.0,
+            "title": "Paidamountminor",
+            "type": "integer"
+          },
+          "periodEndsOn": {
+            "format": "date",
+            "title": "Periodendson",
+            "type": "string"
+          },
+          "periodStartsOn": {
+            "format": "date",
+            "title": "Periodstartson",
+            "type": "string"
+          },
+          "policyVersionId": {
+            "format": "uuid",
+            "title": "Policyversionid",
+            "type": "string"
+          },
+          "processingAcknowledged": {
+            "title": "Processingacknowledged",
+            "type": "boolean"
+          },
+          "processingAcknowledgmentReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processingacknowledgmentreason"
+          },
+          "remainingBalanceMinor": {
+            "minimum": 0.0,
+            "title": "Remainingbalanceminor",
+            "type": "integer"
+          },
+          "rentExpectationId": {
+            "format": "uuid",
+            "title": "Rentexpectationid",
+            "type": "string"
+          },
+          "replacedByAssessmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacedbyassessmentid"
+          },
+          "replacesAssessmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacesassessmentid"
+          },
+          "ruleBasisSnapshot": {
+            "title": "Rulebasissnapshot",
+            "type": "string"
+          },
+          "settlementStatus": {
+            "enum": [
+              "unpaid",
+              "partially_paid",
+              "paid",
+              "waived",
+              "voided"
+            ],
+            "title": "Settlementstatus",
+            "type": "string"
+          },
+          "sourceDriftWarning": {
+            "title": "Sourcedriftwarning",
+            "type": "boolean"
+          },
+          "timeZone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "voidReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidreason"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          },
+          "waivedAmountMinor": {
+            "minimum": 0.0,
+            "title": "Waivedamountminor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "leaseId",
+          "rentExpectationId",
+          "policyVersionId",
+          "occurrenceNumber",
+          "asOfDate",
+          "accrualStartsOn",
+          "accrualEndsOn",
+          "accrualDays",
+          "assessedAmountMinor",
+          "waivedAmountMinor",
+          "paidAmountMinor",
+          "remainingBalanceMinor",
+          "settlementStatus",
+          "currencyCode",
+          "timeZone",
+          "ruleBasisSnapshot",
+          "processingAcknowledged",
+          "processingAcknowledgmentReason",
+          "internalNotes",
+          "replacesAssessmentId",
+          "replacedByAssessmentId",
+          "voidedAt",
+          "voidReason",
+          "assessedAt",
+          "assessedByActor",
+          "sourceDriftWarning",
+          "periodStartsOn",
+          "periodEndsOn"
+        ],
+        "title": "LateFeeAssessmentListItemResponse",
+        "type": "object"
+      },
       "LateFeeAssessmentMutationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -19471,7 +19747,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/LateFeeAssessmentSummaryResponse"
+              "$ref": "#/components/schemas/LateFeeAssessmentListItemResponse"
             },
             "title": "Items",
             "type": "array"
@@ -19495,48 +19771,9 @@
         "title": "LateFeeAssessmentPageResponse",
         "type": "object"
       },
-      "LateFeeAssessmentSummaryResponse": {
+      "LateFeeLeaseWaiverMutationResponse": {
         "additionalProperties": false,
         "properties": {
-          "accrualDays": {
-            "minimum": 1.0,
-            "title": "Accrualdays",
-            "type": "integer"
-          },
-          "accrualEndsOn": {
-            "format": "date",
-            "title": "Accrualendson",
-            "type": "string"
-          },
-          "accrualStartsOn": {
-            "format": "date",
-            "title": "Accrualstartson",
-            "type": "string"
-          },
-          "asOfDate": {
-            "format": "date",
-            "title": "Asofdate",
-            "type": "string"
-          },
-          "assessedAmountMinor": {
-            "minimum": 1.0,
-            "title": "Assessedamountminor",
-            "type": "integer"
-          },
-          "assessedAt": {
-            "format": "date-time",
-            "title": "Assessedat",
-            "type": "string"
-          },
-          "assessedByActor": {
-            "title": "Assessedbyactor",
-            "type": "string"
-          },
-          "currencyCode": {
-            "const": "USD",
-            "title": "Currencycode",
-            "type": "string"
-          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -19558,47 +19795,330 @@
             "title": "Leaseid",
             "type": "string"
           },
-          "occurrenceNumber": {
-            "minimum": 1.0,
-            "title": "Occurrencenumber",
-            "type": "integer"
-          },
-          "paidAmountMinor": {
-            "minimum": 0.0,
-            "title": "Paidamountminor",
-            "type": "integer"
-          },
-          "policyVersionId": {
+          "operationId": {
             "format": "uuid",
-            "title": "Policyversionid",
+            "title": "Operationid",
             "type": "string"
           },
-          "processingAcknowledged": {
-            "title": "Processingacknowledged",
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rentLedgerRevision": {
+            "minimum": 0.0,
+            "title": "Rentledgerrevision",
+            "type": "integer"
+          },
+          "revokeReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokereason"
+          },
+          "revokedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedat"
+          },
+          "revokedByActor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedbyactor"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "waivedAt": {
+            "format": "date-time",
+            "title": "Waivedat",
+            "type": "string"
+          },
+          "waivedByActor": {
+            "title": "Waivedbyactor",
+            "type": "string"
+          },
+          "waivedOpenAssessmentsCount": {
+            "minimum": 0.0,
+            "title": "Waivedopenassessmentscount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "leaseId",
+          "status",
+          "reason",
+          "internalNotes",
+          "waivedAt",
+          "waivedByActor",
+          "waivedOpenAssessmentsCount",
+          "revokedAt",
+          "revokedByActor",
+          "revokeReason",
+          "rentLedgerRevision",
+          "operationId"
+        ],
+        "title": "LateFeeLeaseWaiverMutationResponse",
+        "type": "object"
+      },
+      "LateFeeLeaseWaiverResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "internalNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Internalnotes"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "revokeReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokereason"
+          },
+          "revokedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedat"
+          },
+          "revokedByActor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revokedbyactor"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "waivedAt": {
+            "format": "date-time",
+            "title": "Waivedat",
+            "type": "string"
+          },
+          "waivedByActor": {
+            "title": "Waivedbyactor",
+            "type": "string"
+          },
+          "waivedOpenAssessmentsCount": {
+            "minimum": 0.0,
+            "title": "Waivedopenassessmentscount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "leaseId",
+          "status",
+          "reason",
+          "internalNotes",
+          "waivedAt",
+          "waivedByActor",
+          "waivedOpenAssessmentsCount",
+          "revokedAt",
+          "revokedByActor",
+          "revokeReason"
+        ],
+        "title": "LateFeeLeaseWaiverResponse",
+        "type": "object"
+      },
+      "LateFeeLeaseWaiverStateResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "activeWaiver": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LateFeeLeaseWaiverResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/LateFeeLeaseWaiverResponse"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "rentLedgerRevision": {
+            "minimum": 0.0,
+            "title": "Rentledgerrevision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "leaseId",
+          "rentLedgerRevision",
+          "activeWaiver",
+          "history"
+        ],
+        "title": "LateFeeLeaseWaiverStateResponse",
+        "type": "object"
+      },
+      "LateFeePolicyListItemResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "activeAssessmentCount": {
+            "minimum": 0.0,
+            "title": "Activeassessmentcount",
+            "type": "integer"
+          },
+          "appliesToProratedPeriods": {
+            "title": "Appliestoproratedperiods",
             "type": "boolean"
           },
-          "processingAcknowledgmentReason": {
+          "calculationBasis": {
+            "enum": [
+              "unpaid_rent_at_grace_end",
+              "current_unpaid_rent",
+              "scheduled_rent"
+            ],
+            "title": "Calculationbasis",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "dailyAmountMinor": {
             "anyOf": [
               {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dailyamountminor"
+          },
+          "effectiveOn": {
+            "format": "date",
+            "title": "Effectiveon",
+            "type": "string"
+          },
+          "endsOn": {
+            "anyOf": [
+              {
+                "format": "date",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Processingacknowledgmentreason"
+            "title": "Endson"
           },
-          "remainingBalanceMinor": {
-            "minimum": 0.0,
-            "title": "Remainingbalanceminor",
+          "flatAmountMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flatamountminor"
+          },
+          "formulaKind": {
+            "enum": [
+              "fixed_flat",
+              "percentage_once",
+              "daily_flat",
+              "fixed_plus_daily_flat"
+            ],
+            "title": "Formulakind",
+            "type": "string"
+          },
+          "gracePeriodDays": {
+            "title": "Graceperioddays",
             "type": "integer"
           },
-          "rentExpectationId": {
+          "hasActiveAssessments": {
+            "title": "Hasactiveassessments",
+            "type": "boolean"
+          },
+          "id": {
             "format": "uuid",
-            "title": "Rentexpectationid",
+            "title": "Id",
             "type": "string"
           },
-          "replacedByAssessmentId": {
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "leaseTermId": {
             "anyOf": [
               {
                 "format": "uuid",
@@ -19608,42 +20128,113 @@
                 "type": "null"
               }
             ],
-            "title": "Replacedbyassessmentid"
+            "title": "Leasetermid"
           },
-          "replacesAssessmentId": {
+          "maxAccrualDays": {
             "anyOf": [
               {
-                "format": "uuid",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxaccrualdays"
+          },
+          "minimumUnpaidThresholdMinor": {
+            "title": "Minimumunpaidthresholdminor",
+            "type": "integer"
+          },
+          "notes": {
+            "anyOf": [
+              {
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Replacesassessmentid"
+            "title": "Notes"
           },
-          "ruleBasisSnapshot": {
-            "title": "Rulebasissnapshot",
+          "operatorConfirmedAt": {
+            "format": "date-time",
+            "title": "Operatorconfirmedat",
             "type": "string"
           },
-          "settlementStatus": {
+          "operatorConfirmedByActor": {
+            "title": "Operatorconfirmedbyactor",
+            "type": "string"
+          },
+          "perPeriodCapMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Perperiodcapminor"
+          },
+          "perPeriodMinMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Perperiodminminor"
+          },
+          "percentageBps": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percentagebps"
+          },
+          "roundingMode": {
             "enum": [
-              "unpaid",
-              "partially_paid",
-              "paid",
-              "waived",
+              "half_up",
+              "floor"
+            ],
+            "title": "Roundingmode",
+            "type": "string"
+          },
+          "ruleBasis": {
+            "title": "Rulebasis",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "superseded",
               "voided"
             ],
-            "title": "Settlementstatus",
+            "title": "Status",
             "type": "string"
           },
-          "sourceDriftWarning": {
-            "title": "Sourcedriftwarning",
-            "type": "boolean"
+          "supersedesPolicyVersionId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedespolicyversionid"
           },
-          "timeZone": {
-            "title": "Timezone",
-            "type": "string"
+          "versionNumber": {
+            "minimum": 1.0,
+            "title": "Versionnumber",
+            "type": "integer"
           },
           "voidReason": {
             "anyOf": [
@@ -19667,43 +20258,40 @@
               }
             ],
             "title": "Voidedat"
-          },
-          "waivedAmountMinor": {
-            "minimum": 0.0,
-            "title": "Waivedamountminor",
-            "type": "integer"
           }
         },
         "required": [
           "id",
           "leaseId",
-          "rentExpectationId",
-          "policyVersionId",
-          "occurrenceNumber",
-          "asOfDate",
-          "accrualStartsOn",
-          "accrualEndsOn",
-          "accrualDays",
-          "assessedAmountMinor",
-          "waivedAmountMinor",
-          "paidAmountMinor",
-          "remainingBalanceMinor",
-          "settlementStatus",
-          "currencyCode",
-          "timeZone",
-          "ruleBasisSnapshot",
-          "processingAcknowledged",
-          "processingAcknowledgmentReason",
-          "internalNotes",
-          "replacesAssessmentId",
-          "replacedByAssessmentId",
+          "leaseTermId",
+          "versionNumber",
+          "effectiveOn",
+          "endsOn",
+          "ruleBasis",
+          "gracePeriodDays",
+          "calculationBasis",
+          "formulaKind",
+          "flatAmountMinor",
+          "percentageBps",
+          "dailyAmountMinor",
+          "maxAccrualDays",
+          "perPeriodCapMinor",
+          "perPeriodMinMinor",
+          "minimumUnpaidThresholdMinor",
+          "roundingMode",
+          "appliesToProratedPeriods",
+          "status",
+          "supersedesPolicyVersionId",
+          "notes",
+          "operatorConfirmedAt",
+          "operatorConfirmedByActor",
           "voidedAt",
           "voidReason",
-          "assessedAt",
-          "assessedByActor",
-          "sourceDriftWarning"
+          "createdAt",
+          "hasActiveAssessments",
+          "activeAssessmentCount"
         ],
-        "title": "LateFeeAssessmentSummaryResponse",
+        "title": "LateFeePolicyListItemResponse",
         "type": "object"
       },
       "LateFeePolicyListResponse": {
@@ -19711,7 +20299,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/LateFeePolicyResponse"
+              "$ref": "#/components/schemas/LateFeePolicyListItemResponse"
             },
             "title": "Items",
             "type": "array"
@@ -20003,264 +20591,6 @@
           "operationId"
         ],
         "title": "LateFeePolicyMutationResponse",
-        "type": "object"
-      },
-      "LateFeePolicyResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "appliesToProratedPeriods": {
-            "title": "Appliestoproratedperiods",
-            "type": "boolean"
-          },
-          "calculationBasis": {
-            "enum": [
-              "unpaid_rent_at_grace_end",
-              "current_unpaid_rent",
-              "scheduled_rent"
-            ],
-            "title": "Calculationbasis",
-            "type": "string"
-          },
-          "createdAt": {
-            "format": "date-time",
-            "title": "Createdat",
-            "type": "string"
-          },
-          "dailyAmountMinor": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dailyamountminor"
-          },
-          "effectiveOn": {
-            "format": "date",
-            "title": "Effectiveon",
-            "type": "string"
-          },
-          "endsOn": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Endson"
-          },
-          "flatAmountMinor": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Flatamountminor"
-          },
-          "formulaKind": {
-            "enum": [
-              "fixed_flat",
-              "percentage_once",
-              "daily_flat",
-              "fixed_plus_daily_flat"
-            ],
-            "title": "Formulakind",
-            "type": "string"
-          },
-          "gracePeriodDays": {
-            "title": "Graceperioddays",
-            "type": "integer"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "leaseId": {
-            "format": "uuid",
-            "title": "Leaseid",
-            "type": "string"
-          },
-          "leaseTermId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Leasetermid"
-          },
-          "maxAccrualDays": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Maxaccrualdays"
-          },
-          "minimumUnpaidThresholdMinor": {
-            "title": "Minimumunpaidthresholdminor",
-            "type": "integer"
-          },
-          "notes": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Notes"
-          },
-          "operatorConfirmedAt": {
-            "format": "date-time",
-            "title": "Operatorconfirmedat",
-            "type": "string"
-          },
-          "operatorConfirmedByActor": {
-            "title": "Operatorconfirmedbyactor",
-            "type": "string"
-          },
-          "perPeriodCapMinor": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Perperiodcapminor"
-          },
-          "perPeriodMinMinor": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Perperiodminminor"
-          },
-          "percentageBps": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Percentagebps"
-          },
-          "roundingMode": {
-            "enum": [
-              "half_up",
-              "floor"
-            ],
-            "title": "Roundingmode",
-            "type": "string"
-          },
-          "ruleBasis": {
-            "title": "Rulebasis",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "active",
-              "superseded",
-              "voided"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "supersedesPolicyVersionId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Supersedespolicyversionid"
-          },
-          "versionNumber": {
-            "minimum": 1.0,
-            "title": "Versionnumber",
-            "type": "integer"
-          },
-          "voidReason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Voidreason"
-          },
-          "voidedAt": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Voidedat"
-          }
-        },
-        "required": [
-          "id",
-          "leaseId",
-          "leaseTermId",
-          "versionNumber",
-          "effectiveOn",
-          "endsOn",
-          "ruleBasis",
-          "gracePeriodDays",
-          "calculationBasis",
-          "formulaKind",
-          "flatAmountMinor",
-          "percentageBps",
-          "dailyAmountMinor",
-          "maxAccrualDays",
-          "perPeriodCapMinor",
-          "perPeriodMinMinor",
-          "minimumUnpaidThresholdMinor",
-          "roundingMode",
-          "appliesToProratedPeriods",
-          "status",
-          "supersedesPolicyVersionId",
-          "notes",
-          "operatorConfirmedAt",
-          "operatorConfirmedByActor",
-          "voidedAt",
-          "voidReason",
-          "createdAt"
-        ],
-        "title": "LateFeePolicyResponse",
         "type": "object"
       },
       "LateFeePreviewInput": {
@@ -23341,6 +23671,7 @@
         "type": "string"
       },
       "MetricDescriptor": {
+        "additionalProperties": false,
         "properties": {
           "amount": {
             "title": "Amount",
@@ -23696,6 +24027,7 @@
         "type": "object"
       },
       "MoneySummary": {
+        "additionalProperties": false,
         "properties": {
           "as_of": {
             "title": "As Of",
@@ -23834,6 +24166,58 @@
           "idempotencyKey"
         ],
         "title": "MutationInput",
+        "type": "object"
+      },
+      "NightlyLateFeeAttemptResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "completedAt": {
+            "format": "date-time",
+            "title": "Completedat",
+            "type": "string"
+          },
+          "cutoff": {
+            "format": "date-time",
+            "title": "Cutoff",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "timed_out",
+              "unavailable"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cutoff",
+          "completedAt",
+          "outcome"
+        ],
+        "title": "NightlyLateFeeAttemptResponse",
+        "type": "object"
+      },
+      "NightlyLateFeeStatusResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NightlyLateFeeAttemptResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "attempt"
+        ],
+        "title": "NightlyLateFeeStatusResponse",
         "type": "object"
       },
       "ObservationRequest": {
@@ -24361,6 +24745,7 @@
         "type": "object"
       },
       "Operating": {
+        "additionalProperties": false,
         "properties": {
           "available": {
             "default": true,
@@ -25082,7 +25467,6 @@
           "sharePercent": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,6}0*$)\\d{0,3}\\.\\d{0,2}0*$)",
                 "type": "string"
               },
               {
@@ -26404,7 +26788,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,6}0*$)\\d{0,3}\\.\\d{0,2}0*$)",
                 "type": "string"
               },
               {
@@ -26495,7 +26878,6 @@
           "sharePercent": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,6}0*$)\\d{0,3}\\.\\d{0,2}0*$)",
                 "type": "string"
               },
               {
@@ -31451,6 +31833,8 @@
               "finance.late_fee_assessment.create",
               "finance.late_fee_assessment.waive",
               "finance.late_fee_assessment.void",
+              "finance.late_fee_lease_waiver.create",
+              "finance.late_fee_lease_waiver.revoke",
               "finance.late_fee_receipt.create",
               "finance.late_fee_receipt.void",
               "finance.combined_receipt.create"
@@ -31713,6 +32097,8 @@
               "finance.late_fee_assessment.create",
               "finance.late_fee_assessment.waive",
               "finance.late_fee_assessment.void",
+              "finance.late_fee_lease_waiver.create",
+              "finance.late_fee_lease_waiver.revoke",
               "finance.late_fee_receipt.create",
               "finance.late_fee_receipt.void",
               "finance.combined_receipt.create"
@@ -32889,7 +33275,6 @@
           "sharePercent": {
             "anyOf": [
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,3}|(?=[\\d.]{1,6}0*$)\\d{0,3}\\.\\d{0,2}0*$)",
                 "type": "string"
               },
               {
@@ -34720,6 +35105,39 @@
         "title": "RevisionConflictDetailResponse",
         "type": "object"
       },
+      "RevokeLeaseLateFeeWaiverInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "reason",
+          "confirmed"
+        ],
+        "title": "RevokeLeaseLateFeeWaiverInput",
+        "type": "object"
+      },
       "SchedulePreviewInput": {
         "additionalProperties": false,
         "properties": {
@@ -34997,6 +35415,7 @@
         "type": "object"
       },
       "Scope": {
+        "additionalProperties": false,
         "properties": {
           "excluded_property_count": {
             "title": "Excluded Property Count",
@@ -38379,6 +38798,73 @@
           "expectedEvidenceRevisionId"
         ],
         "title": "SupersedeInput",
+        "type": "object"
+      },
+      "SyncAutoLateFeesInput": {
+        "additionalProperties": false,
+        "properties": {
+          "leaseId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseid"
+          },
+          "propertyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyid"
+          },
+          "rentExpectationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentexpectationid"
+          }
+        },
+        "title": "SyncAutoLateFeesInput",
+        "type": "object"
+      },
+      "SyncAutoLateFeesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "assessmentIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Assessmentids",
+            "type": "array"
+          },
+          "createdCount": {
+            "minimum": 0.0,
+            "title": "Createdcount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "createdCount",
+          "assessmentIds"
+        ],
+        "title": "SyncAutoLateFeesResponse",
         "type": "object"
       },
       "SynchronizeInput": {
@@ -46397,8 +46883,11 @@
               "create_late_fee_policy",
               "void_late_fee_policy",
               "assess_late_fee",
+              "auto_assess_late_fees",
               "waive_late_fee",
               "void_late_fee_assessment",
+              "create_lease_late_fee_waiver",
+              "revoke_lease_late_fee_waiver",
               "record_late_fee_receipt",
               "record_combined_receipt",
               "void_late_fee_receipt",
@@ -46760,6 +47249,18 @@
             ],
             "title": "Otherpaymentmethodnote"
           },
+          "paymentBatchId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paymentbatchid"
+          },
           "paymentMethodKind": {
             "enum": [
               "automatic_bank_payment",
@@ -46941,6 +47442,18 @@
               }
             ],
             "title": "Otherpaymentmethodnote"
+          },
+          "paymentBatchId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paymentbatchid"
           },
           "paymentMethodKind": {
             "enum": [
@@ -53050,6 +53563,16 @@
           },
           {
             "in": "query",
+            "name": "newestFirst",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newestfirst",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -55331,6 +55854,40 @@
           },
           {
             "in": "query",
+            "name": "rentExpectationId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rentexpectationid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "policyVersionId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Policyversionid"
+            }
+          },
+          {
+            "in": "query",
             "name": "settlementStatus",
             "required": false,
             "schema": {
@@ -55779,6 +56336,108 @@
           }
         },
         "summary": "Void Late Fee Receipt",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/late-fees/nightly-status": {
+      "get": {
+        "operationId": "readNightlyLateFeeStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NightlyLateFeeStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Read Nightly Status",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/late-fees/sync": {
+      "post": {
+        "operationId": "syncAutoLateFees",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncAutoLateFeesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncAutoLateFeesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sync Auto Late Fees",
         "tags": [
           "finance"
         ]
@@ -57381,6 +58040,213 @@
           }
         },
         "summary": "Record Late Fee Receipt",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/leases/{lease_id}/late-fee-waiver": {
+      "get": {
+        "operationId": "getLeaseLateFeeWaiver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LateFeeLeaseWaiverStateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Lease Waiver",
+        "tags": [
+          "finance"
+        ]
+      },
+      "post": {
+        "operationId": "createLeaseLateFeeWaiver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLeaseLateFeeWaiverInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LateFeeLeaseWaiverMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Lease Waiver",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
+    "/api/leases/{lease_id}/late-fee-waiver/revoke": {
+      "post": {
+        "operationId": "revokeLeaseLateFeeWaiver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeLeaseLateFeeWaiverInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LateFeeLeaseWaiverMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Lease Waiver",
         "tags": [
           "finance"
         ]
@@ -65163,6 +66029,16 @@
           },
           {
             "in": "query",
+            "name": "newestFirst",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newestfirst",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -66910,6 +67786,16 @@
                 }
               ],
               "title": "Eligibility"
+            }
+          },
+          {
+            "in": "query",
+            "name": "newestFirst",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newestfirst",
+              "type": "boolean"
             }
           },
           {
@@ -71463,6 +72349,16 @@
           },
           {
             "in": "query",
+            "name": "newestFirst",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newestfirst",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -71840,6 +72736,16 @@
             "schema": {
               "default": false,
               "title": "Includevoided",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "newestFirst",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newestfirst",
               "type": "boolean"
             }
           },

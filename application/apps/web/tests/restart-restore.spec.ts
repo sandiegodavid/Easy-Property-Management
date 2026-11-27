@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 type Schema = components["schemas"];
 const execute = promisify(execFile);
 const origin = "http://127.0.0.1:18747";
-const python = process.env.EPM_PYTHON ?? resolve("../.venv/easy-property-management/bin/python");
+const python = process.env.EPM_PYTHON || resolve(".venv/bin/python");
 const env = { ...process.env, PYTHONPATH: resolve("apps/server") };
 
 test("lost response survives a process restart and encrypted restore with the original receipt and saved form", async ({

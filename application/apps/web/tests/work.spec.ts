@@ -340,6 +340,7 @@ test("maintenance directory organizes issues, named property choices and seconda
   await expect(workspace.getByRole("navigation", { name: "Work views" })).toHaveCount(0);
   await expect(workspace.getByText(/Recording a conversation|retained attribution/)).toHaveCount(0);
   const card = workspace.locator(".maintenance-issue-card");
+  await expect(card).not.toContainText("View issue");
   await expect(card).toContainText(f.issue.summary);
   await expect(card).toContainText(f.property.displayName);
   await expect(card).toContainText("Urgent priority");
@@ -386,7 +387,7 @@ test("maintenance directory organizes issues, named property choices and seconda
     .selectOption(f.property.id);
   await expect(page).toHaveURL(new RegExp(`propertyId=${f.property.id}`));
   await expect(card).toHaveCount(1);
-  await card.click();
+  await card.press("Enter");
   await expect(page).toHaveURL(new RegExp(`record=issue&id=${f.issue.id}`));
 });
 

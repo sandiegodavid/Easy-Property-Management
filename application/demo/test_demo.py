@@ -5,11 +5,12 @@ from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from demo.seed import Seeder, tenant_ids
+from demo.seed import DemoSeedError, Seeder, month_before, save_json, tenant_ids
 from demo.verify import (
     EXPECTED,
     ISSUES_BY_LOCATION,
@@ -150,3 +151,96 @@ class DemoLocationTests(TestCase):
                     local = instant.astimezone(ZoneInfo(zone))
                     self.assertEqual(local.date(), day)
                     self.assertEqual(local.hour, 10)
+
+    def test_demo_lease_uses_property_date_and_repairs_an_interrupted_draft(self):
+        record = next(row for row in self.plan["properties"] if row["key"] == "op-office")
+        scenario_date = "2026-11-28"
+        property_date = "2026-11-29"
+        for move_in in (property_date, scenario_date):
+            with self.subTest(move_in=move_in):
+                seed = Seeder(None, Path("unused-journal.json"), date.fromisoformat(scenario_date))
+                draft = {"id": "lease", "terms": [{"id": "term"}]}
+                current = {
+                    "status": "draft",
+                    "occupancyStartsOn": move_in,
+                    "contractEndsOn": "2027-11-01",
+                    "leaseRevision": 1,
+                }
+                space = {"revision": 2, "effectiveLocalDate": property_date}
+                recovering = move_in == scenario_date
+                responses = [{"id": "tenant"}, draft]
+                if recovering:
+                    responses.append({"leaseRevision": 2})
+                with (
+                    patch.object(seed, "get", side_effect=[space, current, space]),
+                    patch.object(seed, "write", side_effect=[*responses, {}]) as write,
+                    patch.object(seed, "money"),
+                ):
+                    seed.lease(dict(record, spaceId="space"))
+                self.assertEqual(
+                    write.call_args_list[1].args[1]["occupancyStartsOn"], property_date
+                )
+                if recovering:
+                    correction = write.call_args_list[2]
+                    self.assertEqual(correction.kwargs["method"], "patch")
+                    self.assertEqual(correction.args[1]["occupancyStartsOn"], property_date)
+                self.assertEqual(write.call_count, 4 if recovering else 3)
+                self.assertEqual(
+                    write.call_args.args[1]["expectedLeaseRevision"], 2 if recovering else 1
+                )
+                self.assertEqual(write.call_args.args[1]["executedOn"], property_date)
+
+    def test_rejected_pending_lease_explains_how_to_resume(self):
+        client = Mock()
+        client.post.return_value = Mock(
+            status_code=400,
+            headers={"content-type": "application/json"},
+        )
+        client.post.return_value.json.return_value = {
+            "detail": {
+                "code": "lease_validation",
+                "message": "Lease execution cannot create historical occupancy.",
+            }
+        }
+        path = "/api/leases/lease/execute"
+        request = {"idempotencyKey": "original-attempt"}
+        with TemporaryDirectory() as root:
+            journal = Path(root) / "seed-journal.json"
+            save_json(
+                journal,
+                {"op-office-execute": {"path": path, "method": "post", "request": request}},
+            )
+            seed = Seeder(client, journal, date(2026, 11, 28))
+            reads = [
+                {"status": "draft", "occupancyStartsOn": "2026-11-28", "leaseRevision": 1},
+                {"revision": 2, "effectiveLocalDate": "2026-11-29"},
+            ]
+            with (
+                patch.object(seed, "get", side_effect=reads),
+                self.assertRaisesRegex(
+                    DemoSeedError,
+                    r"Operator Office \(2026-11-28\).*Rerun the same seed command",
+                ),
+            ):
+                seed.execute_lease(
+                    "lease", {"key": "op-office", "name": "Operator Office"}, "/space/status"
+                )
+            client.post.assert_called_once_with(path, json=request)
+            self.assertEqual(json.loads(journal.read_text()), {})
+
+    def test_late_fee_scenarios_match_expected_counts_and_month_before_rolls_year(self):
+        scenarios = [
+            row["lateFeeScenario"] for row in self.plan["properties"] if row.get("lateFeeScenario")
+        ]
+        self.assertEqual(len(scenarios), EXPECTED["late_fee_policy_versions"])
+        self.assertEqual(len(scenarios), EXPECTED["late_fee_assessments"])
+        self.assertEqual(
+            sum(1 for item in scenarios if item.get("priorMonthWaiverMinor")),
+            EXPECTED["late_fee_waivers"],
+        )
+        self.assertEqual(
+            sum(1 for item in scenarios if item.get("priorMonthCombinedPayment")),
+            EXPECTED["late_fee_receipts"],
+        )
+        self.assertEqual(month_before(date(2026, 1, 1)), date(2025, 12, 1))
+        self.assertEqual(month_before(date(2026, 3, 1)), date(2026, 2, 1))

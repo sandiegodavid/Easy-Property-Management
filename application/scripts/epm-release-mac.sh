@@ -275,8 +275,7 @@ main() {
   [[ "$(git rev-parse HEAD)" == "$source_commit" && -z "$(git status --porcelain)" ]] ||
     die "The source changed during build. Review and build a new recorded release."
   python_path="${EPM_PYTHON:-$application/.venv/bin/python}"
-  if [[ ! -x "$python_path" ]]; then python_path="$repo/.venv/easy-property-management/bin/python"; fi
-  [[ -x "$python_path" ]] || die "Set EPM_PYTHON to the build interpreter."
+  [[ -x "$python_path" ]] || die "Create application/.venv or correct EPM_PYTHON."
   wheel="$("$python_path" -c 'import tomllib; from pathlib import Path; p=tomllib.loads(Path("application/pyproject.toml").read_text())["project"]; print(p["name"].replace("-", "_")+"-"+p["version"]+"-py3-none-any.whl")')"
   [[ -f "$application/dist/$wheel" ]] || die "Built wheel not found."
 

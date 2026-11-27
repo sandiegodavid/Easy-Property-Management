@@ -871,9 +871,6 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
                   {item.profile.selectionStatus === "avoid" && item.profile.selectionReason && (
                     <p className="provider-card-caution">{item.profile.selectionReason}</p>
                   )}
-                  <span className="provider-card-action">
-                    View provider <span aria-hidden="true">→</span>
-                  </span>
                 </Link>
               </li>
             ))}

@@ -14,9 +14,9 @@ use the [operator manual](../../manual/README.md) and [module guides](../README.
   do not install backend dependencies automatically.
 - Frontend tooling requires Node.js **22.13 or newer** with npm. Wheel packaging
   also requires `uv` on PATH and cached Python build requirements.
-- `python.mjs`, `generate-contracts.mjs` and `build_wheel.sh` select Python from
-  `EPM_PYTHON`, then `application/.venv/bin/python`, then the repository's
-  `.venv/easy-property-management/bin/python`. Use an absolute path for `EPM_PYTHON`.
+- `python.mjs`, `generate-contracts.mjs` and `build_wheel.sh` default to
+  `application/.venv/bin/python`. For an explicit override, set `EPM_PYTHON`
+  to the absolute path of a prepared interpreter.
 - For installed-wheel helpers, use the **installed release's interpreter**, not
   the checkout Python launcher. Replace `/absolute/path/...` examples with actual
   paths; keep workspaces and recovery archives outside the checkout.

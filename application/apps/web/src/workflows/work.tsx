@@ -573,9 +573,6 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                       <p className="maintenance-issue-reported">
                         Recorded {formatHomeTime(item.reportedAtUtc)} · {item.reporter.displayName}
                       </p>
-                      <span className="maintenance-issue-action">
-                        View issue <span aria-hidden="true">→</span>
-                      </span>
                     </Link>
                   ) : (
                     <article className="work-directory-card">

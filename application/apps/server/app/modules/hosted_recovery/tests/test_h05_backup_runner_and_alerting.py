@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import hashlib
 from pathlib import Path
 import sqlite3
+from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -14,6 +17,9 @@ from sqlalchemy import text
 from app.modules.host_agent.infrastructure.backup_proxy import (
     BackupProxyHandler,
     CallerPrincipal,
+)
+from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
+    build_nightly_late_fee_callback,
 )
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     RecoveryStatusIngestService,
@@ -29,6 +35,14 @@ from app.modules.hosted_recovery.infrastructure.alerting import (
 from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
 from app.modules.hosted_recovery.infrastructure.kms_provider import LocalAesKmsProvider
 from app.modules.hosted_recovery.infrastructure.r2_store import LocalDirectoryObjectStore
+from app.modules.hosted_recovery.infrastructure.nightly_assessment_status import (
+    NightlyAssessmentStatusStore,
+)
+from app.modules.hosted_recovery.infrastructure.scheduler import (
+    NIGHTLY_INTERVAL_MS,
+    NightlyAssessmentUnavailable,
+    WorkspaceBackupScheduler,
+)
 from app.modules.workspace.application.recovery_contracts import (
     Capture,
     WorkspaceRecoveryCommand,
@@ -53,7 +67,7 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import initialize_store
 from app.platform.schema_resources import HostedStore
-from app.platform.sqlite_engine import create_sqlite_engine
+from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 APP_DIR = Path(__file__).resolve().parents[6]
 DEPLOYMENT_ID = "00000000-0000-4000-8000-000000000002"
@@ -202,7 +216,7 @@ def _add_retained_file(
         conn.close()
 
 
-def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None):
+def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None, workspace_id=WS_ID):
     clock = _FakeClock()
     control_dir = tmp_path / "control"
     control_dir.mkdir(mode=0o700)
@@ -228,7 +242,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None):
                 "1, :ws, :dep, 1, 1, 'incarnation-1', :key_ref, :prefix, 1)"
             ),
             {
-                "ws": WS_ID,
+                "ws": workspace_id,
                 "dep": f"dep:{DEPLOYMENT_ID}",
                 "key_ref": kms_ref_to_db_ref(KMS_KEY),
                 "prefix": f"deployments/{DEPLOYMENT_ID}/operators/{OP_ID}/",
@@ -260,7 +274,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None):
             {
                 "dep": DEPLOYMENT_ID,
                 "op": OP_ID,
-                "ws": WS_ID,
+                "ws": workspace_id,
                 "bind": str(uuid4()),
                 "now": clock.now,
                 "pol": str(uuid4()),
@@ -274,7 +288,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None):
         scope_kind="operator",
         deployment_id=DEPLOYMENT_ID,
         operator_id=OP_ID,
-        workspace_id=WS_ID,
+        workspace_id=workspace_id,
         namespace_prefix=f"deployments/{DEPLOYMENT_ID}/operators/{OP_ID}/",
         allowed_key_refs=frozenset({KMS_KEY}),
     )
@@ -293,7 +307,7 @@ def _setup_workspace_fixture(tmp_path: Path, *, summary_publisher=None):
         access_engine=acc_engine,
         backup_engine=backup_engine,
         operator_id=OP_ID,
-        workspace_id=WS_ID,
+        workspace_id=workspace_id,
         deployment_id=DEPLOYMENT_ID,
         workspace_root=ws_root,
         scratch_root=scratch,
@@ -378,6 +392,251 @@ def test_consistent_scheduled_capture_and_idempotency(tmp_path: Path):
     # Original operation lookup works.
     looked_up = service.original(actor, out1.operation)
     assert looked_up is not None and looked_up.operation.operation_id == out1.operation.operation_id
+
+
+@pytest.mark.parametrize(
+    ("failure", "outcome"),
+    [
+        (None, None),
+        (ValueError, "failed"),
+        (TimeoutError, "timed_out"),
+        (NightlyAssessmentUnavailable, "unavailable"),
+    ],
+)
+def test_nightly_capture_verifies_committed_changes_after_assessment(
+    tmp_path: Path, caplog, monkeypatch, failure, outcome
+):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    # Begin from an existing verified, unchanged workspace. All outcomes should
+    # capture the committed change rather than reusing the old point.
+    actor, command = _capture_cmd("previous")
+    service.execute(actor, command)
+    previous = service.read_protection_status().last_point_id
+    env["clock"].advance(NIGHTLY_INTERVAL_MS)
+    assessment_status = NightlyAssessmentStatusStore(
+        tmp_path / "control",
+        workspace_id=WS_ID,
+        source_generation=1,
+        is_current_source=lambda: True,
+    )
+    scheduler = WorkspaceBackupScheduler(
+        service,
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        clock=env["clock"],
+        jitter_window_seconds=0,
+        assessment_publisher=assessment_status.publish,
+    )
+    calls = []
+
+    def assess(cutoff, deadline):
+        calls.append((cutoff, deadline))
+        # Represent a committed lease from a partially successful Finance pass.
+        if failure is not NightlyAssessmentUnavailable:
+            with sqlite3.connect(env["biz_db"]) as connection:
+                connection.execute("UPDATE properties SET name = 'Committed before capture'")
+        if failure is not None:
+            raise failure("internal detail")
+
+    if failure is None:
+        # An already verified capture must satisfy the slot even if its response is lost.
+        execute = service.execute
+
+        def lose_response(*args):
+            execute(*args)
+            raise ConnectionError("Capture response lost after commit.")
+
+        with monkeypatch.context() as capture:
+            capture.setattr(service, "execute", lose_response)
+            with pytest.raises(ConnectionError):
+                scheduler.run_once(assess_late_fees=assess)
+    else:
+        assert scheduler.run_once(assess_late_fees=assess)
+    snap = service.read_protection_status()
+    if failure is NightlyAssessmentUnavailable:
+        assert snap.protection_state == "unchanged"
+        assert snap.last_point_id == previous
+        assert snap.last_checked_at == env["clock"]()
+    else:
+        assert snap.protection_state == "healthy"
+        assert snap.last_point_id != previous
+        assert snap.last_verified_at == env["clock"]()
+    assert scheduler.run_once(assess_late_fees=assess) is False
+    assert len(calls) == 1
+    attempt = assessment_status.read()
+    assert attempt is not None
+    assert attempt.outcome == (outcome or "completed")
+    if outcome is not None:
+        assert "nightly_late_fee_assessment" in caplog.text
+        assert f'"outcome": "{outcome}"' in caplog.text
+    assert "internal detail" not in caplog.text
+
+    restore_dir = tmp_path / "nightly-test-restore"
+    restore_dir.mkdir()
+    restored = env["backup_engine"].restore_point(
+        manifest_ref=object_key_for_manifest_ref(f"manifest:{snap.last_point_id}"),
+        expected_deployment_id=DEPLOYMENT_ID,
+        expected_scope_kind="operator",
+        expected_operator_id=OP_ID,
+        expected_workspace_id=WS_ID,
+        destination_dir=restore_dir,
+    )
+    [database_file] = restored.database_files
+    with sqlite3.connect(restore_dir / database_file) as connection:
+        assert connection.execute("SELECT name FROM properties").fetchone() == (
+            "Maple Street"
+            if failure is NightlyAssessmentUnavailable
+            else "Committed before capture",
+        )
+
+    env["clock"].advance(NIGHTLY_INTERVAL_MS)
+    assert scheduler.run_once(assess_late_fees=lambda *_: None)
+    assert service.read_protection_status().protection_state == "unchanged"
+    assert service.read_protection_status().last_point_id == snap.last_point_id
+
+
+def test_status_publication_failure_does_not_prevent_nightly_capture(tmp_path, caplog):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+
+    def fail_publish(_attempt):
+        raise OSError("private write error")
+
+    scheduler = WorkspaceBackupScheduler(
+        service,
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        clock=env["clock"],
+        assessment_publisher=fail_publish,
+    )
+    assert scheduler.run_once(assess_late_fees=lambda *_: None)
+    assert service.read_protection_status().protection_state == "healthy"
+    assert "Nightly late-fee assessment status could not be saved." in caplog.text
+    assert "private write error" not in caplog.text
+
+
+def test_host_owned_watchdog_marks_drift_without_capturing(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    service.execute(*_capture_cmd("previous"))
+    protected = service.read_protection_status()
+    scheduler = WorkspaceBackupScheduler(
+        service,
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        clock=env["clock"],
+        capture_enabled=False,
+    )
+    env["clock"].advance(NIGHTLY_INTERVAL_MS)
+    with sqlite3.connect(env["biz_db"]) as connection:
+        connection.execute("UPDATE properties SET name = 'Changed since capture'")
+    assert (
+        scheduler.run_once(assess_late_fees=lambda *_: pytest.fail("Unexpected assessment"))
+        is False
+    )
+    assert service.read_protection_status().dirty_since == env["clock"]()
+    env["clock"].advance(OVERDUE_THRESHOLD_MS)
+    assert not scheduler.run_once()
+    status = service.read_protection_status()
+    assert status.protection_state == "overdue"
+    assert status.last_point_id == protected.last_point_id
+
+
+def test_backup_failure_preserves_completed_assessment_status(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    env["transport"].fail_uploads = True
+    assessment_status = NightlyAssessmentStatusStore(
+        tmp_path / "control",
+        workspace_id=WS_ID,
+        source_generation=1,
+        is_current_source=lambda: True,
+    )
+    scheduler = WorkspaceBackupScheduler(
+        service,
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        clock=env["clock"],
+        assessment_publisher=assessment_status.publish,
+    )
+    assert scheduler.run_once(assess_late_fees=lambda *_: None)
+    protection = service.read_protection_status()
+    assert protection.last_verified_at is None
+    assert protection.last_error_code is not None
+    attempt = assessment_status.read()
+    assert attempt is not None and attempt.outcome == "completed"
+
+
+def test_nightly_finance_admission_fences_disabled_maintenance_and_replaced_source(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    access = env["acc_engine"]
+    database = env["biz_db"]
+    business_engine = create_sqlite_engine(database)
+    calls = []
+    maintenance = [False]
+
+    def sync(*, cutoff, deadline):
+        calls.append((cutoff, deadline))
+        with immediate_transaction(business_engine) as connection:
+            connection.exec_driver_sql("UPDATE properties SET name = 'First lease committed'")
+        with immediate_transaction(access) as connection:
+            connection.exec_driver_sql(
+                "UPDATE access_meta SET maintenance_operation_id = ? WHERE id = 1", (str(uuid4()),)
+            )
+        with immediate_transaction(business_engine) as connection:
+            connection.exec_driver_sql("UPDATE properties SET name = 'Must not commit'")
+
+    runtime = SimpleNamespace(ready=True, can_write=True, workspace_id=WS_ID)
+
+    def bind(path):
+        return build_nightly_late_fee_callback(
+            SimpleNamespace(sync_workspace_auto_assessments=sync),
+            runtime,
+            service,
+            database=path,
+            access_engine=access,
+            maintenance_active=lambda: maintenance[0],
+            namespaces={},
+        )
+
+    callback = bind(database)
+    cutoff = datetime.now(UTC)
+
+    with pytest.raises(NightlyAssessmentUnavailable):
+        callback(cutoff, monotonic() + 10)
+    assert calls == []
+
+    with immediate_transaction(access) as connection:
+        connection.exec_driver_sql(
+            "UPDATE access_meta SET subject = 'test', effective_access = 'enabled' WHERE id = 1"
+        )
+    maintenance[0] = True
+    with pytest.raises(NightlyAssessmentUnavailable):
+        callback(cutoff, monotonic() + 10)
+    maintenance[0] = False
+    with service.nightly_assessment_source(database, check_deadline=lambda: None) as active:
+        assert active
+        with pytest.raises(NightlyAssessmentUnavailable):
+            callback(cutoff, monotonic() + 10)
+    stale_callback = bind(tmp_path / "stale.sqlite")
+    with pytest.raises(NightlyAssessmentUnavailable):
+        stale_callback(cutoff, monotonic() + 10)
+    assert calls == []
+
+    with pytest.raises(NightlyAssessmentUnavailable):
+        callback(cutoff, monotonic() + 10)
+    assert len(calls) == 1
+    with business_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT name FROM properties").scalar_one() == (
+            "First lease committed"
+        )
+    business_engine.dispose()
 
 
 def test_unchanged_file_only_checkpoints_and_unreadable_never_unchanged(tmp_path: Path):

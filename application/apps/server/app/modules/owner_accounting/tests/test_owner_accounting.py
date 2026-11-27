@@ -214,7 +214,7 @@ class OwnerRentReportApiTests(unittest.TestCase):
         )
         self.assertEqual(both.status_code, 422)
         malformed = TestClient(app).get("/api/owner-rent-reports", params={"cursor": "bad"})
-        self.assertEqual(malformed.status_code, 422)
+        self.assertEqual(malformed.status_code, 400)
 
     def test_malformed_dates_and_naive_timestamps_are_rejected_at_the_api_boundary(self):
         service = _Service()

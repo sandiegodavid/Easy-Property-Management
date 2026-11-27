@@ -6,9 +6,10 @@ import hashlib
 import json
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, time
-from uuid import UUID, uuid4
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
@@ -182,6 +183,7 @@ class PrepaidCheckService:
         expectation_id: str | None = None,
         status: str | None = None,
         eligibility: str | None = None,
+        newest_first: bool = False,
         cursor: str | None = None,
         page_size: int = 100,
     ) -> dict[str, object]:
@@ -203,16 +205,10 @@ class PrepaidCheckService:
             raise FinanceError("Page size must be between 1 and 500.")
         cursor_key = None
         if cursor is not None:
-            if not isinstance(cursor, str) or "|" not in cursor:
-                raise FinanceError("Prepaid-check cursor is invalid.")
-            cursor_parts = cursor.split("|", 1)
             try:
-                cursor_key = (
-                    date.fromisoformat(cursor_parts[0]).isoformat(),
-                    str(UUID(cursor_parts[1])),
-                )
-            except (TypeError, ValueError, AttributeError) as error:
-                raise FinanceError("Prepaid-check cursor is invalid.") from error
+                cursor_key = decode_date_cursor(cursor, "prepaid-check", newest_first)
+            except ValueError as error:
+                raise FinanceError(str(error)) from error
 
         def operation(tx):
             # The adapter applies identity filters, ordering, cursor, and a bounded
@@ -229,6 +225,7 @@ class PrepaidCheckService:
                     expectation_id=expectation_id,
                     status=status,
                     cursor=scan_cursor,
+                    newest_first=newest_first,
                     limit=page_size + 1,
                 )
                 if not rows:
@@ -253,7 +250,9 @@ class PrepaidCheckService:
             page = values[:page_size]
             next_cursor = None
             if has_more and page:
-                next_cursor = f"{page[-1]['checkDatedOn']}|{page[-1]['id']}"
+                next_cursor = encode_date_cursor(
+                    "prepaid-check", newest_first, page[-1]["checkDatedOn"], page[-1]["id"]
+                )
             return {"items": page, "nextCursor": next_cursor}
 
         return self.unit_of_work.read(operation)

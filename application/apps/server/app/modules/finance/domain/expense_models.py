@@ -12,6 +12,7 @@ from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
+from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 from app.modules.finance.domain.models import FinanceError
 
 _AMOUNT = re.compile(r"(?:0|[1-9][0-9]{0,7})\.[0-9]{2}")
@@ -364,6 +365,7 @@ class ExpenseQueryCommand:
     paid_to: str | None = None
     has_evidence: bool | None = None
     include_voided: bool = False
+    newest_first: bool = False
     cursor: str | None = None
     page_size: int = 100
 
@@ -395,16 +397,19 @@ class ExpenseQueryCommand:
             raise FinanceError("Include-voided filter must be boolean.")
         if type(self.page_size) is not int or not 1 <= self.page_size <= 500:
             raise FinanceError("Page size must be from 1 through 500.")
-        if self.cursor is not None:
-            paid_on, record_id = _expense_cursor(self.cursor)
-            object.__setattr__(self, "cursor", f"{paid_on}|{record_id}")
+        if (key := self.cursor_value) is not None:
+            object.__setattr__(
+                self, "cursor", encode_date_cursor("expense", self.newest_first, *key)
+            )
 
     @property
     def cursor_value(self) -> tuple[str, str] | None:
         if self.cursor is None:
             return None
-        paid_on, record_id = self.cursor.split("|", 1)
-        return paid_on, record_id
+        try:
+            return decode_date_cursor(self.cursor, "expense", self.newest_first)
+        except ValueError as error:
+            raise FinanceError(str(error)) from error
 
     def filters(self) -> dict[str, object]:
         return {
@@ -418,21 +423,10 @@ class ExpenseQueryCommand:
             "paid_to": self.paid_to,
             "has_evidence": self.has_evidence,
             "include_voided": self.include_voided,
+            "newest_first": self.newest_first,
             "cursor": self.cursor_value,
             "limit": self.page_size + 1,
         }
-
-
-def _expense_cursor(value: str) -> tuple[str, str]:
-    if not isinstance(value, str) or "|" not in value:
-        raise FinanceError("Expense cursor is invalid.")
-    paid_on, record_id = value.split("|", 1)
-    canonical_id = identifier(record_id, "Expense cursor ID")
-    assert canonical_id is not None
-    return (
-        local_date(paid_on, "Expense cursor date"),
-        canonical_id,
-    )
 
 
 def expense_request_fingerprint(command: ExpenseCreateCommand) -> str:

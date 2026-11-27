@@ -5,7 +5,6 @@ import { expect, test } from "@playwright/test";
 // submits a workflow, so the seeded records stay intact for demo/verify.py.
 //
 // Prerequisites (from application/):
-//   export EPM_PYTHON="$PWD/.venv/bin/python"
 //   .venv/bin/python demo/seed.py --workspace "$HOME/Desktop/Property-Management-Data/synthetic-demo"
 //   .venv/bin/python demo/serve.py
 //

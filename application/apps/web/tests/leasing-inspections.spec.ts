@@ -21,7 +21,9 @@ test("leasing directory shows named rentals with clear filters and responsive le
     directory.getByRole("button", { name: "Create lease draft", exact: true }),
   ).toBeVisible();
   await expect(directory.getByText("1 matching lease", { exact: true })).toBeVisible();
-  const card = directory.locator(".lease-directory-card");
+  const card = directory.getByRole("link", { name: new RegExp(f.property.displayName) });
+  await expect(card).toHaveAttribute("href", `/leases/${f.lease.id}/details`);
+  await expect(card).not.toContainText("View lease");
   await expect(card.getByRole("heading", { name: f.property.displayName })).toBeVisible();
   await expect(card).toContainText(f.property.spaces[0].displayName);
   await expect(card).toContainText(`Apr 30, ${year}`);
@@ -58,7 +60,7 @@ test("leasing directory shows named rentals with clear filters and responsive le
   ).toBeVisible();
   await directory.getByLabel("Lease status", { exact: true }).selectOption("draft");
   await expect(directory.getByText("1 matching lease", { exact: true })).toBeVisible();
-  await card.click();
+  await card.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/leases/${f.lease.id}/details`));
 });
 
@@ -401,7 +403,7 @@ test("unavailable participant names do not hide lease facts or tenant links", as
   await expect(
     participants.getByRole("link", { name: "View tenant details", exact: true }),
   ).toHaveAttribute("href", `/tenants?identity=${f.tenant.id}`);
-  await expect(page.getByRole("region", { name: "Rent terms", exact: true })).toContainText(
+  await expect(page.getByRole("region", { name: "Lease terms", exact: true })).toContainText(
     "USD 1,000.00",
   );
 });
@@ -671,7 +673,7 @@ test("draft edits resume and execution uses independent Lease and Space revision
   await page.goto(`/leases/${f.lease.id}/inspections`);
   await expect(
     page
-      .getByRole("region", { name: "Rent terms", exact: true })
+      .getByRole("region", { name: "Lease terms", exact: true })
       .getByRole("link", { name: "View rent and deposits →", exact: true }),
   ).toHaveAttribute("href", `/money?leaseId=${f.lease.id}`);
 });
@@ -1422,5 +1424,5 @@ test("inspection section failure preserves the committed Lease and unavailable e
   );
   await page.goto(`/leases/${f.lease.id}/details`);
   await expect(page.getByRole("alert")).toContainText("Lease result remains committed");
-  await expect(page.getByRole("region", { name: "Rent terms", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Lease terms", exact: true })).toBeVisible();
 });

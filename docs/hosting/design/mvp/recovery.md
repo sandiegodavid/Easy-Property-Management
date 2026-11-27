@@ -32,6 +32,32 @@ reports bounded protection summaries asynchronously to Admin; Admin downtime doe
 stop backup or restore. Admin monitors/supports but does not own routine workspace jobs.
 Authentication/access state remains separately protected and is not restored with data.
 
+#### Late-fee assessment before nightly backup
+
+Before each scheduled nightly workspace backup, the internal backup runner triggers an
+authorized workspace-wide [FIN-009 catch-up](../../../active/FIN-009_DESIGN.md#scheduled-assessment-before-the-nightly-backup)
+in the owning Operator runtime. Finance uses one captured UTC cutoff to determine each
+property's local date and applies the same policy, waiver, revision, idempotency and audit
+rules as startup catch-up. The runner needs no operator session or Admin dispatch.
+
+On success, finish committing the assessment pass before checking for unchanged content
+or starting the consistent snapshot. This makes newly assessed fees and their calculation,
+command and audit records part of the night's recovery point. If assessment fails, is
+unavailable or exceeds its bounded retry window, report the assessment failure separately
+and continue the normal backup workflow with the committed state available at capture.
+Keep the backup's own verification and protection status independent. The next eligible
+catch-up retries outstanding work without duplicate charges. On-demand backups, paid
+interim captures and pre-upgrade backups do not trigger this assessment.
+
+The internal scheduler records the latest assessment outcome in protected Operator
+control state. **Money → Late fees** shows that outcome separately from backup
+protection. Pilot 0 uses a host-side timer. The candidate nightly worker on that path
+passed packaged synthetic restore tests. See the
+[H05-LF.4 checkpoint](../HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md#h05-lf4-checkpoint)
+for the managed rollout and live verification gates.
+
+#### Capture, verification and retention
+
 Track the protected business revision, retained-file generation and source incarnation,
 not an in-memory dirty bit alone. If consistent comparison proves no changes, reuse
 verified content instead of uploading another full copy; nightly verification/retention

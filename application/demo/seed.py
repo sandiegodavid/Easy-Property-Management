@@ -18,6 +18,14 @@ OWNER_GROUPS = ("operator", "owner_1", "owner_2")
 EXPENSE_COUNTS = (12, 8, 20)
 
 
+class DemoSeedError(RuntimeError):
+    """A seed failure with a recovery step for the operator."""
+
+
+class HistoricalMoveInRejected(RuntimeError):
+    """The API rejected execution because the draft's move-in date passed."""
+
+
 def save_json(path, value):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
@@ -26,6 +34,10 @@ def save_json(path, value):
 
 def month_after(day):
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def month_before(day):
+    return (day.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
 def tenant_ids(record, index):
@@ -57,6 +69,7 @@ class Seeder:
         self.journal = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.today = as_of
         self.start = as_of.replace(day=1)
+        self.prev_month = month_before(self.start)
         self.next_month = month_after(as_of)
         self.catalog = {"owners": {}, "providers": [], "properties": [], "issues": []}
 
@@ -85,6 +98,18 @@ class Seeder:
             if response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
                 del self.journal[label]
                 save_json(self.path, self.journal)
+            if (
+                response.status_code == HTTPStatus.BAD_REQUEST
+                and path.startswith("/api/leases/")
+                and path.endswith("/execute")
+                and response.headers.get("content-type", "").startswith("application/json")
+                and response.json().get("detail")
+                == {
+                    "code": "lease_validation",
+                    "message": "Lease execution cannot create historical occupancy.",
+                }
+            ):
+                raise HistoricalMoveInRejected
             raise RuntimeError(f"{label}: {response.status_code} {response.text}")
         result = response.json()
         self.journal[label]["result"] = result
@@ -251,16 +276,19 @@ class Seeder:
             )
             for index, name in enumerate(record["tenants"])
         ]
+        lease_start = self.prev_month if record.get("lateFeeScenario") else self.start
+        space_path = f"/api/spaces/{record['spaceId']}/status"
+        property_today = self.get(space_path)["effectiveLocalDate"]
         draft = self.write(
             "/api/leases",
             {
                 "expectedLeaseRevision": 0,
                 "spaceId": record["spaceId"],
                 "leaseKind": "commercial" if record["type"] == "office" else "residential",
-                "contractStartsOn": self.start.isoformat(),
+                "contractStartsOn": lease_start.isoformat(),
                 "contractEndsOn": record.get("leaseEndsOn")
                 or (self.start + timedelta(days=365)).isoformat(),
-                "occupancyStartsOn": self.today.isoformat(),
+                "occupancyStartsOn": max(self.today.isoformat(), property_today),
                 "initialTerm": {
                     "baseRentMinor": record["rentMinor"],
                     "agreedSecurityDepositMinor": record["rentMinor"],
@@ -282,24 +310,15 @@ class Seeder:
                     for index, tenant in enumerate(tenants)
                 ],
                 "notes": (
-                    "Synthetic lease; contract begins this month; move-in is demo day. "
+                    "Synthetic lease; contract begins last month to demonstrate late-fee history. "
                     f"{record['notes']}"
+                    if record.get("lateFeeScenario")
+                    else f"Synthetic lease; contract begins this month. {record['notes']}"
                 ),
             },
             label=f"{record['key']}-lease",
         )
-        current = self.get(f"/api/leases/{draft['id']}")
-        space = self.get(f"/api/spaces/{record['spaceId']}/status")
-        self.write(
-            f"/api/leases/{draft['id']}/execute",
-            {
-                "expectedLeaseRevision": current["leaseRevision"],
-                "expectedRevision": space["revision"],
-                "confirmed": True,
-                "executedOn": self.today.isoformat(),
-            },
-            label=f"{record['key']}-execute",
-        )
+        self.execute_lease(draft["id"], record, space_path)
         record.update(
             leaseId=draft["id"],
             tenantId=tenants[0]["id"],
@@ -308,19 +327,72 @@ class Seeder:
         )
         self.money(record)
 
+    def execute_lease(self, lease_id, record, space_path):
+        key, name = record["key"], record["name"]
+        lease_path = f"/api/leases/{lease_id}"
+        current = self.get(lease_path)
+        space = self.get(space_path)
+        property_today = space["effectiveLocalDate"]
+        execute_label = f"{key}-execute"
+        # Replay any journaled execution with its original request and revision.
+        if (
+            current["status"] == "draft"
+            and current["occupancyStartsOn"] < property_today
+            and execute_label not in self.journal
+        ):
+            if current["contractEndsOn"] and property_today >= current["contractEndsOn"]:
+                raise DemoSeedError(
+                    f"The demo lease for {name} ended on {current['contractEndsOn']}. "
+                    "Rerun with a new, empty workspace folder to create a current demo."
+                )
+            current = self.write(
+                lease_path,
+                {
+                    "expectedLeaseRevision": current["leaseRevision"],
+                    "occupancyStartsOn": property_today,
+                },
+                method="patch",
+                label=f"{key}-move-in-{property_today}",
+            )
+        try:
+            self.write(
+                f"{lease_path}/execute",
+                {
+                    "expectedLeaseRevision": current["leaseRevision"],
+                    "expectedRevision": space["revision"],
+                    "confirmed": True,
+                    "executedOn": max(self.today.isoformat(), property_today),
+                },
+                label=execute_label,
+            )
+        except HistoricalMoveInRejected as error:
+            raise DemoSeedError(
+                f"The move-in date for {name} ({current['occupancyStartsOn']}) has passed "
+                "in the property's time zone. Rerun the same seed command to resume "
+                "with an updated move-in date. Completed setup steps are saved."
+            ) from error
+
     def money(self, record):
+        schedule_start = self.prev_month if record.get("lateFeeScenario") else self.start
         self.write(
             f"/api/leases/{record['leaseId']}/rent-expectations/synchronize",
             {
                 "expectedRevision": 0,
                 "leaseTermId": record["termId"],
-                "scheduleAnchorOn": self.start.isoformat(),
+                "scheduleAnchorOn": schedule_start.isoformat(),
                 "throughOn": (month_after(self.next_month) - timedelta(days=1)).isoformat(),
             },
             label=f"{record['key']}-schedule",
         )
         expectations = self.get("/api/rent-expectations", leaseId=record["leaseId"])["items"]
-        current = [row for row in expectations if row["dueOn"] < self.next_month.isoformat()]
+        prior = [row for row in expectations if row["dueOn"] < self.start.isoformat()]
+        current = [
+            row
+            for row in expectations
+            if self.start.isoformat() <= row["dueOn"] < self.next_month.isoformat()
+        ]
+        if record.get("lateFeeScenario"):
+            self.late_fees(record, prior)
         if not record.get("late"):
             self.rent_receipt(record, current, "rent")
         if record.get("prepaid"):
@@ -345,14 +417,133 @@ class Seeder:
             label=f"{record['key']}-deposit-receipt",
         )
 
-    def rent_receipt(self, record, expectations, suffix):
+    def late_fees(self, record, prior_expectations):
+        scenario = record["lateFeeScenario"]
+        policy = scenario["policy"]
+        ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+        self.write(
+            f"/api/leases/{record['leaseId']}/late-fee-policies",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "effectiveOn": self.prev_month.isoformat(),
+                "endsOn": None,
+                "leaseTermId": None,
+                "ruleBasis": policy["ruleBasis"],
+                "gracePeriodDays": policy["gracePeriodDays"],
+                "calculationBasis": policy["calculationBasis"],
+                "formulaKind": policy["formulaKind"],
+                "flatAmountMinor": policy.get("flatAmountMinor"),
+                "percentageBps": policy.get("percentageBps"),
+                "dailyAmountMinor": policy.get("dailyAmountMinor"),
+                "maxAccrualDays": policy.get("maxAccrualDays"),
+                "perPeriodCapMinor": policy.get("perPeriodCapMinor"),
+                "perPeriodMinMinor": policy.get("perPeriodMinMinor"),
+                "minimumUnpaidThresholdMinor": 0,
+                "roundingMode": "half_up",
+                "appliesToProratedPeriods": False,
+                "supersedesPolicyVersionId": None,
+                "notes": policy.get("notes"),
+                "operatorConfirmed": True,
+            },
+            label=f"{record['key']}-late-fee-policy",
+        )
+        prior_expectation = prior_expectations[0]
+        assess_after_days = scenario.get("assessAfterDays", 7)
+        assess_on = self.prev_month + timedelta(days=assess_after_days)
+        assess_label = f"{record['key']}-late-fee-assess"
+        if assess_label in self.journal and "result" in self.journal[assess_label]:
+            assessment = self.journal[assess_label]["result"]
+        else:
+            preview_response = self.client.post(
+                f"/api/leases/{record['leaseId']}/late-fees/preview",
+                json={
+                    "asOfDate": assess_on.isoformat(),
+                    "rentExpectationId": prior_expectation["id"],
+                },
+            )
+            if preview_response.status_code != HTTPStatus.OK:
+                raise RuntimeError(
+                    f"{record['key']}-late-fee-preview: {preview_response.status_code} "
+                    f"{preview_response.text}"
+                )
+            preview = preview_response.json()
+            eligible = next(
+                item for item in preview["items"] if item["eligibilityStatus"] == "eligible"
+            )
+            assessment = self.write(
+                f"/api/leases/{record['leaseId']}/late-fee-assessments",
+                {
+                    "expectedRevision": preview["rentLedgerRevision"],
+                    "rentExpectationId": prior_expectation["id"],
+                    "asOfDate": preview["asOfDate"],
+                    "previewFingerprint": eligible["previewFingerprint"],
+                    "operatorConfirmed": True,
+                    "acknowledgeProcessingPayments": False,
+                    "processingAcknowledgmentReason": None,
+                    "internalNotes": "Synthetic late-fee assessment for prior rent period.",
+                    "replacesAssessmentId": None,
+                },
+                label=assess_label,
+            )
+        remaining_fee_minor = assessment["remainingBalanceMinor"]
+        if scenario.get("priorMonthWaiverMinor"):
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            waived = self.write(
+                f"/api/late-fee-assessments/{assessment['id']}/waive",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "waivedAmountMinor": scenario["priorMonthWaiverMinor"],
+                    "waivedOn": (assess_on + timedelta(days=1)).isoformat(),
+                    "reason": scenario["priorMonthWaiverReason"],
+                    "internalNotes": "Synthetic courtesy partial waiver.",
+                    "confirmed": True,
+                },
+                label=f"{record['key']}-late-fee-waive",
+            )
+            remaining_fee_minor = waived["remainingBalanceMinor"]
+        if scenario.get("priorMonthCombinedPayment"):
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            self.write(
+                f"/api/leases/{record['leaseId']}/combined-receipts",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "receivedOn": self.start.isoformat(),
+                    "currencyCode": "USD",
+                    "paymentMethodKind": "check",
+                    "paymentMethodLabel": "Demo check",
+                    "maskedReference": scenario["maskedReference"],
+                    "notes": "Synthetic combined prior-month rent and late-fee payment.",
+                    "rentAllocations": [
+                        {
+                            "expectationId": prior_expectation["id"],
+                            "amountMinor": prior_expectation["expectedAmountMinor"],
+                        }
+                    ],
+                    "lateFeeAllocations": [
+                        {
+                            "assessmentId": assessment["id"],
+                            "amountMinor": remaining_fee_minor,
+                        }
+                    ],
+                },
+                label=f"{record['key']}-prior-combined-receipt",
+            )
+        elif scenario.get("priorMonthLeaveFeeUnpaid"):
+            self.rent_receipt(
+                record,
+                prior_expectations,
+                "prior-rent",
+                received_on=(self.prev_month + timedelta(days=10)).isoformat(),
+            )
+
+    def rent_receipt(self, record, expectations, suffix, *, received_on=None):
         ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
         return self.write(
             "/api/rent-receipts",
             {
                 "expectedRevision": ledger["rentLedgerRevision"],
                 "leaseId": record["leaseId"],
-                "receivedOn": self.today.isoformat(),
+                "receivedOn": received_on or self.today.isoformat(),
                 "currencyCode": "USD",
                 "amountMinor": sum(row["expectedAmountMinor"] for row in expectations),
                 "paymentMethodKind": "bank_transfer",
@@ -369,6 +560,8 @@ class Seeder:
                 ],
                 "notes": "Next month's rent paid early."
                 if suffix == "prepaid"
+                else "Synthetic late prior-month rent payment."
+                if suffix == "prior-rent"
                 else "Synthetic rent payment.",
             },
             label=f"{record['key']}-{suffix}",
@@ -592,4 +785,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except DemoSeedError as error:
+        raise SystemExit(f"Demo setup paused. {error}") from None

@@ -2,15 +2,18 @@
 
 import unittest
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic
 from unittest.mock import patch
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 
-from app.bootstrap.api import create_app
+from app.bootstrap.api import _sync_startup_late_fees, create_app
 from app.modules.finance.application.late_fee_ports import PendingPaymentSummary
 from app.modules.finance.application.late_fee_service import LateFeeService
+from app.modules.finance.application.service import FinanceService
 from app.modules.finance.domain.late_fee_models import (
     AssessLateFeeCommand,
     CreateLateFeePolicyCommand,
@@ -27,6 +30,7 @@ from app.modules.finance.domain.models import (
 )
 from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
 from app.modules.finance.tests import test_finance as fixtures
+from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.platform.product_migrations import validate_latest_schema
 from app.platform.testing_client import LocalApiClient as TestClient
 
@@ -93,6 +97,141 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
             rent_expectation_id=self.expectation["id"],
         )
 
+    def test_bounded_workspace_catch_up_uses_fixed_cutoff_and_property_zones(self):
+        with TestClient(create_app(self.config)) as client:
+            eastern = self._create_other_eligible_lease(
+                client,
+                address=("20 W 34th St", "New York", "NY", "10001"),
+            )
+        east_due = date.fromisoformat(eastern["expectation"]["dueOn"])
+        cutoff = datetime.combine(
+            east_due + timedelta(days=6), datetime.min.time(), ZoneInfo("America/New_York")
+        ).astimezone(UTC)
+        self.assertLess(cutoff.astimezone(self.zone).date(), self.first_eligible)
+
+        # Force candidate paging so each property is evaluated with the same instant.
+        with patch(
+            "app.modules.finance.application.late_fee_service.WORKSPACE_ASSESSMENT_PAGE_SIZE", 1
+        ):
+            result = self.svc.sync_workspace_auto_assessments(
+                cutoff=cutoff, deadline=monotonic() + 10
+            )
+        self.assertEqual(result["createdCount"], 1)
+        item = self.svc.get_assessment(result["assessmentIds"][0])
+        self.assertEqual(item["leaseId"], eastern["leaseId"])
+        self.assertEqual(item["asOfDate"], (east_due + timedelta(days=6)).isoformat())
+        self.assertEqual(
+            self.svc.sync_workspace_auto_assessments(cutoff=cutoff, deadline=monotonic() + 10),
+            {"createdCount": 0, "assessmentIds": []},
+        )
+        self.assertEqual(self.svc.list_policies(self.lease_id)["rentLedgerRevision"], self.rev)
+
+    def test_bounded_workspace_timeout_rolls_back_active_lease_and_replays(self):
+        with TestClient(create_app(self.config)) as client:
+            other = self._create_other_eligible_lease(client)
+        first, second = sorted((self.lease_id, other["leaseId"]))
+        revisions = {
+            lease: self.svc.list_policies(lease)["rentLedgerRevision"] for lease in (first, second)
+        }
+        clock = 0.0
+        commands = 0
+
+        def expire_after_second_receipt(_conn, _cursor, statement, *_args):
+            nonlocal clock, commands
+            if statement.lower().lstrip().startswith("insert into finance_command_operations"):
+                commands += 1
+                if commands == 2:
+                    clock = 10.0
+
+        with patch("app.modules.finance.application.late_fee_service.monotonic", lambda: clock):
+            event.listen(self.engine, "after_cursor_execute", expire_after_second_receipt)
+            try:
+                with self.assertRaises(TimeoutError):
+                    self.svc.sync_workspace_auto_assessments(
+                        cutoff=self.eligible_instant, deadline=10
+                    )
+            finally:
+                event.remove(self.engine, "after_cursor_execute", expire_after_second_receipt)
+
+        self.assertEqual(commands, 2)
+        self.assertEqual(self.svc.list_assessments(lease_id=second)["items"], [])
+        self.assertEqual(self.svc.list_policies(first)["rentLedgerRevision"], revisions[first] + 1)
+        self.assertEqual(self.svc.list_policies(second)["rentLedgerRevision"], revisions[second])
+        self._assert_auto_assessment_effect_count(1)
+
+        retry = self.svc.sync_workspace_auto_assessments(
+            cutoff=self.eligible_instant, deadline=monotonic() + 10
+        )
+        self.assertEqual(retry["createdCount"], 1)
+        self.assertEqual(self.svc.get_assessment(retry["assessmentIds"][0])["leaseId"], second)
+        self._assert_auto_assessment_effect_count(2)
+
+    def _assert_auto_assessment_effect_count(self, expected):
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    text(
+                        "SELECT count(*) FROM finance_command_operations "
+                        "WHERE action = 'auto_assess_late_fees'"
+                    )
+                ).scalar_one(),
+                expected,
+            )
+            self.assertEqual(
+                connection.execute(
+                    text("SELECT count(*) FROM audit_events WHERE action = 'auto_assessed'")
+                ).scalar_one(),
+                expected,
+            )
+
+    def test_bounded_workspace_lock_contention_leaves_no_writer_or_connection_settings(self):
+        with self.engine.connect() as holder:
+            holder.info["sqlite_immediate"] = True
+            with holder.begin(), self.assertRaises(OperationalError) as busy:
+                self.svc.sync_workspace_auto_assessments(
+                    cutoff=self.eligible_instant, deadline=monotonic() + 2
+                )
+            self.assertEqual(busy.exception.orig.sqlite_errorname, "SQLITE_BUSY")
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one(), 5000)
+        with self.assertRaises(TimeoutError):
+            self.svc.sync_workspace_auto_assessments(
+                cutoff=self.eligible_instant, deadline=monotonic()
+            )
+        self._assert_auto_assessment_effect_count(0)
+        self.assertEqual(self.svc.sync_auto_assessments(lease_id=self.lease_id)["createdCount"], 1)
+
+    def test_bounded_workspace_interrupts_active_sql_and_clears_the_progress_handler(self):
+        expired = False
+
+        def check_deadline():
+            if expired:
+                raise TimeoutError("Test deadline expired.")
+
+        def expensive_query(tx):
+            nonlocal expired
+            expired = True
+            tx.connection.exec_driver_sql(
+                "WITH RECURSIVE counter(x) AS (VALUES (1) "
+                "UNION ALL SELECT x + 1 FROM counter WHERE x < 100000) SELECT sum(x) FROM counter"
+            )
+
+        with self.assertRaisesRegex(TimeoutError, "SQLite work exceeded"):
+            self.finance.unit_of_work.write(expensive_query, check_deadline=check_deadline)
+        self.assertEqual(self.svc.sync_auto_assessments(lease_id=self.lease_id)["createdCount"], 1)
+
+    def test_startup_catch_up_helper_preserves_writable_runtime_gate(self):
+        runtime = WorkspaceRuntime(self.workspace)
+        _sync_startup_late_fees(self.svc, runtime)
+        self._assert_auto_assessment_effect_count(0)
+        runtime.start()
+        try:
+            self.assertTrue(runtime.ready)
+            _sync_startup_late_fees(self.svc, runtime)
+        finally:
+            runtime.stop()
+        self._assert_auto_assessment_effect_count(1)
+
     def test_assess_waive_void_replace_recovery_and_schema_validation(self):
         preview = self._preview()
         item = preview["items"][0]
@@ -147,6 +286,21 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
         self.assertEqual(assessed["settlementStatus"], "unpaid")
         self.assertFalse(assessed["sourceDriftWarning"])
         self.assertEqual(assessed["rentLedgerRevision"], self.rev + 1)
+        policy_id = assessed["policyVersionId"]
+        policy = self.svc.list_policies(self.lease_id)["items"][0]
+        self.assertEqual(policy["activeAssessmentCount"], 1)
+        assessments = self.svc.list_assessments(
+            lease_id=self.lease_id, policy_version_id=policy_id
+        )["items"]
+        self.assertEqual([item["id"] for item in assessments], [assessed["id"]])
+        for field in ("periodStartsOn", "periodEndsOn"):
+            self.assertEqual(assessments[0][field], self.expectation[field])
+        self.assertEqual(
+            self.svc.list_assessments(lease_id=self.lease_id, policy_version_id=str(uuid4()))[
+                "items"
+            ],
+            [],
+        )
 
         # Exact idempotency replay returns identical original result without bumping revision.
         self.assertEqual(
@@ -494,14 +648,17 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
         self.assertEqual(paid_void.exception.code, "late_fee_has_active_receipts")
 
     def test_queue_filters_settlement_before_pagination_and_binds_cursor_to_filters_and_ttl(self):
-        # Insert 52 assessments: 1 oldest waived assessment + 51 newer unpaid assessments.
+        # Insert 52 assessments, including an older as-of date for a newer rent period.
         waived_id = str(uuid4())
+        newer_period_id = str(uuid4())
+        newer_period = max(self.sync["items"], key=lambda item: item["periodStartsOn"])
+        as_of_base = date.fromisoformat(newer_period["dueOn"]) + timedelta(days=6)
         policy_id = self.svc.list_policies(self.lease_id)["items"][0]["id"]
         base_snap = '{"graceEndsOn":"2026-01-06","paidThroughGraceMinor":0,"paidAfterGraceThroughAsOfMinor":0,"calculationSteps":[]}'
         with self.finance.unit_of_work.engine.begin() as conn:
             for idx in range(52):
-                aid = waived_id if idx == 0 else str(uuid4())
-                as_of = (date(2026, 1, 7) + timedelta(days=idx)).isoformat()
+                aid = {0: waived_id, 1: newer_period_id}.get(idx) or str(uuid4())
+                as_of = (as_of_base + timedelta(days=idx)).isoformat()
                 conn.execute(
                     text(
                         """
@@ -524,7 +681,7 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
                     {
                         "id": aid,
                         "lease_id": self.lease_id,
-                        "exp_id": self.expectation["id"],
+                        "exp_id": newer_period["id"] if idx == 1 else self.expectation["id"],
                         "policy_id": policy_id,
                         "occ": idx + 1,
                         "as_of": as_of,
@@ -614,6 +771,14 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
         page1 = self.svc.list_assessments(settlement_status="unpaid", page_size=10)
         self.assertEqual(len(page1["items"]), 10)
         self.assertIsNotNone(page1["nextCursor"])
+        self.assertEqual(page1["items"][0]["id"], newer_period_id)
+        self.assertLess(page1["items"][0]["asOfDate"], page1["items"][1]["asOfDate"])
+
+        first_only = self.svc.list_assessments(settlement_status="unpaid", page_size=1)
+        following = self.svc.list_assessments(
+            settlement_status="unpaid", page_size=1, cursor=first_only["nextCursor"]
+        )
+        self.assertEqual(following["items"][0]["id"], page1["items"][1]["id"])
 
         # Valid continuation within 15 minutes succeeds.
         page2 = self.svc.list_assessments(
@@ -641,6 +806,520 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
                 settlement_status="unpaid", page_size=10, cursor=page1["nextCursor"]
             )
         self.assertEqual(expired.exception.code, "cursor_expired")
+
+    def test_auto_assess_lease_level_waiver_and_expectation_filter(self):
+        from app.modules.finance.domain.late_fee_models import (
+            CreateLeaseLateFeeWaiverCommand,
+            RevokeLeaseLateFeeWaiverCommand,
+        )
+
+        # Auto-assess creates the eligible late fee idempotently.
+        first_sync = self.svc.sync_auto_assessments(lease_id=self.lease_id)
+        self.assertEqual(first_sync["createdCount"], 1)
+        second_sync = self.svc.sync_auto_assessments(lease_id=self.lease_id)
+        self.assertEqual(second_sync["createdCount"], 0)
+
+        # Filtering by rent_expectation_id returns the auto-assessed charge.
+        by_exp = self.svc.list_assessments(rent_expectation_id=self.expectation["id"])
+        self.assertEqual(len(by_exp["items"]), 1)
+        self.assertEqual(by_exp["items"][0]["assessedAmountMinor"], 5000)
+        self.assertEqual(by_exp["items"][0]["settlementStatus"], "unpaid")
+
+        # Lease-level waiver with waive_open_assessments=True waives open fees and pauses auto-assess.
+        state = self.svc.get_lease_waiver_state(self.lease_id)
+        self.assertIsNone(state["activeWaiver"])
+        created_waiver = self.svc.create_lease_waiver(
+            self.lease_id,
+            CreateLeaseLateFeeWaiverCommand(
+                reason="Hardship agreement: waive late fees for this lease.",
+                confirmed=True,
+                waive_open_assessments=True,
+            ),
+            expected_revision=state["rentLedgerRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(created_waiver["status"], "active")
+        self.assertEqual(created_waiver["waivedOpenAssessmentsCount"], 1)
+
+        after_waive = self.svc.list_assessments(rent_expectation_id=self.expectation["id"])
+        self.assertEqual(after_waive["items"][0]["settlementStatus"], "waived")
+        self.assertEqual(after_waive["items"][0]["remainingBalanceMinor"], 0)
+
+        # Revoking the lease-level waiver re-enables auto-assessment for future periods.
+        revoked = self.svc.revoke_lease_waiver(
+            self.lease_id,
+            RevokeLeaseLateFeeWaiverCommand(
+                reason="Hardship period ended.",
+                confirmed=True,
+            ),
+            expected_revision=created_waiver["rentLedgerRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(revoked["status"], "revoked")
+        self.assertIsNone(self.svc.get_lease_waiver_state(self.lease_id)["activeWaiver"])
+        validate_latest_schema(self.workspace.paths.database)
+
+    def test_review_9cd114d_get_readonly_scoped_sync_revision_fence_paging_waiver_exclusion_bulk_conflict_and_d9(
+        self,
+    ):
+        from app.modules.finance.domain.late_fee_models import (
+            CreateLeaseLateFeeWaiverCommand,
+            RevokeLeaseLateFeeWaiverCommand,
+        )
+
+        # 1. [P1] GET list endpoints are strictly read-only (0 assessments, 0 audit rows written).
+        with TestClient(create_app(self.config)) as client:
+            with self.engine.connect() as conn:
+                before_assessments = conn.execute(
+                    text("SELECT count(*) FROM late_fee_assessments")
+                ).scalar_one()
+                before_audits = conn.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
+            r1 = client.get(f"/api/leases/{self.lease_id}/late-fee-assessments")
+            self.assertEqual(r1.status_code, 200)
+            r2 = client.get("/api/late-fee-assessments")
+            self.assertEqual(r2.status_code, 200)
+            with self.engine.connect() as conn:
+                after_assessments = conn.execute(
+                    text("SELECT count(*) FROM late_fee_assessments")
+                ).scalar_one()
+                after_audits = conn.execute(text("SELECT count(*) FROM audit_events")).scalar_one()
+            self.assertEqual(after_assessments, before_assessments)
+            self.assertEqual(after_audits, before_audits)
+
+            # 2. [P2] Scoped sync by rent_expectation_id touches only the targeted lease, not an unrelated eligible lease.
+            other_lease = self._create_other_eligible_lease(client)
+            pre_rev = self.svc.list_policies(self.lease_id)["rentLedgerRevision"]
+            scoped = self.svc.sync_auto_assessments(rent_expectation_id=self.expectation["id"])
+            self.assertEqual(scoped["createdCount"], 1)
+            self.assertEqual(
+                len(self.svc.list_assessments(lease_id=other_lease["leaseId"])["items"]), 0
+            )
+
+            # 3. [P1] Effective sync advances rentLedgerRevision, rejects stale revision commands, and no-op retry preserves revision.
+            post_rev = self.svc.list_policies(self.lease_id)["rentLedgerRevision"]
+            self.assertEqual(post_rev, pre_rev + 1)
+            with self.assertRaises(FinanceConflictError):
+                self.svc.create_lease_waiver(
+                    self.lease_id,
+                    CreateLeaseLateFeeWaiverCommand(reason="Stale rev", confirmed=True),
+                    expected_revision=pre_rev,
+                    idempotency_key=str(uuid4()),
+                )
+            noop = self.svc.sync_auto_assessments(lease_id=self.lease_id)
+            self.assertEqual(noop["createdCount"], 0)
+            self.assertEqual(self.svc.list_policies(self.lease_id)["rentLedgerRevision"], post_rev)
+
+            # 4. [P2] Bulk lease-level waiver is all-or-nothing when any open fee has a processing reservation.
+            other_sync = self.svc.sync_auto_assessments(lease_id=other_lease["leaseId"])
+            self.assertEqual(other_sync["createdCount"], 1)
+            reserved_id = other_sync["assessmentIds"][0]
+            reserved_uow = SQLiteFinanceUnitOfWork(
+                self.workspace.paths.database,
+                self.finance.unit_of_work.recorder,
+                self.finance.unit_of_work.lease_operations,
+                self.finance.unit_of_work.portfolio_operations,
+                self.finance.unit_of_work.party_operations,
+                self.finance.unit_of_work.task_operations,
+                pending_payment_reader=_StubPendingReader(
+                    assessments={
+                        reserved_id: PendingPaymentSummary(1, 5000, self.first_eligible.isoformat())
+                    }
+                ),
+            )
+            reserved_svc = LateFeeService(reserved_uow, now=lambda: self.eligible_instant)
+            other_rev = reserved_svc.list_policies(other_lease["leaseId"])["rentLedgerRevision"]
+            with self.assertRaises(FinanceConflictError) as conflict:
+                reserved_svc.create_lease_waiver(
+                    other_lease["leaseId"],
+                    CreateLeaseLateFeeWaiverCommand(
+                        reason="Bulk conflict test",
+                        confirmed=True,
+                        waive_open_assessments=True,
+                    ),
+                    expected_revision=other_rev,
+                    idempotency_key=str(uuid4()),
+                )
+            self.assertEqual(conflict.exception.code, "late_fee_processing_reservation_conflict")
+            self.assertIsNone(
+                reserved_svc.get_lease_waiver_state(other_lease["leaseId"])["activeWaiver"]
+            )
+
+            # 5. [P2] Timely rent receipt later voided stays manual (FIN-009 D9).
+            d9_lease = self._create_other_eligible_lease(client)
+            d9_exp = d9_lease["expectation"]
+            d9_rev = self.svc.list_policies(d9_lease["leaseId"])["rentLedgerRevision"]
+            rcpt_key = str(uuid4())
+            paid_rcpt = self.finance.record_receipt(
+                RecordReceiptCommand(
+                    lease_id=d9_lease["leaseId"],
+                    idempotency_key=rcpt_key,
+                    received_on=date.today().isoformat(),
+                    amount_minor=d9_exp["expectedAmountMinor"],
+                    currency_code="USD",
+                    allocations=(
+                        ReceiptAllocationCommand(d9_exp["id"], d9_exp["expectedAmountMinor"]),
+                    ),
+                    payment_method_kind="bank_transfer",
+                ),
+                expected_revision=d9_rev,
+            )
+            self.finance.void_receipt(
+                paid_rcpt["id"],
+                VoidCommand(True, "ACH returned NSF"),
+                expected_revision=paid_rcpt["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            self.assertEqual(
+                self.svc.sync_auto_assessments(lease_id=d9_lease["leaseId"])["createdCount"], 0
+            )
+
+            # 5b. [P2] Under current_unpaid_rent, a fully covering after-grace receipt later voided stays manual (FIN-009 D9).
+            d9_cur_lease = self._create_other_eligible_lease(
+                client, calculation_basis="current_unpaid_rent"
+            )
+            d9_cur_exp = d9_cur_lease["expectation"]
+            d9_cur_rev = self.svc.list_policies(d9_cur_lease["leaseId"])["rentLedgerRevision"]
+            after_grace_svc = FinanceService(
+                self.finance.unit_of_work, now=lambda: self.eligible_instant
+            )
+            cur_key = str(uuid4())
+            cur_rcpt = after_grace_svc.record_receipt(
+                RecordReceiptCommand(
+                    lease_id=d9_cur_lease["leaseId"],
+                    idempotency_key=cur_key,
+                    received_on=self.first_eligible.isoformat(),
+                    amount_minor=d9_cur_exp["expectedAmountMinor"],
+                    currency_code="USD",
+                    allocations=(
+                        ReceiptAllocationCommand(
+                            d9_cur_exp["id"], d9_cur_exp["expectedAmountMinor"]
+                        ),
+                    ),
+                    payment_method_kind="bank_transfer",
+                ),
+                expected_revision=d9_cur_rev,
+            )
+            after_grace_svc.void_receipt(
+                cur_rcpt["id"],
+                VoidCommand(True, "After-grace ACH returned"),
+                expected_revision=cur_rcpt["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            self.assertEqual(
+                self.svc.sync_auto_assessments(lease_id=d9_cur_lease["leaseId"])["createdCount"], 0
+            )
+
+            # 5c. [P2] A partial after-grace receipt that left the same fixed fee eligible before and after voiding does not suppress auto-assessment.
+            d9_partial_lease = self._create_other_eligible_lease(
+                client, calculation_basis="current_unpaid_rent"
+            )
+            d9_partial_exp = d9_partial_lease["expectation"]
+            d9_partial_rev = self.svc.list_policies(d9_partial_lease["leaseId"])[
+                "rentLedgerRevision"
+            ]
+            partial_rcpt = after_grace_svc.record_receipt(
+                RecordReceiptCommand(
+                    lease_id=d9_partial_lease["leaseId"],
+                    idempotency_key=str(uuid4()),
+                    received_on=self.first_eligible.isoformat(),
+                    amount_minor=100,
+                    currency_code="USD",
+                    allocations=(ReceiptAllocationCommand(d9_partial_exp["id"], 100),),
+                    payment_method_kind="bank_transfer",
+                ),
+                expected_revision=d9_partial_rev,
+            )
+            after_grace_svc.void_receipt(
+                partial_rcpt["id"],
+                VoidCommand(True, "Small partial receipt voided"),
+                expected_revision=partial_rcpt["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            partial_sync = self.svc.sync_auto_assessments(lease_id=d9_partial_lease["leaseId"])
+            self.assertEqual(partial_sync["createdCount"], 1)
+            partial_fees = self.svc.list_assessments(lease_id=d9_partial_lease["leaseId"])["items"]
+            self.assertEqual(len(partial_fees), 1)
+            self.assertEqual(partial_fees[0]["assessedAmountMinor"], 5000)
+
+            # 5d. [P2] Replacing a 60% partial receipt with an identical 60% allocation does not double-count the lineage and still auto-assesses the unchanged $50 fee.
+            d9_repl_lease = self._create_other_eligible_lease(client)
+            d9_repl_exp = d9_repl_lease["expectation"]
+            sixty_pct = (d9_repl_exp["expectedAmountMinor"] * 60) // 100
+            d9_repl_rev = self.svc.list_policies(d9_repl_lease["leaseId"])["rentLedgerRevision"]
+            orig_rcpt = self.finance.record_receipt(
+                RecordReceiptCommand(
+                    lease_id=d9_repl_lease["leaseId"],
+                    idempotency_key=str(uuid4()),
+                    received_on=date.today().isoformat(),
+                    amount_minor=sixty_pct,
+                    currency_code="USD",
+                    allocations=(ReceiptAllocationCommand(d9_repl_exp["id"], sixty_pct),),
+                    payment_method_kind="bank_transfer",
+                ),
+                expected_revision=d9_repl_rev,
+            )
+            voided_orig = self.finance.void_receipt(
+                orig_rcpt["id"],
+                VoidCommand(True, "Correcting receipt reference"),
+                expected_revision=orig_rcpt["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            self.finance.record_receipt(
+                RecordReceiptCommand(
+                    lease_id=d9_repl_lease["leaseId"],
+                    idempotency_key=str(uuid4()),
+                    received_on=date.today().isoformat(),
+                    amount_minor=sixty_pct,
+                    currency_code="USD",
+                    allocations=(ReceiptAllocationCommand(d9_repl_exp["id"], sixty_pct),),
+                    payment_method_kind="bank_transfer",
+                    replaces_receipt_id=orig_rcpt["id"],
+                ),
+                expected_revision=voided_orig["rentLedgerRevision"],
+            )
+            repl_sync = self.svc.sync_auto_assessments(lease_id=d9_repl_lease["leaseId"])
+            self.assertEqual(repl_sync["createdCount"], 1)
+            repl_fees = self.svc.list_assessments(lease_id=d9_repl_lease["leaseId"])["items"]
+            self.assertEqual(len(repl_fees), 1)
+            self.assertEqual(repl_fees[0]["assessedAmountMinor"], 5000)
+
+            # 6. [P2] Revoked lease waiver permanently excludes waived interval for both one-time and daily fees.
+            ot_lease = self._create_other_eligible_lease(client)
+            ot_rev = self.svc.list_policies(ot_lease["leaseId"])["rentLedgerRevision"]
+            pre_waive_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant - timedelta(days=2),
+            )
+            ot_waived = pre_waive_svc.create_lease_waiver(
+                ot_lease["leaseId"],
+                CreateLeaseLateFeeWaiverCommand(reason="Waive during grace", confirmed=True),
+                expected_revision=ot_rev,
+                idempotency_key=str(uuid4()),
+            )
+            post_waive_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant + timedelta(days=1),
+            )
+            post_waive_svc.revoke_lease_waiver(
+                ot_lease["leaseId"],
+                RevokeLeaseLateFeeWaiverCommand(reason="Resume after grace", confirmed=True),
+                expected_revision=ot_waived["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            later_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant + timedelta(days=5),
+            )
+            self.assertEqual(
+                later_svc.sync_auto_assessments(lease_id=ot_lease["leaseId"])["createdCount"], 0
+            )
+
+            # 6a-2. [P2] Pre-waiver already-eligible unassessed one-time fee is also excluded on resume.
+            pre_arrears_lease = self._create_other_eligible_lease(client)
+            pa_rev = self.svc.list_policies(pre_arrears_lease["leaseId"])["rentLedgerRevision"]
+            pa_waive_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant + timedelta(days=2),
+            )
+            pa_waived = pa_waive_svc.create_lease_waiver(
+                pre_arrears_lease["leaseId"],
+                CreateLeaseLateFeeWaiverCommand(reason="Pause after eligibility", confirmed=True),
+                expected_revision=pa_rev,
+                idempotency_key=str(uuid4()),
+            )
+            pa_revoke_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant + timedelta(days=4),
+            )
+            pa_revoke_svc.revoke_lease_waiver(
+                pre_arrears_lease["leaseId"],
+                RevokeLeaseLateFeeWaiverCommand(reason="Resume future only", confirmed=True),
+                expected_revision=pa_waived["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            pa_later_svc = LateFeeService(
+                self.finance.unit_of_work,
+                now=lambda: self.eligible_instant + timedelta(days=6),
+            )
+            self.assertEqual(
+                pa_later_svc.sync_auto_assessments(lease_id=pre_arrears_lease["leaseId"])[
+                    "createdCount"
+                ],
+                0,
+            )
+
+            daily_lease = self._create_other_eligible_lease(client, formula_kind="daily_flat")
+            day1 = self.svc.sync_auto_assessments(lease_id=daily_lease["leaseId"])
+            self.assertEqual(day1["createdCount"], 1)
+            day2_svc = LateFeeService(
+                self.finance.unit_of_work, now=lambda: self.eligible_instant + timedelta(days=1)
+            )
+            d_rev = day2_svc.list_policies(daily_lease["leaseId"])["rentLedgerRevision"]
+            d_waiver = day2_svc.create_lease_waiver(
+                daily_lease["leaseId"],
+                CreateLeaseLateFeeWaiverCommand(reason="Pause days 2-4", confirmed=True),
+                expected_revision=d_rev,
+                idempotency_key=str(uuid4()),
+            )
+            day4_svc = LateFeeService(
+                self.finance.unit_of_work, now=lambda: self.eligible_instant + timedelta(days=3)
+            )
+            day4_svc.revoke_lease_waiver(
+                daily_lease["leaseId"],
+                RevokeLeaseLateFeeWaiverCommand(reason="Resume after day 4", confirmed=True),
+                expected_revision=d_waiver["rentLedgerRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            day6_svc = LateFeeService(
+                self.finance.unit_of_work, now=lambda: self.eligible_instant + timedelta(days=5)
+            )
+            day6_sync = day6_svc.sync_auto_assessments(lease_id=daily_lease["leaseId"])
+            self.assertEqual(day6_sync["createdCount"], 1)
+            day6_detail = day6_svc.get_assessment(day6_sync["assessmentIds"][0])
+            self.assertEqual(day6_detail["accrualDays"], 2)
+            self.assertEqual(day6_detail["assessedAmountMinor"], 2000)
+
+            # 7. [P2] Paging beyond 500 older ineligible candidates still reaches a newer eligible period.
+            long_lease = self._create_other_eligible_lease(client)
+            with self.engine.begin() as conn:
+                template = dict(
+                    conn.execute(
+                        text("SELECT * FROM rent_expectations WHERE id = :id"),
+                        {"id": long_lease["expectation"]["id"]},
+                    )
+                    .mappings()
+                    .one()
+                )
+                cols = list(template.keys())
+                insert_sql = text(
+                    f"INSERT INTO rent_expectations ({', '.join(cols)}) "
+                    f"VALUES ({', '.join(':' + col for col in cols)})"
+                )
+                base_day = date(1975, 1, 1)
+                for idx in range(510):
+                    d_start = (base_day + timedelta(days=idx * 2)).isoformat()
+                    d_end = (base_day + timedelta(days=idx * 2 + 1)).isoformat()
+                    row = {
+                        **template,
+                        "id": str(uuid4()),
+                        "period_starts_on": d_start,
+                        "period_ends_on": d_end,
+                        "due_on": d_start,
+                    }
+                    conn.execute(insert_sql, row)
+            long_sync = self.svc.sync_auto_assessments(lease_id=long_lease["leaseId"])
+            self.assertEqual(long_sync["createdCount"], 1)
+        validate_latest_schema(self.workspace.paths.database)
+
+    def _create_other_eligible_lease(
+        self,
+        client,
+        *,
+        formula_kind: str = "fixed_flat",
+        calculation_basis: str = "unpaid_rent_at_grace_end",
+        address: tuple[str, str, str, str] = ("99 Pine St", "Portland", "OR", "97201"),
+    ) -> dict[str, object]:
+        prop_res = client.post(
+            "/api/properties",
+            json={
+                "expectedPropertyRevision": 0,
+                "idempotencyKey": str(uuid4()),
+                "displayName": f"Other {uuid4().hex[:6]}",
+                "addressLine1": address[0],
+                "city": address[1],
+                "region": address[2],
+                "postalCode": address[3],
+                "countryCode": "US",
+                "propertyType": "single_family_home",
+                "ownerships": [{"ownerKind": "local_operator", "sharePercent": 100}],
+            },
+        )
+        self.assertEqual(prop_res.status_code, 201, prop_res.text)
+        prop = prop_res.json()
+        tenant_res = client.post(
+            "/api/tenants",
+            json={
+                "expectedRevision": 0,
+                "idempotencyKey": str(uuid4()),
+                "partyKind": "individual",
+                "displayName": f"Tenant {uuid4().hex[:6]}",
+                "officialIds": [
+                    {"documentType": "passport", "issuingCountry": "US", "lastFour": "9999"}
+                ],
+            },
+        )
+        self.assertEqual(tenant_res.status_code, 201, tenant_res.text)
+        tenant = tenant_res.json()
+        draft_res = client.post(
+            "/api/leases",
+            json={
+                "expectedLeaseRevision": 0,
+                "idempotencyKey": str(uuid4()),
+                "spaceId": prop["spaces"][0]["id"],
+                "leaseKind": "residential",
+                "contractStartsOn": min(self.due.isoformat(), prop["effectiveLocalDate"]),
+                "occupancyStartsOn": prop["effectiveLocalDate"],
+                "initialTerm": {
+                    "baseRentMinor": 100_000,
+                    "currencyCode": "USD",
+                    "paymentFrequency": "monthly",
+                    "paymentDueDay": 1,
+                    "agreedSecurityDepositMinor": 100_000,
+                },
+                "participants": [
+                    {"tenantPartyId": tenant["id"], "participantRole": "primary_tenant"}
+                ],
+            },
+        )
+        self.assertEqual(draft_res.status_code, 201, draft_res.text)
+        draft = draft_res.json()
+        exec_res = client.post(
+            f"/api/leases/{draft['id']}/execute",
+            json={
+                "expectedLeaseRevision": draft["leaseRevision"],
+                "expectedRevision": prop["spaces"][0]["revision"],
+                "idempotencyKey": str(uuid4()),
+                "confirmed": True,
+                "executedOn": prop["effectiveLocalDate"],
+            },
+        )
+        self.assertEqual(exec_res.status_code, 200, exec_res.text)
+        synced = self.finance.synchronize(
+            draft["id"],
+            SynchronizeExpectationsCommand(
+                draft["terms"][0]["id"],
+                (self.due + timedelta(days=35)).isoformat(),
+                date.today().replace(day=1).isoformat(),
+            ),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        non_prorated = next(item for item in synced["items"] if not item["isProrated"])
+        self.svc.create_policy(
+            draft["id"],
+            CreateLateFeePolicyCommand(
+                effective_on=non_prorated["dueOn"],
+                rule_basis="Lease Section 6",
+                grace_period_days=5,
+                calculation_basis=calculation_basis,
+                formula_kind=formula_kind,
+                flat_amount_minor=5000 if formula_kind == "fixed_flat" else None,
+                daily_amount_minor=1000 if formula_kind == "daily_flat" else None,
+                max_accrual_days=30 if formula_kind == "daily_flat" else None,
+                rounding_mode="half_up",
+                applies_to_prorated_periods=False,
+                operator_confirmed=True,
+            ),
+            expected_revision=synced["rentLedgerRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        return {
+            "leaseId": draft["id"],
+            "termId": draft["terms"][0]["id"],
+            "propertyId": prop["id"],
+            "spaceId": prop["spaces"][0]["id"],
+            "expectation": non_prorated,
+        }
 
 
 if __name__ == "__main__":

@@ -10,6 +10,13 @@ import { CommandLinks } from "./command";
 import { readResult } from "./reads";
 import { MoneyCommand } from "./money-command";
 import { MoneyRecord, MoneyFacts, moneyRecordUrl, type MoneyKind } from "./money-records";
+import { comparePropertyNames } from "./money-presentation";
+import {
+  MONEY_DIRECTORY_PAGE_SIZE,
+  MoneyPropertyPages,
+  readMoneyPropertyContexts,
+  MoneyResultsPager,
+} from "./money-property-pages";
 import { MoneyReporting } from "./money-reporting";
 import { MoneyLateFeesQueue } from "./late-fees";
 import { ExpenseEvidenceArchive, ExpenseFilters } from "./expense-context";
@@ -253,13 +260,15 @@ function MoneyDirectory({
   const [params, setParams] = useSearchParams();
   const leaseId = params.get("leaseId") ?? undefined,
     propertyId = params.get("propertyId") ?? undefined;
-  const ownerId = params.get("ownerId") ?? undefined,
-    cursor = params.get("cursor") ?? undefined;
+  const ownerId = params.get("ownerId") ?? undefined;
+  const cursor = params.get("cursor") ?? undefined;
   const result = useQuery({
     queryKey: scope.key("money-directory", tab, params.toString()),
     retry: false,
-    queryFn: async ({ signal }) => {
-      const query = { leaseId, propertyId, cursor, pageSize: 25 };
+    queryFn: async ({
+      signal,
+    }): Promise<{ items: readonly unknown[]; nextCursor?: string | null }> => {
+      const query = { leaseId, propertyId, cursor, pageSize: MONEY_DIRECTORY_PAGE_SIZE };
       switch (tab) {
         case "rent":
           return readResult(
@@ -267,6 +276,7 @@ function MoneyDirectory({
               signal,
               params: {
                 query: {
+                  newestFirst: true,
                   ...query,
                   includeVoided: params.get("history") === "true",
                   status: ["unpaid", "partial", "paid"].includes(params.get("status") ?? "")
@@ -295,6 +305,7 @@ function MoneyDirectory({
               signal,
               params: {
                 query: {
+                  newestFirst: true,
                   ...query,
                   includeVoided: params.get("history") === "true",
                   receivedFrom: params.get("receivedFrom") ?? undefined,
@@ -311,6 +322,7 @@ function MoneyDirectory({
               signal,
               params: {
                 query: {
+                  newestFirst: true,
                   propertyId,
                   spaceId: params.get("spaceId") ?? undefined,
                   categoryId: params.get("categoryId") ?? undefined,
@@ -331,7 +343,7 @@ function MoneyDirectory({
                         ? false
                         : undefined,
                   cursor,
-                  pageSize: 25,
+                  pageSize: MONEY_DIRECTORY_PAGE_SIZE,
                   includeVoided: params.get("history") === "true",
                 },
               },
@@ -343,6 +355,7 @@ function MoneyDirectory({
               signal,
               params: {
                 query: {
+                  newestFirst: true,
                   ...query,
                   spaceId: params.get("spaceId") ?? undefined,
                   payerPartyId: params.get("payerPartyId") ?? undefined,
@@ -369,6 +382,7 @@ function MoneyDirectory({
               signal,
               params: {
                 query: {
+                  newestFirst: true,
                   ...query,
                   ownerPartyId: ownerId,
                   status: ["pending", "verified", "rejected"].includes(params.get("status") ?? "")
@@ -409,16 +423,15 @@ function MoneyDirectory({
               },
             }),
           );
-        case "categories":
-          return {
-            items: readResult(
-              await api.GET("/api/expense-categories", {
-                signal,
-                params: { query: { includeArchived: true } },
-              }),
-            ),
-            nextCursor: null,
-          };
+        case "categories": {
+          const categories = readResult(
+            await api.GET("/api/expense-categories", {
+              signal,
+              params: { query: { includeArchived: true } },
+            }),
+          );
+          return { items: categories, nextCursor: null };
+        }
       }
     },
     enabled:
@@ -474,13 +487,7 @@ function MoneyDirectory({
   const contexts = useQuery({
     queryKey: scope.key("money-property-contexts", propertyIds, leaseIds),
     enabled: tab !== "categories" && propertyIds.length + leaseIds.length > 0,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/money/property-contexts", {
-          signal,
-          params: { query: { propertyIds, leaseIds } },
-        }),
-      ),
+    queryFn: ({ signal }) => readMoneyPropertyContexts(propertyIds, leaseIds, signal),
   });
   const groups = new Map<string, Record<string, unknown>[]>();
   const payerIds = [
@@ -506,6 +513,11 @@ function MoneyDirectory({
           );
     groups.set(group, [...(groups.get(group) ?? []), item]);
   }
+  const groupName = ([id, records]: [string, Record<string, unknown>[]]) =>
+    contexts.data?.propertyNames[id] ?? scalar(record(records[0]?.property).displayName);
+  const orderedGroups = [...groups].sort((left, right) =>
+    comparePropertyNames(groupName(left), groupName(right)),
+  );
   return (
     <section aria-label={`${tabLabels[tab]} records`}>
       <MoneyScope />
@@ -678,7 +690,7 @@ function MoneyDirectory({
         </div>
       )}
       {result.data?.items.length === 0 && <p>No records match these filters.</p>}
-      {[...groups].map(([groupId, records]) => (
+      {orderedGroups.map(([groupId, records]) => (
         <section
           key={groupId}
           className="money-property-group"
@@ -710,7 +722,7 @@ function MoneyDirectory({
               )}
             </h3>
             <span>
-              {records.length} {records.length === 1 ? "record" : "records"} on this page
+              {records.length} {records.length === 1 ? "record" : "records"}
             </span>
           </header>
           {contexts.error && tab !== "categories" && (
@@ -721,154 +733,153 @@ function MoneyDirectory({
               </button>
             </p>
           )}
-          <div className="money-record-list">
-            {records.map((item) => {
-              const id = scalar(item.id),
-                status = scalar(
-                  item.status ?? item.lifecycleStatus ?? item.settlementStatus,
-                  tab === "categories" ? (item.archivedAt ? "archived" : "active") : "recorded",
-                ),
-                date = scalar(
-                  item.dueOn ?? item.paidOn ?? item.receivedOn ?? item.checkDatedOn,
-                  "",
-                );
-              return (
-                <article key={id} className="money-record-card">
-                  <header className="money-record-header">
-                    <h4>
-                      <Link to={moneyRecordUrl(kinds[tab], id)}>
-                        {scalar(
-                          item.displayName ?? item.payeeName ?? item.ownerDisplayNameSnapshot,
-                          {
-                            rent: "Rent due",
-                            receipts: "Rent received",
-                            expenses: "Expense",
-                            checks: "Scheduled check",
-                            reports: "Owner rent report",
-                            deposits: "Security deposit",
-                            categories: "Expense category",
-                          }[tab],
-                        )}
-                      </Link>
-                    </h4>
-                    <span className="money-record-status" data-status={status}>
-                      {status
-                        .replaceAll("_", " ")
-                        .replace(/^./, (character) => character.toUpperCase())}
-                    </span>
-                  </header>
-                  {date && (
-                    <p className="money-record-date">
-                      {tab === "rent"
-                        ? "Due"
-                        : tab === "expenses"
-                          ? "Paid"
-                          : tab === "checks"
-                            ? "Check dated"
-                            : "Received"}{" "}
-                      <time dateTime={date}>{formatDate(date)}</time>
-                    </p>
-                  )}
-                  <MoneyFacts
-                    value={
-                      tab === "expenses"
-                        ? {
-                            ...item,
-                            datePaid: item.paidOn,
-                            property: record(item.property).displayName,
-                            space: record(item.space).displayName ?? "Whole Property",
-                            category: record(item.category).displayName,
-                            paidTo: item.payeeName,
-                            paidBy:
-                              item.paidByKind === "party"
-                                ? (payers.data?.get(scalar(item.paidByPartyId)) ??
-                                  (payers.error ? "Payer name unavailable" : "Loading payer…"))
-                                : "You",
-                            evidence: Array.isArray(item.activeEvidence)
-                              ? item.activeEvidence.length
-                              : 0,
-                          }
-                        : item
-                    }
-                    labels={
-                      tab === "rent"
-                        ? {
-                            expectedAmountMinor: "Expected",
-                            receivedAmountMinor: "Money received",
-                            outstandingAmountMinor: "Still due",
-                            timelinessStatus: "Payment timing",
-                            settlementStatus: "Settlement",
-                          }
-                        : undefined
-                    }
-                    fields={[
-                      ...(tab === "expenses"
-                        ? [
-                            "datePaid",
-                            "property",
-                            "space",
-                            "category",
-                            "paidTo",
-                            "paidBy",
-                            "evidence",
-                            "lifecycleStatus",
-                          ]
-                        : []),
-                      "expectedAmountMinor",
-                      "receivedAmountMinor",
-                      "outstandingAmountMinor",
-                      "amountMinor",
-                      "amount",
-                      "activeReceivedAmount",
-                      "activeRefundedAmount",
-                      "settlementStatus",
-                      "timelinessStatus",
-                      "receiptLifecycleStatus",
-                      "financiallyEffective",
-                      ...(tab === "checks"
-                        ? ["depositEligibility", "reminderStatus", "checkDatedOn"]
-                        : []),
-                      ...(tab === "expenses" ? ["activeRefundedAmount", "netAmount"] : []),
-                    ]}
-                  />
-                  {tab === "rent" && (
-                    <p className="money-record-period">
-                      Due date: {formatDate(scalar(item.dueOn))} · Covered period:{" "}
-                      {formatDate(scalar(item.periodStartsOn))} –{" "}
-                      {formatDate(scalar(item.periodEndsOn))}.{" "}
-                      <Link to={moneyRecordUrl("expectation", id)}>
-                        Review amounts and receipt allocations
-                      </Link>
-                    </p>
-                  )}
-                </article>
-              );
-            })}
-          </div>
+          <MoneyPropertyPages
+            key={`${tab}:${params.toString()}`}
+            items={records}
+            name={
+              groupName([groupId, records]) ||
+              (tab === "categories" ? "Expense categories" : "Property records")
+            }
+          >
+            {(visibleRecords) => (
+              <div className="money-record-list">
+                {visibleRecords.map((item) => {
+                  const id = scalar(item.id),
+                    status = scalar(
+                      item.status ?? item.lifecycleStatus ?? item.settlementStatus,
+                      tab === "categories" ? (item.archivedAt ? "archived" : "active") : "recorded",
+                    ),
+                    date = scalar(
+                      item.dueOn ?? item.paidOn ?? item.receivedOn ?? item.checkDatedOn,
+                      "",
+                    );
+                  return (
+                    <article key={id} className="money-record-card">
+                      <header className="money-record-header">
+                        <h4>
+                          <Link to={moneyRecordUrl(kinds[tab], id)}>
+                            {scalar(
+                              item.displayName ?? item.payeeName ?? item.ownerDisplayNameSnapshot,
+                              {
+                                rent: "Rent due",
+                                receipts: "Rent received",
+                                expenses: "Expense",
+                                checks: "Scheduled check",
+                                reports: "Owner rent report",
+                                deposits: "Security deposit",
+                                categories: "Expense category",
+                              }[tab],
+                            )}
+                          </Link>
+                        </h4>
+                        <span className="money-record-status" data-status={status}>
+                          {status
+                            .replaceAll("_", " ")
+                            .replace(/^./, (character) => character.toUpperCase())}
+                        </span>
+                      </header>
+                      {date && (
+                        <p className="money-record-date">
+                          {tab === "rent"
+                            ? "Due"
+                            : tab === "expenses"
+                              ? "Paid"
+                              : tab === "checks"
+                                ? "Check dated"
+                                : "Received"}{" "}
+                          <time dateTime={date}>{formatDate(date)}</time>
+                        </p>
+                      )}
+                      <MoneyFacts
+                        value={
+                          tab === "expenses"
+                            ? {
+                                ...item,
+                                datePaid: item.paidOn,
+                                property: record(item.property).displayName,
+                                space: record(item.space).displayName ?? "Whole Property",
+                                category: record(item.category).displayName,
+                                paidTo: item.payeeName,
+                                paidBy:
+                                  item.paidByKind === "party"
+                                    ? (payers.data?.get(scalar(item.paidByPartyId)) ??
+                                      (payers.error ? "Payer name unavailable" : "Loading payer…"))
+                                    : "You",
+                                evidence: Array.isArray(item.activeEvidence)
+                                  ? item.activeEvidence.length
+                                  : 0,
+                              }
+                            : item
+                        }
+                        labels={
+                          tab === "rent"
+                            ? {
+                                expectedAmountMinor: "Expected",
+                                receivedAmountMinor: "Money received",
+                                outstandingAmountMinor: "Still due",
+                                timelinessStatus: "Payment timing",
+                                settlementStatus: "Settlement",
+                              }
+                            : undefined
+                        }
+                        fields={[
+                          ...(tab === "expenses"
+                            ? [
+                                "datePaid",
+                                "property",
+                                "space",
+                                "category",
+                                "paidTo",
+                                "paidBy",
+                                "evidence",
+                                "lifecycleStatus",
+                              ]
+                            : []),
+                          "expectedAmountMinor",
+                          "receivedAmountMinor",
+                          "outstandingAmountMinor",
+                          "amountMinor",
+                          "amount",
+                          "activeReceivedAmount",
+                          "activeRefundedAmount",
+                          "settlementStatus",
+                          "timelinessStatus",
+                          "receiptLifecycleStatus",
+                          "financiallyEffective",
+                          ...(tab === "checks"
+                            ? ["depositEligibility", "reminderStatus", "checkDatedOn"]
+                            : []),
+                          ...(tab === "expenses" ? ["activeRefundedAmount", "netAmount"] : []),
+                        ]}
+                      />
+                      {tab === "rent" && (
+                        <p className="money-record-period">
+                          Due date: {formatDate(scalar(item.dueOn))} · Covered period:{" "}
+                          {formatDate(scalar(item.periodStartsOn))} –{" "}
+                          {formatDate(scalar(item.periodEndsOn))}.{" "}
+                          <Link to={moneyRecordUrl("expectation", id)}>
+                            Review amounts and receipt allocations
+                          </Link>
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </MoneyPropertyPages>
         </section>
       ))}
-      {result.data?.nextCursor && (
-        <button
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            next.set("cursor", result.data.nextCursor!);
-            setParams(next);
-          }}
-        >
-          Next money page
-        </button>
-      )}
-      {cursor && (
-        <button
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            next.delete("cursor");
-            setParams(next);
-          }}
-        >
-          First money page
-        </button>
-      )}
+      <MoneyResultsPager
+        cursor={cursor}
+        nextCursor={result.data?.nextCursor}
+        onPage={(value) => {
+          const next = new URLSearchParams(params);
+          if (value) next.set("cursor", value);
+          else next.delete("cursor");
+          setParams(next);
+        }}
+      />
     </section>
   );
 }

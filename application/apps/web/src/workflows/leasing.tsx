@@ -158,9 +158,6 @@ function LeaseDirectory() {
                   </dd>
                 </div>
               </dl>
-              <span className="lease-directory-action">
-                View lease <span aria-hidden="true">→</span>
-              </span>
             </Link>
           </li>
         ))}
@@ -266,7 +263,7 @@ function LeaseRecord({ id }: { id: string }) {
         await api.GET("/api/leases/{lease_id}", { signal, params: { path: { lease_id: id } } }),
       ),
   });
-  const { property } = useLeaseSpaceContext(lease.data?.spaceId);
+  const { space, property } = useLeaseSpaceContext(lease.data?.spaceId);
   if (lease.isPending || lease.error)
     return (
       <>
@@ -343,76 +340,90 @@ function LeaseRecord({ id }: { id: string }) {
           </Link>
         </p>
       )}
-      <div className="lease-detail-grid">
-        <section aria-label="Lease milestones" className="lease-detail-panel">
-          <h3>Dates and occupancy</h3>
-          <dl className="lease-detail-facts">
-            {[
-              ["Lease starts", leaseDate(item.contractStartsOn)],
-              ["Lease ends (last covered day)", lastDay ? leaseDate(lastDay) : "No fixed end date"],
-              ["Occupancy starts", leaseDate(item.occupancyStartsOn)],
-              ...(item.executedOn ? [["Signed on", leaseDate(item.executedOn)]] : []),
-              ...(item.actualMoveOutOn ? [["Moved out", leaseDate(item.actualMoveOutOn)]] : []),
-              ...(item.endReason ? [["End reason", item.endReason.replaceAll("_", " ")]] : []),
-            ].map(([name, value]) => (
-              <div key={name}>
-                <dt>{name}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="lease-detail-note">
-            The end date is the last covered day. Record physical move-out separately; contract
-            expiry does not make the rental vacant.
-          </p>
-        </section>
-        <section aria-label="Rent terms" className="lease-detail-panel">
-          <div className="lease-detail-section-heading">
-            <h3>Rent terms</h3>
-            <Link to={`/money?leaseId=${id}`}>View rent and deposits →</Link>
-          </div>
-          {!item.terms.length && <p>No rent terms recorded.</p>}
-          {item.terms.map((term, index) => (
-            <article className="child-record-card lease-rent-term" key={term.id}>
-              <h4>
-                Rent terms from {leaseDate(term.effectiveOn)}
-                {item.terms.length > 1 ? ` · Period ${index + 1}` : ""}
-              </h4>
-              <MoneyFacts
-                value={{
-                  ...term,
-                  effectiveOn: leaseDate(term.effectiveOn),
-                  paymentDueDay:
-                    term.paymentFrequency === "monthly" && term.paymentDueDay !== null
-                      ? `Day ${term.paymentDueDay} of each month`
-                      : term.paymentDueDay,
-                  lastCoveredOn: term.endsOn
-                    ? leaseDate(leaseLastCoveredOn(term.endsOn)!)
-                    : "Ongoing",
-                }}
-                labels={{
-                  effectiveOn: "Applies from",
-                  lastCoveredOn: "Through",
-                  baseRentMinor: "Rent",
-                  paymentFrequency: "Frequency",
-                  paymentDueDay: "Due day",
-                  agreedSecurityDepositMinor: "Agreed security deposit",
-                }}
-                fields={[
-                  "effectiveOn",
-                  "lastCoveredOn",
-                  "baseRentMinor",
-                  "paymentFrequency",
-                  "paymentDueDay",
-                  "agreedSecurityDepositMinor",
-                ]}
-              />
-            </article>
-          ))}
-        </section>
-      </div>
-      <LeaseParticipants lease={item} />
-      <LeaseLateFeesSection leaseId={id} leaseStatus={item.status} />
+      <LeaseLateFeesSection
+        leaseId={id}
+        leaseStatus={item.status}
+        localDate={space.data?.effectiveLocalDate}
+      >
+        {(policyCard) => (
+          <>
+            <div className="lease-detail-grid">
+              <section aria-label="Lease milestones" className="lease-detail-panel">
+                <h3>Dates and occupancy</h3>
+                <dl className="lease-detail-facts">
+                  {[
+                    ["Lease starts", leaseDate(item.contractStartsOn)],
+                    [
+                      "Lease ends (last covered day)",
+                      lastDay ? leaseDate(lastDay) : "No fixed end date",
+                    ],
+                    ["Occupancy starts", leaseDate(item.occupancyStartsOn)],
+                    ...(item.executedOn ? [["Signed on", leaseDate(item.executedOn)]] : []),
+                    ...(item.actualMoveOutOn
+                      ? [["Moved out", leaseDate(item.actualMoveOutOn)]]
+                      : []),
+                    ...(item.endReason
+                      ? [["End reason", item.endReason.replaceAll("_", " ")]]
+                      : []),
+                  ].map(([name, value]) => (
+                    <div key={name}>
+                      <dt>{name}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="lease-detail-note">
+                  The end date is the last covered day. Record physical move-out separately;
+                  contract expiry does not make the rental vacant.
+                </p>
+              </section>
+              <section aria-label="Lease terms" className="lease-detail-panel">
+                <div className="lease-detail-section-heading">
+                  <h3>Lease terms</h3>
+                  <Link to={`/money?leaseId=${id}`}>View rent and deposits →</Link>
+                </div>
+                {!item.terms.length && <p>No rent terms recorded.</p>}
+                {item.terms.map((term, index) => (
+                  <article className="child-record-card lease-rent-term" key={term.id}>
+                    {item.terms.length > 1 && <h4>Period {index + 1}</h4>}
+                    <MoneyFacts
+                      value={{
+                        ...term,
+                        effectiveOn: leaseDate(term.effectiveOn),
+                        paymentDueDay:
+                          term.paymentFrequency === "monthly" && term.paymentDueDay !== null
+                            ? `Day ${term.paymentDueDay} of each month`
+                            : term.paymentDueDay,
+                        lastCoveredOn: term.endsOn
+                          ? leaseDate(leaseLastCoveredOn(term.endsOn)!)
+                          : "Ongoing",
+                      }}
+                      labels={{
+                        effectiveOn: "From",
+                        lastCoveredOn: "Through",
+                        baseRentMinor: "Rent",
+                        paymentFrequency: "Frequency",
+                        paymentDueDay: "Due day",
+                        agreedSecurityDepositMinor: "Agreed security deposit",
+                      }}
+                      fields={[
+                        "effectiveOn",
+                        "lastCoveredOn",
+                        "baseRentMinor",
+                        "paymentFrequency",
+                        "paymentDueDay",
+                        "agreedSecurityDepositMinor",
+                      ]}
+                    />
+                  </article>
+                ))}
+                {policyCard}
+              </section>
+            </div>
+            <LeaseParticipants lease={item} />
+          </>
+        )}
+      </LeaseLateFeesSection>
       {item.notes && (
         <section className="lease-detail-section" aria-label="Lease notes">
           <h3>Notes</h3>

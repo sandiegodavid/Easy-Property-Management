@@ -8,7 +8,7 @@ This guide covers the nightly backup schedulers, async protection summary relay,
 
 ### Schedulers (H06 D6)
 - `WorkspaceBackupScheduler` (inside `operator_entry.py`) and `AdminControlBackupScheduler` (inside `shared_identity_entry.py`) run automatically inside each service's `asyncio` lifespan.
-- **Cadence:** Hourly freshness/overdue watchdog tick (28-hour overdue threshold) + deterministic per-scope jittered 24-hour capture (`free-nightly-v1` / `admin-nightly-v1`).
+- **Cadence:** Hourly freshness/overdue watchdog tick (28-hour overdue threshold). The Operator runs a deterministic jittered 24-hour capture only when protected configuration sets `backup_capture_owner: "operator"`. The `"host"` default retains the watchdog and leaves capture to the host runner. The Admin control backup keeps its independent nightly schedule.
 - **Admin Outage Independence:** Operator nightly captures and hourly overdue alerts run locally inside each Operator container via `epm-backup-proxy.service` and never require Admin availability.
 - **Inspect scheduler & alert logs:**
   ```bash
@@ -42,6 +42,26 @@ This guide covers the nightly backup schedulers, async protection summary relay,
   ```
 - `alert_webhook_url` is optional (non-HTTPS, redirecting, loopback, link-local, or private-IP URLs fail closed at startup); alerts always emit to structured JSON logs (`epm.hosted_recovery.alerts`) for Cloud Monitoring.
 - If the relay or Admin is unreachable, `UnixSummaryPublisher` times out after `5s`, logs a warning, and never blocks or invalidates a workspace backup.
+
+### Nightly late-fee assessment status (H05-LF.3)
+
+Where the in-container Operator scheduler owns nightly capture, check **Money → Late fees**
+for the latest assessment attempt. Backup protection remains in **Settings → Data and backup**
+and the recovery summary relay. A failed or timed-out assessment can appear alongside a
+healthy backup. Check Operator container logs for `nightly_late_fee_assessment` and its
+`outcome`. The event includes an opaque workspace ID and UTC timestamps. A separate
+status-save warning means the displayed result may be older than the log event.
+
+The private Operator control record is scoped to the active workspace incarnation and stays
+outside workspace archives. After a restore, the result is unavailable until a new nightly
+attempt is recorded. The candidate Pilot 0 host-side runner also publishes this result.
+After installing the qualified Operator image, the new
+`epm-operator-nightly-backup.timer` assigns the 02:00 UTC check to the assessment and
+backup worker. The original timer retains the 08:00, 14:00 and 20:00 UTC interim
+checks. Both jobs share the host backup lock. Plan for a brief stop and restart at
+nightly assessment even for clean workspaces. Follow the
+[H05-LF.4 rollout gate](../design/HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md#h05-lf4-checkpoint)
+before enabling the new units or treating missing assessment status as an incident.
 
 ---
 

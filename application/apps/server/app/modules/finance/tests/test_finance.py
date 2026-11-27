@@ -2190,14 +2190,14 @@ class FinanceWorkflowTests(unittest.TestCase):
             ),
         )[0]
 
-        def record(replaces=None):
+        def record(replaces=None, *, received_on=None):
             return rent_command(
                 self.finance,
                 "record_receipt",
                 RecordReceiptCommand(
                     self.lease["id"],
                     str(uuid4()),
-                    date.today().isoformat(),
+                    received_on or date.today().isoformat(),
                     expectation["expectedAmountMinor"],
                     "USD",
                     (
@@ -2210,7 +2210,7 @@ class FinanceWorkflowTests(unittest.TestCase):
                 ),
             )
 
-        first = record()
+        first = record(received_on=(date.today() - timedelta(days=1)).isoformat())
         rent_command(self.finance, "void_receipt", first["id"], VoidCommand(True, "Correction"))
         second = record(first["id"])
         rent_command(self.finance, "void_receipt", second["id"], VoidCommand(True, "Correction"))
@@ -2219,6 +2219,20 @@ class FinanceWorkflowTests(unittest.TestCase):
         self.assertEqual(
             {item["id"] for item in lineage["items"]}, {first["id"], second["id"], third["id"]}
         )
+        first_page = self.finance.list_receipts(
+            newest_first=True, include_voided=True, replaces_receipt_id=first["id"], page_size=2
+        )
+        self.assertEqual(
+            [item["id"] for item in first_page["items"]], sorted([second["id"], third["id"]])
+        )
+        next_page = self.finance.list_receipts(
+            newest_first=True,
+            include_voided=True,
+            replaces_receipt_id=first["id"],
+            page_size=2,
+            cursor=first_page["nextCursor"],
+        )
+        self.assertEqual([item["id"] for item in next_page["items"]], [first["id"]])
 
     def test_schedule_uses_horizon_only_for_complete_periods_and_correct_stub_denominator(self):
         snapshot = LeaseTermFinanceSnapshot(

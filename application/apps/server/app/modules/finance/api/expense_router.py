@@ -502,6 +502,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
         paidTo: date | None = None,
         hasEvidence: bool | None = None,
         includeVoided: bool = False,
+        newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -520,6 +521,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                     has_evidence=hasEvidence,
                     include_voided=includeVoided,
                     cursor=cursor,
+                    newest_first=newestFirst,
                     page_size=pageSize,
                 )
             )

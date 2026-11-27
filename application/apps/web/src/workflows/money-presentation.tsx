@@ -3,6 +3,16 @@ import { label } from "./fields";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 
+export const MONEY_PAGE_SIZE = 3;
+
+const propertyNameOrder = new Intl.Collator(undefined, { sensitivity: "base" });
+
+export function comparePropertyNames(left?: string, right?: string): number {
+  if (!left) return right ? 1 : 0;
+  if (!right) return -1;
+  return propertyNameOrder.compare(left, right);
+}
+
 export function cents(value: number | string | bigint): string {
   const amount = BigInt(value),
     negative = amount < 0n,

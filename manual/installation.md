@@ -17,7 +17,6 @@ cd application
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-export EPM_PYTHON="$PWD/.venv/bin/python"
 ./scripts/build_wheel.sh --install-deps
 ```
 
@@ -41,13 +40,13 @@ Or from `application/`:
 
 Use `--install-deps` after dependency/lockfile changes or for a fresh Node installation. The script locates its application directory automatically; invocation from another folder requires the appropriate path to the script. Use `--help` for options.
 
-Python discovery uses `EPM_PYTHON` if set, then `application/.venv/bin/python`, then the repository's `.venv/easy-property-management/bin/python`. To choose a different prepared environment, set `EPM_PYTHON` to its interpreter's absolute path. It must have the project's Python dependencies installed; the script does not install them.
+The default interpreter is `application/.venv/bin/python`. If you previously set `EPM_PYTHON`, run `unset EPM_PYTHON` to use the default. An explicit override must point to the absolute path of an interpreter with the project dependencies installed.
 
 ### Build errors
 
 - **Missing tool/environment:** install the reported prerequisite or select the prepared interpreter; then rerun the script.
 - **Lint, formatting or type-check failure:** packaging stops. Have the release maintainer correct the reported files and rerun the same script. Do not assume an existing wheel in `dist` belongs to the failed build. The initial script validation reported formatting issues in `application/demo/dataset.json` and `application/demo/README.md`; the current check output is authoritative.
-- **Stale generated contracts:** ask the release maintainer to regenerate and review the contract changes before rebuilding.
+- **Stale generated contracts:** from `application/`, run `.venv/bin/python -m pip install -e '.[dev]'` to align the environment with the pinned schema dependencies. If the check still fails, ask the release maintainer to review the generated contract changes.
 - **Missing offline Python build dependency:** the packager uses `uv build --offline`. From `application/`, run `uv build --wheel` once with network access to populate the build cache, then rerun `./scripts/build_wheel.sh`. The cache-warming wheel is not the final combined artifact; use the wheel from a successful script run.
 
 See [production packaging](../README.md#production-build-and-packaging-instructions) for artifact inspection and the wheel-only runtime limitation.

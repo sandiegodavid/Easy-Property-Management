@@ -251,6 +251,15 @@
 #main-content:has(.property-workspace) > .ui-brand {
   flex-shrink: 0;
 }
+.workspace-admitted:has(.property-workspace) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.workspace-admitted[hidden] {
+  display: none;
+}
 .shell:has(.property-workspace) {
   flex: 1;
   min-height: 0;
@@ -849,7 +858,7 @@ body {
 [data-theme="dark"] .workspace-brand-dark {
   display: block;
 }
-#main-content > :not(.shell):not(.ui-brand) {
+#main-content > :not(.shell):not(.ui-brand):not(.workspace-admitted) {
   margin-inline: 1.5rem;
 }
 
@@ -923,7 +932,8 @@ textarea {
   min-height: 6rem;
   resize: vertical;
 }
-button:disabled {
+button:disabled,
+.lease-late-fee-terms button[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
@@ -1486,11 +1496,27 @@ summary {
 .money-property-context h3 {
   margin-block: 0.375rem;
 }
-.money-record-list {
+.money-record-list,
+.money-reporting-properties,
+.money-reporting-totals {
+  --money-card-gap: 1rem;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(20rem, calc((100% - 2 * var(--money-card-gap)) / 3))), 1fr)
+  );
+  gap: var(--money-card-gap);
   margin-block: 1.25rem;
+}
+.money-record-list > *,
+.money-reporting-properties > *,
+.money-reporting-totals > * {
+  min-inline-size: 0;
+  margin-block: 0;
+  overflow-wrap: anywhere;
+}
+.money-record-list:has(> .late-fee-assessment-card) {
+  align-items: start;
 }
 .money-record-card {
   min-width: 0;
@@ -2484,6 +2510,352 @@ a.directory-coverage-card:focus-visible {
 .lease-rent-term > h4 {
   margin-block-start: 0;
 }
+.lease-late-fee-terms {
+  margin-block-start: 1rem;
+}
+.lease-late-fee-terms > .child-record-heading {
+  margin-block-end: 0.5rem;
+}
+.lease-late-fee-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+}
+.lease-late-fee-terms > details {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.75rem;
+}
+.lease-late-fee-terms > details > summary {
+  cursor: pointer;
+}
+.late-fee-assessment-card {
+  --late-fee-totals-inset: 0.25rem;
+  --late-fee-totals-border: 1px;
+}
+.late-fee-assessment-card > summary {
+  cursor: pointer;
+  list-style-position: outside;
+  margin-inline-start: 1.25rem;
+  scroll-margin-block-start: 1rem;
+}
+.late-fee-assessment-summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  inline-size: 100%;
+  vertical-align: middle;
+}
+.late-fee-assessment-summary .record-badges,
+.late-fee-assessment-balances {
+  align-items: center;
+}
+.late-fee-assessment-accrual {
+  display: block;
+  margin-block-start: 0.25rem;
+  color: var(--muted);
+  font-size: var(--type-small);
+}
+.late-fee-assessment-balances {
+  display: flex;
+  flex: auto;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  min-inline-size: 0;
+  padding-inline-end: calc(var(--late-fee-totals-inset) + var(--late-fee-totals-border));
+  color: var(--muted);
+}
+.late-fee-assessment-balances > :last-child {
+  margin-inline-start: auto;
+  padding: 0.125rem 0.5rem;
+  text-align: end;
+}
+.late-fee-assessment-balances strong {
+  color: var(--text);
+}
+.late-fee-assessment-card[open] > summary {
+  padding-block-end: 0.75rem;
+  border-block-end: 1px solid var(--border);
+}
+.late-fee-assessment-card[open] > summary .late-fee-assessment-balances {
+  display: none;
+}
+.late-fee-save-result {
+  scroll-margin-block-start: 1rem;
+}
+.late-fee-save-status {
+  margin: 0;
+  font-weight: 600;
+}
+.late-fee-void-status:not(:empty) {
+  margin-block-start: 0.5rem;
+}
+.late-fee-totals {
+  container: late-fee-totals / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-block: 0.75rem;
+  padding: var(--late-fee-totals-inset);
+  border: var(--late-fee-totals-border) solid var(--border);
+  border-radius: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.late-fee-totals > div {
+  flex: 1 1 7rem;
+  min-inline-size: 0;
+  padding: 0.375rem 0.5rem;
+}
+.late-fee-totals > :last-child {
+  display: flex;
+  flex: 0 1 max-content;
+  flex-wrap: wrap;
+  align-self: center;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.125rem 0.5rem;
+  margin-inline-start: auto;
+  text-align: end;
+}
+@container late-fee-totals (width < 15rem) {
+  .late-fee-totals > :last-child {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
+.late-fee-totals dt {
+  color: var(--muted);
+  font-size: var(--type-small);
+}
+.late-fee-totals dd {
+  margin-inline-start: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.late-fee-total-remaining {
+  border-radius: 0.375rem;
+  background: var(--accent-soft);
+}
+.late-fee-total-remaining dd {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+.late-fee-assessment-card h5 {
+  font-size: 1rem;
+  margin-block-end: 0.5rem;
+}
+.late-fee-assessment-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.late-fee-action-form {
+  scroll-margin-block-start: 1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.875rem;
+  margin-block-start: 1rem;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--row);
+}
+.late-fee-action-form
+  > :is(h5, p, .late-fee-action-wide, .late-fee-action-check, .command-form-actions) {
+  grid-column: 1 / -1;
+}
+.late-fee-action-form > :is(h5, p) {
+  margin: 0;
+}
+.late-fee-action-form h5 {
+  font-size: 1rem;
+}
+.late-fee-action-form > label {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  min-inline-size: 0;
+}
+@supports (grid-template-rows: subgrid) {
+  .late-fee-action-form > label:not(.late-fee-action-wide, .late-fee-action-check) {
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+}
+.late-fee-action-form :is(input:not([type="checkbox"]), select, textarea) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.late-fee-action-form textarea {
+  resize: vertical;
+}
+.late-fee-action-form > .late-fee-action-check {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.late-fee-action-check input {
+  flex: none;
+  margin: 0;
+}
+.late-fee-void-form .command-form-actions button[type="submit"] {
+  color: var(--text);
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+.late-fee-void-form .command-form-actions button[type="submit"]:hover:not(:disabled) {
+  border-color: var(--text);
+}
+.late-fee-activity-list {
+  margin: 0 0 1rem;
+  padding: 0;
+  padding-inline-start: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--row);
+}
+.late-fee-activity-list > li {
+  padding: 0.625rem 0.75rem 0.625rem 0;
+}
+.late-fee-activity-list > li::marker {
+  color: var(--muted);
+}
+.late-fee-activity-list > li + li {
+  border-block-start: 1px solid var(--border);
+}
+.late-fee-activity-summary,
+.late-fee-payment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.125rem 0.75rem;
+}
+.late-fee-activity-summary {
+  font-variant-numeric: tabular-nums;
+}
+.late-fee-activity-summary time {
+  color: var(--muted);
+  font-size: var(--type-small);
+}
+.late-fee-activity-list p {
+  margin: 0.25rem 0 0;
+}
+.late-fee-payment-meta {
+  margin-block-start: 0.375rem;
+  row-gap: 0.375rem;
+}
+.late-fee-calculation {
+  container: late-fee-calculation / inline-size;
+  margin-block: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--row);
+}
+.late-fee-calculation > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.late-fee-calculation ol {
+  margin-block: 0.75rem;
+  padding-inline-start: 1.25rem;
+}
+.late-fee-calculation li {
+  padding-block: 0.5rem;
+}
+.late-fee-calculation li + li {
+  border-block-start: 1px solid var(--border);
+}
+.late-fee-calculation li p {
+  margin: 0.25rem 0 0;
+}
+.late-fee-step-facts {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0.375rem 0 0;
+}
+.late-fee-step-facts dt {
+  color: var(--muted);
+}
+.late-fee-step-facts dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@container late-fee-calculation (min-width: 16rem) {
+  .late-fee-step-facts > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 0.75rem;
+  }
+}
+.late-fee-policy-form {
+  display: grid;
+  gap: 1rem;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--border);
+}
+.late-fee-policy-form h5 {
+  margin: 0;
+  font-size: 1rem;
+}
+.late-fee-policy-form fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+}
+.late-fee-policy-form legend,
+.late-fee-policy-settings summary {
+  font-weight: 600;
+}
+.late-fee-policy-settings summary {
+  cursor: pointer;
+}
+.late-fee-policy-settings > .late-fee-policy-fields {
+  margin-block-start: 0.75rem;
+}
+.late-fee-policy-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.875rem;
+}
+.late-fee-policy-fields > label {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  min-inline-size: 0;
+}
+@supports (grid-template-rows: subgrid) {
+  .late-fee-policy-fields > label:not(.late-fee-policy-check) {
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    align-items: start;
+  }
+}
+.late-fee-policy-fields :is(input:not([type="checkbox"]), select, textarea) {
+  width: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+}
+.late-fee-policy-wide {
+  grid-column: 1 / -1;
+}
+.late-fee-policy-form label.late-fee-policy-check {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.late-fee-policy-check input {
+  flex: none;
+}
 .home-grid .home-metric-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
@@ -2694,11 +3066,6 @@ a.directory-coverage-card:focus-visible {
   gap: 0.5rem 1rem;
   font-size: var(--type-small);
 }
-.maintenance-issue-action {
-  margin-top: auto;
-  color: var(--accent);
-  font-size: var(--type-small);
-}
 .maintenance-directory-empty {
   padding: 2rem 1.25rem;
   text-align: center;
@@ -2787,7 +3154,7 @@ a.directory-coverage-card:focus-visible {
 }
 .lease-detail-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   margin-block: 1.5rem;
 }
@@ -2852,11 +3219,6 @@ a.directory-coverage-card:focus-visible {
 .lease-detail-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-@media (max-width: 767px) {
-  .lease-detail-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .lease-directory-filters select,
 .lease-directory-filters p {
@@ -2924,11 +3286,6 @@ a.directory-coverage-card:focus-visible {
 .lease-status-executed {
   color: var(--accent);
   border-color: var(--accent);
-}
-.lease-directory-action {
-  margin-top: auto;
-  color: var(--accent);
-  font-size: var(--type-small);
 }
 .lease-directory-empty {
   padding: 2rem 1.25rem;
@@ -3205,11 +3562,6 @@ a.directory-coverage-card:focus-visible {
   margin: 0;
   font-size: 1.1rem;
 }
-.provider-card-action,
-.tenant-directory-card-action {
-  color: var(--accent);
-  font-size: var(--type-small);
-}
 .provider-card-badge,
 .tenant-directory-badge {
   padding: 0.25rem 0.625rem;
@@ -3329,9 +3681,6 @@ a.directory-coverage-card:focus-visible {
 }
 .provider-directory-card dd {
   margin-top: 0.25rem;
-}
-.provider-card-action {
-  margin-top: auto;
 }
 @media (max-width: 767px) {
   .tenant-directory-filters {
@@ -4040,13 +4389,7 @@ form[aria-label="Home filters"] select {
 }
 .money-reporting-totals,
 .money-reporting-properties {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  gap: 1rem;
   align-items: start;
-}
-.money-reporting-totals .record-detail-panel {
-  margin-block: 0;
 }
 .money-reporting-totals {
   margin-block: 1rem;
@@ -4062,10 +4405,6 @@ form[aria-label="Home filters"] select {
   flex-wrap: wrap;
   gap: 0.75rem 1.25rem;
   padding-block: 1rem;
-}
-.reporting-source-row {
-  padding-block: 1rem;
-  border-bottom: 1px solid var(--border);
 }
 .reporting-disclaimer {
   max-width: 84ch;

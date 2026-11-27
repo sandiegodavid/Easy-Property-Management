@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import threading
 from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.modules.hosted_access.infrastructure.maintenance_notice import (
     is_maintenance_in_progress,
@@ -26,6 +28,7 @@ from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     sign_protection_summary,
 )
 from app.modules.hosted_recovery.infrastructure.alerting import build_alert_emitter
+from app.modules.hosted_recovery.infrastructure import scheduler as scheduler_module
 from app.modules.hosted_recovery.infrastructure.scheduler import (
     AdminControlBackupScheduler,
     NIGHTLY_INTERVAL_MS,
@@ -288,3 +291,66 @@ def test_nightly_schedulers_trigger_capture_only_when_due(tmp_path):
         assert len(admin_calls) == 1
     finally:
         rec_engine.dispose()
+
+
+@pytest.mark.parametrize("remaining", [True, False])
+def test_nightly_assessment_retry_reuses_cutoff_and_never_consumes_backup(monkeypatch, remaining):
+    elapsed = [100.0]
+    monkeypatch.setattr(scheduler_module, "monotonic", lambda: elapsed[0])
+    waits = []
+    monkeypatch.setattr(scheduler_module, "sleep", waits.append)
+    attempts = []
+    captures = []
+    snap = SimpleNamespace(last_verified_at=None, revision=1)
+    scheduler = WorkspaceBackupScheduler(
+        SimpleNamespace(
+            evaluate_freshness=lambda: snap,
+            execute=lambda _actor, command: captures.append(command),
+        ),
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OPERATOR_ID,
+        workspace_id=WORKSPACE_ID,
+        clock=lambda: NOW_MS,
+    )
+
+    def assess(cutoff, deadline):
+        attempts.append((cutoff, deadline))
+        snap.revision += 1
+        if not remaining:
+            elapsed[0] = deadline
+        # Repeated contention may use only a single delayed retry.
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        raise OperationalError(None, None, busy)
+
+    assert scheduler.run_once(assess_late_fees=assess)
+    assert len(attempts) == (2 if remaining else 1)
+    assert waits == ([scheduler_module.ASSESSMENT_CONTENTION_DELAY_SECONDS] if remaining else [])
+    assert all(attempt == attempts[0] for attempt in attempts)
+    assert attempts[0][0].timestamp() * 1000 == NOW_MS
+    assert attempts[0][1] == 130.0
+    assert len(captures) == 1
+    assert captures[0].intent.expected_revision == snap.revision
+
+
+def test_nightly_assessment_success_at_deadline_reports_completed(monkeypatch):
+    elapsed = [100.0]
+    monkeypatch.setattr(scheduler_module, "monotonic", lambda: elapsed[0])
+    outcomes = []
+    scheduler = WorkspaceBackupScheduler(
+        SimpleNamespace(
+            evaluate_freshness=lambda: SimpleNamespace(last_verified_at=None, revision=1),
+            execute=lambda *_: None,
+        ),
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OPERATOR_ID,
+        workspace_id=WORKSPACE_ID,
+        clock=lambda: NOW_MS,
+        assessment_publisher=outcomes.append,
+    )
+
+    def assess(_cutoff, deadline):
+        elapsed[0] = deadline
+
+    assert scheduler.run_once(assess_late_fees=assess)
+    assert outcomes[0].outcome == "completed"

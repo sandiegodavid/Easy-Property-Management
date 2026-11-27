@@ -6,6 +6,7 @@ from json import loads
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from app.platform.date_page_cursor import encode_date_cursor
 from app.modules.finance.application.commands import (
     canonical_json,
     fingerprint as command_fingerprint,
@@ -467,7 +468,12 @@ class OwnerRentReportService:
             }
             return {
                 "items": [self._view(tx, item, context=context) for item in page],
-                "nextCursor": f"{page[-1].received_on}|{page[-1].id}"
+                "nextCursor": encode_date_cursor(
+                    "owner-report",
+                    filters.get("newest_first", False),
+                    page[-1].received_on,
+                    page[-1].id,
+                )
                 if len(rows) > page_size
                 else None,
             }

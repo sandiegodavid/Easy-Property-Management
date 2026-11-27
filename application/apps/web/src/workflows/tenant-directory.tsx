@@ -155,9 +155,6 @@ export function TenantDirectory() {
                             <span className="tenant-directory-badge">Archived</span>
                           )}
                         </div>
-                        <span className="tenant-directory-card-action">
-                          View tenant details <span aria-hidden="true">→</span>
-                        </span>
                       </Link>
                     </li>
                   ))}

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from dataclasses import asdict
 from json import loads
 
+from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
@@ -137,10 +138,13 @@ class FinanceService:
         due_to=None,
         timeliness=None,
         include_voided=False,
+        newest_first: bool = False,
         cursor=None,
         page_size=100,
     ):
-        cursor_key = _cursor_key(cursor, "expectation") if cursor else None
+        cursor_key = (
+            _cursor_key(cursor, "expectation", newest_first) if cursor is not None else None
+        )
         _validate_page_size(page_size)
 
         def operation(tx):
@@ -157,6 +161,7 @@ class FinanceService:
                     due_to=due_to,
                     include_voided=include_voided,
                     cursor=scan_cursor,
+                    newest_first=newest_first,
                     limit=page_size + 1,
                 )
                 if not rows:
@@ -192,7 +197,9 @@ class FinanceService:
             page = matched[:page_size]
             return {
                 "items": page,
-                "nextCursor": f"{page[-1]['dueOn']}|{page[-1]['id']}"
+                "nextCursor": encode_date_cursor(
+                    "expectation", newest_first, page[-1]["dueOn"], page[-1]["id"]
+                )
                 if len(matched) > len(page)
                 else None,
             }
@@ -284,10 +291,11 @@ class FinanceService:
         received_by_party_id=None,
         replaces_receipt_id=None,
         include_voided=False,
+        newest_first: bool = False,
         cursor=None,
         page_size=100,
     ):
-        cursor_key = _cursor_key(cursor, "receipt") if cursor else None
+        cursor_key = _cursor_key(cursor, "receipt", newest_first) if cursor is not None else None
         _validate_page_size(page_size)
 
         def operation(tx):
@@ -301,6 +309,7 @@ class FinanceService:
                         received_by_party_id=received_by_party_id,
                         include_voided=include_voided,
                         cursor=cursor_key,
+                        newest_first=newest_first,
                         limit=page_size + 1,
                     )
                 except LookupError:
@@ -315,15 +324,17 @@ class FinanceService:
                     received_by_party_id=received_by_party_id,
                     include_voided=include_voided,
                     cursor=cursor_key,
+                    newest_first=newest_first,
                     limit=page_size + 1,
                 )
             projection = tx.receipt_projection([item.id for item in rows])
             views = [self._receipt_view(item, projection[item.id]) for item in rows]
-            views.sort(key=lambda item: (item["receivedOn"], item["id"]))
             page = views[:page_size]
             return {
                 "items": page,
-                "nextCursor": f"{page[-1]['receivedOn']}|{page[-1]['id']}"
+                "nextCursor": encode_date_cursor(
+                    "receipt", newest_first, page[-1]["receivedOn"], page[-1]["id"]
+                )
                 if len(views) > len(page)
                 else None,
             }
@@ -1049,14 +1060,11 @@ def _furthest_contiguous_piece(existing, scheduled):
     return furthest
 
 
-def _cursor_key(cursor, kind):
+def _cursor_key(cursor, kind, newest_first):
     try:
-        value, record_id = cursor.split("|", 1)
-        date.fromisoformat(value)
-        record_id = str(UUID(record_id))
-    except AttributeError, TypeError, ValueError:
-        raise FinanceError(f"Invalid {kind} cursor.") from None
-    return value, record_id
+        return decode_date_cursor(cursor, kind, newest_first)
+    except ValueError as error:
+        raise FinanceError(str(error)) from error
 
 
 def _validate_page_size(page_size):

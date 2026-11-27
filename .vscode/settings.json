@@ -1,5 +1,5 @@
 {
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/easy-property-management/bin/python",
+    "python.defaultInterpreterPath": "${workspaceFolder}/application/.venv/bin/python",
     "python.testing.cwd": "${workspaceFolder}/application",
     "python.testing.pytestArgs": [
         "apps/server/app"

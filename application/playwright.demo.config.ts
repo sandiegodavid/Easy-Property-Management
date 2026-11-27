@@ -3,7 +3,6 @@ import { defineConfig } from "@playwright/test";
 // Runs the demo-workspace suites in apps/web/tests-demo against a manually
 // started demo server (see application/demo/README.md):
 //
-//   export EPM_PYTHON="$PWD/.venv/bin/python"
 //   .venv/bin/python demo/seed.py --workspace "$HOME/Desktop/Property-Management-Data/synthetic-demo"
 //   .venv/bin/python demo/serve.py
 //

@@ -77,7 +77,7 @@ The single-operator application runs locally without sign-in. Responsive windows
 - [Workflow guide](workflows.md): domain journeys and source authority.
 - [Validation guide](validation.md): executable evidence and completed delivery records.
 - [Active work](../active/README.md): remaining capabilities.
-- [Visual reference](../../demo/operator-experience.html): synthetic design comparison; future prototype states are not current capabilities.
+- [Synthetic demo workspace](../development/demo-workspace.md): sample data for exploring the implemented workflows.
 
 ## Planned hosted and portal workflows
 

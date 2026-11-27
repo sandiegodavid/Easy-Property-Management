@@ -15,14 +15,14 @@ Downstream consumers: `PORTAL-001` (Tenant portal), `PORTAL-002` (Owner portal),
 
 1. **No invented defaults and no legal inference:** A lease has no late-fee policy until the operator explicitly configures and confirms one citing its contractual basis (e.g., lease section or addendum). EPM ships no default late-fee rates, infers no statutory caps or holiday grace extensions, and never claims legal eligibility.
 2. **A preview is not debt:** Calculation previews are read-only, deterministic quotes bound to an explicit property-local `asOfDate`, captured UTC `asOf`, and `rentLedgerRevision`. Previews create no charges, liabilities, or audit entries.
-3. **No automatic assessment or automatic debit:** Every assessed late fee requires explicit operator confirmation. Overdue rent, returned payments, or `FIN-001` timeliness reviews (`mark_missed` / `clear_missed`) never automatically create a late fee or debit a tenant.
+3. **Policy-confirmed automatic assessment with lease-level and per-occurrence waivers (no automatic debit):** Once an operator explicitly configures and confirms a lease late-fee policy, write-authorized catch-up (`POST /api/late-fees/sync`, scoped to `leaseId`, `propertyId`, or `rentExpectationId`, plus workspace startup) automatically assesses eligible overdue rent periods past the property-local grace boundary (including bounded daily accrual up to policy caps/max days) and commits them atomically through the lease `rent_ledger` command ledger (`auto_assess_late_fees`, advancing `rentLedgerRevision` on effective writes). Read endpoints (`GET`) remain strictly read-only. Operators can waive late fees either **at the lease level** (`late_fee_lease_waivers`, pausing future auto-assessments with a recorded reason and optional all-or-nothing bulk waiver of currently unpaid fees that rejects on processing-payment reservations; revoking resumes only future periods/days while permanently excluding the waived interval) or **per occurrence** (partial or full waiver, stopping further daily accrual for that period). Auto-assessment skips periods with processing payments, voided unreplaced assessments, existing waivers, or delinquency created by a voided/returned timely rent receipt (`D9`). Overdue rent never triggers automatic tenant debit.
 4. **Immutable historical authority:** Policy versions and assessed charges are immutable once committed. Later policy versions never rewrite prior assessments; each assessment freezes its policy version ID and complete step-by-step calculation snapshot.
 5. **Strict financial separation:** Rent, assessed late fees, and security deposits remain distinct across obligations, allocations, receipts, reporting (`FIN-003`), and payment previews. Recipient-paid payment-processing fees (`FIN-002` / `PAY-001`) are never late fees.
 6. **Single source of truth across portals:** Operator, `PORTAL-001`, and `PORTAL-002` consume the same Finance-owned assessed charge and calculation-breakdown read contracts. Portals have zero assessment, waiver, or policy-editing power.
 
 ### Explicit non-goals
 
-- Automated scheduled late-fee assessment or cron-driven billing.
+- Automatic tenant debits. Automatic assessment records charges under an explicitly confirmed lease policy.
 - Jurisdiction/state statutory late-fee rulebooks, legal-holiday calendars, or compliance certification.
 - Interest compounding on unpaid late fees, NSF/returned-check fee schedules, and arbitrary miscellaneous lease charges (tracked separately in [`FIN-010`](../FEATURE_BACKLOG.md#now--hosted-mvp-then-tenant-and-owner-portals), requiring its own design).
 - Live payment processor execution (owned by `PAY-001`; `FIN-009` defines the Finance-side contracts `PAY-001` will consume).
@@ -214,17 +214,21 @@ All tables belong to the **Operator business SQLite** store, defined exclusively
 
 ### 5.1 Operator HTTP API (FastAPI / generated OpenAPI contracts)
 
-All mutations require `expectedRevision` (Lease `rent_ledger` revision) and `idempotencyKey` (UUID), write immutable results to `finance_command_operations`, and support recovery via existing `GET /api/finance/operations/by-key/{key}`.
+Operator-initiated mutations require client-supplied `expectedRevision` (Lease `rent_ledger` revision) and `idempotencyKey` (UUID), write immutable results to `finance_command_operations`, and support recovery via existing `GET /api/finance/operations/by-key/{key}`. Write-authorized automatic catch-up (`POST /api/late-fees/sync`, plus workspace startup) derives each targeted lease's current `rent_ledger` revision and deterministic UUIDv5 command identity on the server, committing effective auto-assessments (`auto_assess_late_fees`) atomically with correlated audit events while leaving `rentLedgerRevision` unchanged on no-op retries. All `GET` routes remain strictly read-only.
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/api/leases/{leaseId}/late-fee-policies` | `GET` | List policy versions for a lease (active first, then historical/voided) with `rentLedgerRevision`. |
 | `/api/leases/{leaseId}/late-fee-policies` | `POST` | Create and confirm a new effective-dated policy version (optionally superseding an existing active version atomically). |
 | `/api/leases/{leaseId}/late-fee-policies/{policyVersionId}/void` | `POST` | Void an unused policy version (`confirmed: true`, `reason`). |
+| `/api/leases/{leaseId}/late-fee-waiver` | `GET` | Read current active lease-level waiver and revocation history with `rentLedgerRevision`. |
+| `/api/leases/{leaseId}/late-fee-waiver` | `POST` | Create an active lease-level waiver pausing automatic assessment (`reason`, `confirmed: true`, optional all-or-nothing `waiveOpenAssessments: true` which rejects on processing reservations). |
+| `/api/leases/{leaseId}/late-fee-waiver/revoke` | `POST` | Revoke the active lease-level waiver (`reason`, `confirmed: true`), resuming automatic assessment only for future periods/days while permanently excluding the waived interval. |
+| `/api/late-fees/sync` | `POST` | Write-authorized idempotent automatic assessment catch-up, optionally scoped to `leaseId`, `propertyId`, or `rentExpectationId`. Admitted under hosted write authorization (`records.write` + CSRF). |
 | `/api/leases/{leaseId}/late-fees/preview` | `POST` | Read-only deterministic preview for one `rentExpectationId` or all eligible open expectations on the lease at an explicit `asOfDate`. Returns step-by-step math, payment warnings, and `previewFingerprint`. |
 | `/api/leases/{leaseId}/late-fee-assessments` | `POST` | Explicitly assess one verified preview (`previewFingerprint`, `operatorConfirmed: true`, optional `acknowledgeProcessingPayments` + reason). |
-| `/api/leases/{leaseId}/late-fee-assessments` | `GET` | Bounded cursor list of assessed late fees for a lease (filterable by settlement/voided status). |
-| `/api/late-fee-assessments` | `GET` | Portfolio-wide bounded cursor queue (default 50 / max 100) for Money → Late fees, filterable by Property, Lease, settlement status, and voided visibility. |
+| `/api/leases/{leaseId}/late-fee-assessments` | `GET` | Strictly read-only bounded cursor list of assessed late fees for a lease (filterable by settlement/voided status). |
+| `/api/late-fee-assessments` | `GET` | Strictly read-only portfolio-wide bounded cursor queue (default 50 / max 100) for Money → Late fees and Rent due, filterable by Property, Lease, `rentExpectationId`, settlement status, and voided visibility. |
 | `/api/late-fee-assessments/{assessmentId}` | `GET` | Full assessment detail: frozen breakdown, waivers, fee allocations, `sourceDriftWarning`, replacement lineage, and `rentLedgerRevision`. |
 | `/api/late-fee-assessments/{assessmentId}/waive` | `POST` | Append a full or partial waiver (`waivedAmountMinor`, `waivedOn`, `reason`, `confirmed: true`). |
 | `/api/late-fee-assessments/{assessmentId}/void` | `POST` | Void an unpaid assessment (`reason`, `confirmed: true`; blocked if active receipts or reservations exist). |
@@ -297,6 +301,128 @@ Follows [operator-experience.md](../ui/operator-experience.md) and [frontend-arc
 - Failed reads show **Unavailable** / **Out of date** with retry — never `$0.00` or "No fees due".
 - **WCAG 2.2 AA:** Semantic tables/disclosures, keyboard-only navigation, focus restoration on dialog close and local collapse, visible required/optional labels, error summaries linked to controls, Light/Dark CSS tokens, and responsive reflow at 390px, 900px, and 1440px (plus 200% zoom).
 
+### 6.3 Late-fee assessment and review workflow
+
+**Keeping an assessed fee is the default.** Any remaining balance stays outstanding without operator action. The operator can leave the fee in place without clicking an **Accept** button or recording a separate acceptance. Assessment never initiates a tenant payment.
+
+```mermaid
+flowchart TD
+    P["Operator configures<br/>and confirms a lease<br/>late-fee policy"]
+    P --> A["Check for overdue fees<br/>at startup, during authorized sync,<br/>or before nightly backup"]
+    P --> M["Manual preview<br/>Review calculation<br/>and warnings"]
+    M -->|"Operator confirms<br/>Assess late fee"| S
+
+    A --> E{"Eligible under the policy<br/>and clear of automatic<br/>assessment holds?"}
+    E -->|"No"| N["No automatic charge"]
+    E -->|"Yes"| S["Record assessed fee<br/>Save calculation<br/>and audit history"]
+
+    S --> D["Display assessed fees<br/>Lease Details → Late fees<br/>Rent due<br/>Money → Late fees"]
+    D --> R{"Operator reviews<br/>outstanding fee"}
+    R -->|"Keep it · default"| K["Balance stays outstanding"]
+    R -->|"Waive with reason<br/>and confirmation"| W{"Waive how much?"}
+    W -->|"Part of remaining<br/>balance"| H["Reduce the balance"]
+    W -->|"All of remaining<br/>balance"| Z["No balance remains<br/>Assessment stays<br/>in history"]
+    R -->|"Record late-fee<br/>payment"| C["Apply a separate<br/>fee receipt"]
+
+    P -.->|"Lease-level waiver"| L["Pause automatic<br/>assessment<br/>Optionally waive<br/>existing unpaid fees"]
+    L -->|"Resume with reason<br/>and confirmation"| A
+```
+
+#### When automatic catch-up runs
+
+- **Workspace startup.** When the app starts with a ready, writable workspace, the server calls Finance directly. This pass covers the workspace's eligible leases with active late-fee policies.
+- **While the operator uses the app.** With write access, the browser sends a separate `POST /api/late-fees/sync` when the relevant view becomes eligible to sync. **Lease Details → Late fees** scopes the request to the lease and waits for an active policy. **Rent due** scopes it to the selected rent expectation and its owning lease. **Money → Late fees** runs it on the first page, using the lease or property filter when supplied and the workspace scope otherwise. Advancing to a continuation page does not trigger another sync.
+- **Assessment and refresh.** Finance uses the property's local date, the policy, and current ledger facts to find eligible fees. An active lease-level waiver pauses catch-up. Finance also checks the grace period, existing assessments and waivers, processing payments, and whether a receipt correction changed eligibility or the fee. Each effective lease write saves the assessment, calculation snapshot, audit events, and updated ledger revision together. A pass with no new fees leaves the revision unchanged. When the POST reports new assessments, the browser refreshes the relevant lists through read-only GETs.
+
+Passing the grace deadline makes a rent period eligible for the next catch-up. Startup and screen-triggered syncs are available between scheduled runs.
+
+#### Scheduled assessment before the nightly backup
+
+The internal runner in the [hosted nightly backup workflow](../hosting/design/mvp/recovery.md#late-fee-assessment-before-nightly-backup) triggers authorized catch-up in the owning Operator runtime. The runtime calls the same Finance service used at startup, with a captured UTC cutoff from which Finance derives each property's local date. The run needs no operator session and uses the existing eligibility, waiver, revision, idempotency, and audit rules.
+
+The backup runner waits for the workspace-wide pass to finish and commit before checking for unchanged content or starting the consistent snapshot. This includes the new assessments and their audit and command records in that night's recovery point. If assessment fails, cannot run, or exceeds its bounded retry window, proceed with the backup of committed data and surface the assessment failure separately. The next eligible catch-up retries outstanding work without duplicating charges. This ordering applies to scheduled nightly backups.
+
+```mermaid
+flowchart TD
+    Nightly["Scheduled nightly backup"] --> Assess["Run authorized Finance catch-up<br/>in the owning Operator runtime"]
+    Assess --> Outcome{"Assessment result"}
+    Outcome -->|"Completed"| Committed["Assessment pass committed"]
+    Outcome -->|"Failed, unavailable, or timed out"| Report["Report assessment failure separately"]
+    Committed --> Backup["Continue backup workflow<br/>with committed workspace state"]
+    Report --> Backup
+    Backup --> Verify["Verify the off-host recovery point"]
+```
+
+#### Sequence of interactions
+
+```mermaid
+---
+config:
+  sequence:
+    wrap: true
+    actorMargin: 42
+---
+sequenceDiagram
+    actor O as Operator
+    participant U as Browser UI
+    participant B as App startup
+    participant H as Finance<br/>HTTP API
+    participant N as Nightly<br/>backup runner
+    participant F as LateFeeService
+    participant L as Ledger<br/>and audit store
+
+    alt Writable workspace starts
+        B->>F: Sync eligible leases<br/>in the workspace
+    else Write-enabled operator opens fee view
+        O->>U: Open Lease Details, Rent due,<br/>or Money → Late fees
+        U->>H: POST /api/late-fees/sync<br/>with view scope
+        H->>H: Check workspace write access<br/>and hosted authorization
+        H->>F: Sync the requested scope
+    else Scheduled nightly backup
+        N->>F: Start authorized workspace-wide catch-up<br/>with a captured UTC cutoff
+        Note over N,F: Runs in the owning Operator runtime<br/>without an operator session.
+    end
+    opt Finance processes the request
+        F->>L: Load policies, rent facts,<br/>assessments, and waivers
+        F->>F: Evaluate eligibility<br/>using the property-local date
+        opt New fees are eligible
+            F->>L: Commit assessment, calculation,<br/>audit, and revision per lease
+        end
+    end
+    alt Scheduled nightly backup
+        alt Assessment finishes within the retry window
+            F-->>N: Pass complete, including any fee commits
+        else Assessment fails, is unavailable, or times out
+            N->>N: Record the assessment failure separately
+        end
+        N->>N: Continue backup with committed state<br/>Check for unchanged content or capture snapshot
+        N->>N: Verify off-host recovery point<br/>and report backup status independently
+    else Operator is viewing fees
+        Note over U,H: Screen reads may already<br/>be in flight during sync.
+        opt Browser sync reports new fees
+            F-->>H: Created count<br/>and assessment IDs
+            H-->>U: Sync result
+            U->>U: Refresh affected queries
+        end
+        U->>H: GET assessed fees for the view
+        H->>F: Read assessed fees
+        F->>L: Read assessment and balance details
+        F-->>H: Assessed fees and balances
+        H-->>U: Display current fees
+
+        alt Keep assessed fee (default)
+            Note over O,U: No Accept action<br/>or ledger write.
+        else Waive part or all of the remaining fee
+            O->>U: Enter amount and reason,<br/>then confirm Waive
+            U->>H: POST the assessment waiver
+            H->>F: Validate and apply waiver
+            F->>L: Record waiver, audit event,<br/>and new ledger revision
+            F-->>H: Result with updated balance
+            H-->>U: Refresh assessment display
+        end
+    end
+```
+
 ---
 
 ## 7. Query-budget and performance constraints
@@ -329,12 +455,14 @@ All reads execute under one deferred SQLite snapshot and one captured UTC `asOf`
 
 | Area | Required test proof |
 | --- | --- |
-| **Happy paths** | Create/supersede effective-dated policies (all 4 formulas, `half_up`/`floor`, caps/min); preview & assess in property zone; partial & full waiver; standalone & combined rent+fee receipt; void-and-replace assessment & receipt; `FIN-003` separate `Late fees received` reporting & drill-down; identical assessed breakdown across `operator`/`tenant`/`owner` read projections. |
+| **Happy paths** | Create/supersede effective-dated policies (all 4 formulas, `half_up`/`floor`, caps/min); preview & explicit assess in property zone; write-authorized `POST /api/late-fees/sync` automatic catch-up (scoped by `leaseId`/`propertyId`/`rentExpectationId`, cursor-paged past 500+ older candidates, advancing `rentLedgerRevision` via `auto_assess_late_fees` command ledger); partial & full per-occurrence waiver; lease-level waiver & revoke (permanently excluding pre-waiver/during-waiver one-time periods and waived daily intervals); standalone & combined rent+fee receipt; void-and-replace assessment & receipt; `FIN-003` separate `Late fees received` reporting & drill-down; identical assessed breakdown across `operator`/`tenant`/`owner` read projections. |
+| **Automatic write boundary & hosted auth** | `GET /api/leases/{leaseId}/late-fee-assessments` and `GET /api/late-fee-assessments` perform zero writes (assessments and audit unchanged); hosted `POST /api/late-fees/sync` succeeds for admitted writers (`records.write` + CSRF) and rejects read-only callers (`403`); bulk lease-level waiver (`waiveOpenAssessments: true`) rejects atomically (`409`) when any open fee has a processing reservation; `D9` guard skips auto-assessment when a voided/returned receipt had prevented eligibility under either `unpaid_rent_at_grace_end` or `current_unpaid_rent`. |
 | **Invalid combinations** | Missing `rule_basis` or unconfirmed policy; overlapping policy effective dates; invalid formula/field pairings; daily formula without cap or `max_accrual_days`; `per_period_min_minor > per_period_cap_minor`; future `asOfDate` assessment; assessment within grace period; prorated period excluded by policy; voiding policy/expectation/assessment with active dependent children; waiving more than unpaid remaining balance; stale `previewFingerprint` or `expectedRevision`; `rent_only` autopay mandate attempting to include late fees. |
 | **Idempotency & retry** | Exact `idempotencyKey` replay on policy create, assess, waive, void, and fee receipt returns identical original response without duplicate charge/audit; changed payload under same key returns `409`; concurrent double-assess on same `(expectation, occurrence)` commits once and conflicts the second; lost response recovers via `/api/finance/operations/by-key/{key}`. |
 | **Transaction rollback** | Fault injected during assessment insert, audit write, combined rent+fee receipt split, or `PAY-001` outcome application leaves zero partial charges, receipts, allocations, or revision increments. |
 | **Persistence & schema** | `0001_initial_schema.py` matches SQLAlchemy metadata and workspace schema fingerprint; SQLite CHECK constraints, partial unique indexes, and immutability triggers reject direct tampering (`UPDATE`/`DELETE` on waivers/assessments); invalid `calculation_snapshot_json` rejected. |
 | **Backup & restore** | `LOCAL-002` encrypted backup/restore preserves policy versions, frozen assessment snapshots, waivers, fee receipts, `payment_batch_id` links, command receipts, and audit history with stable UUIDs; runtime continuations invalidate cleanly. |
+| **Nightly assessment before backup** | With no operator activity, verify that eligible fees from the completed pass appear in the restored nightly snapshot with their audit and command records. Verify independent workspace runs, overlapping sync and retries without duplicate charges, and a failed or timed-out pass that leaves a visible assessment failure while the backup still captures committed data. |
 | **Query budget / N+1** | Automated SQL statement counter verifies preview ≤ 8 `SELECT`s and list/queue ≤ 6 `SELECT`s with identical query counts for 1 vs 50 rows; `FIN-003` reporting adds ≤ 1 `SELECT`. |
 | **Browser & accessibility** | Packaged Playwright tests for policy setup, preview invalidation on edit, assessment confirmation, waive/void dialogs, combined receipt entry, `sourceDriftWarning` visibility, failed-read unavailable state (no false zero), Light/Dark themes, keyboard focus restoration, and 390px/900px/1440px reflow. |
 
@@ -343,6 +471,11 @@ All reads execute under one deferred SQLite snapshot and one captured UTC `asOf`
 ## 10. Implementation status and checkpoint
 
 All design decisions (`D1–D15`) and implementation slices (`1–6`) are complete. Consolidated delivery summary and validation results: [FIN-009_CHECKPOINT.md](FIN-009_CHECKPOINT.md).
+
+H05-LF.1–4 implement bounded Finance catch-up, nightly backup integration and separate
+assessment status in **Money → Late fees**. The Pilot 0 host-side worker passed packaged
+synthetic qualification. Managed rollout and live verification remain pending.
+See the [H05 follow-up checkpoint](../hosting/design/HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md#h05-lf4-checkpoint).
 
 | Slice | Status |
 | --- | --- |

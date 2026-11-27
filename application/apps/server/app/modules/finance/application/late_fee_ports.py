@@ -8,6 +8,14 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 LateFeeReadScope = Literal["operator", "tenant", "owner"]
+NightlyAssessmentOutcome = Literal["completed", "failed", "timed_out", "unavailable"]
+
+
+@dataclass(frozen=True)
+class NightlyAssessmentAttempt:
+    cutoff: datetime
+    completed_at: datetime
+    outcome: NightlyAssessmentOutcome
 
 
 @dataclass(frozen=True)

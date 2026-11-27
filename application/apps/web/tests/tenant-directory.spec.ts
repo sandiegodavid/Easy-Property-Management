@@ -225,7 +225,10 @@ test("browse tenants pages without gaps and preserves browse on return and archi
   expect(included).toContain(`/tenants?identity=${archived.id}`);
   const selected = cards.first();
   const returnUrl = page.url();
-  await selected.click();
+  await expect(selected).not.toContainText("View tenant details");
+  const detailPath = await selected.getAttribute("href");
+  await selected.press("Enter");
+  await expect(page).toHaveURL(new URL(detailPath!, returnUrl).href);
   await page.getByRole("link", { name: "← Back to Tenants", exact: true }).click();
   await expect(page).toHaveURL(returnUrl);
   await directory.getByRole("searchbox", { name: "Search tenants", exact: true }).fill(term);

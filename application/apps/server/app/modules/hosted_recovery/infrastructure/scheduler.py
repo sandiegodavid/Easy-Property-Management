@@ -9,11 +9,22 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from functools import partial
 import hashlib
+import json
 import logging
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
+from time import monotonic, sleep
 from uuid import uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+from app.modules.finance.application.late_fee_ports import (
+    NightlyAssessmentAttempt,
+    NightlyAssessmentOutcome,
+)
 
 from app.modules.hosted_admin.application.recovery_contracts import (
     AdminRecoveryCommand,
@@ -33,6 +44,48 @@ logger = logging.getLogger("epm.hosted_recovery.scheduler")
 NIGHTLY_INTERVAL_MS = 24 * 60 * 60 * 1000
 WATCHDOG_INTERVAL_SECONDS = 3600
 DEFAULT_JITTER_WINDOW_SECONDS = 3600
+NIGHTLY_ASSESSMENT_BUDGET_SECONDS = 30
+ASSESSMENT_CONTENTION_DELAY_SECONDS = 0.25
+
+
+class NightlyAssessmentUnavailable(RuntimeError):
+    """The owning workspace cannot admit scheduled Finance work."""
+
+
+def _sqlite_contention(error: OperationalError) -> bool:
+    code = getattr(error.orig, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in {SQLITE_BUSY, SQLITE_LOCKED}
+
+
+def _utc_time(milliseconds: int) -> datetime:
+    return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=milliseconds)
+
+
+def _run_nightly_assessment(
+    assess: Callable[[datetime, float], None], cutoff: datetime
+) -> NightlyAssessmentOutcome:
+    deadline = monotonic() + NIGHTLY_ASSESSMENT_BUDGET_SECONDS
+    for attempt in range(2):
+        if monotonic() >= deadline:
+            return "timed_out"
+        try:
+            assess(cutoff, deadline)
+        except NightlyAssessmentUnavailable:
+            return "unavailable"
+        except TimeoutError:
+            return "timed_out"
+        except OperationalError as error:
+            if attempt == 0 and _sqlite_contention(error):
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return "timed_out"
+                sleep(min(ASSESSMENT_CONTENTION_DELAY_SECONDS, remaining))
+                continue
+            return "failed"
+        except Exception:
+            return "failed"
+        return "completed"
+    return "failed"
 
 
 def deterministic_nightly_jitter_seconds(
@@ -88,6 +141,8 @@ class WorkspaceBackupScheduler:
         nightly_interval_ms: int = NIGHTLY_INTERVAL_MS,
         watchdog_interval_seconds: float = WATCHDOG_INTERVAL_SECONDS,
         jitter_window_seconds: int = DEFAULT_JITTER_WINDOW_SECONDS,
+        capture_enabled: bool = True,
+        assessment_publisher: Callable[[NightlyAssessmentAttempt], None] | None = None,
     ):
         self.recovery_service = recovery_service
         self.deployment_id = deployment_id
@@ -96,17 +151,14 @@ class WorkspaceBackupScheduler:
         self.clock = clock
         self.nightly_interval_ms = nightly_interval_ms
         self.watchdog_interval_seconds = watchdog_interval_seconds
+        self.capture_enabled = capture_enabled
+        self.assessment_publisher = assessment_publisher
         self.jitter_ms = (
             deterministic_nightly_jitter_seconds(workspace_id, window_seconds=jitter_window_seconds)
             * 1000
         )
 
-    def run_once(self) -> bool:
-        """Evaluate freshness/watchdog and run nightly capture if due. Returns True if captured."""
-        if hasattr(self.recovery_service, "mark_dirty_if_diverged"):
-            self.recovery_service.mark_dirty_if_diverged()
-        snap = self.recovery_service.evaluate_freshness()
-        now = self.clock()
+    def _is_due(self, snap, now: int) -> bool:
         last_protected_at = snap.last_verified_at
         if (
             getattr(snap, "protection_state", None) == "unchanged"
@@ -114,14 +166,51 @@ class WorkspaceBackupScheduler:
             and getattr(snap, "last_checked_at", None) is not None
         ):
             last_protected_at = max(last_protected_at, int(snap.last_checked_at))
-        due = _is_nightly_slot_due(
+        return _is_nightly_slot_due(
             now=now,
             last_protected_at=last_protected_at,
             interval_ms=self.nightly_interval_ms,
             jitter_ms=self.jitter_ms,
         )
-        if not due:
+
+    def run_once(
+        self,
+        *,
+        assess_late_fees: Callable[[datetime, float], None] | None = None,
+        force_capture: bool = False,
+    ) -> bool:
+        """Submit a due nightly capture after the optional Finance catch-up."""
+        if hasattr(self.recovery_service, "mark_dirty_if_diverged"):
+            self.recovery_service.mark_dirty_if_diverged()
+        snap = self.recovery_service.evaluate_freshness()
+        if not self.capture_enabled:
             return False
+        now = self.clock()
+        if not force_capture and not self._is_due(snap, now):
+            return False
+        if assess_late_fees is not None:
+            cutoff = _utc_time(now)
+            outcome = _run_nightly_assessment(assess_late_fees, cutoff)
+            attempt = NightlyAssessmentAttempt(cutoff, _utc_time(max(now, self.clock())), outcome)
+            logger.log(
+                logging.INFO if outcome == "completed" else logging.WARNING,
+                "nightly_late_fee_assessment %s",
+                json.dumps(
+                    {
+                        "workspace_id": self.workspace_id,
+                        "outcome": outcome,
+                        "cutoff": attempt.cutoff.isoformat(),
+                        "completed_at": attempt.completed_at.isoformat(),
+                    }
+                ),
+            )
+            if self.assessment_publisher is not None:
+                try:
+                    self.assessment_publisher(attempt)
+                except Exception:
+                    logger.warning("Nightly late-fee assessment status could not be saved.")
+            # Finance (including a partially successful pass) can change the source.
+            snap = self.recovery_service.evaluate_freshness()
         day_bucket = now // NIGHTLY_INTERVAL_MS
         rev = max(1, snap.revision)
         scope = WorkspaceScope(operator_id=self.operator_id, workspace_id=self.workspace_id)
@@ -151,10 +240,16 @@ class WorkspaceBackupScheduler:
         self.recovery_service.execute(actor, command)
         return True
 
-    async def run_forever(self, stop_event: asyncio.Event) -> None:
+    async def run_forever(
+        self,
+        stop_event: asyncio.Event,
+        *,
+        assess_late_fees: Callable[[datetime, float], None] | None = None,
+    ) -> None:
         while not stop_event.is_set():
             await _run_tick_shielded(
-                self.run_once, "Workspace nightly backup scheduler tick failed."
+                partial(self.run_once, assess_late_fees=assess_late_fees),
+                "Workspace nightly backup scheduler tick failed.",
             )
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=self.watchdog_interval_seconds)

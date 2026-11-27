@@ -8,15 +8,7 @@ The dataset and scripts live in [`application/demo/`](../../application/demo/). 
 
 Prepare the project Python environment and npm dependencies using the [repository setup instructions](../../README.md#prepare-a-development-checkout). Run all commands below from `application/`. They invoke `.venv/bin/python` explicitly, so activating the environment or having a system `python` command is not required.
 
-In each new terminal, select the same interpreter for npm's Python tooling:
-
-```bash
-export EPM_PYTHON="$PWD/.venv/bin/python"
-```
-
-If `.venv/bin/python` is missing, complete the repository setup first. If your project environment lives elsewhere, substitute its Python executable in these commands and in `EPM_PYTHON`.
-
-The npm tooling prefers this `application/.venv` environment when `EPM_PYTHON` is unset, falling back to the repository-level environment. If a build reports stale contracts after dependency changes, run `npm run contracts:generate`, review the generated changes, then rebuild using the same interpreter. Different FastAPI/Pydantic versions can generate different OpenAPI snapshots.
+The npm tooling uses the same `application/.venv` environment by default. If a build reports stale contracts, clear any interpreter override with `unset EPM_PYTHON` and run `.venv/bin/python -m pip install -e '.[dev]'` before rebuilding. The development dependencies pin FastAPI and Pydantic to reproduce the checked-in contracts.
 
 ### 1. Generate the workspace
 
@@ -82,8 +74,8 @@ Open the corresponding loopback URL, for example `http://127.0.0.1:8002/properti
 | Group                                    | Properties                                                      | Scenario/activity                                                                                                                                                         |
 | ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Local operator                           | 4: vacant cottage, rented home, rented office, two-suite office | 2 maintenance issues including 1 upcoming furnace appointment, 2 communications, 12 expenses                                                                              |
-| Morgan Chen (Owner 1)                    | 2 rented homes                                                  | 2 maintenance issues including 1 routine inspection appointment, 1 unpaid rent expectation with follow-up Task, 1 communication, 8 expenses, 1 next-month rent prepayment |
-| Sam Rivera (Owner 2)                     | 5: three condo units, rented home, rented office                | 5 maintenance issues including 2 urgent issues with 3 competing quotes each, 3 communications, 1 condition inspection draft, 20 expenses, 1 repair appointment            |
+| Morgan Chen (Owner 1)                    | 2 rented homes                                                  | 2 maintenance issues including 1 routine inspection appointment, 1 unpaid rent expectation with follow-up Task, 1 residential initial + daily late-fee scenario (USD 50.00 initial + USD 10.00/day, capped at USD 100.00; prior month accrued 9 days to USD 130.00, capped to USD 100.00, USD 20.00 courtesy partial waiver, USD 80.00 paid via combined rent + late-fee check; current month unassessed for live preview), 1 communication, 8 expenses, 1 next-month rent prepayment |
+| Sam Rivera (Owner 2)                     | 5: three condo units, rented home, rented office                | 5 maintenance issues including 2 urgent issues with 3 competing quotes each, 1 commercial percentage late-fee scenario on Owner 2 Office (5% capped at USD 250.00; prior month assessed USD 160.00 and unpaid), 3 communications, 1 condition inspection draft, 20 expenses, 1 repair appointment |
 | Local operator + Morgan + Sam            | Alder House — Co-owned                                          | Vacant home with three current owners; leasing status deliberately unclassified to demonstrate status review; no fabricated lease or expenses                             |
 | Morgan + Sam + Priya Shah + Elena Torres | Magnolia House — Four Owners                                    | Vacant home with four current client owners and no local-operator ownership; open for leasing now; no fabricated lease or expenses                                        |
 
@@ -96,6 +88,10 @@ The generated workspace contains:
 | Executed leases                |       9 |
 | Tenants / lease participants   | 12 / 12 |
 | Fully funded security deposits |       9 |
+| Late-fee policy versions       |       2 |
+| Late-fee assessments           |       2 |
+| Late-fee waivers               |       1 |
+| Late-fee receipts              |       1 |
 | Providers                      |      20 |
 | Paid expenses                  |      40 |
 | Recorded communications        |       6 |
@@ -126,6 +122,8 @@ Office properties are included in the property totals. The three Riverbend condo
 
 Owner 1's inspection appointment belongs to a separate low-priority plumbing issue. The unpaid-rent scenario lives in Finance and Tasks rather than Maintenance. The condition report remains a reviewable pre-move-in draft, and quotes remain available for comparison without an automatic acceptance.
 
+Two leases include synthetic late-fee scenarios covering both residential initial-plus-daily accrual with a per-period cap and commercial percentage fees. **Birch Townhome — Rent Follow-up** (`Lease Section 6(b) — Late Charge Policy`, USD 50.00 initial + USD 10.00/day after a 5-day grace period, capped at USD 100.00) begins in the prior month: its prior-month late fee accrued across 9 delinquent days (`USD 50.00 + 8 × USD 10.00 = USD 130.00`, capped at `USD 100.00`), received a USD 20.00 first-time courtesy partial waiver, and had the remaining USD 80.00 paid alongside prior-month rent in a single combined check (`Check •••• 4412`) on the first of the current month so **Money → Reporting** immediately shows **Late fees received: USD 80.00**; its current-month rent remains unpaid and automatically assesses once past the grace period (visible directly on the Rent due detail page, Lease Details, and **Money → Late fees**, where you can waive it per occurrence or at the lease level). **Owner 2 Office** (`Commercial Lease Exhibit C §4 — Late Payment Charge`, 5% of unpaid rent capped at USD 250.00 after a 5-day grace period) also begins in the prior month: its prior-month rent was paid late and its USD 160.00 assessed late fee (`USD 3,200.00 × 5.00%`) remains **Unpaid** in **Money → Late fees** for payment, waiver, or void testing.
+
 Maintenance includes 1 issue in Portland, 3 in Austin, 3 in Princeton and 2 in New York, including the original issues. Austin adds office lighting and a dripping tap at Birch Townhome; Princeton adds a kitchen outlet at Spruce House and uneven office cooling; New York adds a slow drain at Riverbend Condo 103. These additions do not create extra appointments or quotes. Generate a fresh workspace to see the complete updated dataset; verification checks the persisted issue totals by city.
 
 ## Dates and repeatability
@@ -141,13 +139,15 @@ The 14 properties use fictional street addresses in four cities. Property time z
 
 Verification checks this distribution, persisted addresses and resolved time zones. Seeded appointments, conversations and the rent follow-up use their property's time zone. The property, tenant, ownership and financial scenarios retain their existing counts. To apply these locations, generate a fresh workspace; resuming an existing journal preserves its original addresses.
 
-The first generation captures today's date in `America/Los_Angeles`. Resuming reuses that date, while the running application continues to use its real clock. Rent is scheduled through the following month: one current-month expectation remains unpaid and an actual prepayment is allocated to next month. On the first day of the month, current-month rent is due rather than late.
+The first generation captures today's date in `America/Los_Angeles` for the scenario and its rent periods. Lease move-in and execution use the scenario date or the property's current local date, whichever is later. Rent is scheduled through the following month: one current-month expectation remains unpaid and an actual prepayment is allocated to next month. On the first day of the month, current-month rent is due rather than late.
 
 Dates age normally. To refresh an interactive demo, generate into a new empty directory using the current date. For controlled fixtures, the generator accepts `--as-of YYYY-MM-DD`; this sets scenario dates without freezing the application clock.
 
 ## Resume or customize generation
 
 Rerun the same seed command with the same workspace path to resume an interrupted run. Original keyed requests are journaled before submission, and completed steps reuse their recorded results without creating duplicate records.
+
+If a demo draft's move-in date has passed, the seeder advances it to the property's current date before execution, provided the contract is still in effect. If a pending execution is rejected on replay because its move-in date passed, rerun once more so the seeder can update the draft. Use a fresh destination if the draft's contract has already expired.
 
 The generator refuses a populated destination without its own journal and does not reset or delete a workspace. Keep the sibling runtime directory with its workspace so the journal and scenario catalog remain available. After changing `dataset.json`, use a new empty destination; an existing journal retains its original records.
 

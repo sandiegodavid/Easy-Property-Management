@@ -19,6 +19,7 @@ This is the master navigation index for the accepted `HOSTED-001` specification 
 | Subscriptions, storage and runtime behavior | [subscriptions-storage-and-runtime.md](mvp/subscriptions-storage-and-runtime.md) |
 | Per-tier physical storage sizing acceptance | [Measured peaks, margins and exhaustion checks](mvp/subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance) |
 | Backup, recovery and retirement | [recovery.md](mvp/recovery.md) |
+| H05 follow-up: late-fee assessment before nightly backup | [Implementation slices and acceptance tests](HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md) |
 | Independent releases and operator update experience | [releases.md](mvp/releases.md) |
 | Monitoring, operations and source references | [operations-and-sources.md](mvp/operations-and-sources.md) |
 | Delivery plan and Pilot 0 | [delivery-plan.md](mvp/delivery-plan.md) |

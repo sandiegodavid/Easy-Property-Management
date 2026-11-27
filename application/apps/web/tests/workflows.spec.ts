@@ -496,6 +496,7 @@ test("provider directory presents services and preferences without identity or c
   ).toBeVisible();
   await expect(directory.getByText("2 providers on this page", { exact: true })).toBeVisible();
   const card = directory.getByRole("link", { name: created.party.displayName, exact: true });
+  await expect(card).not.toContainText("View provider");
   await expect(card).toContainText("Plumbing repair");
   await expect(card).toContainText("Preferred");
   await expect(
@@ -531,6 +532,9 @@ test("provider directory presents services and preferences without identity or c
     );
     expect(violations).toEqual([]);
   }
+  await card.press("Enter");
+  await expect(page).toHaveURL(`/providers/${created.party.id}/details`);
+  await page.goBack();
   await directory.getByRole("combobox", { name: "Preference", exact: true }).selectOption("avoid");
   await expect(directory.locator(".provider-directory-card")).toHaveCount(1);
   await directory

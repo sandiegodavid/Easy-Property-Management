@@ -5,7 +5,6 @@ import { expect, test, type Page } from "@playwright/test";
 // submits a workflow, so the seeded records stay intact for demo/verify.py.
 //
 // Prerequisites (from application/):
-//   export EPM_PYTHON="$PWD/.venv/bin/python"
 //   .venv/bin/python demo/seed.py --workspace "$HOME/Desktop/Property-Management-Data/synthetic-demo"
 //   .venv/bin/python demo/serve.py
 //
@@ -145,4 +144,19 @@ test("create lease draft opens the lease workflow", async ({ page }) => {
     page.getByRole("heading", { name: "Create lease draft", exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel("Contract starts on (required)", { exact: true })).toBeVisible();
+});
+
+test("birch townhome lease detail shows its late-fee policy and paid assessment", async ({
+  page,
+}) => {
+  await page.goto("/leasing");
+  const card = leaseCardFor(page, "Birch Townhome — Rent Follow-up");
+  await card.getByRole("link").first().click();
+  await expect(page).toHaveURL(/\/leases\/[^/]+\/details$/);
+  const lateFees = page.getByRole("region", { name: "Late fees", exact: true });
+  await expect(lateFees).toBeVisible();
+  await expect(lateFees).toContainText("Lease Section 6(b) — Late Charge Policy");
+  await expect(lateFees).toContainText("USD 50.00 initial + USD 10.00/day");
+  await expect(lateFees).toContainText("Assessed USD 100.00");
+  await expect(lateFees).toContainText("Remaining USD 0.00");
 });

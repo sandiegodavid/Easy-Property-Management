@@ -4,16 +4,19 @@ import asyncio
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 import socket
 from threading import RLock
+from time import monotonic
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI
 from pydantic import TypeAdapter
 from sqlalchemy import Engine, text
 
+from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
 from app.modules.hosted_access.application.handoff_channel import SourceInspection
 from starlette.responses import JSONResponse
 
@@ -60,8 +63,12 @@ from app.modules.hosted_access.infrastructure.handoff_channel import (
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
+from app.modules.hosted_recovery.infrastructure.scheduler import (
+    NightlyAssessmentUnavailable,
+    WorkspaceBackupScheduler,
+)
 from app.platform.hosted_contracts.authority import ServiceAuthority
-from app.platform.sqlite_engine import immediate_transaction
+from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
 from app.platform.hosted_writer_lock import HostedWriterLock
 from app.platform.attempt_fences import PreparedEditRequired
 
@@ -89,7 +96,71 @@ class OperatorIdentityInputs:
     maintenance_reader: Callable | None = None
     recovery_service: object | None = None
     recovery_mode: bool = False
-    background_scheduler: object | None = None
+    background_scheduler: WorkspaceBackupScheduler | None = None
+    nightly_assessment_reader: Callable[[], NightlyAssessmentAttempt | None] | None = None
+
+
+def build_nightly_late_fee_callback(
+    late_fees, runtime, recovery, *, database, access_engine, maintenance_active, namespaces
+):
+    """Bind internal Finance work to an owned, fenced workspace runtime."""
+    scope_params = {
+        "deployment_id": recovery.deployment_id,
+        "operator_id": recovery.operator_id,
+        "workspace_id": recovery.workspace_id,
+    }
+
+    def assess(cutoff: datetime, deadline: float) -> None:
+        def check_deadline():
+            if monotonic() >= deadline:
+                raise TimeoutError("Nightly late-fee admission exceeded its deadline.")
+
+        def validate_runtime():
+            check_deadline()
+            if (
+                not runtime.ready
+                or not runtime.can_write
+                or runtime.workspace_id != recovery.workspace_id
+            ):
+                raise NightlyAssessmentUnavailable()
+
+        def validate_write():
+            validate_runtime()
+            if maintenance_active is not None and maintenance_active():
+                raise NightlyAssessmentUnavailable()
+            check_deadline()
+
+        @contextmanager
+        def admit_write():
+            # Lifecycle mutations, including restore drain, share this source writer fence.
+            with immediate_transaction(access_engine, check_deadline=check_deadline) as access:
+                enabled = access.execute(
+                    text(
+                        "SELECT 1 FROM main.access_meta WHERE id = 1 "
+                        "AND deployment_id = :deployment_id AND operator_id = :operator_id "
+                        "AND workspace_id = :workspace_id AND effective_access = 'enabled' "
+                        "AND maintenance_operation_id IS NULL"
+                    ),
+                    scope_params,
+                ).scalar_one_or_none()
+                if enabled is None:
+                    raise NightlyAssessmentUnavailable()
+                validate_write()
+                yield validate_write
+
+        validate_runtime()
+        with recovery.nightly_assessment_source(database, check_deadline=check_deadline) as active:
+            if not active:
+                raise NightlyAssessmentUnavailable()
+            # Admit even a no-op pass before Finance reads from the workspace.
+            with admit_write():
+                pass
+            with workspace_mutation_scope(
+                database, admit_write, namespaces=namespaces, prepared_form=None
+            ):
+                late_fees.sync_workspace_auto_assessments(cutoff=cutoff, deadline=deadline)
+
+    return assess
 
 
 def managed_entry_metadata(inputs):
@@ -357,12 +428,27 @@ def compose_operator_identity(
     )
     if inputs.background_scheduler is None:
         return identity_cm
+    if business is None or inputs.recovery_service is None:
+        raise ValueError("The Operator nightly scheduler requires managed business and recovery.")
+    assess_late_fees = build_nightly_late_fee_callback(
+        app.state.late_fee_service,
+        runtime,
+        inputs.recovery_service,
+        database=business.database,
+        access_engine=inputs.engine,
+        maintenance_active=business.inputs.maintenance_active,
+        namespaces=business.namespaces,
+    )
 
     @asynccontextmanager
     async def _identity_and_scheduler():
         stop_event = asyncio.Event()
         async with identity_cm():
-            task = asyncio.create_task(inputs.background_scheduler.run_forever(stop_event))
+            task = asyncio.create_task(
+                inputs.background_scheduler.run_forever(
+                    stop_event, assess_late_fees=assess_late_fees
+                )
+            )
             try:
                 yield
             finally:

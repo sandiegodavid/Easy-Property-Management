@@ -3,10 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TypeVar
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.modules.audit.application.recorder import AuditRecorder
-from app.modules.owner_accounting.domain.models import OwnerRentReport
+from app.modules.owner_accounting.domain.models import OwnerRentReport, OwnerReportError
 from app.modules.owner_accounting.infrastructure.sqlalchemy_models import (
     OwnerRentReportModel,
     OwnerRentReportOperationModel,
@@ -127,6 +127,7 @@ class _Tx:
         status=None,
         has_evidence=None,
         receipt_lifecycle=None,
+        newest_first=False,
         cursor=None,
         limit=101,
     ):
@@ -156,23 +157,32 @@ class _Tx:
                     OwnerRentReportModel.verified_receipt_id,
                 )
             )
+        received_on = OwnerRentReportModel.received_on
+        report_id = OwnerRentReportModel.id
+        name = func.unicode_casefold(OwnerRentReportModel.owner_display_name_snapshot)
+        order = (received_on.desc(), name, report_id) if newest_first else (received_on, report_id)
         if cursor:
+            same_date_after = report_id > cursor[1]
+            if newest_first:
+                cursor_name = self.connection.execute(
+                    select(name).where(report_id == cursor[1], received_on == cursor[0])
+                ).scalar_one_or_none()
+                if cursor_name is None:
+                    raise OwnerReportError(
+                        "The cursor record no longer matches. Start at the first page."
+                    )
+                same_date_after = or_(
+                    name > cursor_name, and_(name == cursor_name, same_date_after)
+                )
             query = query.where(
                 or_(
-                    OwnerRentReportModel.received_on > cursor[0],
-                    and_(
-                        OwnerRentReportModel.received_on == cursor[0],
-                        OwnerRentReportModel.id > cursor[1],
-                    ),
+                    received_on < cursor[0] if newest_first else received_on > cursor[0],
+                    and_(received_on == cursor[0], same_date_after),
                 )
             )
         return [
             OwnerRentReport(**dict(row))
-            for row in self.connection.execute(
-                query.order_by(OwnerRentReportModel.received_on, OwnerRentReportModel.id).limit(
-                    limit
-                )
-            ).mappings()
+            for row in self.connection.execute(query.order_by(*order).limit(limit)).mappings()
         ]
 
     def record_change(self, **change):

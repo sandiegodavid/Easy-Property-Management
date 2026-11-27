@@ -9,6 +9,7 @@ import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { MoneyFacts, moneyRecordUrl } from "./money-records";
+
 import { MoneyScope } from "./money";
 import { ReadableFacts } from "./readable-facts";
 import { formatDate, formatUsd } from "../shared/presentation";
@@ -41,7 +42,7 @@ export function MoneyReporting() {
     throughOn,
     propertyState,
     propertyIds: propertyId ? [propertyId] : [],
-    pageSize: 25,
+    pageSize: 20,
     cursor,
     sourceRevision,
   };
@@ -284,38 +285,45 @@ export function MoneyReporting() {
           <p>
             {sources.data.matchingTotal} source records · Total {formatUsd(sources.data.total)}
           </p>
-          {sources.data.items.map((item) => {
-            const url =
-              item.sourceKind === "rent_receipt"
-                ? moneyRecordUrl("receipt", item.sourceId)
-                : item.sourceKind === "late_fee_receipt"
-                  ? moneyRecordUrl("late_fee_receipt", item.sourceId)
-                  : item.sourceKind === "expense" || item.sourceKind === "expense_refund"
-                    ? moneyRecordUrl("expense", item.parentId ?? item.sourceId)
-                    : item.sourceKind === "settlement_credit" ||
-                        item.sourceKind === "settlement_deduction"
-                      ? moneyRecordUrl("settlement", item.sourceId)
-                      : item.accountId
-                        ? moneyRecordUrl("deposit", item.accountId)
-                        : undefined;
-            return (
-              <article className="reporting-source-row" key={`${item.sourceKind}:${item.sourceId}`}>
-                <header className="child-record-heading">
-                  <h4>{metricName(item.sourceKind.replaceAll("_", " "))}</h4>
-                  <strong className="reporting-contribution">{formatUsd(item.contribution)}</strong>
-                </header>
-                <ReadableFacts
-                  value={{
-                    businessOn: item.businessOn,
-                    status: item.lifecycle,
-                    reason: item.reason,
-                  }}
-                  fields={["businessOn", "status", "reason"]}
-                />
-                {url && <Link to={url}>View source record</Link>}
-              </article>
-            );
-          })}
+          <div className="money-record-list">
+            {sources.data.items.map((item) => {
+              const url =
+                item.sourceKind === "rent_receipt"
+                  ? moneyRecordUrl("receipt", item.sourceId)
+                  : item.sourceKind === "late_fee_receipt"
+                    ? moneyRecordUrl("late_fee_receipt", item.sourceId)
+                    : item.sourceKind === "expense" || item.sourceKind === "expense_refund"
+                      ? moneyRecordUrl("expense", item.parentId ?? item.sourceId)
+                      : item.sourceKind === "settlement_credit" ||
+                          item.sourceKind === "settlement_deduction"
+                        ? moneyRecordUrl("settlement", item.sourceId)
+                        : item.accountId
+                          ? moneyRecordUrl("deposit", item.accountId)
+                          : undefined;
+              return (
+                <article
+                  className="money-record-card reporting-source-row"
+                  key={`${item.sourceKind}:${item.sourceId}`}
+                >
+                  <header className="child-record-heading">
+                    <h4>{metricName(item.sourceKind.replaceAll("_", " "))}</h4>
+                    <strong className="reporting-contribution">
+                      {formatUsd(item.contribution)}
+                    </strong>
+                  </header>
+                  <ReadableFacts
+                    value={{
+                      businessOn: item.businessOn,
+                      status: item.lifecycle,
+                      reason: item.reason,
+                    }}
+                    fields={["businessOn", "status", "reason"]}
+                  />
+                  {url && <Link to={url}>View source record</Link>}
+                </article>
+              );
+            })}
+          </div>
         </>
       )}
       {accounts.data && metric === "recordedDepositObligation" && (
@@ -323,25 +331,27 @@ export function MoneyReporting() {
           <PageAsOf asOf={accounts.data.asOf} />
           <p>{accounts.data.matchingTotal} deposit accounts</p>
           <MoneyFacts value={accounts.data.totals} fields={Object.keys(accounts.data.totals)} />
-          {accounts.data.items.map((item) => (
-            <article className="child-record-card deposit-obligation-card" key={item.accountId}>
-              <h4>Deposit obligation</h4>
-              <Link to={moneyRecordUrl("deposit", item.accountId)}>
-                Open deposit obligation source
-              </Link>
-              <MoneyFacts
-                value={item}
-                fields={[
-                  "recordedDepositObligation",
-                  "agreedAmount",
-                  "varianceAmount",
-                  "unsettledReceiptAmount",
-                  "requiresReview",
-                  "unresolved",
-                ]}
-              />
-            </article>
-          ))}
+          <div className="money-record-list">
+            {accounts.data.items.map((item) => (
+              <article className="child-record-card deposit-obligation-card" key={item.accountId}>
+                <h4>Deposit obligation</h4>
+                <Link to={moneyRecordUrl("deposit", item.accountId)}>
+                  Open deposit obligation source
+                </Link>
+                <MoneyFacts
+                  value={item}
+                  fields={[
+                    "recordedDepositObligation",
+                    "agreedAmount",
+                    "varianceAmount",
+                    "unsettledReceiptAmount",
+                    "requiresReview",
+                    "unresolved",
+                  ]}
+                />
+              </article>
+            ))}
+          </div>
         </>
       )}
       {result.data &&

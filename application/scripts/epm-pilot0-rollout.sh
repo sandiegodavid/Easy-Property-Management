@@ -228,9 +228,6 @@ require_private_tmp_path() {
 
 resolve_python() {
   local candidate="${EPM_PYTHON:-$application/.venv/bin/python}"
-  if [[ ! -x "$candidate" ]]; then
-    candidate="$repo/.venv/easy-property-management/bin/python"
-  fi
   [[ -x "$candidate" ]] || die "Python interpreter not found. Set EPM_PYTHON or create application/.venv."
   printf '%s\n' "$candidate"
 }

@@ -36,14 +36,9 @@ for tool in node npm uv; do
   fi
 done
 
-if [[ -n "${EPM_PYTHON:-}" ]]; then
-  build_python="$EPM_PYTHON"
-elif [[ -x "$application_dir/.venv/bin/python" ]]; then
-  build_python="$application_dir/.venv/bin/python"
-elif [[ -x "$application_dir/../.venv/easy-property-management/bin/python" ]]; then
-  build_python="$application_dir/../.venv/easy-property-management/bin/python"
-else
-  printf 'No project Python environment found. Install dependencies and set EPM_PYTHON.\n' >&2
+build_python="${EPM_PYTHON:-$application_dir/.venv/bin/python}"
+if [[ ! -x "$build_python" ]]; then
+  printf 'Python interpreter is unavailable: %s. Create application/.venv or correct EPM_PYTHON.\n' "$build_python" >&2
   exit 1
 fi
 # Resolve before changing directories, including a caller-relative override.

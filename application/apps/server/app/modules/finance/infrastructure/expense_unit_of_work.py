@@ -17,7 +17,7 @@ from app.modules.finance.domain.expense_models import (
     ExpenseRefund,
     normalized_label,
 )
-from app.modules.finance.domain.models import FinanceConflictError
+from app.modules.finance.domain.models import FinanceConflictError, FinanceError
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseCategoryModel,
@@ -192,17 +192,34 @@ class _Transaction:
                 if has_evidence
                 else ExpenseModel.id.not_in(evidence_ids)
             )
+        paid_on = ExpenseModel.paid_on
+        expense_id = ExpenseModel.id
+        name = func.unicode_casefold(ExpenseModel.payee_name)
+        newest_first = filters.get("newest_first", False)
+        order = (
+            (paid_on.desc(), name, expense_id)
+            if newest_first
+            else (paid_on.desc(), expense_id.desc())
+        )
         cursor = filters.get("cursor")
         if cursor:
-            query = query.where(
-                or_(
-                    ExpenseModel.paid_on < cursor[0],
-                    and_(ExpenseModel.paid_on == cursor[0], ExpenseModel.id < cursor[1]),
+            if newest_first:
+                cursor_name = self.connection.execute(
+                    select(name).where(expense_id == cursor[1], paid_on == cursor[0])
+                ).scalar_one_or_none()
+                if cursor_name is None:
+                    raise FinanceError(
+                        "The cursor record no longer matches. Start at the first page."
+                    )
+                same_date_after = or_(
+                    name > cursor_name, and_(name == cursor_name, expense_id > cursor[1])
                 )
+            else:
+                same_date_after = expense_id < cursor[1]
+            query = query.where(
+                or_(paid_on < cursor[0], and_(paid_on == cursor[0], same_date_after))
             )
-        query = query.order_by(ExpenseModel.paid_on.desc(), ExpenseModel.id.desc()).limit(
-            filters.get("limit", 101)
-        )
+        query = query.order_by(*order).limit(filters.get("limit", 101))
         return [Expense(**dict(row)) for row in self.connection.execute(query).mappings()]
 
     def duplicate_expenses(self, item):

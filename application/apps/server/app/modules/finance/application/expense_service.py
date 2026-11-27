@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from app.platform.date_page_cursor import encode_date_cursor
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
@@ -712,7 +713,11 @@ class ExpenseService:
             return {
                 "items": items,
                 "nextCursor": (
-                    f"{page[-1].paid_on}|{page[-1].id}" if len(rows) > command.page_size else None
+                    encode_date_cursor(
+                        "expense", command.newest_first, page[-1].paid_on, page[-1].id
+                    )
+                    if len(rows) > command.page_size
+                    else None
                 ),
             }
 

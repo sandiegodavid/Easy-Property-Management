@@ -16,7 +16,8 @@ protection state, or a prior backup error (or when --force is passed):
      finally block, then waits for Docker health so the container's
      UnixSummaryPublisher relays the healthy state to Admin.
 
-Unchanged, healthy workspaces are skipped with zero container downtime.
+Interim checks skip unchanged, healthy workspaces. The explicit nightly run
+also opens clean workspaces so eligibility can advance with the calendar.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ INVENTORY_DB = Path("/srv/epm/data/host/backup-proxy/inventory.sqlite")
 LOCK_PATH = Path("/run/epm/operator-backup.lock")
 CENTRAL_UID = 65532
 HEALTH_TIMEOUT_SECONDS = 90.0
+MAINTENANCE_NOTICE = Path("/run/epm/maintenance-notice.json")
 
 IN_CONTAINER_BACKUP_CODE = """
 import time
@@ -199,7 +201,7 @@ def _wait_for_healthy(container_name: str, *, timeout: float = HEALTH_TIMEOUT_SE
     raise RuntimeError(f"{container_name} did not report running|healthy within {timeout:.0f}s.")
 
 
-def run_operator_backup(target: OperatorTarget) -> None:
+def run_operator_backup(target: OperatorTarget, *, nightly: bool = False) -> None:
     ctr = target.container_name
     image_ref = subprocess.check_output(
         ["docker", "inspect", "--format", "{{.Image}}", ctr], text=True
@@ -214,6 +216,7 @@ def run_operator_backup(target: OperatorTarget) -> None:
         workspace_slug=target.workspace_slug,
         host_uid=target.host_uid,
         image_ref=image_ref,
+        nightly=nightly,
     )
     subprocess.run(["docker", "stop", ctr], check=True)
     try:
@@ -246,14 +249,25 @@ def run_operator_backup(target: OperatorTarget) -> None:
                 f"type=bind,source=/srv/epm/data/scratch/{target.operator_id},target=/data/scratch",
                 "--mount",
                 "type=bind,source=/run/epm-backup-proxy,target=/run/epm-backup-proxy",
+                *(
+                    [
+                        "--mount",
+                        f"type=bind,source={MAINTENANCE_NOTICE},target={MAINTENANCE_NOTICE},readonly",
+                    ]
+                    if nightly and MAINTENANCE_NOTICE.is_file()
+                    else []
+                ),
                 "--pull",
                 "never",
                 "--entrypoint",
                 "/opt/epm/venv/bin/python",
                 image_ref,
                 "-B",
-                "-c",
-                IN_CONTAINER_BACKUP_CODE,
+                *(
+                    ["-m", "app.bootstrap.pilot0_backup", "--nightly"]
+                    if nightly
+                    else ["-c", IN_CONTAINER_BACKUP_CODE]
+                ),
             ],
             check=True,
         )
@@ -270,7 +284,7 @@ def run_operator_backup(target: OperatorTarget) -> None:
 
 
 def systemd_units() -> dict[str, str]:
-    """Return the host systemd service and 6-hour timer unit contents."""
+    """Return the interim and nightly unit pairs."""
     return {
         "epm-operator-backup.service": (
             "[Unit]\n"
@@ -283,9 +297,29 @@ def systemd_units() -> dict[str, str]:
         ),
         "epm-operator-backup.timer": (
             "[Unit]\n"
-            "Description=Run EPM Pilot 0 Operator verified backup check every 6 hours\n\n"
+            "Description=Run EPM Pilot 0 Operator interim verified backup checks\n\n"
             "[Timer]\n"
-            "OnCalendar=*-*-* 02,08,14,20:00:00 UTC\n"
+            "OnCalendar=*-*-* 08,14,20:00:00 UTC\n"
+            "RandomizedDelaySec=10m\n"
+            "Persistent=true\n\n"
+            "[Install]\n"
+            "WantedBy=timers.target\n"
+        ),
+        "epm-operator-nightly-backup.service": (
+            "[Unit]\n"
+            "Description=EPM Pilot 0 nightly late-fee assessment and verified backup\n"
+            "After=docker.service epm-backup-proxy.service epm-h03-identity.service\n"
+            "Requires=docker.service epm-backup-proxy.service\n\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            "ExecStart=/opt/epm/python/bin/python3 -B "
+            "/opt/epm/pilot0/operator_backup_runner.py --nightly\n"
+        ),
+        "epm-operator-nightly-backup.timer": (
+            "[Unit]\n"
+            "Description=Run EPM Pilot 0 Operator nightly assessment and backup\n\n"
+            "[Timer]\n"
+            "OnCalendar=*-*-* 02:00:00 UTC\n"
             "RandomizedDelaySec=10m\n"
             "Persistent=true\n\n"
             "[Install]\n"
@@ -299,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--operator", dest="operator_id", default=None)
     parser.add_argument("--slug", dest="slug", default=None)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--nightly", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
@@ -306,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     lock_fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX if args.nightly else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             log_event("operator_backup_locked_skip")
             return 0
@@ -315,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         failures = 0
         for target in targets:
             recovery_db = Path(f"/srv/epm/data/control/{target.operator_id}/recovery.sqlite")
-            due, reason = needs_backup(recovery_db, force=args.force)
+            due, reason = needs_backup(recovery_db, force=args.force or args.nightly)
             if not due:
                 log_event(
                     "operator_backup_skipped",
@@ -333,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 continue
             try:
-                run_operator_backup(target)
+                run_operator_backup(target, nightly=args.nightly)
             except Exception as exc:
                 failures += 1
                 log_event(

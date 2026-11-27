@@ -40,7 +40,7 @@ application/
   demo/                         Synthetic portfolio and demo tooling
 ```
 
-Current behavior is documented in the [module and UI guides](docs/README.md#current-modules). [Active designs](docs/active/README.md) describe remaining work; the [document inventory](docs/DOCUMENT_INVENTORY.md) maps historical designs to current references. The [visual demo](demo/operator-experience.html) includes proposed states and is not a capability inventory.
+Current behavior is documented in the [module and UI guides](docs/README.md#current-modules). [Active designs](docs/active/README.md) describe remaining work; the [document inventory](docs/DOCUMENT_INVENTORY.md) maps historical designs to current references. See the [synthetic demo workspace guide](docs/development/demo-workspace.md) for a runnable example.
 
 ## Prepare a development checkout
 
@@ -51,11 +51,10 @@ cd application
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-export EPM_PYTHON="$PWD/.venv/bin/python"
 npm ci
 ```
 
-Keep this Python environment active for the commands below. `EPM_PYTHON` selects the interpreter for Node tooling; otherwise it prefers `application/.venv/bin/python`, then falls back to the repository's `.venv/easy-property-management/bin/python`. Generate and check contracts with the same environment: differing FastAPI/Pydantic versions can produce different OpenAPI snapshots.
+Keep this Python environment active for the commands below. Build and test tooling uses `application/.venv/bin/python` by default. The `dev` extra pins FastAPI and Pydantic to reproduce the checked-in OpenAPI contract. For an existing checkout with an interpreter override, run `unset EPM_PYTHON` to use the project default.
 
 <a id="local-workspace-foundation"></a>
 
@@ -118,7 +117,7 @@ After preparing the Python environment above, run from the repository root:
 
 Omit `--install-deps` for subsequent builds when npm dependencies are already installed. The script works from any directory, runs frontend lint/format/type and generated-contract checks, builds React, packages the wheel, and verifies its entry point, public assets and archive integrity. It prints the artifact's absolute path under `application/dist/`.
 
-Interpreter discovery uses `EPM_PYTHON`, then `application/.venv/bin/python`, then the repository's `.venv/easy-property-management/bin/python`. Run `./application/scripts/build_wheel.sh --help` for options.
+The script uses `application/.venv/bin/python`. For an explicit override, set `EPM_PYTHON` to the absolute path of a prepared interpreter. Run `./application/scripts/build_wheel.sh --help` for options.
 
 For the equivalent manual build, run from `application/` with dependencies installed:
 
@@ -184,7 +183,6 @@ The seeded demo workspace has its own read-only Playwright suite covering the ma
 Run from `application/` after seeding and serving the demo workspace:
 
 ```bash
-export EPM_PYTHON="$PWD/.venv/bin/python"
 .venv/bin/python demo/seed.py --workspace "$HOME/Desktop/Property-Management-Data/synthetic-demo"
 .venv/bin/python demo/serve.py
 npm run test:demo

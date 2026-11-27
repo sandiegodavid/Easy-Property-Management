@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, status
 from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
 
+from app.platform.date_page_cursor import decode_date_cursor
 from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
 
 from app.modules.finance.api.router import Contract
@@ -293,25 +294,19 @@ def build_router(service: OwnerRentReportService, runtime):
         status: ReportStatus | None = None,
         hasEvidence: bool | None = None,
         receiptLifecycle: ReceiptLifecycle | None = None,
+        newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
         ready()
-        parsed = None
-        if cursor is not None:
-            parts = cursor.split("|", 1)
-            if len(parts) != 2:
-                raise api_problem(
-                    422,
-                    "owner_rent_report_validation",
-                    "Cursor must contain a received date and report ID.",
-                )
-            try:
-                parsed = (date.fromisoformat(parts[0]).isoformat(), str(UUID(parts[1])))
-            except ValueError as error:
-                raise api_problem(
-                    422, "owner_rent_report_validation", "Cursor is invalid."
-                ) from error
+        try:
+            parsed = (
+                decode_date_cursor(cursor, "owner-report", newestFirst)
+                if cursor is not None
+                else None
+            )
+        except ValueError as error:
+            raise api_problem(400, "owner_rent_report_validation", str(error)) from error
         return invoke(
             lambda: service.list(
                 owner_party_id=str(ownerPartyId) if ownerPartyId else None,
@@ -324,6 +319,7 @@ def build_router(service: OwnerRentReportService, runtime):
                 has_evidence=hasEvidence,
                 receipt_lifecycle=None if receiptLifecycle is None else receiptLifecycle.value,
                 cursor=parsed,
+                newest_first=newestFirst,
                 page_size=pageSize,
             )
         )

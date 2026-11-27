@@ -42,6 +42,9 @@ from app.modules.hosted_admin.infrastructure.recovery_status_ingest import UnixS
 from app.modules.hosted_recovery.infrastructure.alerting import build_alert_emitter
 from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
 from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
+from app.modules.hosted_recovery.infrastructure.nightly_assessment_status import (
+    NightlyAssessmentStatusStore,
+)
 from app.modules.workspace.application.service import WorkspacePaths
 from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
 from app.modules.hosted_access.infrastructure.shared_identity_entry import (
@@ -78,12 +81,15 @@ class OperatorDeployment(Contract):
     scratch_directory: Path | None = None
     support_contact: EmailAddress | None = None
     recovery_database: Path | None = None
+    backup_capture_owner: Literal["host", "operator"] = "host"
     backup_proxy_socket: Path | None = None
     backup_proxy_uid: Uid | None = None
     recovery_status_socket: Path | None = None
     recovery_status_peer_uid: Uid | None = None
     alert_webhook_url: str | None = None
-    maintenance_notice_path: Path = DEFAULT_MAINTENANCE_NOTICE_PATH
+    maintenance_notice_path: Path = Field(
+        default=DEFAULT_MAINTENANCE_NOTICE_PATH, validate_default=False
+    )
     release_ref: Reference = "rel-hosted-mvp"
     business_schema_revision: Reference = "20260401_0001"
     access_schema_revision: Reference = "access_0001_initial"
@@ -176,13 +182,10 @@ def _read_physical_headroom(workspace: Path, control: Path, scratch: Path) -> Ph
     )
 
 
-@contextmanager
-def candidate(configuration):
-    configuration.check_private_network()
+def protected_workspace(configuration: OperatorDeployment) -> Path:
     business = unique_json(read_private(configuration.workspace_configuration))
     if set(business) != {"localWorkspacePath"}:
         raise ValueError("Authentication candidates accept only an owned workspace mount.")
-    binding = configuration.binding
     control = configuration.access_database.parent
     workspace = Path(business["localWorkspacePath"])
     if (
@@ -193,6 +196,55 @@ def candidate(configuration):
         or control in workspace.parents
     ):
         raise ValueError("Use separate protected access and workspace mounts.")
+    return workspace
+
+
+def validate_operator_access(engine, binding):
+    with engine.connect() as connection:
+        validate_schema(
+            connection, HostedStore.HOSTED_ACCESS, application_directory=application_root()
+        )
+        if connection.execute(
+            text(
+                "SELECT deployment_id, operator_id, workspace_id, binding_id, resource_generation FROM access_meta"
+            )
+        ).all() != [
+            (
+                binding.deployment_id,
+                binding.scope.operator_id,
+                binding.scope.workspace_id,
+                binding.binding_id,
+                binding.resource_generation,
+            )
+        ]:
+            raise ValueError("The retained access store does not match the protected binding.")
+
+
+def validate_operator_recovery(recovery_engine, binding):
+    with recovery_engine.connect() as rec_conn:
+        validate_schema(rec_conn, HostedStore.RECOVERY, application_directory=application_root())
+        # Verify recovery_meta matches configuration.binding (#18a).
+        rec_meta = (
+            rec_conn.execute(
+                text("SELECT deployment_ref, workspace_id FROM recovery_meta WHERE id = 1")
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            rec_meta is None
+            or rec_meta["workspace_id"] != binding.scope.workspace_id
+            or rec_meta["deployment_ref"] != f"dep:{binding.deployment_id}"
+        ):
+            raise ValueError("The retained recovery store does not match the protected binding.")
+
+
+@contextmanager
+def candidate(configuration):
+    configuration.check_private_network()
+    workspace = protected_workspace(configuration)
+    control = configuration.access_database.parent
+    binding = configuration.binding
     signer = IdentitySigner(
         configuration.signing_key_id,
         Ed25519PrivateKey.from_private_bytes(read_private(configuration.signing_key, 32)),
@@ -201,24 +253,7 @@ def candidate(configuration):
     private_file(configuration.access_database)
     engine = create_sqlite_engine(configuration.access_database)
     try:
-        with engine.connect() as connection:
-            validate_schema(
-                connection, HostedStore.HOSTED_ACCESS, application_directory=application_root()
-            )
-            if connection.execute(
-                text(
-                    "SELECT deployment_id, operator_id, workspace_id, binding_id, resource_generation FROM access_meta"
-                )
-            ).all() != [
-                (
-                    binding.deployment_id,
-                    binding.scope.operator_id,
-                    binding.scope.workspace_id,
-                    binding.binding_id,
-                    binding.resource_generation,
-                )
-            ]:
-                raise ValueError("The retained access store does not match the protected binding.")
+        validate_operator_access(engine, binding)
 
         def current_binding():
             # Track post-restore access_epoch advancement when backed by a verified restore_binding receipt (#10).
@@ -254,26 +289,7 @@ def candidate(configuration):
         if configuration.recovery_database is not None:
             private_file(configuration.recovery_database)
             recovery_engine = create_sqlite_engine(configuration.recovery_database)
-            with recovery_engine.connect() as rec_conn:
-                validate_schema(
-                    rec_conn, HostedStore.RECOVERY, application_directory=application_root()
-                )
-                # Verify recovery_meta matches configuration.binding (#18a).
-                rec_meta = (
-                    rec_conn.execute(
-                        text("SELECT deployment_ref, workspace_id FROM recovery_meta WHERE id = 1")
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if (
-                    rec_meta is None
-                    or rec_meta["workspace_id"] != binding.scope.workspace_id
-                    or rec_meta["deployment_ref"] != f"dep:{binding.deployment_id}"
-                ):
-                    raise ValueError(
-                        "The retained recovery store does not match the protected binding."
-                    )
+            validate_operator_recovery(recovery_engine, binding)
             if (
                 configuration.backup_proxy_socket is not None
                 and configuration.backup_proxy_uid is not None
@@ -387,11 +403,19 @@ def candidate(configuration):
                     app.state.epm_ready = False
                     yield TrustedSourceHTTP(app, configuration.gateway_address)
                 else:
-                    active_workspace = (
-                        recovery_service.active_business_directory()
-                        if recovery_service is not None
-                        else workspace
-                    )
+                    active_workspace = workspace
+                    assessment_status = None
+                    if recovery_service is not None:
+                        active_source = recovery_service.active_business_source()
+                        active_workspace, source_generation = active_source
+                        assessment_status = NightlyAssessmentStatusStore(
+                            control,
+                            workspace_id=binding.scope.workspace_id,
+                            source_generation=source_generation,
+                            is_current_source=lambda: (
+                                recovery_service.active_business_source() == active_source
+                            ),
+                        )
                     runtime_ws_config = configuration.workspace_configuration
                     if active_workspace != workspace:
                         runtime_ws_config = control / "active-workspace-config.json"
@@ -461,6 +485,11 @@ def candidate(configuration):
                                 ),
                                 recovery_service=recovery_service,
                                 recovery_mode=False,
+                                nightly_assessment_reader=(
+                                    assessment_status.read
+                                    if assessment_status is not None
+                                    else None
+                                ),
                                 background_scheduler=(
                                     WorkspaceBackupScheduler(
                                         recovery_service,
@@ -468,8 +497,11 @@ def candidate(configuration):
                                         operator_id=binding.scope.operator_id,
                                         workspace_id=binding.scope.workspace_id,
                                         clock=clock,
+                                        assessment_publisher=assessment_status.publish,
+                                        capture_enabled=configuration.backup_capture_owner
+                                        == "operator",
                                     )
-                                    if recovery_service is not None
+                                    if assessment_status is not None
                                     else None
                                 ),
                             ),

@@ -307,7 +307,11 @@ async function save(page: Page, title: string) {
     page.getByText("This is the original committed response.", { exact: true }),
   ).toBeVisible();
 }
-async function expense(request: APIRequestContext, f: Awaited<ReturnType<typeof fixture>>) {
+async function expense(
+  request: APIRequestContext,
+  f: Awaited<ReturnType<typeof fixture>>,
+  payeeName = "Plumber",
+) {
   const categories = await get<
     Schemas["app__modules__finance__api__expense_router__CategoryResponse"][]
   >(request, "/api/expense-categories");
@@ -316,7 +320,7 @@ async function expense(request: APIRequestContext, f: Awaited<ReturnType<typeof 
     idempotencyKey: crypto.randomUUID(),
     propertyId: f.property.id,
     categoryId: categories[0].id,
-    payeeName: "Plumber",
+    payeeName,
     paidByKind: "local_operator",
     paidOn: f.today,
     amount: "120.01",
@@ -498,6 +502,8 @@ test("Money groups the current page by named properties with one batch lookup", 
         group.getByRole("link", { name: f.property.displayName, exact: true }),
       ).toHaveAttribute("href", `/properties/${f.property.id}/overview`);
     }
+    const names = await page.locator(".money-property-group-heading h3").allTextContents();
+    expect(names).toEqual([...names].sort((left, right) => left.localeCompare(right)));
     expect(lookups).toHaveLength(["rent", "expenses", "receipts"].indexOf(tab) + 1);
     expect(individualReads).toHaveLength(0);
   }
@@ -506,6 +512,71 @@ test("Money groups the current page by named properties with one batch lookup", 
     page.getByRole("heading", { name: "Shared expense categories", exact: true }),
   ).toBeVisible();
   expect(lookups).toHaveLength(3);
+});
+
+test("Money follows a ledger cursor only when the operator requests the next results", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const first = await expense(request, f, "First page");
+  const second = await expense(request, f, "Next page");
+  const reads: (string | null)[] = [];
+  await page.route("**/api/expenses?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const cursor = params.get("cursor");
+    expect(params.get("pageSize")).toBe("24");
+    reads.push(cursor);
+    return route.fulfill({
+      json: cursor
+        ? { items: [second], nextCursor: null }
+        : { items: [first], nextCursor: "next-expenses" },
+    });
+  });
+  await page.goto(`/money?tab=expenses&propertyId=${f.property.id}`);
+  await expect(page.getByRole("link", { name: "First page", exact: true })).toBeVisible();
+  expect(reads).toEqual([null]);
+  await page.getByRole("button", { name: "Next results" }).click();
+  await expect(page.getByRole("link", { name: "Next page", exact: true })).toBeVisible();
+  expect(reads).toEqual([null, "next-expenses"]);
+});
+
+test("Money pages expenses independently by property, three at a time", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const second = await fixture(request);
+  for (const property of [f, second]) {
+    for (const name of ["Zulu", "Bravo", "Charlie", "Alpha"]) {
+      await expense(request, property, name);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/money?tab=expenses");
+  const group = page.getByRole("region", { name: f.property.displayName });
+  const cards = group.locator("article h4");
+  const grid = group.locator(".money-record-list");
+  const otherCards = page
+    .getByRole("region", { name: second.property.displayName })
+    .locator("article h4");
+  await expect(cards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  await expect(otherCards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  const columnCount = () =>
+    grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+  expect(await columnCount()).toBe(3);
+  const cardWidth = (await grid.locator("article").first().boundingBox())?.width;
+  await group.getByRole("button", { name: "Next page" }).click();
+  await expect(cards).toHaveText(["Zulu"]);
+  expect((await grid.locator("article").first().boundingBox())?.width).toBe(cardWidth);
+  await expect(otherCards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  await expect(group.getByRole("button", { name: "Next page" })).toBeDisabled();
+  await group.getByRole("button", { name: "Previous page" }).click();
+  await expect(cards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  await page.setViewportSize({ width: 1024, height: 900 });
+  expect(await columnCount()).toBe(2);
+  await page.setViewportSize({ width: 390, height: 900 });
+  expect(await columnCount()).toBe(1);
 });
 
 async function ownerReport(

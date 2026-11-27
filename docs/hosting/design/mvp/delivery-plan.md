@@ -4,7 +4,7 @@
 
 Part of the accepted HOSTED-001 design. Requirements here do not establish implementation, deployment or qualification; Pilot 0 exceptions are in the [delivery plan](delivery-plan.md).
 
-In this guide: [Suggested delivery and acceptance order](#suggested-delivery-and-acceptance-order) · [Pilot 0 — capacity-qualified Free operators](#pilot-0--capacity-qualified-free-operators) · [Implementation slices](#implementation-slices) · [Live Architecture](../../ARCHITECTURE.md) · [Operations Handbook](../../operations/README.md)
+In this guide: [Suggested delivery and acceptance order](#suggested-delivery-and-acceptance-order) · [Pilot 0 — capacity-qualified Free operators](#pilot-0--capacity-qualified-free-operators) · [Implementation slices](#implementation-slices) · [H05 follow-up](#h05-follow-up--late-fee-assessment-before-nightly-backup) · [Live Architecture](../../ARCHITECTURE.md) · [Operations Handbook](../../operations/README.md)
 
 ## Suggested delivery and acceptance order
 
@@ -95,3 +95,20 @@ follows from Pilot 0 alone.
 | H10 | Planned | Independent Admin and per-operator release operations; define future Tenant/Owner release contracts. Admin qualified release/canary/bounded rollout, operator suggested window/time zone/deferral and notices, drain across devices, compatible image/schema checks, safe pre-upgrade recovery. Own release compatibility, update preference/schedule and rollout-operation schema additions. | Qualify old/new component and API/schema combinations; one component update leaves other compatible assignments unchanged. Failed canary halts its rollout; unfinished input survives; admitted work drains; no second writer; automatic data rollback only before post-reopen writes. Pass the [schema acceptance contract](implementation-contracts.md#schema-ownership-and-acceptance-contract). |
 | H11 | Planned | Free idle suspension/wake. All-device human activity, owned-work gates, gateway deduplicated wake, safe waking/error UI and independent due-work scheduling. Own runtime desired/observed state, wake-operation and bounded activity-state schema additions where durable state is required. | Polling never keeps a workspace alive; no suspended admitted work; wake/reboot storms bounded; no automatic write replay. Measure cold/warm latency; paid stays warm initially. Pass the [schema acceptance contract](implementation-contracts.md#schema-ownership-and-acceptance-contract). |
 | H12 | Planned | Paid pilot and capacity qualification (including Google OAuth Production verification). Real-use/operator support evidence, complete monitoring/runbooks, measured admission/spending envelopes and staged growth toward 100. | Approve real charges separately; verify at least five genuine invitees/three weekly users for four weeks and at least one informed paid subscriber. Test approximately 20 active of 100 plus bursts, warm mix, restore and costs; revalidate tier profiles/reserves for the admitted workload/population and do not claim unmeasured capacity. |
+
+#### H05 follow-up — late-fee assessment before nightly backup
+
+**Status: H05-LF.1–4 implemented and qualified with synthetic data.**
+Managed rollout and live canary verification remain pending. The H05 baseline passed
+Pilot 0 qualification. This integration adds
+a step to each scheduled nightly workspace backup. The internal backup runner triggers
+authorized workspace-wide assessment in the owning Operator runtime without an operator
+session. It waits for the Finance pass to commit before checking for unchanged content or
+capturing a snapshot. If assessment fails, is unavailable or times out after its bounded
+retry window, record the assessment outcome separately and continue the backup with the
+committed workspace state. Backup verification determines protection status independently.
+The [H05 follow-up design](../HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md) owns the
+ordered implementation slices and acceptance tests for success, failure, timeout
+and retry. The workflow contract is also described in
+[hosted recovery](recovery.md#late-fee-assessment-before-nightly-backup) and
+[FIN-009](../../../active/FIN-009_DESIGN.md#scheduled-assessment-before-the-nightly-backup).

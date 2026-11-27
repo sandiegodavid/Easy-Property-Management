@@ -228,6 +228,7 @@ class ReceiptResponse(Contract):
     otherPaymentMethodNote: str | None
     receivedByPartyId: str | None
     replacesReceiptId: str | None
+    paymentBatchId: UUID | None = None
     notes: str | None
     voidedAt: AwareDatetime | None
     voidReason: str | None
@@ -292,8 +293,11 @@ class CommandRecoveryResponse(Contract):
         "create_late_fee_policy",
         "void_late_fee_policy",
         "assess_late_fee",
+        "auto_assess_late_fees",
         "waive_late_fee",
         "void_late_fee_assessment",
+        "create_lease_late_fee_waiver",
+        "revoke_lease_late_fee_waiver",
         "record_late_fee_receipt",
         "record_combined_receipt",
         "void_late_fee_receipt",
@@ -446,6 +450,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         timelinessStatus: Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"]
         | None = None,
         includeVoided: bool = False,
+        newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -460,6 +465,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                 timeliness=timelinessStatus,
                 include_voided=includeVoided,
                 cursor=cursor,
+                newest_first=newestFirst,
                 page_size=pageSize,
             )
         )
@@ -563,6 +569,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         receivedByPartyId: str | None = None,
         replacesReceiptId: str | None = None,
         includeVoided: bool = False,
+        newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -576,6 +583,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                 replaces_receipt_id=replacesReceiptId,
                 include_voided=includeVoided,
                 cursor=cursor,
+                newest_first=newestFirst,
                 page_size=pageSize,
             )
         )

@@ -54,6 +54,7 @@ from app.modules.workspace.application.backup_service import BackupService
 from app.modules.workspace.application.service import WorkspaceService
 from app.modules.workspace.tests.fast_encryption import fast_backup_encryption
 from app.platform.config import LocalConfig
+from app.platform.date_page_cursor import encode_date_cursor
 from app.platform.migration_errors import MigrationSchemaError
 from app.platform.sqlite_engine import create_sqlite_engine
 
@@ -502,6 +503,28 @@ class ExpenseWorkflowTests(unittest.TestCase):
                 ExpenseQueryCommand(**values)
         with self.assertRaises(FinanceError):
             self.expenses.list_expenses(object())
+
+    def test_newest_expense_cursor_preserves_same_day_order_and_rejects_mismatch(self):
+        paid_on = (date.today() - timedelta(days=1)).isoformat()
+        for name in ("Zulu", "Alpha"):
+            expense_command(
+                self.expenses, "record_expense", self.command(payee_name=name, paid_on=paid_on)
+            )
+        with TestClient(create_app(self.config)) as client:
+            endpoint = "/api/expenses"
+            params = {"newestFirst": True, "pageSize": 1}
+            first = client.get(endpoint, params=params)
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertEqual(first.json()["items"][0]["payeeName"], "Alpha")
+            cursor = first.json()["nextCursor"]
+            second = client.get(endpoint, params={**params, "cursor": cursor})
+            self.assertEqual(second.status_code, 200, second.text)
+            self.assertEqual(second.json()["items"][0]["payeeName"], "Zulu")
+            self.assertEqual(client.get(endpoint, params={"cursor": cursor}).status_code, 400)
+            stale = encode_date_cursor("expense", True, paid_on, str(uuid4()))
+            self.assertEqual(
+                client.get(endpoint, params={**params, "cursor": stale}).status_code, 400
+            )
 
     def test_list_projection_uses_constant_statement_count_per_page(self):
         provider_ids = [str(uuid4()) for _ in range(5)]

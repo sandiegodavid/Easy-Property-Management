@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
@@ -76,7 +77,7 @@ from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.ui_states import Protection, Section
 from app.platform.hosted_contracts.values import WorkspaceScope
-from app.platform.sqlite_engine import immediate_transaction
+from app.platform.sqlite_engine import immediate_transaction, sqlite_deadline
 
 logger = logging.getLogger("epm.workspace.hosted_recovery")
 
@@ -608,6 +609,42 @@ class HostedWorkspaceRecoveryService:
                 recorded_at=now,
                 last_verified_at=snap.last_verified_at,
             )
+
+    def mark_dirty_if_diverged(self) -> None:
+        """Notice live changes without taking a backup or holding a SQLite writer."""
+        if not self._op_lock.acquire(blocking=False):
+            return
+        try:
+            with self.recovery_engine.connect() as conn:
+                directory, database, generation, _ = self._active_business_paths(conn)
+                state = (
+                    conn.execute(text("SELECT * FROM backup_state WHERE id = 1")).mappings().one()
+                )
+            if state["dirty_since"] is not None:
+                return
+            try:
+                live = probe_live_workspace_state(database, directory)
+            except WorkspaceStateUnreadable:
+                live = None
+            if (
+                live is not None
+                and state["last_point_id"] is not None
+                and state["protected_business_revision"] == live.business_revision
+                and state["protected_files_generation"] == live.files_generation
+                and state["protected_source_generation"] == generation
+            ):
+                return
+            with immediate_transaction(self.recovery_engine) as conn:
+                conn.execute(
+                    text(
+                        "UPDATE backup_state SET dirty_since = :now, revision = revision + 1 "
+                        "WHERE id = 1 AND revision = :revision AND dirty_since IS NULL "
+                        "AND :generation = (SELECT source_generation FROM recovery_meta WHERE id = 1)"
+                    ),
+                    {"now": self.clock(), "revision": state["revision"], "generation": generation},
+                )
+        finally:
+            self._op_lock.release()
 
     def evaluate_freshness(self) -> ProtectionSnapshot:
         """Check whether dirty unprotected data has crossed the 28-hour overdue threshold."""
@@ -1522,15 +1559,43 @@ class HostedWorkspaceRecoveryService:
             return None
         return self._outcome_from_row(row)
 
-    def active_business_directory(self) -> Path:
-        """Resolve the current active business incarnation directory from recovery_meta."""
+    def active_business_source(self) -> tuple[Path, int]:
+        """Resolve the current business directory and source generation in one lookup."""
         with self.recovery_engine.connect() as conn:
-            incarnation_dir, _, _, _ = self._active_business_paths(conn)
-        return incarnation_dir
+            incarnation_dir, _, source_generation, _ = self._active_business_paths(conn)
+        return incarnation_dir, source_generation
 
-    def detect_runtime_mode(self, *, force_recovery_mode: bool = False) -> StartupMode:
+    def active_business_directory(self) -> Path:
+        return self.active_business_source()[0]
+
+    @contextmanager
+    def nightly_assessment_source(self, database: Path, *, check_deadline: Callable[[], None]):
+        """Keep this runtime's business incarnation stable through Finance catch-up."""
+        if not self._op_lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            mode = self.detect_runtime_mode(check_deadline=check_deadline)
+            directory = (self.workspace_root / mode.active_business_ref).resolve()
+            yield (
+                mode.mode == "normal"
+                and mode.pending_acceptance_id is None
+                and _business_db_path(directory).resolve() == database.resolve()
+            )
+        finally:
+            self._op_lock.release()
+
+    def detect_runtime_mode(
+        self,
+        *,
+        force_recovery_mode: bool = False,
+        check_deadline: Callable[[], None] | None = None,
+    ) -> StartupMode:
         """O(1) per-request mode/readiness check without full-DB dump or retained-file hashing."""
-        with self.recovery_engine.connect() as conn:
+        with (
+            self.recovery_engine.connect() as conn,
+            sqlite_deadline(conn, check_deadline) if check_deadline else nullcontext(),
+        ):
             meta = (
                 conn.execute(text("SELECT active_business_ref FROM recovery_meta WHERE id = 1"))
                 .mappings()

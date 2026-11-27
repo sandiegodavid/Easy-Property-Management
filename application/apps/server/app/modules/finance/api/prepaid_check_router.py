@@ -197,6 +197,7 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
         expectationId: UUID | None = None,
         status: Literal["scheduled", "deposited", "returned", "voided", "replaced"] | None = None,
         eligibility: Literal["not_yet_eligible", "eligible", "not_applicable"] | None = None,
+        newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = 100,
     ):
@@ -211,6 +212,7 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
                 status=status,
                 eligibility=eligibility,
                 cursor=cursor,
+                newest_first=newestFirst,
                 page_size=pageSize,
             )
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from app.bootstrap.api import create_app
+from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.api.operator_settings import SETTINGS_ROUTE
@@ -223,6 +225,9 @@ def hosted_app(tmp_path):
                 files=True,
             ),
             usage_reader=usage_store.read_usage,
+            nightly_assessment_reader=lambda: NightlyAssessmentAttempt(
+                datetime(2026, 11, 29, tzinfo=UTC), datetime(2026, 11, 29, tzinfo=UTC), "timed_out"
+            ),
         ),
     )
     try:
@@ -244,6 +249,22 @@ def hosted_app(tmp_path):
 def _headers(cookie: str, csrf: str) -> dict[str, str]:
     name = IdentityCookiePolicy().operator
     return {"Cookie": f"{name}={cookie}", "Origin": ORIGIN, "X-EPM-CSRF": csrf}
+
+
+def test_nightly_assessment_status_requires_own_hosted_session(hosted_app):
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        url = "/api/late-fees/nightly-status"
+        missing = client.get(url)
+        assert missing.json()["detail"]["code"] == "hosted_session_required"
+        response = client.get(url, headers=_headers(COOKIE_A, CSRF_A))
+        assert response.status_code == HTTP_OK
+        assert response.json() == {
+            "attempt": {
+                "outcome": "timed_out",
+                "cutoff": "2026-11-29T00:00:00Z",
+                "completedAt": "2026-11-29T00:00:00Z",
+            }
+        }
 
 
 def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):
