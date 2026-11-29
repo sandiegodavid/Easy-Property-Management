@@ -22,6 +22,7 @@ from app.modules.finance.domain.late_fee_models import (
 )
 from app.modules.finance.domain.models import (
     FinanceError,
+    FinanceValidationError,
     PrepaidCheckCommand,
     PrepaidCheckTransitionCommand,
     ReceiptAllocationCommand,
@@ -43,6 +44,10 @@ def finance_request(action, source_id, payload, key):
         return fingerprint(
             FinanceCommandIdentity(scope, action, target, expected, key, request).request_json
         )
+    except FinanceValidationError as error:
+        raise OperatorError(
+            str(error) or "Complete a valid financial command before starting an attempt."
+        ) from error
     except FinanceError as error:
         raise OperatorError(
             "Complete a valid financial command before starting an attempt."

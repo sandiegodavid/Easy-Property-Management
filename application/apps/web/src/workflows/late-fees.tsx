@@ -1414,6 +1414,10 @@ function ConfigurePolicyForm({
       recovery.setErrorMessage("Effective date and contractual rule basis are required.");
       return;
     }
+    if (endsOn && endsOn <= effectiveOn) {
+      recovery.setErrorMessage("Policy end date must be after its effective date.");
+      return;
+    }
     if (!confirmed) {
       recovery.setErrorMessage("Explicit operator confirmation is required before saving.");
       return;
@@ -1445,6 +1449,24 @@ function ConfigurePolicyForm({
       thresholdMinor === undefined
     ) {
       recovery.setErrorMessage("Check numeric fee amounts and percentage (max 2 decimal places).");
+      return;
+    }
+    if (
+      (formulaKind === "daily_flat" || formulaKind === "fixed_plus_daily_flat") &&
+      maxDays === null &&
+      capMinor === null
+    ) {
+      recovery.setErrorMessage(
+        "Daily late-fee formulas require either a per-period cap or maximum accrual days.",
+      );
+      return;
+    }
+    if (maxDays !== null && (!Number.isInteger(maxDays) || maxDays < 1 || maxDays > 365)) {
+      recovery.setErrorMessage("Max accrual days must be a whole number between 1 and 365.");
+      return;
+    }
+    if (minMinor !== null && capMinor !== null && minMinor > capMinor) {
+      recovery.setErrorMessage("Per-period minimum cannot exceed per-period cap.");
       return;
     }
 
@@ -2083,6 +2105,7 @@ function AssessedLateFeeRow({
 
   const detail: AssessmentDetail | undefined = detailQuery.data;
   const rev = detail?.rentLedgerRevision ?? expectedRevision;
+  const waitingForRevision = expectedRevision === 0 && !detail && detailQuery.isFetching;
   const assessment =
     confirmation?.refreshed && item === confirmation.previousItem && detail ? detail : item;
   const balanceHighlight =
@@ -2093,7 +2116,13 @@ function AssessedLateFeeRow({
     setActiveAction(null);
     await queryClient.cancelQueries({ queryKey: detailKey, exact: true });
     onMutated(item);
-    const refreshed = await detailQuery.refetch({ cancelRefetch: false });
+    const [, refreshed] = await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: scope.key("late-fee-assessment-detail"),
+        predicate: (query) => query.queryKey[query.queryKey.length - 1] !== item.id,
+      }),
+      detailQuery.refetch({ cancelRefetch: false }),
+    ]);
     setConfirmation({ message, refreshed: refreshed.isSuccess, previousItem: item, target });
   }
 
@@ -2274,6 +2303,7 @@ function AssessedLateFeeRow({
                   <button
                     type="button"
                     className="command-primary-action"
+                    disabled={waitingForRevision}
                     onClick={(event) =>
                       setActiveAction({ kind: "pay", trigger: event.currentTarget })
                     }
@@ -2282,6 +2312,7 @@ function AssessedLateFeeRow({
                   </button>
                   <button
                     type="button"
+                    disabled={waitingForRevision}
                     onClick={(event) =>
                       setActiveAction({ kind: "waive", trigger: event.currentTarget })
                     }
@@ -2294,6 +2325,7 @@ function AssessedLateFeeRow({
                 <>
                   <button
                     type="button"
+                    disabled={waitingForRevision}
                     onClick={(event) =>
                       setActiveAction({ kind: "void", trigger: event.currentTarget })
                     }
@@ -2303,6 +2335,7 @@ function AssessedLateFeeRow({
                   {onStartReplacement && (
                     <button
                       type="button"
+                      disabled={waitingForRevision}
                       onClick={(event) =>
                         setActiveAction({ kind: "void_and_replace", trigger: event.currentTarget })
                       }
@@ -3586,6 +3619,12 @@ export function MoneyLateFeesQueue() {
                             }
                             void queryClient.invalidateQueries({
                               queryKey: scope.key("portfolio-late-fee-assessments"),
+                            });
+                            void queryClient.invalidateQueries({
+                              queryKey: scope.key("lease-late-fee-assessments", item.leaseId),
+                            });
+                            void queryClient.invalidateQueries({
+                              queryKey: scope.key("expectation-late-fee-assessments"),
                             });
                           }}
                         />
