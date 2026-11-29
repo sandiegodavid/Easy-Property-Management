@@ -100,6 +100,21 @@ The saved screen shows the received amount, date, method and per-period paid/rem
 | Search and Information review | Grouped literal metadata search, independent paging/retry, typed source links; source-backed gaps/reviews, reasons/dates and recoverable review receipts. Required gaps survive acknowledgment. The UI calls the internal `coverage` feature Information review; URLs and API identifiers are unchanged.                                                                                           | [Operator](../modules/operator.md); [search.tsx](../../application/apps/web/src/shared/search.tsx), [coverage.tsx](../../application/apps/web/src/shared/coverage.tsx) |
 | AI Settings/review            | Off/device/cloud choices, registry-bound connections/models/actions, data-class disclosure, write-only secrets, synthetic probes, limits/redaction/global pause; frozen provenance/input, edit/history and saved-payload review. Approval requires registered handler, current source and acknowledged saved version. Secret effects retain explicit uncertainty acknowledgment and original keys. | [AI governance](../modules/ai-governance.md); [ai-governance.tsx](../../application/apps/web/src/workflows/ai-governance.tsx)                                          |
 
+### Review and record lease late fees
+
+[Lease late fees](../modules/late-fees.md) defines the data and command boundary.
+**Lease terms** surfaces the effective rule and versions. **Manage late fees**
+provides read-only previews with a review date and period filter, then explicit
+assessment from an eligible preview. Editing the request or changing the ledger
+invalidates its confirmation. Failed reads show an unavailable state with retry.
+
+**Rent due** and **Money → Late fees** display expandable assessment rows with
+settlement status, remaining balance, frozen breakdown and contextual records.
+The lease's activity link preserves the filter. The combined receipt form
+separates rent, fee allocations and total received. Policy, assessment, waiver,
+void and receipt actions use the shared submission recovery workflow.
+See the [operator manual](../../manual/money.md#late-fees) for task steps.
+
 ## Unfinished forms and submission recovery
 
 All registered record forms preserve incomplete input through autosave. **Save and close** acknowledges persistence before navigating to Unfinished forms; **Discard…** confirms that only saved input is removed. The existing **Save unfinished form** control permits saving in place. Explicit native validation is not applied to these draft-only buttons. Native required/format validation and schema checks run on official submission, followed by source-owned preflight checks during preparation. Invalid input remains editable and receives focused error feedback.

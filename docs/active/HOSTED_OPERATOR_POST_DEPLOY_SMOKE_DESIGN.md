@@ -118,8 +118,6 @@ Every smoke test inherits these mandatory invariants:
 
 ---
 
-**Verification Status (2026-11-26):** Passed 5/5 checks with full cleanup on local Docker (`http://localhost:18802`, `npm run test:smoke`) and on the live Pilot 0 canary (`https://demo-a.epmdemo.xyz` running `epm-pilot0-operator:pilot0-20261126-canary`, `sha256:bbbbc05c88fc6c5ac623fdbbda82d26f9829a8d54032a883964f7be451997fc8`).
-
 ## 4. Test & Validation Matrix
 
 | Validation Area | Covered By | Concrete Assertion |

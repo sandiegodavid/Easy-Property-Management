@@ -19,42 +19,77 @@ the expected savings. Include GCP upload traffic and retained bytes in the cost 
 
 ### Internal workspace backup and recovery
 
-The operator service owns routine workspace backup and self-service restore. An internal
-background runner performs scheduled consistent capture, encryption/upload, verification
-and retention without holding the SQLite writer during slow transfer or blocking normal
-UI reads. It is not a second uncoordinated business writer. There is no always-running
-outside workspace-backup/recovery service or mandatory Admin dispatch per operation.
+The Operator service owns consistent workspace capture and self-service restore.
+Capture runs in the owning Operator container when protected configuration selects
+`backup_capture_owner: "operator"`. Pilot 0 uses the default `"host"`: a host timer
+invokes the packaged recovery code under the registered workspace identity while
+the serving container is stopped. The container's hourly watchdog still detects
+divergence in the database, retained files and source generation. Use the
+[backup runbook](../../operations/backup-restore-and-maintenance.md#1-nightly-backup-schedulers--async-protection-relay)
+for the installed schedule and migration procedure.
 
-A private per-operator recovery SQLite store, outside the business tree being restored,
-keeps operation receipts, verified points, backup checkpoint and restore progress. Its
-schema resources live under `application/database/recovery-migrations/`. The service
-reports bounded protection summaries asynchronously to Admin; Admin downtime does not
-stop backup or restore. Admin monitors/supports but does not own routine workspace jobs.
-Authentication/access state remains separately protected and is not restored with data.
+The private recovery SQLite store keeps operation receipts, verified points,
+backup checkpoints and restore progress outside the business tree. Its schema is
+under `application/database/recovery-migrations/`. The service publishes bounded
+protection summaries asynchronously to Admin. Routine capture and Operator-authorized
+restore do not require Admin dispatch. Authentication and access state stay separate
+from restored data.
 
 #### Late-fee assessment before nightly backup
 
-Before each scheduled nightly workspace backup, the internal backup runner triggers an
-authorized workspace-wide [FIN-009 catch-up](../../../active/FIN-009_DESIGN.md#scheduled-assessment-before-the-nightly-backup)
-in the owning Operator runtime. Finance uses one captured UTC cutoff to determine each
-property's local date and applies the same policy, waiver, revision, idempotency and audit
-rules as startup catch-up. The runner needs no operator session or Admin dispatch.
+On a due scheduled nightly attempt, the workspace-bound runner invokes
+[Finance catch-up](../../../modules/late-fees.md#assessment-waivers-and-corrections)
+before the unchanged-content check. No browser session is required. Finance uses one
+UTC cutoff across the attempt and retry, derives each property's local date and applies
+the existing policy, waiver, revision, idempotency and audit rules. Maintenance, drain
+and restore fences apply. On-demand, interim, pre-upgrade, local and Admin captures skip
+this step.
 
-On success, finish committing the assessment pass before checking for unchanged content
-or starting the consistent snapshot. This makes newly assessed fees and their calculation,
-command and audit records part of the night's recovery point. If assessment fails, is
-unavailable or exceeds its bounded retry window, report the assessment failure separately
-and continue the normal backup workflow with the committed state available at capture.
-Keep the backup's own verification and protection status independent. The next eligible
-catch-up retries outstanding work without duplicate charges. On-demand backups, paid
-interim captures and pre-upgrade backups do not trigger this assessment.
+The assessment has a 30-second monotonic budget and at most one SQLite busy/locked retry
+after up to 250 ms within that budget. The first attempt finishes unwinding before retry.
+Finance bounds lock waiting, query work, candidate paging and lease transactions, stops
+admitting work at the deadline and rolls back the interrupted lease. The runner waits
+for that safe boundary and refreshes the capture checkpoint and source/incarnation
+checks before submitting capture. Earlier committed assessments remain intact and are
+included in the verified point. Backup still proceeds after an assessment failure,
+timeout or unavailable Finance, subject to the normal recovery safety gates. The next
+eligible catch-up uses current ledger facts to finish outstanding work. Capture receipts
+resolve lost responses, and an assessment retry alone does not require a second backup.
 
-The internal scheduler records the latest assessment outcome in protected Operator
-control state. **Money → Late fees** shows that outcome separately from backup
-protection. Pilot 0 uses a host-side timer. The candidate nightly worker on that path
-passed packaged synthetic restore tests. See the
-[H05-LF.4 checkpoint](../HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md#h05-lf4-checkpoint)
-for the managed rollout and live verification gates.
+The latest outcome (`completed`, `failed`, `timed_out` or `unavailable`) is atomically
+published to `nightly-late-fee-assessment.json` in private Operator control storage. A
+bounded 1 KiB read checks the workspace and active source generation. Newer attempts
+supersede older results. Interactive sync leaves this record alone. Stale or unreadable
+records are unavailable. The read-only `GET /api/late-fees/nightly-status` endpoint
+exposes the cutoff, completion time and outcome in **Money → Late fees**. Capture
+verification drives **Settings → Data and backup** separately. Status write failures
+emit a redacted warning and leave capture runnable. No new SQLite tables are needed.
+
+```mermaid
+flowchart TD
+    Nightly["Scheduled nightly backup<br/>with assessment enabled"] --> Assess["Run authorized Finance catch-up<br/>in the owning Operator runtime"]
+    Assess --> Outcome{"Assessment result"}
+    Outcome -->|"Completed"| Committed["Assessment pass committed"]
+    Outcome -->|"Failed, unavailable, or timed out"| Report["Report assessment failure separately"]
+    Committed --> Backup["Continue backup workflow<br/>with committed workspace state"]
+    Report --> Backup
+    Backup --> Verify["Verify the off-host recovery point"]
+```
+
+#### Nightly assessment qualification
+
+The AMD64 packaged worker passed synthetic encrypted capture and restore using local
+object-store and key substitutes. The Pilot 0 host timer split still needs
+[live qualification](../../operations/backup-restore-and-maintenance.md#qualify-the-nightly-assessment-runner).
+
+| Scenario | Required proof |
+| --- | --- |
+| Success | Test property-local grace boundaries and waivers. A restored point contains the eligible fee, frozen calculation, audit and command receipt. A no-op pass can reuse verified content and another workspace stays untouched. |
+| Failure | Inject failure in a lease transaction after an earlier lease commits. Restore the earlier commit without a partial fee, receipt, audit or revision from the interrupted lease. Prove assessment and capture outcomes independently when both fail. |
+| Timeout | Exercise real SQLite contention and expiry during a lease write. Prove the interrupted transaction exits safely, no more work starts, and backup verifies and restores committed data. Check UI and scheduler responsiveness. |
+| Retry | Prove one bounded contention retry with the original cutoff, then replay after restart and alongside interactive sync. Each occurrence/accrual interval gets one charge and audit effect. Recover a lost capture response through the original receipt. |
+| Scope and status | Verify non-nightly paths skip Finance. Test maintenance, restore, unavailable Finance, replaced incarnation, status read isolation and publication failure. |
+| Load | Measure Pilot 0 assessment and capture duration, SQLite writer wait, stop-to-healthy time and normal read latency. Avoid per-row status queries or holding Finance/writer locks during remote transfer. |
 
 #### Capture, verification and retention
 

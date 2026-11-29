@@ -57,4 +57,4 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 
 ## Planned portal publication
 
-[PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md) add operator-reviewed publication of authorized lease terms/documents to tenants and owners. A published read does not grant contractual editing or expose private participant evidence. Lease remains contractual authority; FIN-009 owns versioned late-fee calculation/assessment against confirmed terms and PAY-001/002 own payment execution. These follow HOSTED-001 and are not part of Pilot 0.
+[PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md) add operator-reviewed publication of authorized lease terms/documents to tenants and owners. A published read does not grant contractual editing or expose private participant evidence. Lease remains contractual authority; [Finance owns late-fee calculation and assessment](late-fees.md) against confirmed terms and PAY-001/002 own payment execution. These follow HOSTED-001 and are not part of Pilot 0.

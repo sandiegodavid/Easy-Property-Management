@@ -99,13 +99,19 @@ Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --e
 | **Observability & synthetic alerts** | `gcp/qualify_h06_observability.py <output.json>` |
 | **9-case `operations_economics.json`** | `gcp/qualify_h06_pilot0.py <output.json>` |
 
-### Live Deployed Browser Smoke Checklist (After Web Bundle Releases)
-1. Open the Admin sign-in page and the designated synthetic Operator workspace in
-   a fresh browser context. For a release with the [Operator sign-in update](../design/mvp/operator-sign-in.md),
-   select **Sign in**, confirm that only Google is offered and the support contact
-   is visible, then complete Google sign-in. The workspace should open in the
-   original tab without a handoff prompt.
-2. Open Operator **Settings → Workspace plan and storage** — confirm real support contact, Pilot 0 disclosure, and zero billing/upgrade buttons.
-3. Sign in to Admin-lite with Google + TOTP MFA — confirm Cohort Health/Headroom/Maintenance overview matches live counts and capacity profile.
-4. Rehearse `announced` → `in_progress` → cleared `/run/epm/maintenance-notice.json` and confirm unfinished form drafts remain intact.
-5. For automated post-deployment Operator workflow smoke coverage (`SMOKE-01`..`SMOKE-05`), see [HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md).
+### Release browser checks
+
+Use the [canary rollout gate](pilot0-release-rollout.md#3-canary-and-cohort-rollout)
+for every live deployment. For local qualification, exercise these workflows with
+the same release images and a synthetic workspace:
+
+1. Complete a fresh invitation/direct Google sign-in and renew with unfinished
+   input. The [sign-in contract](../design/mvp/operator-sign-in.md) defines expected
+   navigation, popup fallback and recovery verification.
+2. Confirm **Settings → Workspace plan and storage** shows Pilot 0 limits and
+   support. Free Pilot 0 has no billing or upgrade controls.
+3. Sign in to Admin with Google and TOTP. Check Cohort Health, Headroom and
+   Maintenance against the fixture, and test **Refresh source**.
+4. Rehearse announced, in-progress and cleared maintenance. Verify unfinished
+   input survives. Run [SMOKE-01 through SMOKE-05](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md)
+   to verify the business workflows.

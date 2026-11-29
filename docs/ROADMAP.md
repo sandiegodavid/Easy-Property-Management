@@ -8,7 +8,7 @@ Use observed repeat use, support time and before-credit spend to decide further 
 
 ## Next — Tenant and owner portals
 
-PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/PORTALS_IMPLEMENTATION_PLAN.md) includes rent, late-fee calculations/explanations, published lease terms and payments across operator/tenant/owner workflows, tenant issue reporting, and owner concerns/reports. Shared FIN-009 owns reviewed late-fee assessment; PAY-001/002 own payment execution. Complete their source prerequisites before acceptance. Portals are hosted paid features after qualification, not Pilot 0 work. Owner-tier inclusion remains provisional until commercial confirmation.
+PORTAL-001 and PORTAL-002 follow HOSTED-001 in priority. [Their plan](active/PORTALS_IMPLEMENTATION_PLAN.md) includes rent, late-fee calculations/explanations, published lease terms and payments across operator/tenant/owner workflows, tenant issue reporting, and owner concerns/reports. Reuse [GA Finance late-fee assessment](modules/late-fees.md) and qualify PAY-001/002 payment execution before portal acceptance. Portals are hosted paid features after qualification, not Pilot 0 work. Owner-tier inclusion remains provisional until commercial confirmation.
 
 ## Local product scope and other functional work
 

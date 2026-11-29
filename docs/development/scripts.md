@@ -74,10 +74,9 @@ Use this for [checkout-based serving](../../manual/installation.md), not release
 
 [Source](../../application/scripts/epm-pilot0-rollout.sh). Guided macOS wizard implementing
 [pilot0-release-rollout.md](../hosting/operations/pilot0-release-rollout.md) for `epm-h02-host`
-(`epmdemo.xyz`) over IAP. Supports `rollout` (Sections 1–5 with pre-rollout rollback snapshots,
-optional schema-change workspace reinitialization + R2/KMS recovery point capture, canary-first
-Operator rollout, mandatory `SMOKE-01`..`SMOKE-05` live canary gate, Admin `MANIFEST` rollout,
-and artifact cleanup), `inspect` (read-only host check), `smoke`, `rollback`, and `cleanup`.
+(`epmdemo.xyz`) over IAP. The runbook specifies when the wizard can be used and when shared identity or
+schema changes require a manual rollout. Use `inspect` for a read-only host check.
+The wizard also provides `smoke`, `rollback` and `cleanup`.
 
 ```bash
 bash application/scripts/epm-pilot0-rollout.sh [rollout|inspect|smoke|rollback|cleanup]

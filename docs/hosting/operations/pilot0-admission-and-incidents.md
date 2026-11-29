@@ -38,7 +38,7 @@ Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WOR
 
 ### Step 1 — Create Assignment in Admin-lite
 1. Sign in to `https://admin.epmdemo.xyz/` with Google + TOTP MFA.
-2. Create the operator assignment with exact email, canonical `workspace_slug`, pinned Free 50 MB allowance, and the latest registered qualified Operator release shown in Admin-lite (see [README.md](README.md#live-pilot-0-host-inventory--constants) for the current catalog release ID). Choose **Empty workspace (default)** for real operators or **Synthetic sample portfolio** for demos (pinned seed `synthetic-demo-v1:2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a`).
+2. Create the operator assignment with exact email, canonical `workspace_slug`, pinned Free 50 MB allowance, and the latest registered qualified Operator release shown in Admin-lite (see [README.md](README.md#live-pilot-0-host-inventory--constants) for the distinction between the running image and the qualified admission catalog). Choose **Empty workspace (default)** for real operators or **Synthetic sample portfolio** for demos (pinned seed `synthetic-demo-v1:2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a`).
 3. Confirm the operator appears in Admin-lite as **Pending**.
 
 ### Step 2 — Provision Workspace, Initialize `recovery.sqlite` & Register Backup Principal
@@ -186,7 +186,7 @@ sudo chown -R 65532:65532 "/srv/epm/data/workspace/$OPERATOR_ID" "/srv/epm/data/
 ```
 
 ### Step 3 — Launch Container, Capture Initial Verified Backup & Verify Ingress
-Run in the same SSH session as Step 2, or restore its variables and resolve `OPERATOR_IMAGE` again before stopping the container. The launcher uses the assigned image and refuses to replace a container running a different image. For an existing Operator release change, follow [the rollout runbook](pilot0-release-rollout.md#3-roll-live-pilot-0-operator-containers-epm-op-slug).
+Run in the same SSH session as Step 2, or restore its variables and resolve `OPERATOR_IMAGE` again before stopping the container. The launcher uses the assigned image and refuses to replace a container running a different image. For an existing Operator release change, follow [the rollout runbook](pilot0-release-rollout.md#recreate-the-selected-operator-containers).
 
 ```bash
 sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "$OPERATOR_ID"

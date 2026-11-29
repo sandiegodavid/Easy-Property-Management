@@ -84,31 +84,17 @@ configurable dashboards remain RPT-005, avoiding a circular dependency.
 
 ## FIN-009 — shared late-fee prerequisite
 
-Detailed design: [FIN-009_DESIGN.md](FIN-009_DESIGN.md) (`D1–D15` accepted November 26, 2026; Slices 1–6 complete November 27, 2026). Implement before accepting late-fee functionality in any portal:
+[Finance late fees](../modules/late-fees.md#portal-and-payment-contracts) is GA.
+Portal acceptance requires the following integration checks:
 
-1. Define a versioned source contract linked to the lease: operator-confirmed policy,
-   applicability/effective dates, grace boundary, calculation basis, supported fixed or
-   percentage formula, caps/frequency, rounding and property time zone. Require a stated
-   contractual/rule basis and operator review; ship no invented default rate or universal
-   jurisdiction eligibility. Unsupported combinations must fail validation.
-2. Calculate a preview at an explicit as-of/revision, showing eligible unpaid rent,
-   receipts/processing treatment, dates and each calculation step. A quote is not debt.
-   Settle precise partial-payment, pending-bank, returned-payment and retroactive-change
-   treatment in the FIN-009 design before coding; do not reuse a generic late flag.
-3. Explicit operator confirmation assesses an immutable charge identity. Versioned
-   waiver/correction/reversal preserves reason and audit. Enforce idempotency per lease,
-   policy and assessment period/occurrence; retries cannot charge twice.
-4. Publish assessed charges and calculations through scoped read contracts. Separate
-   rent and fee obligations, allocations and report totals. Operator previews from a
-   later rule version cannot silently rewrite existing assessments.
-5. Extend Payments/Finance source-owned reservation, allocation, receipt and partial
-   return/refund contracts to cover the supported charge types. Show allocation order
-   before authorization. A rent-only mandate cannot silently authorize extra late fees;
-   preserve consent/caps and obtain fresh consent where required.
-
-These are implementation design gates, not permission to infer legal entitlement or
-1. **No invented defaults and no automatic debit:** EPM ships no default late-fee rates and never debits a tenant automatically. Under an explicitly operator-confirmed lease policy, write-authorized automatic assessment (`POST /api/late-fees/sync` and workspace open) may create audited charges through the lease `rent_ledger` command ledger, with lease-level and per-occurrence waivers and explicit-review exclusions for processing payments and returned/voided timely receipts (`D9`). Resolve policy details in FIN-009 before its implementation;
-HOSTED-001 H01 can start now without waiting for them.
+1. Use source-owned assessed charges and frozen calculations in authorized lease
+   or property context. Keep previews and private operator information inside
+   the Operator workspace. Grant checks belong to the portal boundary.
+2. Preserve separate rent and fee amounts and drill-downs. Confirm the displayed
+   math and balances match Finance on all authorized views.
+3. Qualify PAY-001 fee reservations, allocation, receipts and corrections against
+   the Finance adapter before collecting fees. Show oldest eligible rent before
+   eligible assessed fees and require separate consent for fee-inclusive autopay.
 
 ## Cross-feature validation
 

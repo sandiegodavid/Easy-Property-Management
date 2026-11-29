@@ -1,4 +1,4 @@
-# Rent, expenses, deposits and money summaries
+# Rent, late fees, expenses, deposits and money summaries
 
 ## Authority and money representation
 
@@ -23,6 +23,13 @@ Each receipt freezes the actual payment method: external automatic bank payment,
 The receipt form explicitly records money already received; automatic bank payment means an external arrangement, never debit authorization or a live connection. `GET /api/leases/{id}/rent-receipts/payment-method-suggestion` supplies the latest non-voided receipt's snapshot or 204. The operator can edit it; a replacement instead starts from its voided predecessor. Changing kind clears method-specific label/reference/note fields. Other requires a trimmed 1–200 character explanation, retained and shown with that receipt; other kinds have no Other note.
 
 Optional labels are at most 100 characters. Optional references are trimmed, at most 80 characters, and use an optional plain ASCII label, at least two • or * mask characters and at most four final ASCII digits. Examples are `•••• 1234` and `Check •••• 9182`; cash normally has no reference. The source-owned safe-reference pattern is shared by domain commands, HTTP validation and recoverable receipt drafts. Invalid raw references cannot become saved form data or receipt metadata. Labels/references/notes remain contextual, and no payment accounts, credentials, initiation or expected-method records are added.
+
+## Lease late fees
+
+Finance records policy versions, calculated charges and late-fee receipts separately
+from rent. The Operator can configure, review, assess, waive and correct charges
+and record a fee-only or combined receipt. [Lease late fees](late-fees.md) owns
+calculation, API, persistence and portal/payment integration contracts.
 
 ## Prepaid checks
 
@@ -130,7 +137,3 @@ FIN-006 acceptance completed on October 13, 2026: [focused matrix and results](.
 FIN-003 acceptance completed October 13, 2026: **21 money-summary backend tests and 3 focused reporting browser cases passed**. The [completed acceptance matrix](../archive/designs/FIN-003_DESIGN_COMPLETED_2026-10-13.md) covers corrections, independently dated refunds, signed deposit reconciliation, archived scope, concurrent snapshots, bounded queries, encrypted restore and stale-view drill-down. Home/DASH presentation and future owner accounting/reporting extensions remain separate features.
 
 Use the [shared validation matrix](../platform/persistence.md#validation-matrix) when changing this boundary. Core browser acceptance is recorded in [browser validation](../ui/validation.md); later capability acceptance remains in [active work](../active/README.md).
-
-## Planned hosted payment and late-fee extensions
-
-[FIN-009 design](../active/FIN-009_DESIGN.md) and the [portal plan](../active/PORTALS_IMPLEMENTATION_PLAN.md#fin-009--shared-late-fee-prerequisite) add versioned calculation previews and explicit operator assessment/waiver/correction; the current rent late classification is not an assessed late-fee ledger. Operator/tenant/owner views must consume the same source-owned assessed charges and explanations. PAY-001/002 own processor operations and use Finance ports for reservations, allocations, receipts and return/refund consequences. Stripe operator subscriptions belong to HOSTED-001 and are not tenant rent receipts. None is included in Pilot 0 or claimed implemented here.

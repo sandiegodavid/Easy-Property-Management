@@ -1,43 +1,37 @@
-# Pilot 0 Live Release Rollout (Operator & Admin)
+# Pilot 0 release rollout
 
-This guide covers building updated Operator and Admin OCI images from a local macOS workstation and rolling them live onto `epm-h02-host` (`epmdemo.xyz`), including workspace reinitialization when the business SQLite schema changes.
+Use this runbook to package, deploy, verify and roll back Pilot 0 images on
+`epm-h02-host`. Start with the [host connection settings](README.md#live-pilot-0-host-inventory--constants)
+and the [announced maintenance procedure](backup-restore-and-maintenance.md#5-announced-shared-maintenance-window--cohort-release-h06-d5).
 
-See [README.md](README.md) for environment variables (`$PROJECT_ID`, `$ZONE`, `$INSTANCE`) and current live digests, and [host-provisioning-and-packaging.md](host-provisioning-and-packaging.md) for initial host provisioning and dependency resolution.
+## Choose the rollout path
 
-## Interactive Rollout Wizard (macOS)
-
-You can run the guided interactive wizard from the repository root on macOS instead of executing each section manually:
+- For a schema-compatible Operator release that interoperates with the running shared
+  identity service, the interactive macOS wizard offers `rollout`, `inspect`,
+  `smoke`, `rollback` and `cleanup`. Review the maintenance and recovery gates
+  below before selecting rollout. Skip the optional Admin restart on this path.
+  The wizard records previous image IDs and the
+  Admin `MANIFEST` in a private snapshot under
+  `~/Library/Application Support/EPM/pilot0-rollout/snapshots/`.
+- Use the manual sequence for shared Admin/Central, handoff or relay protocol
+  changes. The wizard's full path runs its initial canary gate before its optional
+  Admin deployment. A coupled release must pass with the new shared service already
+  active while the remaining Operator containers are on their previous images.
+- Treat the wizard's workspace reinitialization prompt as a disposable fixture
+  operation. Keep it off for retained live data. A schema change needs a qualified
+  data-preserving upgrade or a schema-compatible release build. See the
+  [schema upgrade design](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md).
 
 ```bash
-bash application/scripts/epm-pilot0-rollout.sh          # interactive menu (defaults to rollout)
-bash application/scripts/epm-pilot0-rollout.sh rollout  # full Sections 1–5 rollout + live canary smoke gate
-bash application/scripts/epm-pilot0-rollout.sh inspect  # read-only check of services, containers, /health/ready, MANIFEST
-bash application/scripts/epm-pilot0-rollout.sh smoke    # standalone SMOKE-01..SMOKE-05 canary run
-bash application/scripts/epm-pilot0-rollout.sh rollback # restore Operator containers and/or Admin MANIFEST from snapshot
-bash application/scripts/epm-pilot0-rollout.sh cleanup  # Section 5 remote + optional local staging cleanup
+bash application/scripts/epm-pilot0-rollout.sh inspect
+bash application/scripts/epm-pilot0-rollout.sh rollout
 ```
 
-The wizard persists non-secret defaults and pre-rollout rollback snapshots under `~/Library/Application Support/EPM/pilot0-rollout/`, enforces `/private/tmp/...` paths and AppleDouble-free tarballs, rolls the designated canary (`demo-a`) first, halts rollout if any check in `SMOKE-01`..`SMOKE-05` fails, and never passes `--health-cmd` when recreating Operator containers.
-
-### The 9 Rollout Stages (`rollout` action)
-
-| Stage | Name | Runbook Section | What It Does & Safety Gate |
-| --- | --- | --- | --- |
-| **1/9** | Select GCP destination, release tag, and review source | Pre-flight | Validates local tools (`git`, `gcloud`, `npm`, `tar`, `uv`, `shasum`), captures `$PROJECT_ID`/`$ZONE`/`$INSTANCE`, validates `pilot0-YYYYMMDD-<label>`, canary slug (`demo-a`), and domain (`epmdemo.xyz`), checks `git status`, and optionally runs the local Docker smoke gate (`http://localhost:18802`). |
-| **2/9** | Fetch pinned dependency lockfile & wheelhouse | Section 1.1 | Reuses cached `/private/tmp/epm-agent-bundle` or fetches `/opt/epm/agent-bundle/{dependencies.lock,wheelhouse}` from `epm-h02-host` via IAP into a clean `/private/tmp/...` directory. |
-| **3/9** | Build frontend bundles, package OCI contexts & upload | Sections 1.2–1.3 | Runs `npm run build && npm run build:admin && npm run build:central`, packages `operator` and `admin --identity` AMD64 contexts with `scripts/hosted_package.py` into `/private/tmp/epm-build`, archives without macOS AppleDouble files (`COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*'`), verifies archive integrity locally, and uploads `/private/tmp/epm-contexts.tar.gz` via IAP `scp`. |
-| **4/9** | Build immutable AMD64 OCI images on `epm-h02-host` | Section 2 | Extracts `/tmp/epm-contexts.tar.gz` on the VM, builds `epm-pilot0-operator:<RELEASE_TAG>` and `epm-pilot0-admin:<RELEASE_TAG>` offline (`--platform linux/amd64 --network=none --provenance=false --load`), and records both `sha256:...` image IDs. |
-| **5/9** | Snapshot live state & optional SQLite schema reinit | Section 3.1 | Captures a `0600` pre-rollout rollback snapshot (every operator's current image ID + Admin's current `MANIFEST`) under `~/Library/Application Support/EPM/pilot0-rollout/snapshots/`. If `0001_initial_schema.py` changed, prompts per operator (`demo` synthetic seed vs `empty`), backs up `active` to `active.bak-<YYYYMMDD>`, reinitializes inside the new image, preserves `workspaceId` in `workspace.json` and `workspace_metadata`, and restores `65532:65532` ownership. |
-| **6/9** | Roll canary Operator & run live smoke gate | Section 3.2 + Smoke Gate | Recreates only the canary container (`epm-op-demo-a`) on the new image without `--health-cmd`, waits for Docker `(healthy)` + `GET http://127.0.0.1:8081/health/ready` (`200 {"status":"ready"}`), captures a verified R2 + Cloud KMS recovery point under `HOST_UID` if reinitialized, and runs `SMOKE-01`..`SMOKE-05` against `https://demo-a.epmdemo.xyz` (`EPM_SMOKE_STORAGE_STATE`). **Any failure halts rollout immediately.** |
-| **7/9** | Roll remaining Pilot 0 Operator containers | Section 3.2 | Only reached after Stage 6 passes. Recreates all remaining containers in `/etc/epm/pilot0-operators/registry.json` on the new Operator image without `--health-cmd`, verifies `(healthy)` + `/health/ready` on every container, and captures post-reinit R2/KMS recovery points for any reinitialized workspaces. |
-| **8/9** | Roll live Pilot 0 Admin (`epm-h03-identity.service`) & verify | Section 4 | Backs up `/opt/epm/h0312/run_identity.py`, atomically updates `MANIFEST` to the new 64-hex Admin image ID, restarts `epm-h03-identity.service`, verifies all 6 host systemd services are `active`, confirms the new Admin container image prefix and `journalctl` (`identitytoolkit bearer refreshed (600s)`, no `verify-shared` failure), and requires manual browser confirmation (**Refresh source** on Demo A in Admin + Operator UI check). |
-| **9/9** | Clean up temporary build artifacts | Section 5 | Only reached after live browser verification is confirmed. Removes `/tmp/epm-contexts.tar.gz`, `/tmp/build`, and `/tmp/epm-*` on `epm-h02-host`, optionally removes local `/private/tmp/epm-build` and `/private/tmp/epm-contexts.tar.gz` (retaining `/private/tmp/epm-agent-bundle`), and prints the final release digests and rollback snapshot path. |
-
-The sections below remain the authoritative command-by-command reference.
-
----
-
 ## 1. Package Operator & Admin Contexts Locally (macOS → Linux AMD64 VM)
+
+Start from a reviewed source checkout. Run the [local smoke gate](local-dev-and-qualification.md#release-browser-checks)
+against the matching synthetic stack before uploading the release. For initial host
+or wheelhouse setup, see [host provisioning and packaging](host-provisioning-and-packaging.md).
 
 `epm-h02-host` intentionally does not install `npm` or `uv`. Package the offline Docker build contexts locally on macOS using the VM's pinned `dependencies.lock` and `wheelhouse`, then build the AMD64 OCI images on `epm-h02-host`.
 
@@ -56,28 +50,30 @@ The sections below remain the authoritative command-by-command reference.
    cd application
    npm run build && npm run build:admin && npm run build:central
 
-   rm -rf /private/tmp/epm-build
-   mkdir -p /private/tmp/epm-build
+   EPM_BUILD_DIR="$(mktemp -d /private/tmp/epm-build.XXXXXX)"
 
    PYTHONPATH="apps/server:." .venv/bin/python scripts/hosted_package.py \
      --component operator --architecture amd64 \
      --lock /private/tmp/epm-agent-bundle/dependencies.lock \
      --wheelhouse /private/tmp/epm-agent-bundle/wheelhouse \
-     --output /private/tmp/epm-build/operator
+     --output "$EPM_BUILD_DIR/operator"
 
    PYTHONPATH="apps/server:." .venv/bin/python scripts/hosted_package.py \
      --component admin --identity --architecture amd64 \
      --lock /private/tmp/epm-agent-bundle/dependencies.lock \
      --wheelhouse /private/tmp/epm-agent-bundle/wheelhouse \
-     --output /private/tmp/epm-build/admin
+     --output "$EPM_BUILD_DIR/admin"
    ```
 
 3. **Archive without macOS AppleDouble files and upload to `epm-h02-host`:**
    ```bash
+   EPM_ARCHIVE="$EPM_BUILD_DIR/contexts.tar.gz"
+   EPM_REMOTE_ARCHIVE="/tmp/${EPM_BUILD_DIR##*/}.tar.gz"
    COPYFILE_DISABLE=1 tar --no-xattrs --exclude='._*' \
-     -C /private/tmp/epm-build -czf /private/tmp/epm-contexts.tar.gz operator admin
+     -C "$EPM_BUILD_DIR" -czf "$EPM_ARCHIVE" operator admin
+   EPM_ARCHIVE_SHA="$(shasum -a 256 "$EPM_ARCHIVE" | cut -d ' ' -f 1)"
 
-   gcloud compute scp /private/tmp/epm-contexts.tar.gz "$INSTANCE":/tmp/epm-contexts.tar.gz \
+   gcloud compute scp "$EPM_ARCHIVE" "$INSTANCE:$EPM_REMOTE_ARCHIVE" \
      --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap
    ```
 
@@ -85,62 +81,90 @@ The sections below remain the authoritative command-by-command reference.
 
 ## 2. Build Immutable AMD64 OCI Images on `epm-h02-host`
 
-Pick a release tag (for example, `pilot0-20261124-ui`) and build offline (`--network=none --provenance=false`):
+Set a unique release tag before building offline.
 
 ```bash
-export RELEASE_TAG="pilot0-<YYYYMMDD>-<label>"
+export RELEASE_TAG="pilot0-$(date -u +%Y%m%d)-candidate"
 
+(
+set -e
+printf '%s\n' "$RELEASE_TAG" | grep -Eq '^pilot0-[0-9]{8}-[a-z0-9-]+$'
 gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap --command="
 set -e
-rm -rf /tmp/build && mkdir -p /tmp/build
-tar -C /tmp/build -xzf /tmp/epm-contexts.tar.gz
+printf '%s  %s\n' '$EPM_ARCHIVE_SHA' '$EPM_REMOTE_ARCHIVE' | sha256sum -c -
+BUILD_DIR=\$(mktemp -d /tmp/epm-build.XXXXXX)
+tar -C \"\$BUILD_DIR\" -xzf '$EPM_REMOTE_ARCHIVE'
+printf 'Remote build directory: %s\n' \"\$BUILD_DIR\"
 
 sudo docker buildx build --platform linux/amd64 --network=none --provenance=false \
-  --load -t epm-pilot0-operator:$RELEASE_TAG /tmp/build/operator
+  --load -t epm-pilot0-operator:$RELEASE_TAG \"\$BUILD_DIR/operator\"
 
 sudo docker buildx build --platform linux/amd64 --network=none --provenance=false \
-  --load -t epm-pilot0-admin:$RELEASE_TAG /tmp/build/admin
+  --load -t epm-pilot0-admin:$RELEASE_TAG \"\$BUILD_DIR/admin\"
 
 sudo docker image inspect --format '{{.RepoTags}} {{.Id}}' \
   epm-pilot0-operator:$RELEASE_TAG epm-pilot0-admin:$RELEASE_TAG
 "
+)
 ```
 
 Record the exact `sha256:...` image IDs printed at the end.
 
 ---
 
-## 3. Roll Live Pilot 0 Operator Containers (`epm-op-<slug>`)
+## 3. Canary and cohort rollout
 
-### 3.1 When the Business SQLite Schema Changed (MVP Greenfield Reinit)
+1. Record the exact live Operator image IDs, Admin `MANIFEST`, target image IDs,
+   registry and effective release assignments. Compare packaged migration resources
+   for every affected store and verify the target images against representative
+   copies. If compatibility is unknown, hold the release. Confirm Docker health,
+   shared identity/relay compatibility, and current backup ownership before changing
+   any runtime.
+2. Complete the maintenance and fresh verified recovery-point gates. For coupled
+   changes, confirm the existing Operator fleet interoperates with the new shared
+   identity while it remains on the previous Operator image. Apply the
+   [shared Admin/Central pin](#4-roll-live-pilot-0-admin-epm-h03-identityservice)
+   and matching relay changes in the same window as Demo A.
+3. Recreate only `demo-a`. After readiness, clear the shared write fence for the
+   live gate. Verify fresh Google sign-in and
+   renewal with unfinished input for any sign-in change. For relay changes confirm
+   **Refresh source** on Demo A in Admin. Run the five live smoke checks immediately
+   against the updated pairing and record the exact running pins.
+4. Continue with the remaining Operator workspaces only after all five checks pass.
+   Re-enter maintenance and check recovery points against any newly admitted writes.
+   Verify each workspace's readiness, reopen, and run the final live smoke gate before closing
+   maintenance. Register a new immutable `qualified_releases` row for future
+   admissions if the new image is qualified. Recheck the assigned image separately
+   from the running pin.
 
-`validate_latest_schema` enforces exact DDL / `CHECK` constraint equality on startup. If the release modifies `application/database/sqlite-migrations/versions/0001_initial_schema.py`, existing Pilot 0 workspaces must be backed up and reinitialized (demo workspaces re-seeded with `synthetic-demo-v1`; other workspaces reinitialized empty if confirmed with the operator):
+### Recreate the selected Operator containers
 
-1. Stop the operator container (`sudo docker stop epm-op-<slug>`).
-2. Move `/srv/epm/data/workspace/<operator_id>/active` to `active.bak-<YYYYMMDD>`.
-3. Create a fresh `active` directory (`0700 65532:65532`) and initialize it inside `epm-pilot0-operator:$RELEASE_TAG` (either empty via `initialize_store` / workspace init, or seeded via `application/demo/seed.py` + `dataset.json`).
-4. Preserve the operator's existing `workspaceId` in both:
-   - `/srv/epm/data/workspace/<operator_id>/active/workspace.json` (`"workspaceId"`)
-   - `/srv/epm/data/workspace/<operator_id>/active/database/property-management.sqlite` (`workspace_metadata.workspace_id`)
-5. Restore ownership `65532:65532` across `/srv/epm/data/workspace/<operator_id>`.
-
-### 3.2 Recreate Operator Containers on the New Image
-
-Recreate each container using `/etc/epm/pilot0-operators/registry.json` and the exact flags from `/opt/epm/pilot0/launch_operator.py`:
+Recreate only the selected containers using `/etc/epm/pilot0-operators/registry.json`. Compare the installed `/opt/epm/pilot0/launch_operator.py` with the example and preserve the current mounts, bindings, network and runtime flags.
 
 > **Gotcha (Do Not Pass `--health-cmd`):** `Dockerfile.operator` already embeds an exec-form `HEALTHCHECK` against `127.0.0.1:8081/health/live`. Do **not** pass `--health-cmd` to `docker run` when recreating containers — overriding it with shell-escaped quotes causes Docker to mark healthy containers `(unhealthy)`.
 
 ```bash
+export OPERATOR_IMAGE_ID='sha256:<verified-image-id>'
+export TARGET_SLUGS='demo-a' # Use explicit remaining slugs only after the canary passes.
+
+(
+set -e
+printf '%s\n' "$OPERATOR_IMAGE_ID" | grep -Eq '^sha256:[0-9a-f]{64}$'
+printf '%s\n' "$TARGET_SLUGS" | grep -Eq '^[a-z0-9-]+(,[a-z0-9-]+)*$'
 gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap --command="
 sudo python3 - << 'PY'
 import json, subprocess, time
 from pathlib import Path
 
-IMAGE = 'epm-pilot0-operator:$RELEASE_TAG'
+IMAGE = '$OPERATOR_IMAGE_ID'  # exact sha256: image ID from the offline build
+wanted = set('$TARGET_SLUGS'.split(','))
 CENTRAL_UID = 65532
 reg = json.loads(Path('/etc/epm/pilot0-operators/registry.json').read_text())
 
-for op_id, op in reg['operators'].items():
+ops = [(op_id, op) for op_id, op in reg['operators'].items() if op['workspace_slug'] in wanted]
+if {op['workspace_slug'] for _, op in ops} != wanted:
+    raise SystemExit('Unknown slug in TARGET_SLUGS.')
+for op_id, op in ops:
     slug = op['workspace_slug']
     ctr_name = f'epm-op-{slug}'
     net_name = f'epm-op-{slug}'
@@ -171,12 +195,30 @@ time.sleep(35)
 print(subprocess.check_output(['docker', 'ps', '--format', '{{.Names}} {{.Image}} {{.Status}}'], text=True))
 PY
 "
+)
 ```
 
 Verify both readiness and Docker health:
 - `docker ps` reports `(healthy)` for every `epm-op-<slug>` container.
 - Inside each container, `GET http://127.0.0.1:8081/health/ready` returns `200 {"status":"ready"}`.
-- If any workspace was reinitialized in Section 3.1, capture a fresh verified R2 + Cloud KMS recovery point under that operator's registered `HOST_UID` (see [pilot0-admission-and-incidents.md](pilot0-admission-and-incidents.md#step-3--launch-container-capture-initial-verified-backup--verify-ingress)) so `protection_state` clears from `Degraded` (`overdue`) to `Protected`.
+
+### Live smoke gate and rollback
+
+From `application/` in the release checkout, use a dedicated authenticated
+canary browser session. Protect its Playwright state file with mode `0600`,
+keep it outside the repo, and delete it when checks finish.
+
+```bash
+EPM_SMOKE_BASE_URL=https://demo-a.epmdemo.xyz \
+EPM_SMOKE_STORAGE_STATE=/private/path/to/canary-state.json \
+npm run test:smoke
+```
+
+All [SMOKE-01 through SMOKE-05 checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md#5-rollout-integration--passfail-gate)
+must pass. On failure, halt expansion, collect sanitized traces and HTTP/console
+evidence, clean up any canary fixtures and restore the previous compatible image
+pins for a release-induced defect. Preserve all committed writes after ingress
+reopens. Verify readiness and rerun the live gate after rollback.
 
 ---
 
@@ -184,20 +226,36 @@ Verify both readiness and Docker health:
 
 `epm-h03-identity.service` runs `/opt/epm/h0312/run_identity.py`, which pins the Admin container image via the top-level `MANIFEST` constant (64-hex `sha256` without the `sha256:` prefix).
 
-1. **Back up `/opt/epm/h0312/run_identity.py`, update `MANIFEST`, and restart `epm-h03-identity.service`:**
+1. Back up `/opt/epm/h0312/run_identity.py`, set the verified Admin image ID and restart `epm-h03-identity.service`. Run this only inside the approved maintenance sequence.
    ```bash
+   export ADMIN_IMAGE_ID='sha256:<verified-image-id>'
+   (
+   set -e
+   printf '%s\n' "$ADMIN_IMAGE_ID" | grep -Eq '^sha256:[0-9a-f]{64}$'
    gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap --command="
    set -e
-   NEW_ID=\$(sudo docker image inspect --format '{{.Id}}' epm-pilot0-admin:$RELEASE_TAG | sed 's/^sha256://')
+   NEW_ID=\$(sudo docker image inspect --format '{{.Id}}' '$ADMIN_IMAGE_ID' | sed 's/^sha256://')
+   printf '%s\n' \"\$NEW_ID\" | grep -Eq '^[0-9a-f]{64}$'
    echo \"NEW_ID=\$NEW_ID\"
-   sudo cp -p /opt/epm/h0312/run_identity.py /opt/epm/h0312/run_identity.py.bak-\$(date +%Y%m%d)
+   sudo cp -p /opt/epm/h0312/run_identity.py /opt/epm/h0312/run_identity.py.bak-\$(date -u +%Y%m%dT%H%M%SZ)
    sudo python3 -c '
-   import re, sys
+   import os, re, stat, sys, tempfile
    from pathlib import Path
    p = Path(\"/opt/epm/h0312/run_identity.py\")
    text, n = re.subn(r\"^MANIFEST = \\\"[0-9a-f]{64}\\\"$\", f\"MANIFEST = \\\"{sys.argv[1]}\\\"\", p.read_text(), count=1, flags=re.M)
    assert n == 1, \"MANIFEST line not found\"
-   p.write_text(text)
+   fd, tmp = tempfile.mkstemp(dir=p.parent)
+   try:
+       with os.fdopen(fd, \"w\") as f:
+           f.write(text)
+           st = p.stat()
+           os.fchown(f.fileno(), st.st_uid, st.st_gid)
+           os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
+           f.flush()
+           os.fsync(f.fileno())
+       os.replace(tmp, p)
+   finally:
+       Path(tmp).unlink(missing_ok=True)
    ' \"\$NEW_ID\"
    sudo grep -n '^MANIFEST = ' /opt/epm/h0312/run_identity.py
    sudo systemctl restart epm-h03-identity.service
@@ -206,6 +264,7 @@ Verify both readiness and Docker health:
    sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
    sudo journalctl -u epm-h03-identity.service --since '2 minutes ago' --no-pager
    "
+   )
    ```
 
 2. **Confirm startup succeeded:**
@@ -217,22 +276,15 @@ Verify both readiness and Docker health:
 
 ### Admin source inspection
 
-The source inspector uses the private Host Agent identity relay to read effective access and logical usage from the bound Operator. Roll out the relay protocol update, the Admin image, and the Operator image together. Verify **Refresh source** on Demo A and confirm that **Source access** and **Free usage** reflect the Operator's current state. Run the [live canary smoke gate](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md#5-rollout-integration--passfail-gate) before completing rollout. See [README.md](README.md#live-pilot-0-host-inventory--constants) for current live digests and registered catalog releases.
+The private Host Agent identity relay reads effective access and logical usage from the bound Operator. Verify **Refresh source** on Demo A and check **Source access** and **Free usage** against the source. For protocol changes, follow the coordinated [canary sequence](#3-canary-and-cohort-rollout).
 
 ---
 
 ## 5. Clean Up Temporary Build Artifacts
 
-After verifying the live rollout in a browser (hard-refresh with `Cmd+Shift+R`):
-
-```bash
-# Clean up temporary build files on epm-h02-host
-gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap \
-  --command='sudo rm -rf /tmp/epm-contexts.tar.gz /tmp/build /tmp/epm-*'
-
-# Optionally clean up local macOS build staging
-rm -rf /private/tmp/epm-build /private/tmp/epm-contexts.tar.gz
-```
+After live verification, remove the exact local and remote staging paths
+created by this release. Retain the pinned dependency cache, rollback snapshot and
+images required by the active rollback window.
 
 ## 6. Reclaim Disk Space from Old, Unused Releases
 

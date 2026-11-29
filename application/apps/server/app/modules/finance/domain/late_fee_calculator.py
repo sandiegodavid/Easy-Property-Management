@@ -594,6 +594,7 @@ def calculate_late_fee_preview(
     else:  # fixed_plus_daily_flat (D13)
         assert policy.flat_amount_minor is not None and policy.daily_amount_minor is not None
         if occurrence_number == 1:
+            label = "Apply initial flat fee (day 1) plus daily flat fee for subsequent days."
             daily_days = max(0, accrual_days - 1)
             raw_minor = policy.flat_amount_minor + policy.daily_amount_minor * daily_days
             expr = f"{policy.flat_amount_minor} + ({policy.daily_amount_minor} * {daily_days}) = {raw_minor}"
@@ -605,6 +606,7 @@ def calculate_late_fee_preview(
                 "dailyDays": daily_days,
             }
         else:
+            label = "Apply only the daily flat fee for additional days."
             raw_minor = policy.daily_amount_minor * accrual_days
             expr = f"{policy.daily_amount_minor} * {accrual_days} = {raw_minor}"
             inputs = {
@@ -615,7 +617,7 @@ def calculate_late_fee_preview(
         steps.append(
             CalculationStep(
                 step_code="formula",
-                label="Apply initial flat fee (day 1) plus daily flat fee for subsequent days.",
+                label=label,
                 inputs=inputs,
                 result_minor=raw_minor,
                 expression=expr,

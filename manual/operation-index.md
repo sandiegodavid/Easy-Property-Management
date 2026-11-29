@@ -153,6 +153,17 @@ Use this index for uncommon actions. Action names below are checked against the 
 - Void prepaid check
 - Replace prepaid check
 
+### Lease late fees
+
+[How to use these actions](money.md#late-fees)
+
+- Set up, change or void a late-fee policy
+- Preview eligible late fees and assess a fee
+- Waive an individual charge or pause automatic assessment for the lease
+- Resume automatic assessment or void and replace a charge
+- Record, void or replace a fee receipt, or record combined rent and fees
+- Review late-fee activity and reporting
+
 ### Expenses, categories and refunds
 
 [How to use these actions](money.md)

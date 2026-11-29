@@ -13,7 +13,7 @@ This register tracks actual qualification evidence separately from design requir
 | **H01–H05 Preparation** | Private container/storage/ext4 `prjquota` isolation, managed identity & Admin MFA, Admin-lite manual provisioning/retry, Free 50 MB logical + physical sizing, encrypted off-host R2 + Cloud KMS recovery (`SO_PEERCRED` `epm-backup-proxy`), and rehearsed operator/control-plane restore. | **Complete** |
 | **H06 — Pilot 0** | Immutable `docker_linux` 6-store OCI images, live GCP observability (3 log-based metrics, 7 alert policies, uptime check, `$250/mo` before-credit budget, Ops Agent), live GCP 17-case `recovery.json` + live R2/KMS proxy proof, deployed 4-browser positive `identity_handoff.json`, live GCP 9-case `operations_economics.json`, and sealed operational owner/worksheet. | **GO (6/6 live GCP gates complete, 2026-11-24)** — see [H06.10 Exit Review](reports/HOSTED_MVP_H06_10_EXIT_REVIEW.md) |
 | **H07–H12 — Full Hosted Target** | Automated provisioning & transactional mail (`H07`), Paid 1/2 sizing & 15-min RPO (`H08`), Stripe billing (`H09`), per-operator release scheduling (`H10`), Free idle suspension/wake (`H11`), paid pilot & 100-operator qualification (`H12`). | **Not established** (gated on 4-week Pilot 0 repeat-use evaluation) |
-| **Portal Follow-Up** | `PORTAL-001/002`, `FIN-009`, and `PAY-001/002` source/privacy/payment/browser gates (outside HOSTED-001 / Pilot 0). | **Not established** |
+| **Portal Follow-Up** | `PORTAL-001/002` and `PAY-001/002` authorization, payment and browser gates. [FIN-009](../../modules/late-fees.md) supplies the GA Finance contract. | **Not established** |
 
 ---
 

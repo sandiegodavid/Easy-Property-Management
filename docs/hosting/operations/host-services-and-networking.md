@@ -18,33 +18,17 @@ All host daemons run under dedicated unprivileged OS identities with dropped cap
 | `epm-ingress-projection.service` | Prerequisite unit that regenerates protected Caddy/Tunnel/egress projections atomically (`ProjectionPublisher`, root `0640`, fsynced) after network setup. |
 | `google-cloud-ops-agent.service` | Ships host metrics and redacted structured JSON logs to GCP Cloud Monitoring & Cloud Logging. |
 
-### 1.1 Live Host VM Process Inventory (`epm-h02-host`)
+### Inspect live host processes
 
-On a healthy Pilot 0 host (`e2-standard-2`, 2 vCPU / `7.7 GiB` RAM, ~`1.8 GiB` used / `5.9 GiB` available with 3 active operators), the expected long-lived user-space processes are:
-
-| Category | Service / Container | Process / Entrypoint | OS User | Typical RSS |
-| --- | --- | --- | --- | --- |
-| **Operator containers** | `epm-op-demo-a`, `epm-op-demo-c`, `epm-op-wwjdf` | `/opt/epm/venv/bin/python -B -m app.modules.hosted_access.infrastructure.operator_entry` | `65532` | ~235 MiB each |
-| **Admin / Central container** | Managed by `epm-h03-identity.service` | `/opt/epm/venv/bin/python -B -m app.modules.hosted_access.infrastructure.shared_identity_entry` | `65532` | ~152 MiB |
-| **Backup proxy** | `epm-backup-proxy.service` | `/opt/epm/host-agent/bin/python -B -m app.modules.host_agent.infrastructure.backup_proxy` | `epm-backup-proxy` | ~105 MiB |
-| **Identity supervisor** | `epm-h03-identity.service` | `/opt/epm/host-agent-source-inspector-20261125/bin/python -B /opt/epm/h0312/run_identity.py /etc/epm/h0312` | `root` | ~90 MiB |
-| **Identity source relay** | Child of `run_identity.py` | `/opt/epm/host-agent-source-inspector-20261125/bin/python -B /opt/epm/pilot0/pilot0_relay.py` | `65532` | ~43 MiB |
-| **Identity egress proxy** | Child of `run_identity.py` | `/opt/epm/host-agent-source-inspector-20261125/bin/python -B -m app.modules.host_agent.infrastructure.identity_egress` | `epm-h03-proxy` | ~36 MiB |
-| **Cloudflare tunnel** | `epm-tunnel.service` | `/opt/epm/tools/cloudflared tunnel --config /run/epm-h0312-identity/tunnel/config.json --no-autoupdate run` | `epm-tunnel` | ~41 MiB |
-| **Edge gateway** | `epm-gateway.service` | `/opt/epm/tools/caddy run --config /run/epm-projections/caddy/config.json` | `epm-caddy` | ~39 MiB |
-| **Containment guardian** | `epm-host-guardian.service` | `/opt/epm/host-agent/bin/python -B -m app.modules.host_agent.infrastructure.supervisor --registry /srv/epm/data/host/stops` | `root` | ~33 MiB |
-| **Operator egress proxy** | `epm-egress.service` | `/opt/epm/host-agent/bin/python -B -m app.modules.host_agent.infrastructure.egress_proxy --policy /run/epm-projections/proxy/config.json` | `epm-proxy` | ~32 MiB |
-| **Container runtime** | `docker.service`, `containerd.service` | `dockerd`, `containerd`, plus one `containerd-shim-runc-v2` (~11 MiB) per running container | `root` | ~153 MiB + shims |
-| **GCP observability & guest** | `google-cloud-ops-agent.service`, GCP agents | `otelopscol`, `fluent-bit` + wrapper, `journalctl --follow`, `google_osconfig_agent`, `google_guest_agent` | `root` | ~190 MiB total |
-| **OS system daemons** | Standard Ubuntu 24.04 | `systemd-journald`, `multipathd`, `snapd`, `networkd-dispatcher`, `dbus-daemon`, `systemd-logind`, `rsyslogd`, `systemd-resolved`, `systemd-networkd`, `polkitd`, `sshd`, `systemd-udevd`, `chronyd`, `cron`, `agetty` | system | ~280 MiB total |
-
-*(Scheduled oneshot unit `epm-operator-backup.service` runs via `epm-operator-backup.timer` every 6 hours and exits when complete.)*
-
-Inspect live processes and memory headroom on `epm-h02-host`:
+The Admin/Central container runs under `epm-h03-identity.service`. Its supervisor
+launches the source-inspection relay and identity egress process. Operator containers
+are named `epm-op-<slug>`. The backup runner is a scheduled oneshot job. Consult the
+[backup ownership table](backup-restore-and-maintenance.md#capture-ownership) for its
+schedule. Measure resource headroom on the host before capacity changes:
 
 ```bash
 gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap \
-  --command='sudo ps -eo pid,ppid,user:18,%cpu,%mem,rss,stat,args --sort=-rss | awk "NR==1 || \$6 > 0" && echo "" && sudo docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}" && echo "" && free -h'
+  --command='sudo ps -eo pid,ppid,user:18,%cpu,%mem,rss,stat,args --sort=-rss | head -30; sudo docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"; free -h'
 ```
 
 ---

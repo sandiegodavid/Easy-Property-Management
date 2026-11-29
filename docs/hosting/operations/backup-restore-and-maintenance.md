@@ -6,29 +6,39 @@ This guide covers the nightly backup schedulers, async protection summary relay,
 
 ## 1. Nightly Backup Schedulers & Async Protection Relay
 
-### Schedulers (H06 D6)
-- `WorkspaceBackupScheduler` (inside `operator_entry.py`) and `AdminControlBackupScheduler` (inside `shared_identity_entry.py`) run automatically inside each service's `asyncio` lifespan.
-- **Cadence:** Hourly freshness/overdue watchdog tick (28-hour overdue threshold). The Operator runs a deterministic jittered 24-hour capture only when protected configuration sets `backup_capture_owner: "operator"`. The `"host"` default retains the watchdog and leaves capture to the host runner. The Admin control backup keeps its independent nightly schedule.
-- **Admin Outage Independence:** Operator nightly captures and hourly overdue alerts run locally inside each Operator container via `epm-backup-proxy.service` and never require Admin availability.
-- **Inspect scheduler & alert logs:**
-  ```bash
-  sudo journalctl -u epm-h03-identity.service --grep="hosted_recovery" -n 50 --no-pager
-  ```
+### Capture ownership
 
-### Pilot 0 Host-Side Scheduled Operator Backups (`epm-operator-backup.timer`)
-- **Why a host-side timer is used in Pilot 0:** `/opt/epm/pilot0/launch_operator.py` runs `epm-op-<slug>` containers as shared UID `65532:65532` and does **not** bind-mount `/run/epm-backup-proxy`. Meanwhile, `epm-backup-proxy.service` authenticates callers by `SO_PEERCRED` against per-operator `HOST_UID`s (`100001`, `100002`, …) in `/srv/epm/data/host/backup-proxy/inventory.sqlite`. Without a host-side runner, any workspace with new writes transitions to `overdue` (`Degraded` in Admin-lite, which also blocks Google sign-in handoff via `AdminWorkspaceReadiness.ready()`).
-- **Live host-side automation (installed 2026-11-26):**
-  - **Script:** `/opt/epm/pilot0/operator_backup_runner.py` (source: `application/deploy/hosted-mvp/gcp/operator_backup_runner.py`)
-  - **Units:** `epm-operator-backup.service` (`Type=oneshot`) + `epm-operator-backup.timer` (`OnCalendar=*-*-* 02,08,14,20:00:00 UTC`, `RandomizedDelaySec=10m`, `Persistent=true`)
-  - **Behavior:** Iterates active operators from `/etc/epm/pilot0-operators/registry.json` + `inventory.sqlite`. Unchanged, healthy workspaces (`dirty_since IS NULL`, `protection_state IN ('healthy','unchanged')`, `last_error_code IS NULL`) are skipped with **zero container downtime**. Any dirty, degraded, or erroring workspace is briefly stopped, temporarily chowned to `<HOST_UID>:<HOST_UID>`, backed up & verified via an offline `--network none` container on its current pinned image against `/run/epm-backup-proxy`, and always restored to `65532:65532` and restarted in a `finally` block so its `UnixSummaryPublisher` relays `healthy` to Admin.
-  - **Manual / dry-run commands:**
-    ```bash
-    sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --dry-run
-    sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --slug demo-a --force
-    sudo systemctl status epm-operator-backup.timer --no-pager
-    sudo journalctl -u epm-operator-backup.service -n 30 --no-pager
-    ```
-- **Future H07+ enhancement:** Moving each `epm-op-<slug>` container directly to its per-operator `HOST_UID:HOST_UID` with `/run/epm-backup-proxy` mounted will allow zero-stop in-container backups without the host-side timer.
+| Job | Owner | Schedule |
+| --- | --- | --- |
+| Pilot 0 Operator capture | Host-side `epm-operator-backup.timer` → `epm-operator-backup.service` | 02:00, 08:00, 14:00, 20:00 UTC with up to 10 minutes of jitter and catch-up after downtime. This is the capture-only schedule observed on the live host. |
+| Operator protection watchdog | Operator container | Hourly, with a 28-hour overdue threshold. Protected config defaults `backup_capture_owner` to `host`. When set to `operator`, the container also owns the jittered daily capture. |
+| Admin control backup | Shared Admin/Central container | Independent jittered daily capture and hourly watchdog. Scope and recovery are described in [Admin control recovery](identity-and-admin-recovery.md#3-admin-control-plane-recovery-damaged-adminsqlite-d5). |
+
+Pilot 0 serves Operator containers as UID/GID `65532:65532` without the backup
+proxy mount. The [host runner](../../../application/deploy/hosted-mvp/gcp/operator_backup_runner.py)
+selects active operators using `/etc/epm/pilot0-operators/registry.json` and host inventory.
+It skips workspaces with verified unchanged protection. For a due capture it quiesces
+the serving container and temporarily gives the isolated worker the registered
+per-operator UID and file ownership. The worker uses the pinned image, private
+deployment config, writer lock and Unix backup proxy. The proxy uses `SO_PEERCRED`
+to authorize the exact workspace. The runner restores serving ownership and restarts
+the container in its cleanup path. The protection relay resumes after restart.
+Capture does not depend on Admin availability. A stale or degraded protection
+projection can block new sign-in handoffs.
+
+Inspect loaded units and logs on the host before assuming a schedule has changed:
+
+```bash
+sudo systemctl list-timers --all 'epm-operator*backup*'
+sudo systemctl show epm-operator-backup.timer -p NeedDaemonReload
+sudo systemctl cat epm-operator-backup.timer epm-operator-backup.service
+sudo journalctl -u epm-operator-backup.service -n 30 --no-pager
+sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --dry-run
+```
+
+To capture a point for one workspace, run the same runner with
+`--slug <slug> --force` during a coordinated window. This can briefly stop the
+serving container. Confirm the resulting verified point and container readiness.
 
 ### Async Protection Summary Relay (`POST /internal/recovery-status`, H06 D7)
 - `shared_identity_entry.py` binds `<socket_directory>/recovery-status.sock` (`0600`) on startup and enforces `SO_PEERCRED` UID (`host_relay_uid`) + Ed25519 signature verification against `SourceRegistry` before upserting `workspace_recovery_status` in `admin.sqlite`.
@@ -43,25 +53,38 @@ This guide covers the nightly backup schedulers, async protection summary relay,
 - `alert_webhook_url` is optional (non-HTTPS, redirecting, loopback, link-local, or private-IP URLs fail closed at startup); alerts always emit to structured JSON logs (`epm.hosted_recovery.alerts`) for Cloud Monitoring.
 - If the relay or Admin is unreachable, `UnixSummaryPublisher` times out after `5s`, logs a warning, and never blocks or invalidates a workspace backup.
 
-### Nightly late-fee assessment status (H05-LF.3)
+### Nightly late-fee assessment status
 
-Where the in-container Operator scheduler owns nightly capture, check **Money → Late fees**
-for the latest assessment attempt. Backup protection remains in **Settings → Data and backup**
-and the recovery summary relay. A failed or timed-out assessment can appear alongside a
-healthy backup. Check Operator container logs for `nightly_late_fee_assessment` and its
-`outcome`. The event includes an opaque workspace ID and UTC timestamps. A separate
-status-save warning means the displayed result may be older than the log event.
+On a qualified nightly assessment path, check **Money → Late fees** for the
+latest attempt and **Settings → Data and backup** for independently verified
+backup protection. A failed or timed-out assessment can appear alongside a
+healthy backup. Look for the redacted `nightly_late_fee_assessment` outcome and
+timestamps in runner or Operator logs. A separate status-save warning can explain
+an older result in the UI. After restore, the previous incarnation's result is
+unavailable until a new nightly attempt. See the [recovery contract](../design/mvp/recovery.md#late-fee-assessment-before-nightly-backup).
 
-The private Operator control record is scoped to the active workspace incarnation and stays
-outside workspace archives. After a restore, the result is unavailable until a new nightly
-attempt is recorded. The candidate Pilot 0 host-side runner also publishes this result.
-After installing the qualified Operator image, the new
-`epm-operator-nightly-backup.timer` assigns the 02:00 UTC check to the assessment and
-backup worker. The original timer retains the 08:00, 14:00 and 20:00 UTC interim
-checks. Both jobs share the host backup lock. Plan for a brief stop and restart at
-nightly assessment even for clean workspaces. Follow the
-[H05-LF.4 rollout gate](../design/HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md#h05-lf4-checkpoint)
-before enabling the new units or treating missing assessment status as an incident.
+### Qualify the nightly assessment runner
+
+The host timer split is implemented and synthetically qualified. The current
+capture-only timer still owns all four Pilot 0 slots. Before enabling the split:
+
+1. In an announced window, verify the pinned canary image includes
+   `app.bootstrap.pilot0_backup` and the correct workspace schema. Install the
+   release-matched runner and compare its proposed units against the loaded units.
+2. Exercise the installed runner with `--nightly --slug demo-a` on the synthetic
+   canary while the Finance write fence is clear and no rollout or restore is in progress. Measure stop-to-healthy time and verify both its assessment status and
+   the off-host R2/KMS point. Use isolated restore validation to verify the ledger.
+   Check that a capture-only interim job leaves the assessment record alone.
+3. Once qualified for the cohort, coordinate switching the schedules. Use
+   `epm-operator-nightly-backup.timer` at 02:00 UTC, and
+   `epm-operator-backup.timer` at 08:00, 14:00 and 20:00 UTC. Both share the host
+   backup lock. Reload systemd, verify both loaded schedules, and confirm the next
+   triggers. Nightly processing visits clean workspaces too because fees can become
+   due with time. Expect a short stop and restart for each due workspace.
+4. Record evidence using the [nightly qualification matrix](../design/mvp/recovery.md#nightly-assessment-qualification)
+   and run all [five live smoke checks](../../active/HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md).
+   Hold wider rollout if any gate fails. Until the split is qualified, a missing
+   assessment result on the existing capture-only path is expected.
 
 ---
 
@@ -143,18 +166,20 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
 ### Phase 2 — Enter Maintenance, Drain & Capture Pre-Update Points
 1. Atomically update `/run/epm/maintenance-notice.json` to `"state": "in_progress"` with `"message": "Updating your workspace. Unfinished drafts are preserved."` (Operator UI displays **`Updating your workspace`** while preserving unfinished local drafts).
 2. Allow in-flight HTTP writes to complete cleanly.
-3. Capture and verify fresh pre-update recovery points (`manifest_sha256` verified in R2) for `admin.sqlite` and every active Operator workspace before stopping any container.
+3. Capture and verify fresh pre-update off-host points for Admin control and every active Operator workspace before stopping containers for the release. The supported host backup runner may briefly stop the workspace to take its point. Confirm the Admin catalog points to the active control binding and its manifest verifies in R2. Stop the rollout if the binding, point, or verification is missing.
 
 ### Phase 3 — Apply Pinned Release & Verify Readiness
-1. Replace/restart Admin and Operator containers using exact pinned digests (`--no-floating-tags`).
+1. Use the [canary and cohort procedure](pilot0-release-rollout.md#3-canary-and-cohort-rollout) with exact pinned digests. Coordinate shared identity and protocol updates before the integrated canary gate.
 2. Verify loopback health probes (`GET http://127.0.0.1:8081/health/live` and `/health/ready` → `200`) on Admin and every active Operator container.
 3. Confirm `epm-gateway.service`, `epm-tunnel.service`, `epm-backup-proxy.service`, `epm-host-guardian.service`, `epm-h03-identity.service`, and `google-cloud-ops-agent.service` are `active`.
 4. **Rollback Rule:**
    - **Before reopening ingress:** If any container fails readiness/schema validation, roll back to the previous pinned digest while retaining the pre-update verified recovery point.
-   - **After reopening ingress:** **Never** perform destructive data rollback; preserve all post-reopen operator writes.
+   - **After reopening ingress:** **Never** perform destructive data rollback. Preserve all post-reopen writes. Revert only to an image compatible with the current store state.
 
-### Phase 4 — Clear Notice & Record Metrics
-1. Atomically clear `/run/epm/maintenance-notice.json` (or remove the file cleanly):
+### Phase 4 — Reopen for smoke checks and close the window
+1. After each activation, verify readiness, then clear the applicable maintenance
+   fence before running browser smoke checks. The shared `in_progress` notice
+   blocks canary writes as well. Atomically clear `/run/epm/maintenance-notice.json`:
    ```bash
    sudo python3 -c '
    import json, os
@@ -166,5 +191,8 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
    os.replace(tmp, "/run/epm/maintenance-notice.json")
    '
    ```
-2. Verify Operator UI clears maintenance state, drafts remain intact, and a post-update read/write smoke check passes.
-3. Log actual outage duration (seconds), pinned digests, and Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).
+2. Verify the Operator UI clears maintenance state and drafts remain intact. Run
+   all five live checks against Demo A before continuing. Before the next cohort
+   activation, re-enter maintenance and repeat the drain and recovery-point
+   checks, accounting for any writes admitted during canary verification.
+3. After the last activation and smoke pass, log actual outage duration (seconds), pinned digests, and Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).

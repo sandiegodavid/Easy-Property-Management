@@ -1,8 +1,8 @@
 # Easy Property Management — Operator manual
 
-This manual explains the local application as implemented on **October 14, 2026**. Start with the daily-use chapters if someone has already installed it for you. Installation and data-administration steps are marked for the person maintaining your computer's application setup.
+This manual covers the Operator workspace, including local installation and hosted sign-in. Start with the daily-use chapters if someone has already installed it for you. Installation and data-administration steps are marked for the person maintaining your computer's application setup.
 
-The app records and helps you review property-management work. You remain responsible for confirming actions and recording what happened outside the app. It runs for one operator on the local computer, uses US properties and USD, and does not initiate payments or send messages.
+The app records and helps you review property-management work. You remain responsible for confirming actions and recording what happened outside the app. The workspace uses US properties and USD. Operator receipt workflows record payments you have already received.
 
 ## Start here
 
@@ -15,6 +15,7 @@ The app records and helps you review property-management work. You remain respon
 | Set up properties, owners, tenants and service providers | [Portfolio and people](portfolio-and-people.md) |
 | Manage leases, renewals, termination and inspections | [Leases and inspections](leases-and-inspections.md) |
 | Record rent, expenses, deposits, prepaid checks and owner reports | [Money](money.md) |
+| Set up late fees, review charges, waive them or record payment | [Late fees](money.md#late-fees) |
 | Handle repairs, appointments, quotes and owner concerns | [Maintenance and owner concerns](maintenance.md) |
 | Track Tasks, waiting, conversations, documents and source evidence | [Tasks, communications and evidence](tasks-and-evidence.md) |
 | Change appearance/navigation and configure available AI | [Settings and AI](settings-and-ai.md) |

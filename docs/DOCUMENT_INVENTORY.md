@@ -7,7 +7,7 @@ Consolidated October 11, 2026. Existing backlog status is preserved; source/mode
 | Reference | Scope and status |
 | --- | --- |
 | [Hosting Hub](hosting/README.md) & [HOSTED_MVP_DESIGN.md](hosting/design/HOSTED_MVP_DESIGN.md) | HOSTED-001 Pilot 0 (`H01–H06`) **LIVE / GO** (2026-11-24); `H07–H12` planned pending 4-week Pilot 0 evaluation |
-| [PORTALS_IMPLEMENTATION_PLAN.md](active/PORTALS_IMPLEMENTATION_PLAN.md) | Planned PORTAL-001/002 and FIN-009, with PAY-001/002 source dependencies; not Pilot 0 |
+| [PORTALS_IMPLEMENTATION_PLAN.md](active/PORTALS_IMPLEMENTATION_PLAN.md) | Planned PORTAL-001/002 using GA FIN-009 and PAY-001/002 source contracts; outside Pilot 0 |
 | [Hosted acceptance register](hosting/qualification/HOSTED_MVP_ACCEPTANCE.md) | Pilot 0 (`H01–H06`) **GO** (6/6 live GCP launch-day gates complete); `H07–H12` remain open |
 
 ## Existing source disposition
@@ -47,6 +47,7 @@ its recorded paths and pins.
 | FIN-006_DESIGN.md | ✅ Done | [finance.md](modules/finance.md) | — | [Completed acceptance](archive/designs/FIN-006_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/FIN-006_DESIGN.md) |
 | FIN-007_DESIGN.md | ✅ Done | [finance.md](modules/finance.md) | — | [Completed acceptance](archive/designs/FIN-007_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/FIN-007_DESIGN.md) |
 | FIN-008_DESIGN.md | ✅ Done | [finance.md](modules/finance.md) | — | [Completed acceptance](archive/designs/FIN-008_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/FIN-008_DESIGN.md) |
+| FIN-009 design and verification | ✅ GA | [Finance late fees](modules/late-fees.md) · [Operator manual](../manual/money.md#late-fees) | Portal and payment integration qualify separately | — |
 | FINANCE_COMMAND_READINESS.md | Historical delivery / validation evidence | — | — | [FINANCE_COMMAND_READINESS.md](archive/implementation-plans/FINANCE_COMMAND_READINESS.md) |
 | HOA-001_DESIGN.md | Active proposal / see backlog | — | [HOA-001_DESIGN.md](active/HOA-001_DESIGN.md) | — |
 | HOA-002_DESIGN.md | Active proposal / see backlog | — | [HOA-002_DESIGN.md](active/HOA-002_DESIGN.md) | — |

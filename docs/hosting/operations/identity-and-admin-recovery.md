@@ -14,7 +14,7 @@ This guide covers managed identity operations (`admin.epmdemo.xyz`, `login.epmde
 ### Email-Link Quota & Re-Pinning `selection.json`
 - **Confirmed provider allowance:** `100 sends/day` (`provider_sends_per_day: 100`); tracked application ceiling: `90 sends / rolling 24h` (`deployment_sends_per_day: 90`); resend cooldown `60s`; per-destination `5/hour`; per-network `20/hour`.
 - In Pilot 0, Operator sign-in uses **Continue with Google** (the email-link send route is omitted on `login.epmdemo.xyz`).
-- The [Operator sign-in update](../design/mvp/operator-sign-in.md) defaults
+- [Operator sign-in](../design/mvp/operator-sign-in.md) defaults
   `operator_email_link_enabled` to `false` in the protected shared identity
   deployment JSON. Enabling it for a later deployment requires qualified provider
   delivery and the exact public email routes. Pilot 0 invitation emails remain
@@ -95,6 +95,13 @@ To enable automatic D5 recovery-mode fallback, the protected Admin deployment JS
   "release_ref": "rel-hosted-mvp"
 }
 ```
+
+Before a shared identity release, verify the protected catalog has a current
+`active_admin_resource_ref` and a fresh verified off-host control point for the
+active binding. Review `admin_recovery_meta`, `control_backup_state` and
+`control_recovery_points` read-only if the scheduler reports a failure.
+A configured socket/path or an empty catalog cannot establish protection. Follow
+the [maintenance gate](backup-restore-and-maintenance.md#phase-2--enter-maintenance-drain--capture-pre-update-points).
 
 When `admin.sqlite` is missing or corrupted on boot:
 1. `shared_identity_entry.py` automatically falls back to `create_admin_recovery_app()` on `admin.epmdemo.xyz` (authenticating strictly against `/run/epm/admin-recovery-authority.json` + Google + TOTP MFA + live Firebase revocation) and returns `503 {"code":"admin_recovery_mode_active"}` on `login.epmdemo.xyz`.

@@ -14,7 +14,7 @@ Read these in order for the whole project. Core UI-001 and DASH-001 Home deliver
 6. [Portal plan](active/PORTALS_IMPLEMENTATION_PLAN.md) and [backlog](FEATURE_BACKLOG.md): tenant/owner follow-up, FIN-009 late fees and PAY-001/002 payment ownership.
 7. [Active work](active/README.md): other remaining delivery and proposed changes.
 
-Pilot 0 uses Admin-lite/manual operations, verified nightly off-host protection and one announced maintenance window; no Stripe, paid enrollment, idle-wake or individual update scheduling. Later hosted slices deliver those automations. Tenant/owner portals are separate follow-up tasks, not Pilot 0 gates. Design approval does not establish deployed capability.
+See the [Pilot 0 operating boundaries](hosting/README.md#pilot-0-boundaries) and [operations handbook](hosting/operations/README.md) for what the hosted pilot supports today.
 
 For a specific change, read its owning module, relevant shared platform contract and active feature design. Historical backlog designs are optional rationale, not the starting point.
 
@@ -29,7 +29,7 @@ For a specific change, read its owning module, relevant shared platform contract
 | Portfolio | [Portfolio](modules/portfolio.md) | Ownership, Property/Space revisions and occupancy timelines |
 | Leasing | [Leases](modules/leases.md), [Inspections](modules/inspections.md) | Contract/physical lifecycle, condition evidence and comparison |
 | Providers | [Providers](modules/providers.md) | Categories, services, prior work and reputation |
-| Money | [Finance](modules/finance.md), [Owner accounting](modules/owner-accounting.md) | Rent, actual expenses, deposits, reports and owner claims |
+| Money | [Finance](modules/finance.md), [Owner accounting](modules/owner-accounting.md) | Rent, [late fees](modules/late-fees.md), actual expenses, deposits, reports and owner claims |
 | Owner operations | [Owner management](modules/owner-management.md) | Concern context, lifecycle and follow-up |
 | Coordination | [Tasks](modules/tasks.md), [Communications](modules/communications.md) | Deadlines, waiting, reminders and manual interaction history |
 | Source intake | [Intake](modules/intake.md) | Evidence envelope, provenance, deduplication and sensitive reads |

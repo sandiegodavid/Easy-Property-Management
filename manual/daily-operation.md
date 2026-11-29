@@ -17,7 +17,7 @@ use the support contact on the sign-in screen.
 
 ## Begin and end the day
 
-1. Start the application using [the supplied launcher command](installation.md#3-start-and-open).
+1. Open your hosted workspace URL or start a local workspace with [the supplied launcher command](installation.md#3-start-and-open).
 2. Open **Home**. Check the scope, capture/checked times and any unavailable warnings.
 3. Handle urgent work and overdue obligations first. Use View all when counts exceed the preview.
 4. Review due follow-ups, Waiting without a scheduled follow-up, upcoming dates and appointments.

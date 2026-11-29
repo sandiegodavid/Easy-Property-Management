@@ -173,6 +173,13 @@ class LateFeeCalculatorUnitTests(unittest.TestCase):
         self.assertEqual(day1["accrualStartsOn"], "2026-03-07")
         self.assertEqual(day1["accrualEndsOn"], "2026-03-07")
         self.assertEqual(day1["accrualDays"], 1)
+        initial_formula = next(
+            step for step in day1["calculationSteps"] if step["stepCode"] == "formula"
+        )
+        self.assertEqual(
+            initial_formula["label"],
+            "Apply initial flat fee (day 1) plus daily flat fee for subsequent days.",
+        )
 
         # Day 3 (2026-03-09, crossing DST spring-forward): 5000 + 2 * 1000 = 7000.
         day3 = calculate_late_fee_preview(
@@ -208,6 +215,13 @@ class LateFeeCalculatorUnitTests(unittest.TestCase):
         self.assertEqual(occ2["accrualEndsOn"], "2026-03-11")
         self.assertEqual(occ2["accrualDays"], 2)
         self.assertEqual(occ2["calculatedAmountMinor"], 1500)
+        incremental_formula = next(
+            step for step in occ2["calculationSteps"] if step["stepCode"] == "formula"
+        )
+        self.assertEqual(
+            incremental_formula["label"], "Apply only the daily flat fee for additional days."
+        )
+        self.assertEqual(incremental_formula["resultMinor"], 2000)
 
         # Once occurrence 2 (1500) is assessed, cumulative cap & max days are reached.
         prior_full = (

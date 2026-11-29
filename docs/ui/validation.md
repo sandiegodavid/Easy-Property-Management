@@ -43,6 +43,14 @@ The following groups partition the 373 discovered cases by spec file. A case can
 | Search and information review | 16 | `search-coverage`: bounded grouped metadata search, archived context, source-specific next steps, non-applicability/missing information, source revision conflicts, saved forms and review receipt recovery. |
 | Cross-cutting delivery and interaction | 82 | `acceptance`, `delivery`, `detail-interactions`, `dynamic-filters`, `form-feedback`, `form-focus`, `navigation-coverage`, `page-tabs`, `parent-navigation`, `saved-results`, `shell`, `workspace-gate`, `recovery-page`, `restart-restore`: transport/readiness gates, packaged deep links, appearance/navigation, keyboard interaction, saved-result presentation, conflict handling and process restart/encrypted restore. |
 
+For lease late fees, run `npm run test:web -- apps/web/tests/late-fees.spec.ts`
+from `application/`. Verify versioned policy setup, preview refresh, combined and
+standalone receipts, linked corrections and original-result recovery. Check
+combined fees at 390, 900 and 1440 CSS pixels, with keyboard and both themes.
+The first occurrence explains the initial amount. Later occurrences explain only
+the daily charge and preserve their exact amount and bounds. The
+[Finance guide](../modules/late-fees.md#verification) lists the source-level checks.
+
 ### Seeded-demo coverage
 
 These **56 additional cases** are separate from the 373 packaged-application tests. They inspect the demo portfolio without submitting normal business mutations; create-workflow tests primarily check entry/navigation, not a successful create lifecycle.

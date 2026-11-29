@@ -34,20 +34,77 @@ Open the actual receipt and review date, allocations, method and replacement his
 
 ## Late fees
 
-EPM ships no default late-fee rates. Once you explicitly configure and confirm a lease's contractual late-fee policy, EPM automatically assesses eligible overdue rent periods after the property-local grace period passes (including incremental daily accrual up to the policy cap or max accrual days), while letting you waive fees either **at the lease level** or **per occurrence**.
+Start with the signed lease or addendum. EPM requires you to confirm the
+contractual rule and supplies no default rate. Fee assessment records a charge
+in the ledger. Record payment only after receiving the money.
 
-1. Open the **Late fees** card under **Lease terms** and choose **Set up policy** or **Change policy**. Enter the effective date, contractual rule basis (for example, lease section and signed date), grace period, formula, rounding mode, and explicit confirmation. Save changes as a new policy version with its own effective date so past assessments retain their original terms. To correct a policy entered by mistake, open **Policy actions** and choose **Void policy**. Enter a reason and confirm. **Policy actions** shows how many active assessments reference the policy and links to those assessments in Money. The filtered view shows the policy version and effective date, with a link back to the lease. Money lists property groups alphabetically. Within each Late fees group, the newest rent period appears first. **Void policy** is disabled while any active references remain.
-2. Automatic assessment runs idempotently on workspace open and when viewing Late fees, Lease Details, or Rent due records. It skips any period with pending/processing payments, any period with a voided unreplaced assessment or per-occurrence waiver, and any lease with an active lease-level waiver.
-3. To pause automatic late fees for a lease, open the Lease's **Automatic assessment & lease-level waiver** panel and choose **Waive late fees at lease level** with a recorded reason (optionally also waiving all currently unpaid late fees on that lease). You can choose **Resume auto-assessment** later with a recorded reason.
-4. You can also run **Preview eligible late fees** for any property-local as-of date (up to 31 days ahead for planning) to inspect step-by-step USD math before assessing manually when needed.
-5. Open any **Rent due** record (`/money?record=expectation&id=...`), **Money → Late fees**, or the Lease's **Assessed late fees** list to inspect the frozen USD calculation steps, record a partial or full per-occurrence **Waive** with a required reason, **Void assessment** when unpaid, or review a **Source drift warning** if rent receipts changed after assessment.
-6. Collect fee payments with **Record late-fee payment** (standalone) or **Record combined rent + late-fee payment** (also available via **Include assessed late fees** in **Record rent receipt**), which records separate rent and late-fee receipts atomically under one batch ID without mixing fee dollars into rent received.
+### Set or change a policy
 
-In a hosted workspace, **Money → Late fees** shows the latest recorded nightly
-assessment attempt. If it failed or timed out, some eligible periods may still
-need assessment. The usual Late fees review and catch-up remain available. If no
-attempt is available, the page shows that explicitly. Check **Settings → Data and
-backup** for backup health, which is reported separately.
+1. Open **Lease details → Lease terms → Late fees**. Choose **Set up policy**
+   or **Change policy**.
+2. Enter the effective date, contractual basis, grace period, calculation basis
+   and formula. Choose the applicable rounding and proration settings under
+   **Additional settings**. Confirm the policy matches the signed terms and save.
+3. Review the **Late-fee terms** summary. Use **Other policy versions** to see
+   retained versions. Changing a policy creates a new effective version.
+   Existing assessments keep their original calculation.
+4. To correct a version entered in error, open **Policy actions → Void policy**
+   and confirm with a reason. If active assessments reference it, open the
+   linked Money list to review them before correcting the policy.
+
+| Formula | How the fee accrues |
+| --- | --- |
+| Fixed flat fee | A single fixed amount per rent period. |
+| Percentage once | A single percentage of the selected rent basis, rounded to cents. |
+| Daily flat fee | The configured amount for each eligible day. |
+| Initial flat + daily flat | The initial amount on day one, then the daily amount on each later eligible day. Later accrual does not repeat the initial fee. |
+
+Grace includes the due date and the configured number of extra calendar days in
+the property's time zone. Daily policies require a per-period cap, a maximum
+number of accrual days, or both.
+
+### Preview, assess or waive a charge
+
+- With write access, opening **Manage late fees**, **Rent due** or the first
+  **Money → Late fees** page checks for eligible charges under confirmed rules.
+  Check the relevant view after grace expires. Processing payments, an active
+  waiver and certain payment corrections require review.
+- In **Manage late fees**, choose a property-local review date and optionally
+  a specific rent period. Select **Preview eligible late fees** and expand the
+  period to review the exact calculation and payment warnings. Future previews
+  are available up to 31 days ahead. To create a charge from an eligible current
+  preview, choose **Assess late fee** and confirm. Refresh the preview after
+  changing its inputs or when the ledger changes.
+- Review a saved charge in **Assessed late fees**, **Rent due** or **Money →
+  Late fees**. The calculation is frozen at assessment. **Source drift warning**
+  means new or corrected rent receipts may warrant review. Leave the charge in
+  place, choose **Waive** for a partial or full reduction, or use **Void
+  assessment** and the linked replacement flow to correct an eligible unpaid
+  assessment. Waiver and void actions require a reason. Existing allocations or
+  payment reservations can block voiding.
+- To pause automatic fees across the lease, choose **Waive late fees at lease
+  level** under **Automatic assessment & lease-level waiver**. You can also
+  request waiver of all currently unpaid fees in the same operation. A processing
+  reservation can block that bulk waiver. **Resume auto-assessment** requires a
+  reason and resumes future assessment without charging waived days.
+- **Money → Late fees** lets you filter by property, lease and settlement status.
+  Use **View late-fee activity** from a lease or policy to open the relevant
+  filtered list.
+
+### Record a payment and inspect reporting
+
+Choose **Record late-fee payment** for fee-only money, or select **Include
+assessed late fees** in **Record rent receipt** for a single payment covering
+both. Review the rent and fee allocations separately. For corrections, open the
+fee receipt, void with a reason and use **Record replacement** where offered.
+**Reporting → Late fees received** drills into fee receipts separately from rent.
+
+### Check nightly status in hosted workspaces
+
+When nightly assessment is enabled, **Money → Late fees** shows the latest
+recorded attempt. If it failed, timed out or is unavailable, review the eligible
+periods through the usual workflow. **Settings → Data and backup** shows backup
+health separately.
 
 ## Scheduled prepaid checks
 
