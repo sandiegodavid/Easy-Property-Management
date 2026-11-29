@@ -115,6 +115,10 @@ operator origin. The operator origin sets its own Secure, HttpOnly, host-only co
 No parent-domain session cookie, arbitrary return URL or identity token in a redirect
 URL. EPM must implement and test this handoff; it is not automatically supplied by Firebase.
 
+The [Operator sign-in workflow](operator-sign-in.md) covers the Pilot 0 Google
+screen, automatic credential transfers and the renewal window that preserves
+an open editor.
+
 Use short-lived managed credentials and supported refresh with revocable application
 sessions to offer remembered sign-in up to 30 days on trusted devices. This is not
 an instruction to configure a Firebase session cookie beyond its supported duration.

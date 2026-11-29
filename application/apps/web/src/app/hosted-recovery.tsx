@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hostedCsrfToken, managedHostedMode, pauseHostedSession } from "./hosted-session-state";
+import {
+  clearStepUpPending,
+  deliverStepUpGrantToOpener,
+  markStepUpPending,
+  readStepUpHash,
+  stepUpChannelName,
+  takePendingStepUpPopup,
+} from "./hosted-step-up";
 
 class RecoveryAuthError extends Error {
   status: number;
@@ -188,6 +196,8 @@ export function HostedRecovery({
   forceVisible?: boolean;
 }) {
   const hosted = forceVisible || managedHostedMode();
+  const [stepUpPopup] = useState(takePendingStepUpPopup);
+  const [stepUpDelivered, setStepUpDelivered] = useState<boolean | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [selectedPointId, setSelectedPointId] = useState<string>("");
   const [preview, setPreview] = useState<RestorePreviewPayload | null>(null);
@@ -247,7 +257,12 @@ export function HostedRecovery({
   );
 
   useEffect(() => {
-    if (!hosted) return;
+    if (!stepUpPopup) return;
+    return deliverStepUpGrantToOpener(stepUpPopup, setStepUpDelivered);
+  }, [stepUpPopup]);
+
+  useEffect(() => {
+    if (!hosted || stepUpPopup) return;
     const controller = new AbortController();
     let active = true;
     void recoveryFetch<OperatorRecoveryStatusPayload>("/api/hosted/recovery/status", {
@@ -286,7 +301,7 @@ export function HostedRecovery({
       active = false;
       controller.abort();
     };
-  }, [hosted]);
+  }, [hosted, stepUpPopup]);
 
   useEffect(() => {
     if (preview) {
@@ -298,15 +313,19 @@ export function HostedRecovery({
     if (!preview) return;
     const expectedChallenge = preview.stepUpChallengeId;
 
+    const acceptGrant = (grant: string, challengeId: string | null | undefined): boolean => {
+      const trimmed = grant.trim();
+      if (trimmed.length < 16) return false;
+      if (challengeId && challengeId !== expectedChallenge) return false;
+      setRecentAuthGrant(trimmed);
+      setActionStatus("Fresh authentication verified. Review the confirmation checkbox below.");
+      return true;
+    };
+
     const captureFromHash = () => {
-      const rawHash = window.location.hash.replace(/^#/, "");
-      if (!rawHash) return;
-      const params = new URLSearchParams(rawHash);
-      const grant = params.get("recent_auth_grant");
-      const challengeId = params.get("challenge_id");
-      if (grant && (!challengeId || challengeId === expectedChallenge)) {
-        setRecentAuthGrant(grant);
-        setActionStatus("Fresh authentication verified. Review the confirmation checkbox below.");
+      const parsed = readStepUpHash();
+      if (!parsed) return;
+      if (acceptGrant(parsed.grant, parsed.challengeId)) {
         window.history.replaceState(
           null,
           "",
@@ -326,16 +345,39 @@ export function HostedRecovery({
       if (
         data?.type === "epm-recent-auth-grant" &&
         typeof data.grant === "string" &&
-        data.grant.trim().length >= 16 &&
-        (!data.challengeId || data.challengeId === expectedChallenge)
+        acceptGrant(data.grant, typeof data.challengeId === "string" ? data.challengeId : null)
       ) {
-        setRecentAuthGrant(data.grant.trim());
-        setActionStatus("Fresh authentication verified. Review the confirmation checkbox below.");
+        window.focus();
       }
     };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel(stepUpChannelName);
+      channel.addEventListener("message", (event: MessageEvent) => {
+        const data = event.data as {
+          type?: unknown;
+          challengeId?: unknown;
+          grant?: unknown;
+        } | null;
+        if (
+          data?.type === "epm-recent-auth-grant" &&
+          typeof data.grant === "string" &&
+          acceptGrant(data.grant, typeof data.challengeId === "string" ? data.challengeId : null)
+        ) {
+          channel?.postMessage({
+            type: "epm-recent-auth-ack",
+            challengeId: expectedChallenge,
+          });
+          window.focus();
+        }
+      });
+    }
+
     window.addEventListener("message", onMessage);
     window.addEventListener("hashchange", captureFromHash);
     return () => {
+      channel?.close();
       window.removeEventListener("message", onMessage);
       window.removeEventListener("hashchange", captureFromHash);
     };
@@ -344,10 +386,14 @@ export function HostedRecovery({
   function handleStartStepUp() {
     if (!preview) return;
     const url = buildStepUpUrl(preview.stepUpChallengeId);
-    const popup = window.open(url, "epm-recent-auth", "width=520,height=680");
+    const popup = window.open("about:blank", "_blank", "popup,width=520,height=680");
     if (!popup) {
+      clearStepUpPending();
       window.location.assign(url);
     } else {
+      markStepUpPending(preview.stepUpChallengeId);
+      popup.opener = null;
+      popup.location.replace(url);
       setActionStatus(
         "Complete fresh verification in the sign-in window to populate your verification grant.",
       );
@@ -490,6 +536,25 @@ export function HostedRecovery({
   if (!hosted) return null;
 
   const headingId = embedded ? "hosted-recovery-heading" : "minimal-recovery-heading";
+
+  if (stepUpPopup) {
+    return (
+      <section className="settings-card" aria-labelledby={headingId}>
+        <h3 id={headingId}>Fresh authentication verified</h3>
+        <p role="status">
+          {stepUpDelivered === false
+            ? "The original restore window was not found. Close this window or return to your workspace to start verification again."
+            : "You can close this window and return to your workspace."}
+        </p>
+        <div className="settings-card-actions">
+          <button type="button" onClick={() => window.close()}>
+            Close window
+          </button>
+          <a href="/home">Open workspace in this window</a>
+        </div>
+      </section>
+    );
+  }
 
   if (loadState.status === "loading") {
     return (
@@ -710,7 +775,9 @@ export function HostedRecovery({
             <button type="button" disabled={busy} onClick={handleStartStepUp}>
               Start fresh verification
             </button>{" "}
-            <a href={buildStepUpUrl(preview.stepUpChallengeId)}>Open verification page directly</a>
+            <a href={buildStepUpUrl(preview.stepUpChallengeId)} onClick={clearStepUpPending}>
+              Open verification page directly
+            </a>
           </div>
           <label htmlFor="recent-auth-grant">Fresh authentication verification token</label>
           <input

@@ -2,6 +2,19 @@
 
 [Manual contents](README.md)
 
+## Sign in to a hosted workspace
+
+Open the workspace address or invitation sent by your administrator. Choose **Sign
+in** if prompted, then **Continue with Google** with the account associated with
+your workspace. After verification, the workspace opens. On a trusted browser,
+you can choose **Keep me signed in on this browser**.
+
+If sign-in expires while a form is open, **Renew sign-in** opens a separate window.
+Complete sign-in there, then choose **Continue to workspace** in your original tab
+and review any unfinished work. If your browser blocks the window, follow the
+same-tab option after preserving any unsaved input. If access is still pending,
+use the support contact on the sign-in screen.
+
 ## Begin and end the day
 
 1. Start the application using [the supplied launcher command](installation.md#3-start-and-open).

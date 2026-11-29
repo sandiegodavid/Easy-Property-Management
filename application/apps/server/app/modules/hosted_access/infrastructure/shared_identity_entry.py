@@ -76,6 +76,7 @@ class SharedDeployment(Contract):
     gateway_address: IPv4Address
     listen_address: IPv4Address
     provider_proxy: str
+    operator_email_link_enabled: bool = False
 
     @model_validator(mode="after")
     def private_addresses(self):
@@ -380,6 +381,7 @@ def create_app(config_path):
             handoffs=handoffs,
             session_authority=authority,
             resolve_origin=registry.by_origin,
+            email_link_enabled=configuration.operator_email_link_enabled,
         )
         helper = FirebaseHelpers(
             setup, configuration.provider_proxy, public_config=bundle.web_config["firebase"]

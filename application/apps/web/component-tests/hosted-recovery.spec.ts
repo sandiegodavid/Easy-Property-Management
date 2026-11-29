@@ -131,6 +131,115 @@ test("Operator minimal recovery mode shows unchanged honesty, preview -> step-up
   expect(businessCalls).toBe(0);
 });
 
+test("Operator recovery step-up popup delivers grant across COOP and closes itself", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const origin = new URL(baseURL ?? "http://127.0.0.1:18746").origin;
+  const crossOrigin = origin.replace("127.0.0.1", "localhost");
+  const expectedGrant = "step-up-coop-grant-1234567890";
+  let confirmedGrant = "";
+
+  await page.addInitScript(() => {
+    const open = window.open.bind(window);
+    window.open = (...args) => {
+      const child = open(...args);
+      (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup = child;
+      return child;
+    };
+  });
+
+  await context.route("**/api/hosted/recovery/status", (route) =>
+    route.fulfill({ json: BASE_RECOVERY_STATUS }),
+  );
+  await context.route("**/api/hosted/recovery/preview", (route) =>
+    route.fulfill({
+      json: {
+        previewId: PREVIEW_ID,
+        pointId: POINT_ID,
+        workspaceId: ADMIN_WORKSPACE_ID,
+        sourceEpoch: 2,
+        sourceGeneration: 1,
+        currentBusinessRevision: "20260401_0001",
+        selectedCapturedAt: 1_795_377_600_000,
+        selectedVerifiedAt: 1_795_377_660_000,
+        exactRequestHash: "a".repeat(64),
+        expiresAt: 1_795_385_000_000,
+        recoveryMode: true,
+        stepUpChallengeId: "chal-coop-001",
+        stepUpExpiresAt: 1_795_385_000_000,
+      },
+    }),
+  );
+  await context.route("**/api/hosted/recovery/confirm", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    confirmedGrant = typeof body.recent_auth_grant === "string" ? body.recent_auth_grant : "";
+    await route.fulfill({
+      json: {
+        operation: { operation_id: OP_ID, kind: "restore_workspace", idempotency_key: "k2" },
+        state: "succeeded",
+        revision: 2,
+        observed_at: 1_795_381_300_000,
+      },
+    });
+  });
+  await context.route(`${origin}/auth/start?*`, (route) => {
+    const url = new URL(route.request().url());
+    expect(url.searchParams.get("recent_challenge")).toBe("chal-coop-001");
+    expect(url.searchParams.get("return_to")).toBe(OPERATOR_FIXTURE);
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<script>window.location.replace(${JSON.stringify(`${crossOrigin}/central-step-up`)})</script>`,
+    });
+  });
+  await context.route(`${crossOrigin}/central-step-up`, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      headers: { "Cross-Origin-Opener-Policy": "same-origin-allow-popups" },
+      body: `<h1>Confirm your identity</h1><a id="finish-step-up" href="${origin}${OPERATOR_FIXTURE}#recent_auth_grant=${expectedGrant}&challenge_id=chal-coop-001">Finish verification</a>`,
+    }),
+  );
+
+  await page.goto(OPERATOR_FIXTURE);
+  await page.getByRole("button", { name: "Preview restore" }).click();
+  await expect(page.getByRole("heading", { name: "Confirm workspace restore" })).toBeVisible();
+
+  const popupEvent = context.waitForEvent("page");
+  await page.getByRole("button", { name: "Start fresh verification" }).click();
+  const verification = await popupEvent;
+  await expect(verification.getByRole("heading", { name: "Confirm your identity" })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup?.closed,
+      ),
+    )
+    .toBe(true);
+
+  const closed = verification.waitForEvent("close");
+  await verification.locator("#finish-step-up").click();
+  await closed;
+
+  expect(verification.isClosed()).toBe(true);
+  expect(context.pages()).toHaveLength(1);
+  await expect(page.getByLabel("Fresh authentication verification token")).toHaveValue(
+    expectedGrant,
+  );
+  await expect(page.getByText(/Fresh authentication verified/)).toBeVisible();
+  const leakedStorage = await page.evaluate(() => ({
+    pending: localStorage.getItem("epm-recent-auth-pending"),
+    serialized: JSON.stringify(localStorage),
+  }));
+  expect(leakedStorage.pending).toBeNull();
+  expect(leakedStorage.serialized).not.toContain(expectedGrant);
+
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Confirm restore" }).click();
+  await expect(page.getByText(/Workspace restore switched/)).toBeVisible();
+  expect(confirmedGrant).toBe(expectedGrant);
+});
+
 test("Operator recovery shows degraded overdue state honestly and allows catalog reconstruction when empty", async ({
   page,
 }) => {

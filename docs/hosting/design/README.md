@@ -6,6 +6,7 @@ This folder holds the **accepted HOSTED-001 specification** governing both live 
 
 - [HOSTED_MVP_DESIGN.md](HOSTED_MVP_DESIGN.md) — Master navigation index and deep-link anchor map for the 11 focused specification guides under [`mvp/`](mvp/delivery-plan.md).
 - [mvp/delivery-plan.md](mvp/delivery-plan.md) — Pilot 0 operating rules and `H07–H12` roadmap (automated provisioning, Paid 1/2 sizing & 15-min RPO, Stripe billing, per-operator release scheduling, Free idle suspension/wake, and 100-operator qualification).
+- [mvp/operator-sign-in.md](mvp/operator-sign-in.md) — Hosted Operator sign-in, automatic handoffs, and renewal.
 - [H05 follow-up](HOSTED_MVP_H05_LATE_FEE_FOLLOWUP_DESIGN.md) — Planned late-fee assessment before nightly backup, with independent outcomes and qualification tests.
 - [mvp/subscriptions-storage-and-runtime.md](mvp/subscriptions-storage-and-runtime.md) — Logical/physical storage admission, Paid 1/2 sizing protocol (`H08`), Stripe lifecycle (`H09`), and Free idle/wake (`H11`).
 - [mvp/releases.md](mvp/releases.md) — Independent component releases, per-operator update scheduling (`H10`), and post-Pilot 0 SQLite schema upgrade principles.

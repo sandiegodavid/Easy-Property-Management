@@ -1,0 +1,19 @@
+.operator-sign-in .remember-browser {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  margin-block: 0.5rem;
+  cursor: pointer;
+}
+
+.operator-sign-in .remember-browser input {
+  min-height: 0;
+  margin: 0;
+}
+
+.operator-sign-in .email-alternative {
+  border-top: 1px solid currentColor;
+  margin-top: 1rem;
+  padding-top: 1rem;
+}

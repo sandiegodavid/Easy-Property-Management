@@ -9,6 +9,7 @@ The app records and helps you review property-management work. You remain respon
 | Your goal | Read |
 | --- | --- |
 | Deploy a built wheel on a fresh VM | [VM deployment](deployment.md) |
+| Sign in to an invited hosted workspace | [Hosted sign-in](daily-operation.md#sign-in-to-a-hosted-workspace) |
 | Install, configure, start, stop or update | [Installation and setup](installation.md) |
 | Understand navigation, Home, saved forms and everyday routine | [Daily operation](daily-operation.md) |
 | Set up properties, owners, tenants and service providers | [Portfolio and people](portfolio-and-people.md) |
