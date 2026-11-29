@@ -100,7 +100,11 @@ Always upload clean macOS-safe tarballs (`COPYFILE_DISABLE=1 tar --no-xattrs --e
 | **9-case `operations_economics.json`** | `gcp/qualify_h06_pilot0.py <output.json>` |
 
 ### Live Deployed Browser Smoke Checklist (After Web Bundle Releases)
-1. Open `https://admin.epmdemo.xyz/` and `https://login.epmdemo.xyz/auth/start?flow=operator` — confirm `dctech92130@gmail.com` appears on sign-in and error views.
+1. Open the Admin sign-in page and the designated synthetic Operator workspace in
+   a fresh browser context. For a release with the [Operator sign-in update](../design/mvp/operator-sign-in.md),
+   select **Sign in**, confirm that only Google is offered and the support contact
+   is visible, then complete Google sign-in. The workspace should open in the
+   original tab without a handoff prompt.
 2. Open Operator **Settings → Workspace plan and storage** — confirm real support contact, Pilot 0 disclosure, and zero billing/upgrade buttons.
 3. Sign in to Admin-lite with Google + TOTP MFA — confirm Cohort Health/Headroom/Maintenance overview matches live counts and capacity profile.
 4. Rehearse `announced` → `in_progress` → cleared `/run/epm/maintenance-notice.json` and confirm unfinished form drafts remain intact.

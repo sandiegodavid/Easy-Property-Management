@@ -12,6 +12,23 @@ const original = {
 };
 const fixture = "/component-tests/managed-security.html";
 
+test("fresh sign-in stays in the same tab and returns to the workspace page", async ({
+  page,
+  context,
+}) => {
+  await page.route("**/api/hosted/session", (route) =>
+    route.fulfill({ status: 401, json: { state: "signed_out" } }),
+  );
+  await page.route("**/auth/start?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("returnTo")).toBe(fixture);
+    return route.fulfill({ contentType: "text/html", body: "<h1>Google sign-in</h1>" });
+  });
+  await page.goto(fixture);
+  await page.getByRole("link", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Google sign-in" })).toBeVisible();
+  expect(context.pages()).toHaveLength(1);
+});
+
 test("popup renewal keeps the same editor and requires explicit continuation", async ({
   page,
   context,
@@ -54,6 +71,74 @@ test("popup renewal keeps the same editor and requires explicit continuation", a
   await expect(input).toHaveValue("");
 });
 
+test("renewal popup closes itself after a cross-origin COOP sign-in round trip and wakes the original tab", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  let session = original;
+  const origin = new URL(baseURL ?? "http://127.0.0.1:18746").origin;
+  const crossOrigin = origin.replace("127.0.0.1", "localhost");
+  const fixtureHtml = await (await page.request.get(`${origin}${fixture}`)).text();
+  const signInHtml = fixtureHtml.replace(
+    "./hosted-session-fixture.tsx",
+    "/component-tests/hosted-session-fixture.tsx",
+  );
+  await page.addInitScript(() => {
+    const open = window.open.bind(window);
+    window.open = (...args) => {
+      const child = open(...args);
+      (window as Window & { __lastPopup?: Window | null }).__lastPopup = child;
+      return child;
+    };
+  });
+  await context.route("**/api/hosted/session", (route) => route.fulfill({ json: session }));
+  await context.route(`${origin}/auth/start?*`, (route) => {
+    expect(new URL(route.request().url()).searchParams.get("returnTo")).toBe("/sign-in");
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<script>window.location.replace(${JSON.stringify(`${crossOrigin}/central-auth`)})</script>`,
+    });
+  });
+  await context.route(`${crossOrigin}/central-auth`, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      headers: { "Cross-Origin-Opener-Policy": "same-origin-allow-popups" },
+      body: `<h1>Central sign-in</h1><a id="finish" href="${origin}/sign-in">Finish sign-in</a>`,
+    }),
+  );
+  await context.route(`${origin}/sign-in`, (route) => {
+    session = { ...original, sessionId: "coop-replacement", csrfToken: "csrf-coop" };
+    return route.fulfill({ contentType: "text/html", body: signInHtml });
+  });
+
+  await page.goto(fixture);
+  const input = page.getByLabel("Unsubmitted note");
+  await input.fill("Keep my draft across COOP");
+  const popupEvent = context.waitForEvent("page");
+  await page.getByRole("button", { name: "Renew sign-in" }).click();
+  const verification = await popupEvent;
+  await expect(verification.getByRole("heading", { name: "Central sign-in" })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as Window & { __lastPopup?: Window | null }).__lastPopup?.closed),
+    )
+    .toBe(true);
+  await expect(
+    page.getByText("The sign-in window could not be used.", { exact: false }),
+  ).toHaveCount(0);
+
+  const closed = verification.waitForEvent("close");
+  await verification.locator("#finish").click();
+  await closed;
+  expect(verification.isClosed()).toBe(true);
+  expect(context.pages()).toHaveLength(1);
+  await expect(page.getByRole("heading", { name: "Sign-in verified" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue to workspace" }).click();
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("Keep my draft across COOP");
+});
+
 test("blocked popup offers a top-level fallback without navigating or clearing the editor", async ({
   page,
 }) => {
@@ -66,7 +151,7 @@ test("blocked popup offers a top-level fallback without navigating or clearing t
   await page.getByRole("button", { name: "Renew sign-in" }).click();
   await expect(page.getByRole("link", { name: "Continue sign-in in this tab" })).toHaveAttribute(
     "href",
-    "/auth/start?returnTo=%2Fsign-in&renew=1",
+    "/auth/start?returnTo=%2Fcomponent-tests%2Fmanaged-security.html&renew=1",
   );
   await expect(page.getByLabel("Unsubmitted note")).toHaveValue("Keep the current input");
   await page.getByRole("button", { name: "Cancel sign-in" }).click();

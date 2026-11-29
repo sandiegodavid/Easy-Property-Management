@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { initializeApp, type FirebaseOptions } from "firebase/app";
 import {
@@ -15,6 +15,7 @@ import {
   type MultiFactorResolver,
 } from "firebase/auth";
 import "../admin/style.css";
+import "./style.css";
 
 declare global {
   interface Window {
@@ -26,6 +27,7 @@ delete window.epmEmailCompletion;
 const searchParams = new URLSearchParams(location.search);
 const flow = searchParams.get("flow");
 const source = searchParams.get("source");
+const emailLinkEnabled = document.querySelector('meta[name="epm-operator-email-link"]') !== null;
 const recentChallenge = searchParams.get("recent_challenge");
 const recentReturnTo = (() => {
   const raw = searchParams.get("return_to") ?? "/settings";
@@ -44,7 +46,6 @@ const invitationCapability = (() => {
 
 interface Outcome {
   state: string;
-  continuationId?: string;
   continueUrl?: string;
   handoffAttempt?: string;
   grant?: string;
@@ -55,8 +56,6 @@ interface Start {
   attemptId: string;
   firebase: FirebaseOptions;
   supportContact?: string;
-  mode?: string;
-  targetOrigin?: string;
 }
 async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(path, {
@@ -69,10 +68,10 @@ async function request<T>(path: string, body?: object): Promise<T> {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (response.status >= 500)
+    throw new Error("Sign-in is temporarily unavailable. Try again in a moment.");
   if (!response.ok)
-    throw new Error(
-      "Sign-in could not be completed. Request a new link or start again from your workspace.",
-    );
+    throw new Error("Sign-in could not be completed. Start again from your workspace.");
   return (await response.json()) as T;
 }
 function Login() {
@@ -82,7 +81,7 @@ function Login() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<Outcome | null>(null);
-  const [pendingEmail, setPendingEmail] = useState("");
+  const [emailSent, setEmailSent] = useState(false);
   const [factors, setFactors] = useState<{ uid: string; displayName?: string | null }[]>([]);
   const [factorId, setFactorId] = useState("");
   const [code, setCode] = useState("");
@@ -96,6 +95,15 @@ function Login() {
   const capability = useRef(emailCompletion);
   const invitation = useRef(invitationCapability);
   const codeInput = useRef<HTMLInputElement>(null);
+  const transfer = useRef<HTMLFormElement>(null);
+  const transferred = useRef<Outcome | null>(null);
+
+  useEffect(() => {
+    if (!result || transferred.current === result) return;
+    transferred.current = result;
+    if (result.handoffAttempt) transfer.current?.requestSubmit();
+    else if (result.continueUrl) window.location.assign(result.continueUrl);
+  }, [result]);
 
   async function exchange(token: string) {
     const saved = await request<Outcome>(
@@ -120,12 +128,9 @@ function Login() {
           },
     );
     invitation.current = null;
-    if (auth.current)
-      await signOut(auth.current).catch(() => {
-        setMessage(
-          "Identity verified. Close this tab after finishing to clear temporary sign-in details.",
-        );
-      });
+    // The provider session uses memory persistence. A local cleanup error must
+    // not interrupt an already-verified transfer.
+    if (auth.current) await signOut(auth.current).catch(() => {});
     resolver.current = null;
     setCode("");
     if (recentMode && saved.grant && saved.targetOrigin) {
@@ -138,16 +143,12 @@ function Login() {
       return;
     }
     setResult(saved);
-    setMessage(
-      saved.handoffAttempt
-        ? "Identity verified."
-        : "Identity verified. Workspace setup is not ready yet.",
-    );
   }
 
   async function google() {
     if (!flow && !recentMode) return;
     setBusy(true);
+    setMessage("Connecting to Google…");
     try {
       const startUrl = recentMode
         ? `/auth/start?recent_challenge=${encodeURIComponent(recentChallenge ?? "")}&source=${encodeURIComponent(source ?? "")}`
@@ -165,7 +166,18 @@ function Login() {
         const user = await signInWithPopup(auth.current, provider);
         await exchange(await user.user.getIdToken());
       } catch (error) {
-        if ((error as { code?: string }).code !== "auth/multi-factor-auth-required") throw error;
+        const authError = (error as { code?: string }).code;
+        if (authError === "auth/popup-blocked")
+          throw new Error("Allow the Google sign-in window for this site and try again.");
+        if (
+          authError === "auth/popup-closed-by-user" ||
+          authError === "auth/cancelled-popup-request"
+        )
+          throw new Error("Google sign-in was cancelled. You can try again.");
+        if (authError !== "auth/multi-factor-auth-required") {
+          if (authError) throw new Error("Google sign-in could not be completed. Try again.");
+          throw error;
+        }
         resolver.current = getMultiFactorResolver(auth.current, error as MultiFactorError);
         const choices = resolver.current.hints.filter(
           (hint) => hint.factorId === TotpMultiFactorGenerator.FACTOR_ID,
@@ -186,6 +198,9 @@ function Login() {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
+    setMessage(
+      emailMode || resolver.current ? "Verifying your sign-in…" : "Sending your sign-in link…",
+    );
     try {
       if (capability.current?.attempt && capability.current.code) {
         const saved = await request<Outcome>("/auth/email/continue", {
@@ -205,23 +220,18 @@ function Login() {
         capability.current.attempt = null;
         capability.current = undefined;
         setResult(saved);
-        setMessage(
-          saved.state === "unknown"
-            ? "This submission needs checking. Request a new link to start again."
-            : "Your identity has been checked. Continue in your workspace.",
-        );
       } else if (resolver.current) {
         const user = await resolver.current.resolveSignIn(
           TotpMultiFactorGenerator.assertionForSignIn(factorId, code),
         );
         await exchange(await user.user.getIdToken());
-      } else if (flow) {
-        const sent = await request<{ attemptId: string }>("/auth/email-link", {
+      } else if (flow && emailLinkEnabled) {
+        await request("/auth/email-link", {
           flowId: flow,
           ...(source ? { source } : {}),
           email,
         });
-        setPendingEmail(sent.attemptId);
+        setEmailSent(true);
         setMessage(
           "Check your email for a sign-in link. You can open it on this or another device.",
         );
@@ -233,58 +243,59 @@ function Login() {
     }
   }
 
-  async function check() {
-    setBusy(true);
-    try {
-      const status = await request<Outcome>(
-        `/auth/start?attempt=${encodeURIComponent(pendingEmail)}`,
-      );
-      setMessage(
-        status.state === "superseded"
-          ? "This link is being completed on another device."
-          : "Waiting for your email link to be completed.",
-      );
-    } catch {
-      setMessage("This attempt is unavailable. Request a new link for this device.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  let status = message;
+  if (result?.handoffAttempt || result?.continueUrl) status = "Opening your workspace…";
+  else if (result?.state === "unknown")
+    status = "Sign-in could not be confirmed. Start again from your workspace.";
+  else if (result) status = "Your identity was verified. Workspace access is not ready yet.";
 
   return (
-    <section aria-busy={busy}>
+    <section className="operator-sign-in">
       <p className="brand">Easy Property Management</p>
       <h1>{recentMode ? "Confirm your identity" : "Sign in to your workspace"}</h1>
-      <p role="status">{message}</p>
+      <p role="status">{status}</p>
       {result ? (
         <>
           {result.continueUrl && <a href={result.continueUrl}>Continue to your workspace</a>}
-          {result.handoffAttempt ? (
-            <form action="/auth/complete" method="post">
+          {result.handoffAttempt && (
+            <form action="/auth/complete" method="post" ref={transfer}>
               <input name="attemptId" type="hidden" value={result.handoffAttempt} />
               <button type="submit">Continue to your workspace</button>
             </form>
-          ) : (
-            <p>You can return to your workspace to start a new sign-in.</p>
           )}
         </>
       ) : !flow && !emailMode && !recentMode ? (
-        <p>Open Sign in from your workspace, or request a new email link.</p>
+        <p>Open Sign in from your workspace or follow the link in your invitation.</p>
       ) : (
         <>
           {!emailMode && !factors.length && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                void google();
-              }}
-            >
-              Continue with Google
-            </button>
+            <>
+              {!recentMode && <p>Use the Google account associated with your workspace.</p>}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void google();
+                }}
+              >
+                Continue with Google
+              </button>
+            </>
           )}
-          {(!recentMode || factors.length > 0) && (
+          {!recentMode && (emailMode || !factors.length) && (
+            <label className="remember-browser">
+              <input
+                type="checkbox"
+                checked={remembered}
+                disabled={busy}
+                onChange={(event) => setRemembered(event.target.checked)}
+              />
+              Keep me signed in on this browser
+            </label>
+          )}
+          {(emailMode || factors.length > 0 || (!recentMode && emailLinkEnabled)) && (
             <form
+              className={!emailMode && !factors.length ? "email-alternative" : undefined}
               method="post"
               action={emailMode ? "/auth/email/continue" : "/auth/email-link"}
               onSubmit={(event) => {
@@ -335,39 +346,20 @@ function Login() {
                   />
                 </>
               )}
-              {!recentMode && (
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={remembered}
-                    onChange={(event) => setRemembered(event.target.checked)}
-                  />
-                  Remember this browser
-                </label>
-              )}
               <button type="submit" disabled={busy}>
-                {factors.length || emailMode ? "Verify and continue" : "Email me a sign-in link"}
+                {factors.length || emailMode
+                  ? "Verify and continue"
+                  : emailSent
+                    ? "Send a new sign-in link"
+                    : "Email me a sign-in link"}
               </button>
             </form>
-          )}
-          {pendingEmail && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  void check();
-                }}
-              >
-                Check sign-in status
-              </button>
-              <p>Request a new link above to complete sign-in on this device.</p>
-            </>
           )}
         </>
       )}
       <p className="muted">
-        Need help signing in? Contact {support || "your workspace administrator"}.
+        Need help signing in? Contact{" "}
+        {support ? <a href={"mailto:" + support}>{support}</a> : "your workspace administrator"}.
       </p>
     </section>
   );

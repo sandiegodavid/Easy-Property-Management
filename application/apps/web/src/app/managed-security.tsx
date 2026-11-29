@@ -2,10 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Page } from "@epm/ui";
 import { StedanaBrand } from "./stedana-brand";
 import { admitHostedSession, pauseHostedSession } from "./hosted-session-state";
+import { deliverStepUpGrantToOpener, takePendingStepUpPopup } from "./hosted-step-up";
 
 const endpoint = "/api/hosted/session";
 const storageKey = "epm-pending-sign-out";
 const logoutSignal = "epm-managed-session-closed";
+const renewalPendingSignal = "epm-managed-renewal-pending";
+const renewalCompleteSignal = "epm-managed-renewal-complete";
+const renewalWindowMs = 15 * 60_000;
 
 type Session = {
   identity: string;
@@ -31,7 +35,64 @@ type SignOut = {
   device: string;
 };
 
-type Phase = "loading" | "active" | "signed_out" | "unavailable" | "resume" | "renewal_required";
+type Phase =
+  | "loading"
+  | "active"
+  | "signed_out"
+  | "unavailable"
+  | "resume"
+  | "renewal_required"
+  | "popup_complete";
+
+function markRenewalPending(baseline: string) {
+  try {
+    localStorage.setItem(renewalPendingSignal, JSON.stringify({ startedAt: Date.now(), baseline }));
+  } catch {
+    // Polling and focus checks in the original tab still detect the renewed session.
+  }
+}
+
+function clearRenewalPending() {
+  try {
+    localStorage.removeItem(renewalPendingSignal);
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+function consumeRenewalPending():
+  { status: "pending"; baseline: string } | { status: "none" } | { status: "unavailable" } {
+  try {
+    const raw = localStorage.getItem(renewalPendingSignal);
+    if (!raw) return { status: "none" };
+    localStorage.removeItem(renewalPendingSignal);
+    const parsed = JSON.parse(raw) as { startedAt?: unknown; baseline?: unknown };
+    if (
+      typeof parsed.startedAt === "number" &&
+      Number.isFinite(parsed.startedAt) &&
+      Date.now() - parsed.startedAt <= renewalWindowMs
+    ) {
+      return {
+        status: "pending",
+        baseline: typeof parsed.baseline === "string" ? parsed.baseline : "",
+      };
+    }
+    return { status: "none" };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
+function notifyRenewalComplete(kind: "completed" | "cancelled", sessionId: string) {
+  try {
+    localStorage.setItem(
+      renewalCompleteSignal,
+      JSON.stringify({ kind, sessionId, at: Date.now() }),
+    );
+  } catch {
+    // Polling and focus checks in the original tab still detect the renewed session.
+  }
+}
 
 function loadPending(): SignOut | null {
   try {
@@ -103,8 +164,13 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const current = useRef<Session | null>(null);
   const [pending, setPendingState] = useState<SignOut | null>(loadPending);
+  const [stepUpPopup] = useState(takePendingStepUpPopup);
   const [phase, setPhase] = useState<Phase>(
-    pending && pending.selection !== "other" ? "signed_out" : "loading",
+    stepUpPopup
+      ? "popup_complete"
+      : pending && pending.selection !== "other"
+        ? "signed_out"
+        : "loading",
   );
   const phaseRef = useRef<Phase>(phase);
   const [busy, setBusy] = useState(false);
@@ -156,7 +222,11 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   }, []);
 
   const check = useCallback(async () => {
-    if (checking.current || (pendingRef.current && pendingRef.current.selection !== "other"))
+    if (
+      checking.current ||
+      phaseRef.current === "popup_complete" ||
+      (pendingRef.current && pendingRef.current.selection !== "other")
+    )
       return;
     checking.current = true;
     const sequence = ++requestSequence.current;
@@ -207,6 +277,24 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
       } catch {
         // In-memory sign-out still applies when storage is unavailable.
       }
+      if (window.location.pathname === "/sign-in") {
+        const renewalState = consumeRenewalPending();
+        if (renewalState.status === "pending") {
+          const unchanged = Boolean(
+            renewalState.baseline && renewalState.baseline === value.sessionId,
+          );
+          notifyRenewalComplete(unchanged ? "cancelled" : "completed", value.sessionId);
+          pauseHostedSession();
+          transition("popup_complete");
+          window.close();
+          return;
+        }
+        if (renewalState.status === "unavailable") {
+          window.close();
+        }
+        window.location.replace("/home");
+        return;
+      }
       if (prior && prior.identity !== value.identity) clearScope();
       current.current = value;
       setSession(value);
@@ -243,8 +331,36 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   }, [clearScope, transition]);
 
   useEffect(() => {
+    if (!stepUpPopup) return;
+    pauseHostedSession();
+    return deliverStepUpGrantToOpener(stepUpPopup);
+  }, [stepUpPopup]);
+
+  useEffect(() => {
     const initial = window.setTimeout(() => void check(), 0);
     const changed = (event: StorageEvent) => {
+      if (event.key === renewalCompleteSignal && event.newValue) {
+        if (renewalBaseline.current !== null) {
+          let cancelled = false;
+          try {
+            const payload = JSON.parse(event.newValue) as { kind?: unknown; sessionId?: unknown };
+            cancelled =
+              payload.kind === "cancelled" && payload.sessionId === renewalBaseline.current;
+          } catch {
+            cancelled = false;
+          }
+          if (cancelled) {
+            popup.current = null;
+            renewalBaseline.current = null;
+            setFallback(false);
+            setRenewal(false);
+          } else {
+            void check();
+          }
+          window.focus();
+        }
+        return;
+      }
       if (
         event.key !== logoutSignal ||
         !event.newValue ||
@@ -301,7 +417,6 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
       void check();
       if (popup.current?.closed) {
         popup.current = null;
-        setFallback(true);
       }
     }, 1500);
     return () => clearInterval(timer);
@@ -330,11 +445,15 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   }, [confirmation]);
 
   function renew(renewExisting = true) {
-    renewalBaseline.current = current.current?.sessionId ?? "";
+    const baseline = current.current?.sessionId ?? "";
+    renewalBaseline.current = baseline;
     const child = window.open("about:blank", "_blank", "popup,width=540,height=680");
     if (child) {
+      markRenewalPending(baseline);
       child.opener = null;
       child.location.replace(authStart(renewExisting, "/sign-in"));
+    } else {
+      clearRenewalPending();
     }
     popup.current = child;
     setFallback(!child);
@@ -423,6 +542,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   }
 
   const active = phase === "active";
+  const returnTo = window.location.pathname === "/sign-in" ? "/home" : window.location.pathname;
   const support =
     session?.supportContact ??
     document.querySelector('meta[name="epm-administrator-contact"]')?.getAttribute("content");
@@ -434,7 +554,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
             <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
               Security
             </button>
-            <button type="button" onClick={() => renew()}>
+            <button type="button" disabled={renewal} onClick={() => renew()}>
               Renew sign-in
             </button>
             {open && (
@@ -510,7 +630,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
         <Page title="Workspace sign-in" brand={<StedanaBrand variant="login" />}>
           {!active && (
             <h2 ref={heading} tabIndex={-1}>
-              {phase === "resume"
+              {phase === "resume" || phase === "popup_complete"
                 ? "Sign-in verified"
                 : phase === "loading"
                   ? "Checking your session"
@@ -527,6 +647,15 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
               automatically.
             </p>
           )}
+          {phase === "popup_complete" && (
+            <>
+              <p>You can close this window and return to your workspace.</p>
+              <button type="button" onClick={() => window.close()}>
+                Close window
+              </button>
+              <a href="/home">Open workspace in this window</a>
+            </>
+          )}
           {message && <p role="status">{message}</p>}
           {phase === "resume" && (
             <button type="button" onClick={resume}>
@@ -538,11 +667,6 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
               Check session
             </button>
           )}
-          {phase === "renewal_required" && (
-            <button type="button" onClick={() => renew()}>
-              Renew sign-in
-            </button>
-          )}
           {renewal && !fallback && (
             <p role="status">Complete sign-in in the new window, then return here.</p>
           )}
@@ -550,6 +674,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={() => {
+                clearRenewalPending();
                 popup.current?.close();
                 popup.current = null;
                 renewalBaseline.current = null;
@@ -566,16 +691,21 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
                 The sign-in window could not be used. Save or copy your unfinished input before
                 continuing in this tab.
               </p>
-              <a href={authStart(phase !== "signed_out" && Boolean(session), "/sign-in")}>
-                Continue sign-in in this tab
-              </a>
+              <a href={authStart(phase !== "signed_out", returnTo)}>Continue sign-in in this tab</a>
             </>
           )}
-          {phase === "signed_out" && !pending && (
-            <button type="button" onClick={() => renew(false)}>
-              Start sign-in
-            </button>
-          )}
+          {(phase === "signed_out" || phase === "renewal_required") &&
+            (!pending || (phase === "renewal_required" && pending.selection === "other")) &&
+            !renewal &&
+            (session ? (
+              <button type="button" onClick={() => renew(phase === "renewal_required")}>
+                {phase === "renewal_required" ? "Renew sign-in" : "Sign in"}
+              </button>
+            ) : (
+              <a href={authStart(phase === "renewal_required", returnTo)}>
+                {phase === "renewal_required" ? "Renew sign-in" : "Sign in"}
+              </a>
+            ))}
           {pending && (
             <button type="button" disabled={busy} onClick={() => void revoke(pending, true)}>
               Check sign-out status

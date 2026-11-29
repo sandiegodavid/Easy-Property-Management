@@ -16,6 +16,7 @@ This is the master navigation index for the accepted `HOSTED-001` specification 
 | Plans, budgets and demand gates | [plans-and-budgets.md](mvp/plans-and-budgets.md) |
 | Architecture, identity and access enforcement | [architecture-and-access.md](mvp/architecture-and-access.md) |
 | Operator provisioning and onboarding | [onboarding.md](mvp/onboarding.md) |
+| Hosted Operator sign-in and renewal | [operator-sign-in.md](mvp/operator-sign-in.md) |
 | Subscriptions, storage and runtime behavior | [subscriptions-storage-and-runtime.md](mvp/subscriptions-storage-and-runtime.md) |
 | Per-tier physical storage sizing acceptance | [Measured peaks, margins and exhaustion checks](mvp/subscriptions-storage-and-runtime.md#per-tier-physical-storage-sizing-acceptance) |
 | Backup, recovery and retirement | [recovery.md](mvp/recovery.md) |

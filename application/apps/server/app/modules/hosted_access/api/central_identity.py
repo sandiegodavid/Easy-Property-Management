@@ -46,6 +46,7 @@ def build_central_identity_app(
     handoffs=None,
     session_authority=None,
     resolve_origin=None,
+    email_link_enabled=True,
 ):
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.router.redirect_slashes = False
@@ -110,28 +111,26 @@ def build_central_identity_app(
             response = JSONResponse(
                 {"message": "Sign-in is temporarily unavailable."}, status_code=503
             )
+        transfer = getattr(request.state, "handoff_transfer", False)
         response.headers.update(
             {
                 "Cache-Control": "no-store",
-                "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "Strict-Transport-Security": HSTS_HEADER_VALUE,
                 "Permissions-Policy": PERMISSIONS_POLICY_VALUE,
                 "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
-                "Content-Security-Policy": f"default-src 'none'; script-src 'self' 'nonce-{nonce}' https://apis.google.com; "
-                "style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com "
-                "https://securetoken.googleapis.com; frame-src 'self'; frame-ancestors 'none'; "
-                "base-uri 'none'; form-action 'self'",
             }
         )
-        if hasattr(request.state, "handoff_origin"):
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action "
-                + request.state.handoff_origin
+        if not transfer:
+            response.headers["Referrer-Policy"] = getattr(
+                request.state, "form_referrer_policy", "no-referrer"
             )
-            response.headers["Referrer-Policy"] = "strict-origin"
-        elif getattr(request.state, "form_referrer_policy", None):
-            response.headers["Referrer-Policy"] = request.state.form_referrer_policy
+            response.headers["Content-Security-Policy"] = (
+                f"default-src 'none'; script-src 'self' 'nonce-{nonce}' https://apis.google.com; "
+                "style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com "
+                "https://securetoken.googleapis.com; frame-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'none'; form-action 'self'"
+            )
         return response
 
     async def bounded_bytes(request):
@@ -184,7 +183,10 @@ def build_central_identity_app(
             if support_val
             else ""
         )
-        content = content.replace("<head>", "<head>" + support_meta + script, 1)
+        email_meta = (
+            '<meta name="epm-operator-email-link" content="enabled">' if email_link_enabled else ""
+        )
+        content = content.replace("<head>", "<head>" + support_meta + email_meta + script, 1)
         request.state.form_referrer_policy = "same-origin"
         response = HTMLResponse(content)
         if email:
@@ -240,6 +242,8 @@ def build_central_identity_app(
 
     @app.post("/auth/email-link")
     async def email_link(request: Request):
+        if not email_link_enabled:
+            raise ProviderDenied()
         value = await body(request)
         if set(value) - {"flowId", "email", "source"} or not isinstance(value.get("email"), str):
             raise ProviderDenied()
@@ -372,7 +376,7 @@ def build_central_identity_app(
                 "<title>Workspace sign-in</title><main><h1>Identity verified</h1>"
                 "<p>Your workspace is not ready for access yet.</p></main></html>"
             )
-        request.state.handoff_origin = handoff.target_origin
+        request.state.handoff_transfer = True
         return transfer_form(
             handoff.target_origin,
             "/auth/complete",
@@ -383,10 +387,14 @@ def build_central_identity_app(
 
     @app.get("/auth/email/continue")
     def continue_email(request: Request):
+        if not email_link_enabled:
+            raise ProviderDenied()
         return html(request, email=True)
 
     @app.post("/auth/email/continue")
     async def finish_email(request: Request):
+        if not email_link_enabled:
+            raise ProviderDenied()
         if (
             request.headers.get("content-type", "").split(";", 1)[0]
             == "application/x-www-form-urlencoded"

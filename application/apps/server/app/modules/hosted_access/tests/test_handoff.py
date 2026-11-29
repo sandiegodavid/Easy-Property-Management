@@ -219,6 +219,16 @@ def field(response, name):
     return value[1]
 
 
+def assert_automatic_transfer(response, origin):
+    script = re.search(r'<script nonce="([^"]+)">([^<]+)</script>', response.text)
+    assert script and script[2] == 'document.getElementById("transfer").requestSubmit();'
+    assert f"script-src 'nonce-{script[1]}'" in response.headers["Content-Security-Policy"]
+    assert f"form-action {origin}" in response.headers["Content-Security-Policy"]
+    assert response.headers["Referrer-Policy"] == "strict-origin"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert '<button type="submit">' in response.text
+
+
 def test_email_browser_return_only_completing_browser_and_new_destination_can_redeem(
     handoffs, tmp_path
 ):
@@ -278,6 +288,7 @@ def test_email_browser_return_only_completing_browser_and_new_destination_can_re
         TestClient(login, base_url=login_origin) as unrelated_login,
     ):
         start = completing_device.get("/auth/start", params={"continuation": continuation})
+        assert_automatic_transfer(start, login_origin)
         data = {"continuationId": continuation, "assertion": field(start, "assertion")}
         assert data["assertion"] not in str(start.url)
         completing_login.cookies.set(COOKIES.central_challenge, winner)
@@ -294,9 +305,7 @@ def test_email_browser_return_only_completing_browser_and_new_destination_can_re
             "/auth/email/continue", data=data, headers={"Origin": binding.target_origin}
         )
         token = field(transferred, "handoff")
-        assert (
-            "form-action " + binding.target_origin in transferred.headers["Content-Security-Policy"]
-        )
+        assert_automatic_transfer(transferred, binding.target_origin)
         original_device.cookies.set(COOKIES.source_challenge, original.challenge.get_secret_value())
         assert (
             original_device.post(
@@ -546,6 +555,7 @@ def test_google_post_requires_original_proof_cookie_and_current_source(handoffs,
         forwarded = second.post(
             "/auth/complete", data={"attemptId": attempt}, headers={"Origin": login_origin}
         )
+        assert_automatic_transfer(forwarded, binding.target_origin)
         handoff = field(forwarded, "handoff")
         assert handoff not in str(forwarded.url)
         assert f'action="{binding.target_origin}/auth/complete"' in forwarded.text

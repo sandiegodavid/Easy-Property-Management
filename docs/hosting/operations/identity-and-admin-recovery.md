@@ -14,6 +14,11 @@ This guide covers managed identity operations (`admin.epmdemo.xyz`, `login.epmde
 ### Email-Link Quota & Re-Pinning `selection.json`
 - **Confirmed provider allowance:** `100 sends/day` (`provider_sends_per_day: 100`); tracked application ceiling: `90 sends / rolling 24h` (`deployment_sends_per_day: 90`); resend cooldown `60s`; per-destination `5/hour`; per-network `20/hour`.
 - In Pilot 0, Operator sign-in uses **Continue with Google** (the email-link send route is omitted on `login.epmdemo.xyz`).
+- The [Operator sign-in update](../design/mvp/operator-sign-in.md) defaults
+  `operator_email_link_enabled` to `false` in the protected shared identity
+  deployment JSON. Enabling it for a later deployment requires qualified provider
+  delivery and the exact public email routes. Pilot 0 invitation emails remain
+  separate from Firebase email-link sign-in.
 - Whenever `/etc/epm/h0312/provider.json` changes on `epm-h02-host`, update it atomically (preserving mode/owner) and re-pin its SHA-256 in both `application/deploy/hosted-mvp/identity/selection.json` and `/etc/epm/h0312/setup.json`:
   ```bash
   gcloud compute ssh epm-h02-host \

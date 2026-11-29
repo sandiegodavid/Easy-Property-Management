@@ -29,7 +29,7 @@ The creation flow is:
 5. Send a short-lived single-use invitation only when ready. Keep the recipient/URL
    assignment pinned and invite sending deduplicated; expiry of an invitation is
    not expiry of the account. Provide controlled resend/reissue.
-6. The operator signs in with the invited verified identity and claims the assignment.
+6. The operator [signs in](operator-sign-in.md) with the invited verified identity and claims the assignment.
    Automatically enable it only when current readiness/recovery and identity checks
    all pass. Admin's invitation is the routine authorization: no second manual
    identity approval/completion click is required for an ordinary successful claim.

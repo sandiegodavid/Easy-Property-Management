@@ -96,6 +96,13 @@ follows from Pilot 0 alone.
 | H11 | Planned | Free idle suspension/wake. All-device human activity, owned-work gates, gateway deduplicated wake, safe waking/error UI and independent due-work scheduling. Own runtime desired/observed state, wake-operation and bounded activity-state schema additions where durable state is required. | Polling never keeps a workspace alive; no suspended admitted work; wake/reboot storms bounded; no automatic write replay. Measure cold/warm latency; paid stays warm initially. Pass the [schema acceptance contract](implementation-contracts.md#schema-ownership-and-acceptance-contract). |
 | H12 | Planned | Paid pilot and capacity qualification (including Google OAuth Production verification). Real-use/operator support evidence, complete monitoring/runbooks, measured admission/spending envelopes and staged growth toward 100. | Approve real charges separately; verify at least five genuine invitees/three weekly users for four weeks and at least one informed paid subscriber. Test approximately 20 active of 100 plus bursts, warm mix, restore and costs; revalidate tier profiles/reserves for the admitted workload/population and do not claim unmeasured capacity. |
 
+#### H03 follow-up — Operator sign-in
+
+Fresh sign-in stays in the original tab and opens the workspace automatically after
+verification. Pilot 0 offers Google. Renewal with an open editor preserves the
+separate sign-in window and explicit resume. See the [implementation and acceptance
+checkpoint](operator-sign-in.md#implementation-checkpoint).
+
 #### H05 follow-up — late-fee assessment before nightly backup
 
 **Status: H05-LF.1–4 implemented and qualified with synthetic data.**

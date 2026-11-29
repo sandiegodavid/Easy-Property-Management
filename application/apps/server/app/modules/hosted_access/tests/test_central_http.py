@@ -8,7 +8,7 @@ from app.modules.hosted_access.api.central_identity import build_central_identit
 pytest_plugins = ("app.modules.hosted_access.tests.central_fixtures",)
 
 
-def browser(service, tmp_path):
+def browser(service, tmp_path, **options):
     tmp_path.joinpath("index.html").write_text(
         '<!doctype html><head><script type="module" src="/assets/main.js"></script></head>'
     )
@@ -17,6 +17,7 @@ def browser(service, tmp_path):
         ui_directory=tmp_path,
         web_config={"firebase": {"projectId": service.attempts.setup.realm.project_id}},
         network_source=lambda request: "192.0.2.1",
+        **options,
     )
     return TestClient(app, base_url=service.attempts.setup.origins.central)
 
@@ -109,3 +110,15 @@ def test_mail_route_passes_public_attempt_correlation(central, central_start, tm
         == response.json()["attemptId"]
     )
     assert "operation" not in response.json()
+
+
+def test_disabled_email_link_is_hidden_and_cannot_send_or_complete(central, tmp_path):
+    service, _, _ = central
+    client = browser(service, tmp_path, email_link_enabled=False)
+    assert "epm-operator-email-link" not in client.get("/auth/start").text
+    assert client.get("/auth/email/continue").status_code == 401
+    for path in ("/auth/email-link", "/auth/email/continue"):
+        assert (
+            client.post(path, json={}, headers={"Origin": service.attempts.setup.origins.central})
+        ).status_code == 401
+    service.provider.send_email_link.assert_not_called()

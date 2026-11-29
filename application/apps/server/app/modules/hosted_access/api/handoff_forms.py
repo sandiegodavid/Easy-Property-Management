@@ -2,6 +2,7 @@
 
 import asyncio
 from html import escape
+from secrets import token_urlsafe
 from urllib.parse import parse_qsl
 
 from fastapi.responses import HTMLResponse
@@ -16,6 +17,7 @@ class FormTooLarge(ProviderDenied):
 
 
 def transfer_form(origin, path, fields, *, heading, button):
+    nonce = token_urlsafe(24)
     action = escape(origin + path, quote=True)
     encoded = "".join(
         f'<input type="hidden" name="{escape(name, quote=True)}" value="{escape(value, quote=True)}">'
@@ -23,13 +25,20 @@ def transfer_form(origin, path, fields, *, heading, button):
     )
     return HTMLResponse(
         '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light dark">'
         f"<title>{escape(heading)}</title><main><h1>{escape(heading)}</h1>"
-        f'<form method="post" action="{action}">{encoded}'
-        f'<button type="submit">{escape(button)}</button></form></main></html>',
+        f'<form id="transfer" method="post" action="{action}">{encoded}'
+        f'<button type="submit">{escape(button)}</button></form></main>'
+        f'<script nonce="{nonce}">document.getElementById("transfer").requestSubmit();</script>'
+        "</html>",
         headers={
             "Cache-Control": "no-store",
             "Referrer-Policy": "strict-origin",
-            "Content-Security-Policy": f"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action {origin}",
+            "Content-Security-Policy": (
+                f"default-src 'none'; script-src 'nonce-{nonce}'; "
+                f"frame-ancestors 'none'; base-uri 'none'; form-action {origin}"
+            ),
             "X-Content-Type-Options": "nosniff",
         },
     )
