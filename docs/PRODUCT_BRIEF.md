@@ -49,6 +49,7 @@ The provisional monthly USD catalog is:
 | Backups | Nightly; seven nightly points | Recent 15-minute recovery-point target; fine-grained last 24 hours, then daily through 30 days | Recent 15-minute recovery-point target; fine-grained last 24 hours, then daily through 90 days |
 | Runtime | May suspend after about 15 minutes without human activity; wake on access | Keep warm initially | Keep warm initially |
 | Supported imports, when implemented | Included | Included | Included |
+| [Automated rent notices](active/RENT_NOTICES_DESIGN.md), when qualified | History from prior paid service | Pre-due and overdue email and eligible US SMS | Same workflows, larger SMS allowance |
 | Tenant portal/payments | Not included | Intended future benefit | Intended future benefit |
 
 Storage uses decimal bytes (50,000,000 / 200,000,000 / 1,000,000,000) and counts business database usage plus retained managed files, including retained versions, without double-counting shared content or database/WAL representations. There is no separate attachment allowance. Backups, temporary processing, authentication/control state and physical headroom have separate host reservations. Prices, allowances and recovery objectives require measurement and publication approval; they are not authorization to charge or contractual service guarantees. Imports and tenant payments are not yet delivered and must not be advertised as available. Initially, paid value is storage and stronger recovery; Free still includes export and recovery assistance.

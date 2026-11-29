@@ -6,6 +6,8 @@ Part of the accepted HOSTED-001 design. Requirements here do not establish imple
 
 In this guide: [Suggested delivery and acceptance order](#suggested-delivery-and-acceptance-order) · [Pilot 0 — capacity-qualified Free operators](#pilot-0--capacity-qualified-free-operators) · [Implementation slices](#implementation-slices) · [Pilot 0 operational follow-ups](#pilot-0-operational-follow-ups) · [Live Architecture](../../ARCHITECTURE.md) · [Operations Handbook](../../operations/README.md)
 
+The [shared notification delivery plan](../../../active/NOTIFY-001_DESIGN.md) consumes hosted paid entitlements and extends the workspace nightly runner after separate qualification.
+
 ## Suggested delivery and acceptance order
 
 <a id="11-suggested-delivery-and-acceptance-order"></a>

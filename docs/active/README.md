@@ -24,6 +24,7 @@ Each functional backlog includes its own UI and browser acceptance. DATA-002/003
 These retain their domain contracts. HOSTED-001 and the portals above have immediate priority; other statuses/dependencies remain in the backlog. Local-only assumptions in older designs describe their original composition, not permission to expose their routes or file/credential paths in hosting. A feature needs explicit hosted actor, secret/storage, source-fence and recovery qualification before availability there; imports remain all-tier when delivered. Older baseline observations are design-time context.
 
 - [PAY-001](PAY-001_DESIGN.md): accepted hosted premium tenant rent-payment design; tenant/operator UI, identity and entitlement, processor qualification, Finance extensions, lifecycle/recovery and nine ordered slices. Design only.
+- [Shared notification service and delivery plan](NOTIFY-001_DESIGN.md) and [automated rent notices](RENT_NOTICES_DESIGN.md) cover planned paid hosted delivery and lease workflows.
 - [DATA-002](DATA-002_DESIGN.md).
 - [DATA-003](DATA-003_DESIGN.md).
 - [HOA-001](HOA-001_DESIGN.md).
