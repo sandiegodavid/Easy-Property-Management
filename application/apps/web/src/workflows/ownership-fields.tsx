@@ -70,6 +70,18 @@ export function OwnershipFields({
         ),
     })),
   });
+  const existingOwners = useQuery({
+    queryKey: scope.key("ownership-existing-owners"),
+    enabled: adding && !creating && !input.trim() && search === undefined,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/operator/owners", {
+          signal,
+          params: { query: { state: "active", relationshipScope: "all", limit: 25 } },
+        }),
+      ),
+  });
   const parties = useQuery({
     queryKey: scope.key("ownership-owner-search", search, cursor),
     enabled: adding && !creating && search !== undefined && !searchPending,
@@ -110,7 +122,7 @@ export function OwnershipFields({
             <label htmlFor={`${id}-date`}>Effective date</label>
             <DisclosureHelp
               label="How the ownership effective date works"
-              text={`Ownership changes take effect on this calendar date in ${timeZone ?? "the property’s time zone"}, not your browser’s time zone. The previous owners’ relationships end on this date and the selected owners’ relationships begin on it. A future date schedules the change.`}
+              text={`The owners below take effect on this date in ${timeZone ?? "the property’s time zone"}. Choose a future date to schedule the change.`}
             />
           </div>
           <input
@@ -127,15 +139,14 @@ export function OwnershipFields({
         <legend>{mode === "change" ? "Owners from this date" : "Owners"}</legend>
         <p className="property-edit-hint">
           {mode === "create"
-            ? "Keep You if you own this property. Add other owners for a managed or co-owned property, then remove You if needed."
-            : "Keep everyone who will own the property from this date. Remove owners who are leaving and add anyone joining. Previous owners and shares stay in history."}
+            ? "Keep You if you own a share. For a property you only manage, add its owners and remove You."
+            : "List everyone who will own the property from this date. Earlier ownership stays in history."}
         </p>
         <details className="ownership-share-help">
           <summary>How ownership percentages work</summary>
           <p className="property-edit-hint">
-            Enter each owner's percentage if known, or leave it blank as Not recorded. Known shares
-            cannot exceed 100%; when all shares are recorded they must total 100%. Shares do not
-            calculate payments or distributions.
+            Leave unknown shares blank. Known shares can add up to 100%. If you enter every share,
+            they must total 100%.
           </p>
         </details>
         {ownershipShareProblem(owners) && <p role="alert">{ownershipShareProblem(owners)}</p>}
@@ -175,62 +186,64 @@ export function OwnershipFields({
                     </button>
                   }
                 </header>
-                {
-                  <div className="workflow-field">
-                    <label htmlFor={`${id}-share-${index}`}>
-                      Ownership share for {ownerName} (%)
-                    </label>
-                    <input
-                      id={`${id}-share-${index}`}
-                      type="number"
-                      min="0.01"
-                      max="100"
-                      step="0.01"
-                      inputMode="decimal"
-                      placeholder="Not recorded"
-                      disabled={disabled}
-                      value={scalar(owner.sharePercent, "")}
-                      onChange={(event) =>
-                        changeOwner(index, { ...owner, sharePercent: event.target.value || null })
-                      }
-                    />
-                  </div>
-                }
+                <div className="workflow-field ownership-owner-share">
+                  <label htmlFor={`${id}-share-${index}`}>
+                    Ownership share for {ownerName} (%)
+                  </label>
+                  <input
+                    id={`${id}-share-${index}`}
+                    type="number"
+                    min="0.01"
+                    max="100"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="Not recorded"
+                    disabled={disabled}
+                    value={scalar(owner.sharePercent, "")}
+                    onChange={(event) =>
+                      changeOwner(index, { ...owner, sharePercent: event.target.value || null })
+                    }
+                  />
+                </div>
                 {!!owner.partyId && (
                   <div className="owner-contact-details">
+                    <div className="owner-contact-details-header">
+                      <span>Contact details</span>
+                      <Link
+                        to={`/owners/${scalar(owner.partyId)}/details`}
+                        state={{ returnTo: location.pathname + location.search }}
+                      >
+                        Manage contact details
+                      </Link>
+                    </div>
                     {lookup?.data ? (
                       <>
-                        <dl>
-                          {lookup.data.contactMethods
-                            ?.filter((method) => method.status === "active")
-                            .map((method) => (
-                              <div key={method.id}>
-                                <dt>
-                                  {method.label ||
-                                    (method.methodKind === "mailing_address"
-                                      ? "Mailing address"
-                                      : method.methodKind === "email"
-                                        ? "Email"
-                                        : "Phone")}
-                                </dt>
-                                <dd>
-                                  {method.displayValue}
-                                  {method.extension && ` ext. ${method.extension}`}
-                                </dd>
-                              </div>
-                            ))}
-                        </dl>
-                        {!lookup.data.contactMethods?.some(
+                        {lookup.data.contactMethods?.some(
                           (method) => method.status === "active",
-                        ) && <p>No contact details recorded.</p>}
-                        {
-                          <Link
-                            to={`/parties?identity=${scalar(owner.partyId)}`}
-                            state={{ returnTo: location.pathname + location.search }}
-                          >
-                            Manage contact details
-                          </Link>
-                        }
+                        ) ? (
+                          <dl>
+                            {lookup.data.contactMethods
+                              .filter((method) => method.status === "active")
+                              .map((method) => (
+                                <div key={method.id}>
+                                  <dt>
+                                    {method.label ||
+                                      (method.methodKind === "mailing_address"
+                                        ? "Mailing address"
+                                        : method.methodKind === "email"
+                                          ? "Email"
+                                          : "Phone")}
+                                  </dt>
+                                  <dd>
+                                    {method.displayValue}
+                                    {method.extension && ` ext. ${method.extension}`}
+                                  </dd>
+                                </div>
+                              ))}
+                          </dl>
+                        ) : (
+                          <p className="owner-contact-empty">No contact details recorded.</p>
+                        )}
                       </>
                     ) : (
                       <p role="status">Loading contact details…</p>
@@ -407,9 +420,53 @@ export function OwnershipFields({
                   </button>
                 </div>
                 {!showingResults && (
-                  <p className="property-edit-hint">
-                    Start typing to find a saved owner, or browse 10 at a time.
-                  </p>
+                  <div
+                    className="ownership-results-viewport"
+                    role="region"
+                    aria-label="Existing owners"
+                  >
+                    {existingOwners.isPending && <p role="status">Loading owners…</p>}
+                    {existingOwners.data && existingOwners.data.items.length > 0 ? (
+                      <ul className="ownership-search-results">
+                        {existingOwners.data.items.map((item) => {
+                          const selected = owners.some((owner) => owner.partyId === item.partyId);
+                          return (
+                            <li key={item.partyId}>
+                              <div>
+                                <strong>{item.displayName}</strong>
+                                <span>
+                                  {item.partyKind === "organization" ? "Organization" : "Person"}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={disabled || selected}
+                                aria-label={
+                                  selected
+                                    ? `${item.displayName} already added`
+                                    : `Add ${item.displayName}`
+                                }
+                                onClick={() =>
+                                  add(
+                                    { ownerKind: "client_owner", partyId: item.partyId },
+                                    { id: item.partyId, label: item.displayName },
+                                  )
+                                }
+                              >
+                                {selected ? "Added" : "Add"}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      !existingOwners.isPending && (
+                        <p className="property-edit-hint">
+                          Start typing to find a saved contact, or switch to Create a new owner.
+                        </p>
+                      )
+                    )}
+                  </div>
                 )}
                 {showingResults && (
                   <div

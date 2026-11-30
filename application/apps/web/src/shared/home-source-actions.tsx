@@ -40,7 +40,7 @@ function homeSourceUrl(source: Source): string | null {
     case "rent_expectation":
       return `/money?record=expectation&id=${id}`;
     case "lease":
-      return `/leases/${id}/details`;
+      return `/leases/${id}`;
     case "coverage":
       return `/coverage/${source.subjectKind}/${id}/${source.area}`;
     case "maintenance_appointment":
@@ -85,14 +85,17 @@ function ChildActions({ child }: { child: Schema["ChildPreview"] }) {
   );
 }
 
-export function HomeSourceActions({ item }: { item: Item }) {
+export function homeItemUrl(item: Item): string | null {
   const source = item.nextAction.target.source;
-  const url =
-    source.kind === "maintenance_appointment"
-      ? item.relatedSource?.source.kind === "maintenance_issue"
-        ? `${homeSourceUrl(item.relatedSource.source)}#appointment-${source.id}`
-        : null
-      : homeSourceUrl(source);
+  return source.kind === "maintenance_appointment"
+    ? item.relatedSource?.source.kind === "maintenance_issue"
+      ? `${homeSourceUrl(item.relatedSource.source)}#appointment-${source.id}`
+      : null
+    : homeSourceUrl(source);
+}
+
+export function HomeSourceActions({ item }: { item: Item }) {
+  const url = homeItemUrl(item);
   const tasks =
     item.source.kind === "maintenance_issue" || item.source.kind === "owner_concern"
       ? `/tasks?entityType=${item.source.kind}&entityId=${encodeURIComponent(item.source.id)}`

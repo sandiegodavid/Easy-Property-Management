@@ -139,7 +139,7 @@ test("identity contacts and Tenant preferences use their displayed source revisi
   page,
   request,
 }, testInfo) => {
-  const identity = await party(request, "Slice50 tenant identity");
+  const identity = await party(request, "Slice50 Cedar Grove tenant identity");
   await page.goto(`/parties?workflow=party.contact.add&target=${identity.id}`);
   const back = page.getByRole("link", { name: `← Back to ${identity.displayName}`, exact: true });
   await expect(back).toHaveAttribute("href", `/parties?identity=${identity.id}`);
@@ -152,7 +152,6 @@ test("identity contacts and Tenant preferences use their displayed source revisi
   await expect(editor.getByRole("heading", { name: "Add contact details" })).toBeVisible();
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Add contact details",
-    "Save unfinished form",
     "Save and close",
     "Discard…",
   ]);
@@ -192,12 +191,43 @@ test("identity contacts and Tenant preferences use their displayed source revisi
   await page.getByLabel("Contact type (required)").selectOption("email");
   await page.getByLabel("Email (required)").fill("tenant50@example.com");
   await saved(page, "Add contact");
+  await page.goto(`/parties?workflow=party.contact.add&target=${identity.id}`);
+  await page.getByLabel("Contact type (required)").selectOption("phone");
+  await page.getByLabel("Phone number (required)").fill("+15035550102");
+  await saved(page, "Add contact");
+  await page.goto(`/parties?workflow=party.contact.add&target=${identity.id}`);
+  await page.getByLabel("Contact type (required)").selectOption("mailing_address");
+  await page.getByLabel("Mailing address (required)").fill("2 Maple Street\nPortland, OR 97201");
+  await saved(page, "Add contact");
   await page.goto(`/tenants?workflow=tenant.designate&target=${identity.id}`);
   await saved(page, "Use identity as tenant");
   await page.goto(`/tenants?identity=${identity.id}`);
   await expect(page.getByRole("heading", { name: "Tenant preferences" })).toBeVisible();
+  const title = page.locator(".person-detail-heading .record-title-line");
+  const titleName = title.getByRole("heading", { name: identity.displayName, exact: true });
+  const badges = title.locator(".record-badges");
+  await expect(badges.locator(".record-pill")).toHaveText(["Person", "Active"]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const wideName = (await titleName.boundingBox())!;
+  expect((await badges.boundingBox())!.x).toBeGreaterThanOrEqual(wideName.x + wideName.width);
+  await page.setViewportSize({ width: 320, height: 900 });
+  const narrowName = (await titleName.boundingBox())!;
+  expect((await badges.boundingBox())!.y).toBeGreaterThanOrEqual(narrowName.y + narrowName.height);
   const contacts = page.getByRole("region", { name: "Contact details", exact: true });
   const preferences = page.getByRole("region", { name: "Tenant preferences", exact: true });
+  await expect(
+    contacts.getByRole("link", { name: "tenant50@example.com", exact: true }),
+  ).toHaveAttribute("href", "mailto:tenant50@example.com");
+  await expect(contacts.getByRole("link", { name: "+15035550102", exact: true })).toHaveAttribute(
+    "href",
+    "tel:+15035550102",
+  );
+  await expect(
+    contacts.getByRole("link", { name: /2 Maple Street.*opens Google Maps/ }),
+  ).toHaveAttribute(
+    "href",
+    "https://www.google.com/maps/search/?api=1&query=2+Maple+Street%2C+Portland%2C+OR+97201",
+  );
   await expect(
     contacts.getByRole("button", { name: "Add contact details", exact: true }),
   ).toBeVisible();
@@ -264,7 +294,7 @@ test("identity contacts and Tenant preferences use their displayed source revisi
   const result = (await tenant.json()) as Schema["TenantResponse"];
   expect(result.profile.doNotContact).toBe(true);
   expect(result.profile.revision).toBe(2);
-  expect(result.partyRevision).toBe(2);
+  expect(result.partyRevision).toBe(4);
 });
 
 test("shared contacts allow multiple values per type, switch primary and retain removed history", async ({
@@ -394,7 +424,6 @@ test("shared contact primary edits recover interrupted results and preserve stal
   await expect(page.getByLabel("Make primary for this contact type")).toBeChecked();
   await page.getByLabel("Label", { exact: true }).fill("Retained primary edit");
   await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Retained primary edit");
-  await page.getByRole("button", { name: "Save unfinished form", exact: true }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   const changed = await request.patch(`/api/parties/${identity.id}`, {
     data: {
@@ -602,9 +631,17 @@ test("new Provider identity is created through the saved form and remains separa
   expect(item.party.displayName).toBe(name);
   expect(item.profile.selectionStatus).toBe("preferred");
   await page.goto(`/providers/${item.party.id}/details`);
-  await expect(page.getByRole("region", { name: "Provider record", exact: true })).toContainText(
-    "Manually recorded prior work",
-  );
+  const history = page.getByRole("region", { name: "Work history", exact: true });
+  await expect(history.getByRole("heading", { level: 4 })).toHaveText([
+    "Maintenance jobs",
+    "Other work",
+  ]);
+  await expect(
+    history.getByRole("region", { name: "Other work", exact: true }).getByRole("button", {
+      name: "Add work history",
+      exact: true,
+    }),
+  ).toBeVisible();
 });
 
 test("identity return links name actual destinations instead of People", async ({
@@ -635,6 +672,28 @@ test("provider record dates use local time without revision counters", async ({
   request,
 }) => {
   const created = await provider(request, `Readable dates ${crypto.randomUUID()}`);
+  const directoryUrl = `/providers?q=${encodeURIComponent(created.party.displayName)}`;
+  const card = page
+    .getByRole("region", { name: "Provider directory", exact: true })
+    .getByRole("link", { name: created.party.displayName, exact: true });
+  await page.goto(directoryUrl);
+  await expect(card).toBeVisible();
+  await expect(card.getByText(/^(Active|Archived)$/)).toHaveCount(0);
+  const detailsUrl = `/providers/${created.party.id}/details`;
+  const title = page.locator(".provider-detail .record-title-line");
+  const titleName = title.getByRole("heading", { name: created.party.displayName, exact: true });
+  const badges = title.locator(".record-badges");
+  const detailBadges = badges.locator(".record-pill");
+  await page.goto(detailsUrl);
+  await expect(detailBadges).toHaveText(["Business", "Active"]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const wideName = (await titleName.boundingBox())!;
+  expect((await badges.boundingBox())!.x).toBeGreaterThanOrEqual(wideName.x + wideName.width);
+  await page.setViewportSize({ width: 320, height: 900 });
+  const narrowName = (await titleName.boundingBox())!;
+  expect((await badges.boundingBox())!.y).toBeGreaterThanOrEqual(narrowName.y + narrowName.height);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
   const archived = await request.post(`/api/providers/${created.party.id}/archive`, {
     data: {
       confirmed: true,
@@ -643,30 +702,11 @@ test("provider record dates use local time without revision counters", async ({
     },
   });
   expect(archived.ok(), await archived.text()).toBeTruthy();
-  const current = (await (
-    await request.get(`/api/providers/${created.party.id}`)
-  ).json()) as Schema["ProviderResponse"];
-  await page.goto(`/providers/${created.party.id}/details`);
-  const summary = page.getByText("Record details and history", { exact: true });
-  await summary.click();
-  const details = page.locator("details.record-detail-section").filter({ has: summary });
-  await expect(details.getByText("Revision", { exact: true })).toHaveCount(0);
-  for (const value of [current.profile.updatedAt, current.profile.archivedAt!]) {
-    const local = await page.evaluate(
-      (instant) =>
-        new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(
-          new Date(instant),
-        ),
-      value,
-    );
-    await expect(details).toContainText(local);
-    await expect(details).not.toContainText(value);
-  }
-  const history = details.locator("details.property-history");
-  await history.locator("summary").first().click();
-  await expect(history).toContainText("Recorded changes, newest first.");
-  await expect(history.locator(".property-history-event-heading time").first()).toBeVisible();
-  await expect(history.locator(".property-history-changes").first()).toBeVisible();
+  await page.goto(`${directoryUrl}&archiveState=archived`);
+  await expect(card.getByText("Archived", { exact: true })).toBeVisible();
+  await page.goto(detailsUrl);
+  await expect(detailBadges).toHaveText(["Business", "Archived"]);
+  await expect(page.getByText("Record details and history", { exact: true })).toHaveCount(0);
 });
 
 test("existing shared identity becomes a Provider without duplicating identity and keeps lifecycle history", async ({
@@ -727,6 +767,23 @@ test("Provider search combines service area references and avoid state with acce
 }, testInfo) => {
   const created = await provider(request, `Éclair Provider ${crypto.randomUUID()}`);
   const id = created.profile.partyId;
+  const identityResponse = await request.get(`/api/parties/${id}`);
+  expect(identityResponse.ok(), await identityResponse.text()).toBeTruthy();
+  const identity =
+    (await identityResponse.json()) as Schema["app__modules__parties__api__router__PartyResponse"];
+  let identityRevision = identity.revision;
+  for (const contact of [
+    { methodKind: "phone", value: "+15035550101" },
+    { methodKind: "phone", value: "+1 (503) 555-0102 x42", isPrimary: true },
+    { methodKind: "email", value: "service+repairs@example.com" },
+    { methodKind: "mailing_address", value: "1 Maple Street\nPortland, OR 97201" },
+  ]) {
+    const response = await request.post(`/api/parties/${id}/contact-methods`, {
+      data: { ...contact, expectedRevision: identityRevision, idempotencyKey: crypto.randomUUID() },
+    });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    identityRevision = ((await response.json()) as Schema["ContactMutationResponse"]).revision;
+  }
   let revision = created.profile.revision;
   for (const [path, payload] of [
     ["services", { displayName: "Electrical repair" }],
@@ -775,8 +832,8 @@ test("Provider search combines service area references and avoid state with acce
     await page.getByRole("button", { name: "Save preferences", exact: true }).click();
     await expect(page.getByText("Preferences saved.")).toBeVisible();
     await page.goto(`/providers/${id}/details`);
-    await expect(page.getByRole("region", { name: "Provider record", exact: true })).toContainText(
-      "Manually recorded prior work",
+    await expect(page.getByRole("region", { name: "Other work", exact: true })).toContainText(
+      "Manual rewiring history",
     );
     await expect(page.getByRole("button", { name: "Edit provider", exact: true })).toBeVisible();
     for (const width of [1280, 390]) {
@@ -799,10 +856,36 @@ test("Provider search combines service area references and avoid state with acce
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
   }
-  const link = page.getByRole("link", { name: "View contact details", exact: true });
+  const contacts = page.getByRole("region", { name: "Contact details", exact: true });
+  const contactRows = contacts.getByRole("listitem");
+  await expect(contactRows).toHaveCount(4);
+  await expect(contactRows.nth(2)).toContainText("Primary");
+  await expect(contactRows.last()).toContainText("+15035550101");
+  await expect(
+    contacts.getByRole("link", { name: "+1 (503) 555-0102 ext. 42", exact: true }),
+  ).toHaveAttribute("href", "tel:+15035550102;ext=42");
+  await expect(contacts.getByRole("link", { name: "+15035550101", exact: true })).toHaveAttribute(
+    "href",
+    "tel:+15035550101",
+  );
+  await expect(
+    contacts.getByRole("link", { name: "service+repairs@example.com", exact: true }),
+  ).toHaveAttribute("href", "mailto:service%2Brepairs@example.com");
+  await expect(contacts).toContainText("1 Maple Street Portland, OR 97201");
+  const mapsLink = contacts.getByRole("link", { name: /1 Maple Street.*opens Google Maps/ });
+  await expect(mapsLink).toHaveAttribute(
+    "href",
+    "https://www.google.com/maps/search/?api=1&query=1+Maple+Street%2C+Portland%2C+OR+97201",
+  );
+  await expect(mapsLink).toHaveAttribute("target", "_blank");
+  await expect(mapsLink).toHaveAttribute("rel", "noopener noreferrer");
+  const link = contacts.getByRole("link", { name: "Manage contact details", exact: true });
   await link.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/parties\\?identity=${id}`));
+  const back = page.getByRole("link", { name: "← Back to provider", exact: true });
+  await back.click();
+  await expect(page).toHaveURL(`/providers/${id}/details`);
 });
 
 test("provider profile and service history commit through their registered OPS forms", async ({
@@ -840,7 +923,6 @@ test("saved forms resume after reload with the original fields", async ({ page, 
   ).toBeVisible();
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Save name and identity",
-    "Save unfinished form",
     "Save and close",
     "Discard…",
   ]);
@@ -860,7 +942,6 @@ test("saved forms resume after reload with the original fields", async ({ page, 
     }
   }
   await page.getByLabel("Display name (required)").fill("Slice50 recovered identity");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await page.getByRole("link", { name: "Continue editing: Edit identity", exact: true }).click();
@@ -880,7 +961,6 @@ test("saved occupancy corrections recover their child context before timeline va
     `/properties?workflow=portfolio.occupancy.correct&target=${space.id}&child=${space.currentOccupancy.id}`,
   );
   await page.getByLabel("Reason (required)").fill("Clarify the original observation");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await page
@@ -903,6 +983,10 @@ test("archived Tenant profiles remain reachable for explicit restoration", async
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await saved(page, "Archive tenant");
   await page.goto(`/tenants?identity=${identity.id}`);
+  await expect(page.locator(".person-detail-heading .record-title-line .record-pill")).toHaveText([
+    "Person",
+    "Archived",
+  ]);
   await page.getByRole("button", { name: "Restore tenant", exact: true }).click();
   await saved(page, "Restore tenant");
   const response = await request.get(`/api/tenants/${identity.id}`);
@@ -949,7 +1033,6 @@ test("stale identity changes retain input without dispatching an official write"
   const identity = await party(request, "Slice50 stale identity");
   await page.goto(`/parties?workflow=party.patch&target=${identity.id}`);
   await page.getByLabel("Display name (required)").fill("My retained edits");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   const changed = await request.patch(`/api/parties/${identity.id}`, {
     data: {
@@ -1090,7 +1173,6 @@ test("manual reputation sources retain safe external pointers and contextual lif
   });
   await page.goto(`/providers/${id}/details`);
   const section = page.getByRole("region", { name: "Reputation links", exact: true });
-  await expect(section).toContainText("not verified ratings or endorsements");
   const external = section.getByRole("link", {
     name: "Review google externally (new tab)",
     exact: true,

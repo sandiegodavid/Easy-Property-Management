@@ -16,11 +16,11 @@ export function TenantDirectory() {
   const search = params.get("q") ?? "";
   const cursor = params.get("cursor") ?? undefined;
   const archived = params.get("archived") === "true";
-  const browsing = params.get("browse") === "true" && !search;
   const filterKey = params.toString();
   const [entry, setEntry] = useState({ key: filterKey, value: search });
   const input = entry.key === filterKey ? entry.value : search;
   const hasSearch = input.trim().length >= 2;
+  const browsing = !hasSearch && input.trim() === "";
   const current = (hasSearch || browsing) && input.trim() === search;
   const results = useQuery({
     queryKey: scope.key("tenant-directory", search, cursor, archived, browsing),
@@ -66,7 +66,6 @@ export function TenantDirectory() {
           const value = data.get("q");
           const query = typeof value === "string" ? value.trim() : "";
           if (query) next.set("q", query);
-          else if (browsing) next.set("browse", "true");
           if (data.get("archived") === "on") next.set("archived", "true");
           setParams(next, { replace: true, preventScrollReset: true });
         }}
@@ -84,31 +83,16 @@ export function TenantDirectory() {
             maxLength={240}
             aria-describedby="tenant-search-hint"
           />
-          <span id="tenant-search-hint">
-            Enter at least 2 characters. Results update as you type.
-          </span>
+          <span id="tenant-search-hint">Type at least 2 characters to filter by name.</span>
         </div>
         <label className="tenant-directory-archived">
           <input type="checkbox" name="archived" defaultChecked={archived} />
           Include archived tenants
         </label>
-        <button
-          type="button"
-          className="tenant-directory-browse"
-          onClick={() => {
-            const next = new URLSearchParams({ browse: "true" });
-            if (archived) next.set("archived", "true");
-            setEntry({ key: next.toString(), value: "" });
-            setParams(next, { preventScrollReset: true, replace: true });
-          }}
-        >
-          Browse tenants
-        </button>
       </DynamicFilterForm>
-      {!hasSearch && (!browsing || input.trim() !== "") ? (
+      {!hasSearch && input.trim() !== "" ? (
         <div className="tenant-directory-empty">
-          <h3>Find a tenant</h3>
-          <p>Search by name or browse tenants to open contact details and preferences.</p>
+          <p>Enter at least 2 characters to search by name.</p>
         </div>
       ) : (
         <section aria-label="Tenant search results" className="tenant-directory-results">
@@ -155,6 +139,9 @@ export function TenantDirectory() {
                             <span className="tenant-directory-badge">Archived</span>
                           )}
                         </div>
+                        {item.context && item.context !== "Tenant" && (
+                          <p className="tenant-directory-card-property">{item.context}</p>
+                        )}
                       </Link>
                     </li>
                   ))}

@@ -124,7 +124,7 @@ class SQLiteInspectionUnitOfWork:
                 session.execute(
                     select(ConditionReportModel)
                     .where(ConditionReportModel.lease_id == lease_id)
-                    .order_by(ConditionReportModel.created_at)
+                    .order_by(ConditionReportModel.created_at, ConditionReportModel.id)
                 ).scalars()
             )
             return _report_views_for_rows(
@@ -170,7 +170,10 @@ class SQLiteInspectionUnitOfWork:
             rows = session.execute(
                 select(ConditionChecklistTemplateModel, revision)
                 .where(ConditionChecklistTemplateModel.archived_at.is_(None))
-                .order_by(ConditionChecklistTemplateModel.display_name)
+                .order_by(
+                    func.lower(ConditionChecklistTemplateModel.display_name),
+                    ConditionChecklistTemplateModel.id,
+                )
             ).all()
             if not rows:
                 return []

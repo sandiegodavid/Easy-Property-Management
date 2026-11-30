@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { CoverageLinks } from "../shared/coverage";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { ConversationDetail } from "../shared/source-detail";
@@ -14,6 +15,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, workflowUrl } from "./command";
 import { Facts, History, readResult } from "./reads";
 import { TaskOutcome } from "./task-controls";
+import { useRelatedRecordMeta } from "./task-related-record";
 import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
 
@@ -133,7 +135,20 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
       {result.error && <p role="alert">Current record unavailable: {result.error.message}</p>}
       {value && (
         <>
-          <h2>{scalar(value.summary ?? value.subject ?? value.title)}</h2>
+          {kind === "issue" || kind === "task" ? (
+            <header className="issue-detail-heading">
+              <h2>{scalar(value.summary ?? value.subject ?? value.title)}</h2>
+              <div className="issue-detail-badges">
+                <span className="record-pill">{humanWorkLabel(value.status)}</span>
+                <span className="record-pill">{humanWorkLabel(value.priority)}</span>
+                {kind === "task" && !!value.isWaiting && (
+                  <span className="record-pill">Waiting</span>
+                )}
+              </div>
+            </header>
+          ) : (
+            <h2>{scalar(value.summary ?? value.subject ?? value.title)}</h2>
+          )}
           {!!value.propertyId && kind !== "issue" && (
             <CoverageLinks propertyId={scalar(value.propertyId)} />
           )}
@@ -155,72 +170,15 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
             </p>
           )}
           {kind === "task" && (
-            <>
-              <section className="record-detail-panel task-summary-panel" aria-label="Task details">
-                <header className="child-record-heading">
-                  <h3>Task details</h3>
-                  <div className="record-badges">
-                    <span className="record-pill">{humanWorkLabel(value.status)}</span>
-                    <span className="record-pill">{humanWorkLabel(value.priority)} priority</span>
-                  </div>
-                </header>
-                <p className="task-deadline">
-                  <span>Deadline</span>
-                  <strong>{taskDeadlineLabel(value)}</strong>
-                </p>
-                <p className="task-deadline-state">
-                  {value.isAllDay ? "All-day task · " : ""}
-                  {value.taskDeadlineState !== "none" && humanWorkLabel(value.taskDeadlineState)}
-                  {value.dueTimezone ? ` · Deadline time zone: ${scalar(value.dueTimezone)}` : ""}
-                </p>
-                {!!value.notes && <p className="record-narrative">{scalar(value.notes)}</p>}
-                <TaskOutcome value={value} />
-              </section>
-              {!!value.isWaiting && (
-                <section className="child-record-card" aria-label="Waiting and follow-up">
-                  <h3>Waiting and follow-up</h3>
-                  <ReadableFacts
-                    value={value}
-                    fields={["waitingForLabel", "followUpAt", "followUpTimezone", "followUpState"]}
-                  />
-                  {!value.followUpAt && <p>No follow-up scheduled.</p>}
-                  <p>Waiting does not change this task’s deadline.</p>
-                </section>
-              )}
-              <RelatedLink
-                kind={scalar(value.relatedEntityType)}
-                id={scalar(value.relatedEntityId)}
-              />
-              <CommandLinks
-                target={id}
-                asButtons
-                collapsible={false}
-                keys={
-                  active
-                    ? [
-                        "task.edit",
-                        ...(value.status === "open" ? ["task.start"] : []),
-                        "task.complete",
-                        "task.cancel",
-                        "task.reminder.add",
-                        ...(value.isWaiting
-                          ? ["task.waiting.set", "task.waiting.clear", "task.waiting.reschedule"]
-                          : ["task.waiting.set"]),
-                      ]
-                    : ["task.reopen"]
-                }
-              />
-              <TaskDeleteAction id={id} status={scalar(value.status, "")} />
-              <TaskReminders
-                id={id}
-                active={!!active}
-                timeZone={
-                  reminderZone.pending || reminderZone.error ? undefined : reminderZone.timeZone
-                }
-                pending={reminderZone.pending}
-                unavailable={!!reminderZone.error}
-              />
-            </>
+            <TaskDetailSections
+              id={id}
+              value={value}
+              active={!!active}
+              reminderZone={reminderZone}
+              onMutated={() => {
+                void result.refetch();
+              }}
+            />
           )}
           {kind === "communication" && (
             <>
@@ -468,7 +426,7 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     <Link to={workUrl("communication", scalar(item.id))}>
                       {scalar(item.subject)}
                     </Link>{" "}
-                    · {humanWorkLabel(item.status)}
+                    <span className="record-pill">{humanWorkLabel(item.status)}</span>
                   </p>
                 ))}
               </section>
@@ -485,7 +443,15 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
               )}
             </>
           )}
-          {kind === "issue" && <IssueDetails value={value} active={!!active} />}
+          {kind === "issue" && (
+            <IssueDetails
+              value={value}
+              active={!!active}
+              onMutated={() => {
+                void result.refetch();
+              }}
+            />
+          )}
           {(kind === "issue" || kind === "concern") && (
             <>
               <section
@@ -513,49 +479,88 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     <Link to={workUrl("communication", scalar(item.id))}>
                       {scalar(item.subject)}
                     </Link>{" "}
-                    · {humanWorkLabel(item.status)}
+                    <span className="record-pill">{humanWorkLabel(item.status)}</span>
                   </p>
                 ))}
               </section>
             </>
           )}
-          <History
-            presentation={kind === "communication" || kind === "issue" ? "timeline" : undefined}
-            kind={
-              {
-                issue: "maintenance_issue",
-                task: "task",
-                concern: "owner_concern",
-                communication: "communication",
-              }[kind]
-            }
-            id={id}
-          />
+          {kind !== "issue" && kind !== "task" && (
+            <History
+              presentation={kind === "communication" ? "timeline" : undefined}
+              kind={
+                {
+                  concern: "owner_concern",
+                  communication: "communication",
+                }[kind]
+              }
+              id={id}
+            />
+          )}
         </>
       )}
     </section>
   );
 }
-function IssueDetails({ value, active }: { value: Record<string, unknown>; active: boolean }) {
+function IssueDetails({
+  value,
+  active,
+  onMutated,
+}: {
+  value: Record<string, unknown>;
+  active: boolean;
+  onMutated: () => void;
+}) {
   const id = scalar(value.id);
+  const navigate = useNavigate();
   const reporter = record(value.reporter);
+  const transition = useMutation({
+    mutationFn: async (action: "start" | "return_to_open") => {
+      const body = {
+        expectedRevision: Number(value.revision ?? 0),
+        idempotencyKey: crypto.randomUUID(),
+      };
+      return readResult(
+        action === "start"
+          ? await api.POST("/api/maintenance-issues/{issue_id}/start", {
+              params: { path: { issue_id: id } },
+              body,
+            })
+          : await api.POST("/api/maintenance-issues/{issue_id}/return-to-open", {
+              params: { path: { issue_id: id } },
+              body,
+            }),
+      );
+    },
+    onSuccess: onMutated,
+  });
+  const sectionActions: Record<string, { label: string; to: string }> = {
+    appointments: {
+      label: "Schedule appointment",
+      to: workflowUrl("maintenance.appointment.create", id),
+    },
+    assignments: {
+      label: "Assign provider",
+      to: workflowUrl("maintenance.assignment.create", id),
+    },
+    costContexts: {
+      label: "Add cost note",
+      to: workflowUrl("maintenance.cost.create", id),
+    },
+    expenseLinks: {
+      label: "Record or link expense",
+      to: workflowUrl("maintenance.expense.link", id),
+    },
+  };
   return (
     <>
       <IssueProperty propertyId={scalar(value.propertyId)} />
       <div className="issue-detail-summary">
         <dl className="issue-detail-facts">
           <div>
-            <dt>Status</dt>
-            <dd>{scalar(value.status).replaceAll("_", " ")}</dd>
-          </div>
-          <div>
-            <dt>Priority</dt>
-            <dd>{scalar(value.priority)}</dd>
-          </div>
-          <div>
             <dt>Category</dt>
             <dd>
-              {scalar(value.category).replaceAll("_", " ")}
+              {humanWorkLabel(value.category)}
               {value.categoryDetail ? ` · ${scalar(value.categoryDetail)}` : ""}
             </dd>
           </div>
@@ -569,7 +574,7 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
               {reporter.subjectKind === "local_operator"
                 ? "You"
                 : scalar(reporter.displayName, "Name unavailable")}
-              {reporter.role ? ` · ${scalar(reporter.role)}` : ""}
+              {reporter.role ? ` · ${humanWorkLabel(reporter.role)}` : ""}
             </dd>
           </div>
         </dl>
@@ -586,6 +591,19 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
         )}
       </div>
       <div className="issue-detail-actions">
+        {active && (
+          <button
+            type="button"
+            disabled={transition.isPending}
+            onClick={() => transition.mutate(value.status === "open" ? "start" : "return_to_open")}
+          >
+            {transition.isPending
+              ? "Updating…"
+              : value.status === "open"
+                ? "Start work"
+                : "Return to open"}
+          </button>
+        )}
         <CommandLinks
           target={id}
           title="Issue actions"
@@ -593,48 +611,32 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
           collapsible={false}
           labels={{
             "maintenance.issue.patch": "Edit issue",
-            "maintenance.issue.start": "Start work",
-            "maintenance.issue.return_to_open": "Return to open",
             "maintenance.issue.resolve": "Resolve issue",
             "maintenance.issue.cancel": "Cancel issue",
             "maintenance.issue.reopen": "Reopen issue",
           }}
           keys={
             active
-              ? [
-                  "maintenance.issue.patch",
-                  ...(value.status === "open"
-                    ? ["maintenance.issue.start"]
-                    : ["maintenance.issue.return_to_open"]),
-                  "maintenance.issue.resolve",
-                  "maintenance.issue.cancel",
-                ]
+              ? ["maintenance.issue.patch", "maintenance.issue.resolve", "maintenance.issue.cancel"]
               : ["maintenance.issue.reopen"]
           }
         />
-        <CommandLinks
-          target={id}
-          title="More issue actions"
-          dropdown
-          keys={
-            active
-              ? [
-                  "maintenance.appointment.create",
-                  "maintenance.quote.create",
-                  "maintenance.assignment.create",
-                  "maintenance.cost.create",
-                  "maintenance.expense.link",
-                  "maintenance.follow_up.create",
-                  "maintenance.journal.record",
-                ]
-              : ["maintenance.journal.record"]
-          }
-        />
       </div>
+      {transition.error && <p role="alert">{transition.error.message}</p>}
       <div className="issue-detail-grid">
-        {!!workChildren(value, "tasks").length && (
+        {(active || !!workChildren(value, "tasks").length) && (
           <section className="issue-detail-section" aria-label="Follow-up tasks">
-            <h3>Follow-up tasks</h3>
+            <div className="record-detail-heading">
+              <h3>Follow-up tasks</h3>
+              {active && (
+                <Link className="button-link" to={workflowUrl("maintenance.follow_up.create", id)}>
+                  Add follow-up task
+                </Link>
+              )}
+            </div>
+            {workChildren(value, "tasks").length === 0 && (
+              <p className="record-detail-note">No follow-up tasks yet.</p>
+            )}
             {workChildren(value, "tasks").map((item) => (
               <article className="child-record-card issue-child-card" key={scalar(item.id)}>
                 <header className="child-record-heading">
@@ -685,7 +687,7 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
           ],
           [
             "costContexts",
-            "Estimates and cost notes",
+            "Budget & cost notes",
             [
               "label",
               "contextKind",
@@ -704,148 +706,163 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
             ["expenseId", "archivedAt", "archiveReason"],
             ["maintenance.expense.archive"],
           ],
-        ].map(([key, title, fields, actions]) => (
-          <section key={String(key)} aria-label={String(title)} className="issue-detail-section">
-            <details open={workChildren(value, String(key)).length > 0}>
-              <summary>
-                {String(title)}
-                {workChildren(value, String(key)).length
-                  ? ` (${workChildren(value, String(key)).length})`
-                  : " · None recorded"}
-              </summary>
-              {workChildren(value, String(key)).map((item) => (
-                <article
-                  key={scalar(item.id)}
-                  id={key === "appointments" ? `appointment-${scalar(item.id)}` : undefined}
-                  className={
-                    key === "appointments"
-                      ? "maintenance-appointment-card"
-                      : "child-record-card issue-child-card"
-                  }
-                >
-                  {key !== "appointments" && (
-                    <header className="child-record-heading">
-                      <h4>
-                        {key === "assignments"
-                          ? scalar(item.providerDisplayNameSnapshot, "Provider assignment")
-                          : key === "costContexts"
-                            ? scalar(item.label, "Estimate or cost note")
-                            : scalar(
-                                record(item.expense).payeeSnapshot,
-                                "Paid expense — summary unavailable",
-                              )}
-                      </h4>
-                      <span className="record-pill">
-                        {item.archivedAt
-                          ? "Archived association"
-                          : item.voidedAt
-                            ? "Voided"
-                            : item.endedAt
-                              ? "Ended"
-                              : key === "expenseLinks"
-                                ? humanWorkLabel(record(item.expense).lifecycleStatus ?? "Linked")
-                                : "Active"}
-                      </span>
-                    </header>
-                  )}
-                  {key === "costContexts" ? (
-                    <MoneyFacts
-                      value={{
-                        ...item,
-                        contextKind: scalar(item.contextKind)
-                          .replaceAll("_", " ")
-                          .replace(/^\w/, (letter) => letter.toUpperCase()),
-                        ...(item.voidedAt
-                          ? { voidedAt: formatHomeTime(scalar(item.voidedAt)) }
-                          : {}),
-                      }}
-                      fields={(fields as string[]).filter(
-                        (field) =>
-                          item[field] != null && field !== "label" && !field.endsWith("Id"),
-                      )}
+        ].map(([key, title, fields, actions]) => {
+          const action = sectionActions[String(key)];
+          const items = workChildren(value, String(key)).filter(
+            (item) => key !== "expenseLinks" || !item.archivedAt,
+          );
+          return (
+            <section key={String(key)} aria-label={String(title)} className="issue-detail-section">
+              <div className="record-detail-heading">
+                <h3>{String(title)}</h3>
+                {active && action && (
+                  <Link className="button-link" to={action.to}>
+                    {action.label}
+                  </Link>
+                )}
+              </div>
+              <details open={items.length > 0}>
+                <summary>{items.length ? `${items.length} recorded` : "None recorded"}</summary>
+                {items.map((item) =>
+                  key === "expenseLinks" ? (
+                    <LinkedExpenseCard
+                      key={scalar(item.id)}
+                      issueId={id}
+                      item={item}
+                      active={active}
                     />
-                  ) : key === "appointments" ? (
-                    <MaintenanceAppointment item={item} />
-                  ) : key === "expenseLinks" ? (
-                    <>
-                      <MoneyFacts
-                        value={item.expense}
-                        fields={["netAmountMinor", "occurredOn"]}
-                        labels={{ netAmountMinor: "Net paid expense", occurredOn: "Paid on" }}
-                      />
-                      <ReadableFacts
-                        value={item}
-                        fields={["createdAt", "archivedAt", "archiveReason"]}
-                      />
-                    </>
                   ) : (
-                    <ReadableFacts
-                      value={item}
-                      fields={(fields as string[]).filter(
-                        (field) =>
-                          item[field] != null &&
-                          field !== "providerDisplayNameSnapshot" &&
-                          !field.endsWith("Id"),
-                      )}
-                    />
-                  )}
-                  {key === "assignments" && !item.endedAt && active && (
-                    <Link
-                      to={`${workflowUrl("maintenance.assignment.create", id)}&replacesAssignmentId=${scalar(item.id)}`}
-                    >
-                      Review reassignment
-                    </Link>
-                  )}
-                  {key === "costContexts" && !!item.voidedAt && active && (
-                    <Link
-                      to={`${workflowUrl("maintenance.cost.create", id)}&replacesCostContextId=${scalar(item.id)}`}
-                    >
-                      Replace cost context
-                    </Link>
-                  )}
-                  <EvidenceLinks
-                    items={workChildren(item, "files")}
-                    issueId={key !== "expenseLinks" ? id : undefined}
-                  />
-                  {key !== "expenseLinks" && (
-                    <p>
-                      <Link
-                        state={{ returnTo: workUrl("issue", id) }}
-                        to={`${workflowUrl("file.upload")}&entityType=${key === "appointments" ? "maintenance_appointment" : key === "assignments" ? "maintenance_assignment" : "maintenance_cost_context"}&entityId=${scalar(item.id)}&purpose=${key === "appointments" ? "appointment_document" : "supporting_document"}`}
-                      >
-                        Attach supporting document
-                      </Link>
-                    </p>
-                  )}
-                  {key === "expenseLinks" && (
-                    <Link to={`/money?record=expense&id=${scalar(item.expenseId)}`}>
-                      Paid expense
-                    </Link>
-                  )}
-                  {active &&
-                    !item.archivedAt &&
-                    !item.voidedAt &&
-                    !item.withdrawnAt &&
-                    !item.endedAt &&
-                    (key !== "appointments" || item.status === "scheduled") && (
-                      <CommandLinks
-                        asButtons
-                        collapsible={false}
-                        labels={{
-                          "maintenance.appointment.update": "Reschedule",
-                          "maintenance.appointment.finish": "Record outcome",
-                        }}
-                        target={id}
-                        child={scalar(item.id)}
-                        keys={actions as string[]}
-                        title={`Actions for ${scalar(item.label ?? item.purpose ?? item.providerDisplayNameSnapshot, String(title))}`}
-                      />
-                    )}
-                </article>
-              ))}
-            </details>
-          </section>
-        ))}
+                    (() => {
+                      const cardActions = (
+                        <>
+                          {key === "assignments" && !item.endedAt && active && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigate(
+                                  `${workflowUrl("maintenance.assignment.create", id)}&replacesAssignmentId=${scalar(item.id)}`,
+                                );
+                              }}
+                            >
+                              Reassign provider
+                            </button>
+                          )}
+                          {key === "costContexts" && !!item.voidedAt && active && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigate(
+                                  `${workflowUrl("maintenance.cost.create", id)}&replacesCostContextId=${scalar(item.id)}`,
+                                );
+                              }}
+                            >
+                              Replace cost note
+                            </button>
+                          )}
+                          {active &&
+                            !item.archivedAt &&
+                            !item.voidedAt &&
+                            !item.withdrawnAt &&
+                            !item.endedAt &&
+                            (key !== "appointments" || item.status === "scheduled") && (
+                              <CommandLinks
+                                asButtons
+                                collapsible={false}
+                                labels={{
+                                  "maintenance.appointment.update": "Reschedule",
+                                  "maintenance.appointment.finish": "Record outcome",
+                                  "maintenance.assignment.end": "End assignment",
+                                  "maintenance.cost.void": "Void",
+                                }}
+                                target={id}
+                                child={scalar(item.id)}
+                                keys={actions as string[]}
+                                title={`Actions for ${scalar(item.label ?? item.purpose ?? item.providerDisplayNameSnapshot, String(title))}`}
+                              />
+                            )}
+                        </>
+                      );
+                      return (
+                        <article
+                          key={scalar(item.id)}
+                          id={key === "appointments" ? `appointment-${scalar(item.id)}` : undefined}
+                          className={
+                            key === "appointments"
+                              ? "maintenance-appointment-card"
+                              : "child-record-card issue-child-card"
+                          }
+                        >
+                          {key !== "appointments" && (
+                            <header className="child-record-heading">
+                              <div className="child-record-title-group">
+                                <h4>
+                                  {key === "assignments"
+                                    ? scalar(
+                                        item.providerDisplayNameSnapshot,
+                                        "Provider assignment",
+                                      )
+                                    : scalar(item.label, "Estimate or cost note")}
+                                </h4>
+                                <span className="record-pill">
+                                  {item.archivedAt
+                                    ? "Archived"
+                                    : item.voidedAt
+                                      ? "Voided"
+                                      : item.endedAt
+                                        ? "Ended"
+                                        : "Active"}
+                                </span>
+                              </div>
+                              <div className="child-record-actions">{cardActions}</div>
+                            </header>
+                          )}
+                          {key === "costContexts" ? (
+                            <MoneyFacts
+                              value={{
+                                ...item,
+                                contextKind: scalar(item.contextKind)
+                                  .replaceAll("_", " ")
+                                  .replace(/^\w/, (letter) => letter.toUpperCase()),
+                                ...(item.voidedAt
+                                  ? { voidedAt: formatHomeTime(scalar(item.voidedAt)) }
+                                  : {}),
+                              }}
+                              fields={(fields as string[]).filter(
+                                (field) =>
+                                  item[field] != null && field !== "label" && !field.endsWith("Id"),
+                              )}
+                            />
+                          ) : key === "appointments" ? (
+                            <MaintenanceAppointment item={item} actions={cardActions} />
+                          ) : (
+                            <ReadableFacts
+                              value={item}
+                              fields={(fields as string[]).filter(
+                                (field) =>
+                                  item[field] != null &&
+                                  field !== "providerDisplayNameSnapshot" &&
+                                  !field.endsWith("Id"),
+                              )}
+                            />
+                          )}
+                          <EvidenceLinks items={workChildren(item, "files")} issueId={id} />
+                          <p>
+                            <Link
+                              state={{ returnTo: workUrl("issue", id) }}
+                              to={`${workflowUrl("file.upload")}&entityType=${key === "appointments" ? "maintenance_appointment" : key === "assignments" ? "maintenance_assignment" : "maintenance_cost_context"}&entityId=${scalar(item.id)}&purpose=${key === "appointments" ? "appointment_document" : "supporting_document"}`}
+                            >
+                              Attach supporting document
+                            </Link>
+                          </p>
+                        </article>
+                      );
+                    })()
+                  ),
+                )}
+              </details>
+            </section>
+          );
+        })}
       </div>
       <QuoteComparison
         id={id}
@@ -861,7 +878,7 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
         )}
       />
       <section className="issue-detail-section">
-        <WorkJournal id={id} />
+        <WorkJournal id={id} addUrl={workflowUrl("maintenance.journal.record", id)} />
       </section>
       <section className="issue-detail-section" aria-label="Issue evidence">
         <h3>Photos and documents</h3>
@@ -878,13 +895,103 @@ function IssueDetails({ value, active }: { value: Record<string, unknown>; activ
           <p>No issue evidence attached.</p>
         )}
       </section>
-      <p className="issue-detail-note">
-        Recording an appointment or completed work does not resolve this issue. Estimates and quotes
-        are not paid expenses.
-      </p>
     </>
   );
 }
+function LinkedExpenseCard({
+  issueId,
+  item,
+  active,
+}: {
+  issueId: string;
+  item: Record<string, unknown>;
+  active: boolean;
+}) {
+  const { scope } = useWorkspace();
+  const expenseId = scalar(item.expenseId);
+  const summary = record(item.expense);
+  const detail = useQuery({
+    queryKey: scope.key("linked-expense-detail", expenseId),
+    enabled: !!expenseId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/expenses/{expense_id}", {
+          signal,
+          params: { path: { expense_id: expenseId } },
+        }),
+      ),
+  });
+  const expense = detail.data;
+  const payeeName = expense?.payeeName ?? scalar(summary.payeeSnapshot, "Paid expense");
+  const hasRefunds =
+    Boolean(expense?.activeRefundedAmount) && expense?.activeRefundedAmount !== "0.00";
+  const statusText = item.archivedAt
+    ? "Unlinked"
+    : humanWorkLabel(expense?.lifecycleStatus ?? summary.lifecycleStatus ?? "Linked");
+
+  return (
+    <article className="child-record-card issue-child-card">
+      <header className="child-record-heading">
+        <div className="child-record-title-group">
+          <h4>
+            <Link to={`/money?record=expense&id=${expenseId}`}>{payeeName}</Link>
+          </h4>
+          <span className="record-pill">{statusText}</span>
+        </div>
+        {active && !item.archivedAt && (
+          <div className="child-record-actions">
+            <CommandLinks
+              asButtons
+              collapsible={false}
+              labels={{ "maintenance.expense.archive": "Unlink" }}
+              target={issueId}
+              child={scalar(item.id)}
+              keys={["maintenance.expense.archive"]}
+              title={`Actions for ${payeeName}`}
+            />
+          </div>
+        )}
+      </header>
+      {expense?.description && <p className="record-narrative">{expense.description}</p>}
+      {expense ? (
+        <MoneyFacts
+          value={{
+            amount: expense.amount,
+            activeRefundedAmount: expense.activeRefundedAmount,
+            netAmount: expense.netAmount,
+            paidOn: expense.paidOn,
+            category: expense.category.displayName,
+            reference: expense.reference,
+            notes: expense.notes,
+          }}
+          fields={[
+            ...(hasRefunds ? ["amount", "activeRefundedAmount", "netAmount"] : ["amount"]),
+            "paidOn",
+            "category",
+            ...(expense.reference ? ["reference"] : []),
+            ...(expense.notes ? ["notes"] : []),
+          ]}
+          labels={{
+            amount: "Paid",
+            activeRefundedAmount: "Refunded",
+            netAmount: "Net expense",
+            paidOn: "Paid on",
+          }}
+        />
+      ) : (
+        <MoneyFacts
+          value={summary}
+          fields={["netAmountMinor", "occurredOn"]}
+          labels={{ netAmountMinor: "Paid", occurredOn: "Paid on" }}
+        />
+      )}
+      {!!item.archivedAt && <ReadableFacts value={item} fields={["archivedAt", "archiveReason"]} />}
+      <EvidenceLinks items={workChildren(item, "files")} />
+    </article>
+  );
+}
+
 function IssueProperty({ propertyId }: { propertyId: string }) {
   const { scope } = useWorkspace();
   const property = useQuery({
@@ -908,6 +1015,173 @@ function IssueProperty({ propertyId }: { propertyId: string }) {
     </p>
   );
 }
+function TaskDetailSections({
+  id,
+  value,
+  active,
+  reminderZone,
+  onMutated,
+}: {
+  id: string;
+  value: Record<string, unknown>;
+  active: boolean;
+  reminderZone: { timeZone?: string; pending: boolean; error?: unknown };
+  onMutated: () => void;
+}) {
+  const { scope } = useWorkspace();
+  const revision = Number(value.revision ?? 0);
+  const transition = useMutation({
+    mutationFn: async (action: "start" | "reopen" | "clear_waiting") => {
+      const idempotencyKey = crypto.randomUUID();
+      if (action === "start") {
+        return readResult(
+          await api.POST("/api/tasks/{task_id}/start", {
+            params: { path: { task_id: id } },
+            body: { expectedRevision: revision, idempotencyKey },
+          }),
+        );
+      }
+      if (action === "reopen") {
+        return readResult(
+          await api.POST("/api/tasks/{task_id}/reopen", {
+            params: { path: { task_id: id } },
+            body: { expectedRevision: revision, idempotencyKey, confirmed: true },
+          }),
+        );
+      }
+      return readResult(
+        await api.POST("/api/tasks/{task_id}/waiting/clear", {
+          params: { path: { task_id: id } },
+          body: { expectedRevision: revision, idempotencyKey, confirmed: true },
+        }),
+      );
+    },
+    onSuccess: onMutated,
+  });
+
+  return (
+    <>
+      <section className="record-detail-panel task-summary-panel" aria-label="Task details">
+        <p className="task-deadline">
+          <span>Deadline</span>
+          <strong>{taskDeadlineLabel(value)}</strong>
+        </p>
+        {(value.isAllDay || value.taskDeadlineState !== "none" || Boolean(value.dueTimezone)) && (
+          <p className="task-deadline-state">
+            {[
+              value.isAllDay ? "All-day" : "",
+              value.taskDeadlineState !== "none" ? humanWorkLabel(value.taskDeadlineState) : "",
+              value.dueTimezone ? scalar(value.dueTimezone) : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
+        {!!value.notes && <p className="record-narrative">{scalar(value.notes)}</p>}
+        <RelatedLink kind={scalar(value.relatedEntityType)} id={scalar(value.relatedEntityId)} />
+        <TaskOutcome value={value} />
+        <div className="task-primary-actions">
+          {active && value.status === "open" && (
+            <button
+              type="button"
+              className="action-button"
+              disabled={!scope.canWrite || transition.isPending}
+              onClick={() => transition.mutate("start")}
+            >
+              {transition.isPending && transition.variables === "start" ? "Starting…" : "Start"}
+            </button>
+          )}
+          {!active && (
+            <button
+              type="button"
+              className="action-button"
+              disabled={!scope.canWrite || transition.isPending}
+              onClick={() => transition.mutate("reopen")}
+            >
+              {transition.isPending && transition.variables === "reopen"
+                ? "Reopening…"
+                : "Reopen task"}
+            </button>
+          )}
+          {active && (
+            <CommandLinks
+              target={id}
+              asButtons
+              collapsible={false}
+              title="Task actions"
+              labels={{
+                "task.complete": "Complete task",
+                "task.edit": "Edit",
+                "task.cancel": "Cancel task",
+              }}
+              keys={["task.complete", "task.edit", "task.cancel"]}
+            />
+          )}
+          <TaskDeleteAction id={id} status={scalar(value.status, "")} />
+        </div>
+        {transition.error && <p role="alert">{transition.error.message}</p>}
+      </section>
+      {(active || !!value.isWaiting) && (
+        <section className="child-record-card" aria-label="Waiting and follow-up">
+          <header className="person-detail-section-heading">
+            <h3>Waiting and follow-up</h3>
+            {active && (
+              <div className="task-primary-actions">
+                <CommandLinks
+                  target={id}
+                  asButtons
+                  collapsible={false}
+                  title="Waiting actions"
+                  labels={{
+                    "task.waiting.set": value.isWaiting ? "Update waiting" : "Mark as waiting",
+                    "task.waiting.reschedule": "Reschedule follow-up",
+                  }}
+                  keys={
+                    value.isWaiting
+                      ? ["task.waiting.set", "task.waiting.reschedule"]
+                      : ["task.waiting.set"]
+                  }
+                />
+                {!!value.isWaiting && (
+                  <button
+                    type="button"
+                    className="action-button"
+                    disabled={!scope.canWrite || transition.isPending}
+                    onClick={() => transition.mutate("clear_waiting")}
+                  >
+                    {transition.isPending && transition.variables === "clear_waiting"
+                      ? "Clearing…"
+                      : "Clear waiting"}
+                  </button>
+                )}
+              </div>
+            )}
+          </header>
+          {value.isWaiting ? (
+            <>
+              <ReadableFacts
+                value={value}
+                fields={["waitingForLabel", "followUpAt", "followUpTimezone", "followUpState"]}
+              />
+              {!value.followUpAt && <p>Follow-up not scheduled.</p>}
+            </>
+          ) : (
+            <p className="record-detail-note">Not waiting on anyone.</p>
+          )}
+        </section>
+      )}
+      <TaskReminders
+        id={id}
+        revision={revision}
+        active={active}
+        timeZone={reminderZone.pending || reminderZone.error ? undefined : reminderZone.timeZone}
+        pending={reminderZone.pending}
+        unavailable={!!reminderZone.error}
+        onMutated={onMutated}
+      />
+    </>
+  );
+}
 function TaskDeleteAction({ id, status }: { id: string; status: string }) {
   const { scope } = useWorkspace();
   const reminders = useQuery({
@@ -921,22 +1195,35 @@ function TaskDeleteAction({ id, status }: { id: string; status: string }) {
       ),
   });
   if (status !== "open") return null;
-  if (reminders.data?.some((item) => item.status !== "dismissed"))
-    return <p>Only open Tasks without pending or acknowledged reminders can be deleted.</p>;
-  return <CommandLinks target={id} keys={["task.delete"]} title="Delete task" />;
+  if (reminders.isPending || reminders.data?.some((item) => item.status !== "dismissed"))
+    return null;
+  return (
+    <CommandLinks
+      target={id}
+      asButtons
+      collapsible={false}
+      labels={{ "task.delete": "Delete" }}
+      keys={["task.delete"]}
+      title="Delete task"
+    />
+  );
 }
 function TaskReminders({
   id,
+  revision,
   active,
   timeZone,
   pending,
   unavailable,
+  onMutated,
 }: {
   id: string;
+  revision: number;
   active: boolean;
   timeZone?: string;
   pending: boolean;
   unavailable: boolean;
+  onMutated: () => void;
 }) {
   const { scope } = useWorkspace();
   const result = useQuery({
@@ -949,10 +1236,53 @@ function TaskReminders({
         }),
       ),
   });
+  const reminderAction = useMutation({
+    mutationFn: async ({
+      reminderId,
+      kind,
+    }: {
+      reminderId: string;
+      kind: "acknowledge" | "dismiss";
+    }) => {
+      const body = {
+        expectedRevision: revision,
+        idempotencyKey: crypto.randomUUID(),
+        confirmed: true,
+      };
+      return readResult(
+        kind === "acknowledge"
+          ? await api.POST("/api/tasks/{task_id}/reminders/{reminder_id}/acknowledge", {
+              params: { path: { task_id: id, reminder_id: reminderId } },
+              body,
+            })
+          : await api.POST("/api/tasks/{task_id}/reminders/{reminder_id}/dismiss", {
+              params: { path: { task_id: id, reminder_id: reminderId } },
+              body,
+            }),
+      );
+    },
+    onSuccess: () => {
+      void result.refetch();
+      onMutated();
+    },
+  });
   return (
     <section className="record-detail-block" aria-label="Task reminders" id="task-reminders">
-      <h3>Reminders</h3>
+      <header className="person-detail-section-heading">
+        <h3>Reminders</h3>
+        {active && (
+          <CommandLinks
+            target={id}
+            asButtons
+            collapsible={false}
+            title="Reminder actions"
+            labels={{ "task.reminder.add": "Add reminder" }}
+            keys={["task.reminder.add"]}
+          />
+        )}
+      </header>
       {result.error && <p role="alert">Reminders unavailable: {result.error.message}</p>}
+      {reminderAction.error && <p role="alert">{reminderAction.error.message}</p>}
       {result.isPending && <p role="status">Loading reminders…</p>}
       {result.data?.length === 0 && <p>No reminders scheduled.</p>}
       {result.data?.length === 100 && (
@@ -973,18 +1303,27 @@ function TaskReminders({
           </header>
           <ReadableFacts value={item} fields={["acknowledgedAtUtc", "dismissedAtUtc"]} />
           {active && item.status === "pending" && (
-            <CommandLinks
-              asButtons
-              collapsible={false}
-              target={id}
-              child={item.id}
-              keys={["task.reminder.acknowledge", "task.reminder.dismiss"]}
-              title="Reminder actions"
-            />
+            <div className="task-primary-actions">
+              <button
+                type="button"
+                className="action-button"
+                disabled={!scope.canWrite || reminderAction.isPending}
+                onClick={() => reminderAction.mutate({ reminderId: item.id, kind: "acknowledge" })}
+              >
+                Acknowledge
+              </button>
+              <button
+                type="button"
+                className="action-button"
+                disabled={!scope.canWrite || reminderAction.isPending}
+                onClick={() => reminderAction.mutate({ reminderId: item.id, kind: "dismiss" })}
+              >
+                Dismiss
+              </button>
+            </div>
           )}
         </article>
       ))}
-      <p>Acknowledging a reminder does not complete the task.</p>
     </section>
   );
 }
@@ -1016,8 +1355,9 @@ function EvidenceLinks({ items, issueId }: { items: Record<string, unknown>[]; i
   );
 }
 function RelatedLink({ kind, id }: { kind: string; id: string }) {
+  const meta = useRelatedRecordMeta(kind, id);
   if (!id) return null;
-  const url =
+  const fallbackUrl =
     kind === "maintenance_issue"
       ? workUrl("issue", id)
       : kind === "owner_concern"
@@ -1035,11 +1375,16 @@ function RelatedLink({ kind, id }: { kind: string; id: string }) {
                   : kind === "rent_expectation"
                     ? `/money?record=expectation&id=${id}`
                     : null;
+  const url = meta.data?.url ?? fallbackUrl;
+  const kindLabel = kind.replaceAll("_", " ");
+  const displayName = meta.data?.label;
   return url ? (
-    <Link to={url}>Related {kind.replaceAll("_", " ")}</Link>
+    <p>
+      Related {kindLabel}: <Link to={url}>{displayName ?? `View ${kindLabel}`}</Link>
+    </p>
   ) : (
-    <span>
-      Related {kind}: {id}
-    </span>
+    <p>
+      Related {kindLabel}: {displayName ?? id}
+    </p>
   );
 }

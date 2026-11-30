@@ -5,22 +5,19 @@ import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { cents, MoneyFacts } from "./money-presentation";
-import { Facts, readResult } from "./reads";
+import { readResult } from "./reads";
 import { CommandLinks, workflowUrl } from "./command";
 import { formatHomeTime } from "../shared/home-time";
 import { formatUsd } from "../shared/presentation";
 
 export function assignmentProblem(values: Record<string, unknown>) {
-  if (
-    !values.quoteId &&
-    !(values.directAssignmentConfirmed === true && scalar(values.selectionReason, "").trim())
-  )
-    return "Direct assignment requires explicit confirmation and a selection reason.";
+  if (!values.quoteId && !scalar(values.selectionReason, "").trim())
+    return "Explain why you chose this provider.";
   if (
     values.replacesAssignmentId &&
     !(values.replacementConfirmed === true && scalar(values.endReason, "").trim())
   )
-    return "Reassignment requires confirmation and an end reason for the current assignment.";
+    return "Confirm that you’re ending the current assignment and explain why you’re replacing it.";
   return undefined;
 }
 
@@ -35,9 +32,11 @@ export function quoteProblem(values: Record<string, unknown>) {
 export function QuoteCommandContext({
   values,
   source,
+  renderAssignment,
 }: {
   values: Record<string, unknown>;
   source: Record<string, unknown>;
+  renderAssignment?: (providerSelectionStatus?: string) => ReactNode;
 }) {
   const { scope } = useWorkspace();
   const id = scalar(values.providerPartyId, "");
@@ -49,70 +48,48 @@ export function QuoteCommandContext({
         await api.GET("/api/providers/{party_id}", { signal, params: { path: { party_id: id } } }),
       ),
   });
-  const quote = (Array.isArray(source.quotes) ? source.quotes.map(record) : []).find(
-    (item) => item.id === values.quoteId,
+  const activeQuotes = (Array.isArray(source.quotes) ? source.quotes.map(record) : []).filter(
+    (item) => !item.withdrawnAt,
   );
+  const quote = activeQuotes.find((item) => item.id === values.quoteId);
+  const issueId = scalar(source.id, "");
   return (
-    <section aria-label="Quote and Provider selection review">
-      <h3>Offer and selection, not paid spending or completed work</h3>
-      <p>
-        Quoted totals never enter Finance totals. Paired earliest-start and estimated-finish dates
-        are Provider-supplied local-date estimates, not appointments, deadlines or proof of actual
-        work. Both dates are required together, with finish on or after start.
-      </p>
-      <p>
-        Choose the exact quote, or omit it for explicitly confirmed direct assignment with a reason.
-        Quote identity, Provider identity, expiry and current availability are rechecked by the
-        server. No Provider is ranked, contacted or assigned automatically.
-      </p>
-      {provider.error && <p role="alert">Provider review unavailable: {provider.error.message}</p>}
-      {provider.data && (
-        <>
-          <Facts value={provider.data.party} fields={["displayName", "archivedAt"]} />
-          <Facts value={provider.data.profile} fields={["selectionStatus", "archivedAt"]} />
-          <Link to={`/providers/${id}/details`}>Review Provider services, areas and history</Link>
-          {!provider.data.profile.officialIds.length && (
+    <>
+      {renderAssignment && issueId && activeQuotes.length === 0 && (
+        <p className="field-hint">
+          Have a written quote?{" "}
+          <Link to={workflowUrl("maintenance.quote.create", issueId)}>Record a quote first</Link>.
+        </p>
+      )}
+      {!id && (
+        <p className="field-hint">
+          Provider not listed yet?{" "}
+          <Link to="/providers?workflow=provider.create">+ New provider</Link>
+        </p>
+      )}
+      {renderAssignment?.(provider.data?.profile.selectionStatus)}
+      {(provider.data || provider.error || quote) && (
+        <section aria-label="Selected provider and quote" className="record-detail-note">
+          {provider.error && <p role="alert">Provider details are unavailable.</p>}
+          {provider.data && (
             <p>
-              Record an official ID on this Provider before assigning maintenance work. You may
-              still record a quote.
+              <Link to={`/providers/${id}/details`}>View provider details</Link>
             </p>
           )}
-          {provider.data.profile.selectionStatus === "avoid" && (
+          {renderAssignment && provider.data && !provider.data.profile.officialIds.length && (
+            <p role="alert">Add an official ID in the provider’s details before assigning work.</p>
+          )}
+          {quote && (
+            <MoneyFacts value={quote} fields={["scopeSummary", "amountMinor", "validThrough"]} />
+          )}
+          {quote && quote.providerPartyId !== values.providerPartyId && (
             <p role="alert">
-              This Provider is marked avoid. Assignment requires explicit Avoid override
-              confirmation and a bounded reason; receiving a quote alone is allowed.
+              Choose a quote from the selected provider, or assign without a quote.
             </p>
           )}
-        </>
+        </section>
       )}
-      {quote && (
-        <MoneyFacts
-          value={quote}
-          fields={[
-            "providerDisplayNameSnapshot",
-            "label",
-            "scopeSummary",
-            "amountMinor",
-            "validThrough",
-            "earliestWorkStartOn",
-            "estimatedWorkFinishOn",
-          ]}
-        />
-      )}
-      {quote && quote.providerPartyId !== values.providerPartyId && (
-        <p role="alert">
-          The selected quote belongs to another Provider. Select a matching option before
-          assignment.
-        </p>
-      )}
-      {!!values.replacesAssignmentId && (
-        <p>
-          Reassignment ends the current assignment and creates a replacement; both records and
-          reasons remain retained. It does not resolve the issue or change Tasks, appointments,
-          journals or expenses.
-        </p>
-      )}
-    </section>
+    </>
   );
 }
 
@@ -138,18 +115,17 @@ export function QuoteComparison({
   });
   return (
     <section aria-label="Quote comparison" className="issue-detail-section maintenance-quotes">
-      <h3>Provider quotes</h3>
-      <p>
-        Compare scope, price and estimated work dates. Quotes are offers, not paid expenses. No
-        provider is selected automatically.
-      </p>
+      <div className="record-detail-heading">
+        <h3>Provider quotes</h3>
+        {active && (
+          <Link className="button-link" to={workflowUrl("maintenance.quote.create", id)}>
+            Record quote
+          </Link>
+        )}
+      </div>
       {result.isPending && <p role="status">Loading bounded comparison…</p>}
       {result.error && <p role="alert">Comparison unavailable: {result.error.message}</p>}
-      {result.data?.quotes.length === 0 && (
-        <p>
-          No received quotes. A direct assignment requires its own explicit confirmation and reason.
-        </p>
-      )}
+      {result.data?.quotes.length === 0 && <p>No quotes recorded yet.</p>}
       {!!result.data?.quotes.length && (
         <div
           className="maintenance-quote-scroll"
@@ -245,9 +221,10 @@ export function QuoteComparison({
                         <>
                           <p>
                             <Link
+                              className="button-link"
                               to={`${workflowUrl("maintenance.assignment.create", id)}&quoteId=${quote.id}&providerPartyId=${quote.providerPartyId}`}
                             >
-                              Review assignment for {quote.label}
+                              Assign this quote
                             </Link>
                           </p>
                           <CommandLinks

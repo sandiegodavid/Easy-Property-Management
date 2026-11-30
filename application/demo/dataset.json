@@ -50,6 +50,12 @@
       "key": "owner_10",
       "name": "Isabel Santos (Demo)",
       "email": "owner10@example.invalid"
+    },
+    {
+      "key": "owner_harbor",
+      "name": "Harbor Property Holdings LLC (Demo)",
+      "partyKind": "organization",
+      "email": "harbor-holdings@example.invalid"
     }
   ],
   "providers": [
@@ -238,6 +244,8 @@
     {
       "key": "op-office-suites",
       "owner": "operator",
+      "coOwners": ["operator", "owner_harbor"],
+      "ownershipShares": [50, 50],
       "name": "Harbor Offices",
       "address": "340 Demo Harbor Way",
       "city": "Portland",
@@ -563,6 +571,28 @@
       "property": "o2-condo-101",
       "subject": "Move-in walkthrough notes",
       "body": "Tenant reviewed the kitchen condition checklist. Minor cabinet wear is documented in the inspection draft."
+    }
+  ],
+  "ownerConcerns": [
+    {
+      "key": "owner1-late-rent-concern",
+      "owner": "owner_1",
+      "property": "o1-late",
+      "concernType": "lease",
+      "priority": "high",
+      "summary": "Late rent follow-up and lease renewal outlook",
+      "description": "Owner asked for an update on the overdue current-month rent and whether the tenant plans to renew when the term ends.",
+      "linkLease": true
+    },
+    {
+      "key": "owner2-heating-repair-concern",
+      "owner": "owner_2",
+      "property": "o2-home",
+      "concernType": "general_rental",
+      "priority": "normal",
+      "summary": "Heating repair timeline and quote approval",
+      "description": "Owner requested a summary of the three HVAC quotes and confirmation of the scheduled repair date before winter weather worsens.",
+      "linkLease": false
     }
   ]
 }

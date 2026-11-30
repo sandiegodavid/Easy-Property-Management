@@ -1,12 +1,10 @@
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { AsyncRegion } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { homeFilters, homeParams, useHomeReads } from "./home-transport";
 import { HomeCollection, HomeSummaries, LiveAttention } from "./home-sections";
-import { DisclosureHelp } from "./home-disclosure-help";
 import { HomePropertyFilter, HomePropertyName } from "./home-property-filter";
 import { useHomeScroll } from "./home-navigation";
 import type { components } from "@epm/contracts/generated";
@@ -58,8 +56,7 @@ function DayHeading({
 }
 
 function HomeTransport() {
-  const { bootstrap, scope } = useWorkspace();
-  const queryClient = useQueryClient();
+  const { bootstrap } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
   const normalized = homeParams(filters).toString();
@@ -80,28 +77,16 @@ function HomeTransport() {
           updating={reads.live.updating || reads.live.stale || reads.live.kind === "failed"}
         />
         <div className="home-heading-actions">
-          <div className="home-filter-control">
-            <button
-              type="button"
-              aria-expanded={showFilters}
-              aria-controls="home-filters"
-              aria-describedby="home-filter-hint"
-              onClick={() => setShowFilters(!showFilters)}
-            >
-              Filters
-            </button>
-            <small id="home-filter-hint" className="ui-muted">
-              Property, upcoming horizon, and money period
-            </small>
-          </div>
+          <Link className="home-tasks-link" to="/tasks">
+            Tasks
+          </Link>
           <button
-            disabled={reads.full.updating || reads.live.updating}
-            onClick={() => {
-              reads.refresh();
-              void queryClient.invalidateQueries({ queryKey: scope.key("home-property-choices") });
-            }}
+            type="button"
+            aria-expanded={showFilters}
+            aria-controls="home-filters"
+            onClick={() => setShowFilters(!showFilters)}
           >
-            Refresh
+            Filters
           </button>
         </div>
         <section aria-label="Home summary" className="ui-muted">
@@ -228,7 +213,6 @@ function HomeTransport() {
                 </button>
               ))}
             </div>
-            <DisclosureHelp />
           </div>
           <div
             role="tabpanel"
@@ -238,7 +222,6 @@ function HomeTransport() {
           >
             <section aria-label="Home action list" className="home-live">
               <LiveAttention
-                showDisclosureHint={false}
                 allItems={tab === "Needs action"}
                 key={filters.propertyId ?? "portfolio"}
                 read={reads.live}
@@ -254,7 +237,6 @@ function HomeTransport() {
             hidden={tab !== "Waiting"}
           >
             <HomeCollection
-              showDisclosureHint={false}
               allItems={tab === "Waiting"}
               title="Waiting"
               showHeading={false}
@@ -270,7 +252,6 @@ function HomeTransport() {
             hidden={tab !== "Upcoming"}
           >
             <HomeCollection
-              showDisclosureHint={false}
               allItems={tab === "Upcoming"}
               title="Upcoming"
               showHeading={false}
@@ -282,8 +263,6 @@ function HomeTransport() {
         </div>
         <div className="home-side">
           <HomeCollection
-            showDisclosureHelp
-            showDisclosureHint={false}
             allItems
             title="Calendar and appointments"
             filters={filters}
@@ -291,8 +270,6 @@ function HomeTransport() {
             read={reads.full}
           />
           <HomeCollection
-            showDisclosureHelp
-            showDisclosureHint={false}
             allItems
             title="Information review"
             filters={filters}

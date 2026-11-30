@@ -143,7 +143,6 @@ test("ownership changes use named owner search and property-local date help", as
   ).toBeHidden();
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Save ownership change",
-    "Save unfinished form",
     "Save and close",
     "Discard…",
   ]);
@@ -322,7 +321,6 @@ test("new owner contacts save with ownership and remain visible after reopening"
   await expect(contacts).toContainText("owner-ui@example.test");
   await expect(contacts).toContainText("503-555-0199");
   await expect(contacts).toContainText("10 Oak St");
-  await expect(page.getByText("Record details", { exact: true })).toBeVisible();
   await expect(page.getByText("Revision", { exact: true })).toBeHidden();
   await expect(
     page.getByRole("button", { name: "Add contact details", exact: true }),
@@ -636,7 +634,6 @@ test("property edit groups and prefills details without changing ownership or re
     ).toHaveCount(0);
     await expect(editor.locator(".command-form-actions").getByRole("button")).toHaveText([
       "Save property changes",
-      "Save unfinished form",
       "Save and close",
       "Discard…",
     ]);
@@ -734,7 +731,7 @@ test("rental edit shows property context, current values and a responsive form",
   );
   await expect(
     page.getByRole("link", { name: `← Back to ${property.displayName}` }),
-  ).toHaveAttribute("href", `/properties/${property.id}/units`);
+  ).toHaveAttribute("href", `/properties/${property.id}/setup`);
   await expect(page.getByText(/Displayed source revision:/)).not.toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
@@ -748,28 +745,8 @@ test("rental edit shows property context, current values and a responsive form",
   expect(updated.availability.effectiveStatus).toBe(rental.availability.effectiveStatus);
   await page.goto(`/properties/${property.id}/units`);
   const card = page.getByRole("article", { name: updated.displayName, exact: true });
-  await card.getByText("History", { exact: true }).click();
-  const change = card.getByRole("article").filter({
-    hasText: `Display name changed from ${rental.displayName} to ${updated.displayName}.`,
-  });
-  await expect(change).toBeVisible();
-  await expect(change.getByText("You", { exact: true })).toBeVisible();
-  await expect(change.locator("time")).toBeVisible();
-  const before = change
-    .locator("details")
-    .filter({ has: page.locator("summary", { hasText: "Before change" }) });
-  const after = change
-    .locator("details")
-    .filter({ has: page.locator("summary", { hasText: "After change" }) });
-  await expect(before).not.toHaveAttribute("open", "");
-  await expect(after).not.toHaveAttribute("open", "");
-  await before.locator("summary").click();
-  await after.locator("summary").click();
-  await expect(before.getByText(rental.displayName, { exact: true })).toBeVisible();
-  await expect(after.getByText(updated.displayName, { exact: true })).toBeVisible();
-  expect(await change.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
-    "rgba(0, 0, 0, 0)",
-  );
+  await expect(card).toBeVisible();
+  await expect(card.getByText("History", { exact: true })).toHaveCount(0);
 });
 
 test("archive suite explains its scope and confirms the change in both themes", async ({
@@ -793,7 +770,7 @@ test("archive suite explains its scope and confirms the change in both themes", 
     await expect(page.getByText(/Displayed source revision:/)).not.toBeVisible();
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
-    ).toHaveAttribute("href", `/properties/${property.id}/units`);
+    ).toHaveAttribute("href", `/properties/${property.id}/setup`);
     expect((await status(request, rental.id)).status).toBe("active");
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.screenshot({
@@ -890,9 +867,7 @@ test("guided property creation supports suites, co-owners and shared owner searc
   const party = (await partyResponse.json()) as Schemas["PartyMutationResponse"];
   await page.getByRole("button", { name: "Add owner", exact: true }).click();
   await expect(page.getByRole("button", { name: "Create property", exact: true })).toBeDisabled();
-  await expect(
-    page.getByRole("button", { name: "Save unfinished form", exact: true }),
-  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save and close", exact: true })).toBeDisabled();
   await page
     .getByRole("region", { name: "Add an owner", exact: true })
     .getByRole("button", { name: "Cancel", exact: true })
@@ -944,7 +919,6 @@ test("US property drafts retain the shared owner form through recovery", async (
   await page.getByRole("button", { name: "Add owner", exact: true }).click();
   await page.getByRole("button", { name: "Create a new owner", exact: true }).click();
   await page.getByLabel("New owner name", { exact: true }).fill("Recovered new owner");
-  await page.getByRole("button", { name: "Add to owners", exact: true }).click();
   await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -952,7 +926,7 @@ test("US property drafts retain the shared owner form through recovery", async (
         /\/api\/operator\/recovery\/[^/]+$/.test(new URL(response.url()).pathname) &&
         response.ok(),
     ),
-    page.getByRole("button", { name: "Save unfinished form", exact: true }).click(),
+    page.getByRole("button", { name: "Add to owners", exact: true }).click(),
   ]);
   const recovery = await request.get("/api/operator/recovery?limit=100");
   const records = (await recovery.json()) as Schemas["RecoveryPage"];
@@ -1260,7 +1234,7 @@ test("unknown Space review classifies independent occupancy and future availabil
   const setup = page.getByRole("region", { name: "Property home", exact: true });
   const card = setup.getByRole("article", { name: space.displayName, exact: true });
   await expect(card.locator(".property-space-status")).toContainText("Available later");
-  await expect(card.locator(".property-space-status time")).toHaveText(date);
+  await expect(card.locator(".property-space-status time")).toHaveAttribute("datetime", date);
   await expect(card.locator(".property-space-attention")).toHaveCount(0);
   await expect(
     card.getByRole("button", { name: "Change availability", exact: true }),
@@ -1268,7 +1242,7 @@ test("unknown Space review classifies independent occupancy and future availabil
   await expect(card.getByRole("button", { name: "Edit Home", exact: true })).toHaveCount(0);
   await expect(card.getByText("Home settings", { exact: true })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Archive home", exact: true })).toHaveCount(0);
-  await expect(card.locator("summary")).toHaveText(["History"]);
+  await expect(card.locator("summary")).toHaveCount(0);
   await expect(card.getByRole("region", { name: "Scheduled occupancy", exact: true })).toHaveCount(
     0,
   );
@@ -1333,6 +1307,10 @@ test("scheduled occupancy reschedules and cancels without changing current statu
   await expect(scheduledTime).toHaveAttribute("datetime", later(property.effectiveLocalDate, 1));
   await expect(scheduledTime).not.toHaveText(later(property.effectiveLocalDate, 1));
   await action(page, "portfolio.occupancy.reschedule", space.id, scheduled.scheduledOccupancy!.id);
+  await expect(page.getByText(/Choose a new effective date/)).toBeVisible();
+  await expect(
+    page.getByText(/Inventory uses the Property revision|Review the displayed record/),
+  ).toHaveCount(0);
   await page
     .getByRole("combobox", { name: "Occupancy status (required)", exact: true })
     .selectOption("occupied");
@@ -1456,11 +1434,12 @@ test("leasing status form shows property context and fits both themes", async ({
       page.getByRole("region", { name: "Selected property and rental", exact: true }),
     ).toContainText(property.displayName);
     await expect(
-      page.getByRole("heading", { name: "Change availability", exact: true }),
+      page.getByRole("heading", {
+        name: theme === "light" ? "Set availability" : "Change availability",
+        exact: true,
+      }),
     ).toBeVisible();
-    await expect(
-      page.getByText(/Changing it does not change occupancy or an existing lease/),
-    ).toBeVisible();
+    await expect(page.getByText(/Choose Available later to set the first date/)).toBeVisible();
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/properties/${property.id}/units`);
@@ -1515,9 +1494,7 @@ test("occupancy form shows property context and schedules changes in both themes
     await expect(
       context.getByRole("heading", { name: space.displayName, exact: true }),
     ).toBeVisible();
-    await expect(context).toContainText(
-      "Changing it does not change availability or an existing lease",
-    );
+    await expect(context).toContainText("Current occupancy");
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/properties/${property.id}/units`);
@@ -1577,7 +1554,7 @@ test("stale availability retains edits and an interrupted write reconciles its o
     },
   });
   expect(concurrent.ok(), await concurrent.text()).toBe(true);
-  await page.getByRole("button", { name: "Save change availability", exact: true }).click();
+  await page.getByRole("button", { name: "Save availability", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(
     page.getByRole("combobox", { name: "Availability (required)", exact: true }),
@@ -1592,7 +1569,7 @@ test("stale availability retains edits and an interrupted write reconciles its o
       await route.abort("failed");
     } else await route.continue();
   });
-  await page.getByRole("button", { name: "Save change availability", exact: true }).click();
+  await page.getByRole("button", { name: "Save availability", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission", exact: true })).toBeVisible();
   const committed = await status(request, space.id);
   await page.getByRole("button", { name: "Check submission", exact: true }).click();

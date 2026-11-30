@@ -137,7 +137,7 @@ function destination(
       label: "Back to retained source",
     };
   if (form.startsWith("lease."))
-    return { to: `/leases/${scalar(item.leaseId, source ?? id)}/details`, label: "Back to lease" };
+    return { to: `/leases/${scalar(item.leaseId, source ?? id)}`, label: "Back to lease" };
   if (form.startsWith("inspection.template."))
     return { to: "/leasing?templates=true", label: "Back to inspection templates" };
   if (form.startsWith("inspection."))

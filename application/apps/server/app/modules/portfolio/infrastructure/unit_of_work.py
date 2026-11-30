@@ -90,6 +90,25 @@ class SQLitePortfolioRoleSummaryReader:
         return {"client_owner"} if has_open else set()
 
 
+_OWNERSHIP_ORDER = (
+    PropertyOwnershipModel.share_basis_points.desc().nullslast(),
+    case((PropertyOwnershipModel.owner_kind == "local_operator", 0), else_=1),
+    PropertyOwnershipModel.starts_on,
+    PropertyOwnershipModel.party_id,
+    PropertyOwnershipModel.id,
+)
+_SPACE_ORDER = (
+    func.lower(SpaceModel.display_name),
+    SpaceModel.created_at,
+    SpaceModel.id,
+)
+_OCCUPANCY_ORDER = (
+    SpaceOccupancyPeriodModel.starts_on,
+    SpaceOccupancyPeriodModel.created_at,
+    SpaceOccupancyPeriodModel.id,
+)
+
+
 class SQLitePortfolioUnitOfWork:
     def __init__(
         self,
@@ -153,7 +172,7 @@ class SQLitePortfolioUnitOfWork:
             query = (
                 select(PropertyOwnershipModel)
                 .where(PropertyOwnershipModel.property_id == property_id)
-                .order_by(PropertyOwnershipModel.created_at)
+                .order_by(*_OWNERSHIP_ORDER)
             )
             return [_ownership(row) for row in session.execute(query).scalars()]
 
@@ -162,7 +181,7 @@ class SQLitePortfolioUnitOfWork:
             query = (
                 select(SpaceModel)
                 .where(SpaceModel.property_id == property_id)
-                .order_by(SpaceModel.created_at)
+                .order_by(*_SPACE_ORDER)
             )
             if active_only:
                 query = query.where(SpaceModel.status == "active")
@@ -187,7 +206,9 @@ class SQLitePortfolioUnitOfWork:
         self, *, status: str | None = None
     ) -> list[tuple[Property, list[PropertyOwnership], dict[str, Party], list[Space]]]:
         with Session(self.engine) as session:
-            query = select(PropertyModel).order_by(PropertyModel.display_name)
+            query = select(PropertyModel).order_by(
+                func.lower(PropertyModel.display_name), PropertyModel.id
+            )
             if status is not None:
                 query = query.where(PropertyModel.status == status)
             properties = [_property(row) for row in session.execute(query).scalars()]
@@ -199,7 +220,7 @@ class SQLitePortfolioUnitOfWork:
                 for row in session.execute(
                     select(PropertyOwnershipModel)
                     .where(PropertyOwnershipModel.property_id.in_(property_ids))
-                    .order_by(PropertyOwnershipModel.created_at)
+                    .order_by(*_OWNERSHIP_ORDER)
                 ).scalars()
             ]
             spaces = [
@@ -207,7 +228,7 @@ class SQLitePortfolioUnitOfWork:
                 for row in session.execute(
                     select(SpaceModel)
                     .where(SpaceModel.property_id.in_(property_ids))
-                    .order_by(SpaceModel.created_at)
+                    .order_by(*_SPACE_ORDER)
                 ).scalars()
             ]
             party_ids = {item.party_id for item in ownerships if item.party_id is not None}
@@ -238,7 +259,7 @@ class SQLitePortfolioUnitOfWork:
                 for row in session.execute(
                     select(SpaceOccupancyPeriodModel)
                     .where(SpaceOccupancyPeriodModel.space_id.in_(space_ids))
-                    .order_by(SpaceOccupancyPeriodModel.starts_on)
+                    .order_by(*_OCCUPANCY_ORDER)
                 ).scalars()
             ]
             availability = [
@@ -313,7 +334,7 @@ class SQLitePortfolioLeaseOperations:
             connection.execute(
                 SpaceOccupancyPeriodModel.__table__.select()
                 .where(SpaceOccupancyPeriodModel.space_id == space_id)
-                .order_by(SpaceOccupancyPeriodModel.starts_on)
+                .order_by(*_OCCUPANCY_ORDER)
             )
             .mappings()
             .all()
@@ -447,7 +468,7 @@ class _SQLitePortfolioTransaction:
             self.connection.execute(
                 SpaceOccupancyPeriodModel.__table__.select()
                 .where(SpaceOccupancyPeriodModel.space_id == space_id)
-                .order_by(SpaceOccupancyPeriodModel.starts_on)
+                .order_by(*_OCCUPANCY_ORDER)
             )
             .mappings()
             .all()
@@ -513,7 +534,7 @@ class _SQLitePortfolioTransaction:
             for row in self.connection.execute(
                 select(PropertyOwnershipModel)
                 .where(PropertyOwnershipModel.property_id.in_(property_ids))
-                .order_by(PropertyOwnershipModel.created_at)
+                .order_by(*_OWNERSHIP_ORDER)
             ).mappings()
         ]
         spaces = [
@@ -521,7 +542,7 @@ class _SQLitePortfolioTransaction:
             for row in self.connection.execute(
                 select(SpaceModel)
                 .where(SpaceModel.property_id.in_(property_ids))
-                .order_by(SpaceModel.created_at)
+                .order_by(*_SPACE_ORDER)
             ).mappings()
         ]
         party_ids = {item.party_id for item in ownerships if item.party_id is not None}
@@ -705,7 +726,7 @@ class _SQLitePortfolioTransaction:
             for row in self.connection.execute(
                 select(SpaceOccupancyPeriodModel)
                 .where(SpaceOccupancyPeriodModel.space_id.in_(space_ids))
-                .order_by(SpaceOccupancyPeriodModel.starts_on)
+                .order_by(*_OCCUPANCY_ORDER)
             ).mappings()
         ]
         availability = [
@@ -718,6 +739,18 @@ class _SQLitePortfolioTransaction:
         for item in periods:
             by_space[item.space_id].append(item)
         return by_space, {item.space_id: item for item in availability}
+
+    def all_ownerships(self, property_id: str) -> list[PropertyOwnership]:
+        rows = (
+            self.connection.execute(
+                PropertyOwnershipModel.__table__.select().where(
+                    PropertyOwnershipModel.property_id == property_id,
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [PropertyOwnership(**dict(row)) for row in rows]
 
     def ownerships_at(self, property_id: str, when: str) -> list[PropertyOwnership]:
         rows = (

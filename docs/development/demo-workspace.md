@@ -84,7 +84,7 @@ The generated workspace contains:
 | Record type                    |   Count |
 | ------------------------------ | ------: |
 | Properties / rentable Spaces   | 14 / 15 |
-| Client owner identities        |      10 |
+| Client owner identities        |      11 |
 | Executed leases                |       9 |
 | Tenants / lease participants   | 12 / 12 |
 | Fully funded security deposits |       9 |
@@ -102,7 +102,7 @@ The generated workspace contains:
 
 Every occupied rental, including both rented offices, has monthly USD rent and an agreed deposit equal to one month's rent, with an actual deposit receipt. The vacant cottage, three co-owned homes and Harbor Offices' two vacant suites have no fabricated leases or deposits.
 
-Alder House has the local operator (50%), Morgan (25%) and Sam (25%) as owners. Magnolia House has Morgan, Sam, Priya and Elena with 25% each. Sequoia House — Ten Owners is a vacant home owned by all ten client owners with 10% each, without local-operator ownership; it is open for leasing now and has no fabricated lease or expenses. Its directory card shows five owner names and a link to the remaining five. These are additional properties, not changes to the original expense groups. Every owner has at least one current property assignment; sole owners have a recorded 100% share. These percentages are explicit synthetic facts, not inferred equal shares. Use a fresh workspace after this dataset change so the request journal and catalog describe the same scenarios.
+Alder House has the local operator (50%), Morgan (25%) and Sam (25%) as owners. Magnolia House has Morgan, Sam, Priya and Elena with 25% each. Sequoia House — Ten Owners is a vacant home owned by ten individual client owners with 10% each, without local-operator ownership; it is open for leasing now and has no fabricated lease or expenses. Its directory card shows five owner names and a link to the remaining five. These are additional properties, not changes to the original expense groups. Every owner has at least one current property assignment; sole owners have a recorded 100% share. These percentages are explicit synthetic facts, not inferred equal shares. Use a fresh workspace after this dataset change so the request journal and catalog describe the same scenarios.
 
 Leasing status is independent of occupancy: seven occupied properties are **Not open for leasing**; occupied Riverbend Condo 101 and Willow House — Prepaid are **Open for leasing later**. Willow House opens May 1, 2027; Riverbend Condo 101 opens at its current contract end. Vacant Cedar Cottage is **Open for leasing now**. These dates describe leasing intentions, not scheduled move-outs or lease termination.
 
@@ -117,6 +117,8 @@ Every demo tenant has a fictional masked official ID ending in `DEMO` (passport 
 Every demo provider also has a fictional license record ending in `DEMO`, satisfying the maintenance-assignment prerequisite. Provider full numbers are optional; the demo does not seed any. Generate a fresh demo workspace to apply ownership/ID changes; the seeder does not rewrite an existing journal's completed records.
 
 Harbor Offices is one property with two independently rentable spaces: Suite 100 and Suite 200. Both are vacant and open for leasing now. The demo therefore has 14 properties and 15 spaces; occupancy and leasing-status counts describe spaces. Five spaces are open for leasing now. Vacant Alder House — Co-owned deliberately has an unclassified leasing status: its property card shows **Occupancy or leasing status needs review**, and the **Review status** filter includes it. This is a status-information gap, not a Maintenance issue. Use a fresh workspace to see this scenario; an existing demo journal retains its original records.
+
+Harbor Property Holdings LLC (Demo) and the local operator each own a 50% share of Harbor Offices. The Owners directory shows Harbor Property Holdings LLC as an organization.
 
 Office properties are included in the property totals. The three Riverbend condo properties share a building address but have distinct unit addresses and one rentable Space each. This follows the current model: residential properties have exactly one rentable Space; multiple office suites are supported, while a residential multi-Space building aggregate is not.
 

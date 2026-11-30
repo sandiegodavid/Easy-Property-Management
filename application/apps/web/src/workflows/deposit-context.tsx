@@ -1,5 +1,5 @@
 import { MoneyMoreFilters } from "./money-more-filters";
-import { MoneySpaceFilter } from "./money-named-filters";
+import { MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -87,8 +87,8 @@ export function InterestCreditReview({
     <section aria-label="Simple interest review">
       <h3>Review simple interest</h3>
       <p>
-        Optional convenience only, not a statutory rate or legal determination. Principal × annual
-        rate × days ÷ 365; inclusive start, exclusive end; rounded once, half-up, to cents.
+        Simple interest uses a 365-day year and counts from the start date up to the day before the
+        end date.
       </p>
       {preview ? (
         <>
@@ -131,17 +131,12 @@ export function InterestCreditReview({
               >
                 Confirm interest calculation and applied credit
               </button>
-              {confirmed === interestReviewKey(values) && (
-                <p>Interest calculation reviewed. Changes require confirmation again.</p>
-              )}
+              {confirmed === interestReviewKey(values) && <p>Interest reviewed.</p>}
             </>
           )}
         </>
       ) : (
-        <p>
-          Enter positive principal, 1–100,000 integer basis points and a valid period of 1–36,600
-          days to calculate.
-        </p>
+        <p>Enter the principal, annual rate and date range to calculate interest.</p>
       )}
     </section>
   );
@@ -234,16 +229,8 @@ export function DepositContext({
   );
   return (
     <section aria-label="Deposit review">
-      <h3>Review held deposit and proposed settlement</h3>
-      <p>
-        Deposits are not rent income. Deductions do not create expenses. Refund recording does not
-        send money.
-      </p>
-      {property.data && (
-        <p>
-          {property.data.displayName} · Property local time zone: {property.data.timeZone}
-        </p>
-      )}
+      <h3>{settlement ? "Deposit and settlement" : "Deposit account"}</h3>
+      {property.data && <p>{property.data.displayName}</p>}
       {property.error && <p role="alert">Property context unavailable: {property.error.message}</p>}
       <MoneyFacts
         value={account}
@@ -272,18 +259,11 @@ export function DepositContext({
           />
           {settlement.status === "draft" && (
             <p>
-              Proposed arithmetic: {formatUsd(cents(received))} receipts +{" "}
-              {formatUsd(cents(credits))} credits −{formatUsd(cents(deductions))} deductions ={" "}
-              {formatUsd(cents(received + credits - deductions))} refund due. Approval rechecks and
-              freezes the exact receipt set and sources.
+              {formatUsd(cents(received))} received + {formatUsd(cents(credits))} credits −
+              {formatUsd(cents(deductions))} deductions ={" "}
+              {formatUsd(cents(received + credits - deductions))} refund due.
             </p>
           )}
-          <p>
-            Draft deductions may lack evidence, but every deduction needs an allowed active source
-            before approval. Inspection classifications and rent/expense amounts are evidence, never
-            automatic deductions. The recorded deadline is operator-entered, not a legal-compliance
-            determination.
-          </p>
         </>
       )}
       {partyCommand && (
@@ -306,7 +286,7 @@ export function DepositContext({
               setCursor(undefined);
             }}
           >
-            Search deposit Parties
+            Search by name
           </button>
           {parties.error && (
             <p role="alert">Find a person or business unavailable: {parties.error.message}</p>
@@ -343,10 +323,9 @@ export function DepositContext({
               First people and businesses
             </button>
           )}
-          <p>
-            Normal search excludes archived Parties. Historical selection requires confirmation and
-            a reason; recipient and overage exceptions remain separate operator decisions.
-          </p>
+          {parties.data?.items.length === 0 && (
+            <p role="status">No matching people or businesses.</p>
+          )}
         </fieldset>
       )}
       {candidates.length > 0 && (
@@ -370,7 +349,6 @@ export function DepositContext({
           >
             Record separate deposit payment
           </button>
-          <p>No automatic merging. Confirm a separate actual payment before saving.</p>
         </section>
       )}
     </section>
@@ -454,14 +432,28 @@ export function DepositEvidenceArchive() {
 export function DepositFilters() {
   const [params, setParams] = useSearchParams();
   const [moreOpened, setMoreOpened] = useState(false);
+  const propertyId = params.get("propertyId") ?? "";
   return (
     <DynamicFilterForm
+      key={`deposit-filters:${propertyId}`}
       className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
           next = new URLSearchParams(params);
-        for (const key of ["spaceId", "settlementStatus", "deadlineState", "unresolvedBalance"]) {
+        const nextProperty = data.get("propertyId");
+        const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
+        if (nextPropertyId !== propertyId) {
+          next.delete("leaseId");
+          next.delete("spaceId");
+        }
+        for (const key of [
+          "propertyId",
+          "spaceId",
+          "settlementStatus",
+          "deadlineState",
+          "unresolvedBalance",
+        ]) {
           const value = data.get(key);
           if (typeof value === "string" && value) next.set(key, value);
           else next.delete(key);
@@ -470,6 +462,7 @@ export function DepositFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
+      <MoneyPropertySelect value={propertyId} />
       {[
         ["settlementStatus", "Settlement state", ["draft", "approved", "completed"]],
         ["deadlineState", "Recorded deadline state", ["due", "due_today", "overdue", "complete"]],
@@ -517,11 +510,7 @@ export function DeductionSourceReview({
   const key = sourceReviewKey(values);
   return (
     <section aria-label="Deduction source review">
-      <h3>Review explicitly selected evidence</h3>
-      <p>
-        An inspection classification, rent balance or paid Expense does not decide a deduction
-        amount or legal liability.
-      </p>
+      <h3>Review the deduction evidence</h3>
       <button
         type="button"
         disabled={locked || loading}
@@ -569,10 +558,7 @@ export function DeductionSourceReview({
               : "Historical source — confirmation and reason required"}
           </p>
           {preview.outstanding !== null && (
-            <p>
-              Recorded outstanding rent: {formatUsd(preview.outstanding)}. The deduction remains
-              operator-entered.
-            </p>
+            <p>Outstanding rent: {formatUsd(preview.outstanding)}</p>
           )}
           <button
             type="button"

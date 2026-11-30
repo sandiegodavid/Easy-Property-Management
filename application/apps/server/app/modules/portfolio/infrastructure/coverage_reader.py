@@ -18,15 +18,15 @@ from app.modules.portfolio.infrastructure.sqlalchemy_models import (
 from app.platform.coverage import (
     CoverageSubject,
     bounded_subjects,
-    COVERAGE_PREVIEW_LIMIT,
     evidence_revision,
 )
-from app.platform.context_reads import ReadPage
 from app.platform.sql_context_reads import bounded_page
 
 
 class SQLitePortfolioCoverageReader:
-    def portfolio_facts(self, connection, *, as_of, property_id=None):
+    def portfolio_facts(
+        self, connection, *, as_of, property_id=None, property_ids=None, include_history=False
+    ):
         database = connection.connection.driver_connection
         database.create_function("attention_local_day", 2, local_day, deterministic=True)
         database.create_function("attention_next_midnight", 2, next_midnight, deterministic=True)
@@ -34,6 +34,8 @@ class SQLitePortfolioCoverageReader:
         p, s = PropertyModel.__table__, SpaceModel.__table__
         o, a = SpaceOccupancyPeriodModel.__table__, SpaceAvailabilityModel.__table__
         properties = select(p).where(p.c.id == str(property_id)) if property_id else select(p)
+        if property_ids is not None:
+            properties = properties.where(p.c.id.in_(property_ids))
         properties = properties.cte("coverage_properties")
         captured = as_of.isoformat()
         day = func.attention_local_day(properties.c.time_zone, captured)
@@ -81,32 +83,28 @@ class SQLitePortfolioCoverageReader:
         location_row = func.json_object(
             "kind", "space", "property_id", properties.c.id, "time_zone", properties.c.time_zone
         )
-        spaces = (
-            select(
-                s.c.id.label("id"),
-                literal("space").label("subject_kind"),
-                properties.c.id.label("property_id"),
-                s.c.display_name.label("title"),
-                properties.c.status.label("property_state"),
-                properties.c.time_zone,
-                day.label("local_date"),
-                func.attention_next_midnight(properties.c.time_zone, captured).label(
-                    "next_transition"
-                ),
-                func.coverage_location(
-                    location_row,
-                    func.coalesce(periods.c.periods, "[]"),
-                    case((a.c.space_id.is_not(None), available)),
-                    func.json_quote(day),
-                ).label("location"),
-            )
-            .select_from(
-                s.join(properties, s.c.property_id == properties.c.id)
-                .outerjoin(periods, periods.c.space_id == s.c.id)
-                .outerjoin(a, a.c.space_id == s.c.id)
-            )
-            .where(or_(s.c.status == "active", properties.c.status == "archived"))
+        spaces = select(
+            s.c.id.label("id"),
+            literal("space").label("subject_kind"),
+            properties.c.id.label("property_id"),
+            s.c.display_name.label("title"),
+            properties.c.status.label("property_state"),
+            properties.c.time_zone,
+            day.label("local_date"),
+            func.attention_next_midnight(properties.c.time_zone, captured).label("next_transition"),
+            func.coverage_location(
+                location_row,
+                func.coalesce(periods.c.periods, "[]"),
+                case((a.c.space_id.is_not(None), available)),
+                func.json_quote(day),
+            ).label("location"),
+        ).select_from(
+            s.join(properties, s.c.property_id == properties.c.id)
+            .outerjoin(periods, periods.c.space_id == s.c.id)
+            .outerjoin(a, a.c.space_id == s.c.id)
         )
+        if not include_history:
+            spaces = spaces.where(or_(s.c.status == "active", properties.c.status == "archived"))
         property_row = func.json_object(
             "kind", "property", "property_id", properties.c.id, "time_zone", properties.c.time_zone
         )
@@ -220,35 +218,11 @@ class SQLitePortfolioCoverageReader:
         selection = _subjects(properties, window.include_history)
         return bounded_page(connection, selection, window)
 
-    def previews_for_groups(self, connection, groups, *, as_of, include_history):
-        selection = _subjects(groups, include_history, grouped=True).subquery()
-        ranked = select(
-            *selection.c,
-            func.count().over(partition_by=selection.c.group_id).label("total"),
-            func.row_number()
-            .over(
-                partition_by=selection.c.group_id, order_by=(selection.c.sort_key, selection.c.id)
-            )
-            .label("position"),
-        ).subquery()
-        rows = connection.execute(
-            select(ranked)
-            .where(ranked.c.position <= COVERAGE_PREVIEW_LIMIT)
-            .order_by(ranked.c.group_id, ranked.c.position)
-        ).mappings()
-        result = {}
-        for row in rows:
-            total, items = result.setdefault(row["group_id"], (row["total"], []))
-            items.append(row)
-        return {key: ReadPage(total, items, None) for key, (total, items) in result.items()}
 
-
-def _subjects(properties, include_history, grouped=False):
+def _subjects(properties, include_history):
     p, s = PropertyModel.__table__, SpaceModel.__table__
     prefix = func.unicode_casefold(p.c.display_name) + literal(":") + p.c.id + literal(":")
-    extra = [properties.c.group_id] if grouped else []
     maintenance = select(
-        *extra,
         p.c.id,
         literal("property").label("subject_kind"),
         literal("maintenance").label("area"),
@@ -258,7 +232,6 @@ def _subjects(properties, include_history, grouped=False):
     selections = [maintenance]
     for position, area in enumerate(("occupancy", "lease", "rent", "deposit")):
         selection = select(
-            *extra,
             s.c.id,
             literal("space").label("subject_kind"),
             literal(area).label("area"),

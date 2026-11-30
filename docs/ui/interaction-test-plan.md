@@ -73,16 +73,16 @@ Target URL: `http://127.0.0.1:8001` (redirects to `/home?horizonDays=7&fromOn=20
 
 | ID | Interaction | Steps | Expected Result |
 | --- | --- | --- | --- |
-| T-01 | Search vs Browse Mode | On `/tenants`, verify initial prompt; type 1 char, then `>=2` chars; toggle `Include archived tenants`; click `Browse tenants` (`/tenants?browse=true`) | Live search filters results; Browse mode lists all 12 tenants. |
+| T-01 | Default Roster and Search | On `/tenants`, verify the default roster. Type 1 character, then at least 2 characters, toggle `Include archived tenants`, and clear the search. | The roster lists all 12 seeded active tenants. A one-character search shows the minimum-length prompt. Longer searches filter the roster and clearing the search restores it. |
 | T-02 | Create Tenant (Validation + Happy Path) | Click `Create tenant`; test missing required fields; create `[UI-TEST] Jordan Avery` with contact info/preferences | Validation catches missing fields; valid submit creates tenant and opens detail view. |
 | T-03 | Edit Tenant, Contact Methods & Official ID | Edit `[UI-TEST] Jordan Avery` details, add/update a contact method or preference, test official ID add/view if available | Updates persist across page reload. |
 | T-04 | Archive & Restore Tenant | Archive `[UI-TEST] Jordan Avery`, verify hidden by default and visible when `Include archived tenants` is checked, then restore (or keep archived during final cleanup) | Archive/restore transitions update status badge and directory visibility accurately. |
 
-### Tab 5: Leasing (`/leasing`, `/leases/:id/*`, `/leasing?templates=true`, `/inspections/:id`)
+### Tab 5: Leasing (`/leasing`, `/leases/:id`, `/leases/:id/*`, `/leasing?templates=true`, `/inspections/:id`)
 
 | ID | Interaction | Steps | Expected Result |
 | --- | --- | --- | --- |
-| L-01 | Lease List, Filter & Pagination | Filter by each `Lease status` (`All statuses`, `Draft`, `Signed`, `Ended`, `Terminated`, `Voided`); check pagination controls; open an existing signed lease (`/leases/:id/details`) | Filter updates list accurately; detail view renders lease terms, parties, dates, and linked sections. |
+| L-01 | Lease List, Filter & Pagination | Filter by each `Lease status` (`All statuses`, `Draft`, `Signed`, `Ended`, `Terminated`, `Voided`); check pagination controls; open an existing signed lease (`/leases/:id`) | Filter updates list accurately; detail view renders lease terms, parties, dates, and linked sections. |
 | L-02 | Create, Edit & Lifecycle Transitions on Lease Draft | Click `Create lease draft`; link `[UI-TEST]` property/unit and `[UI-TEST] Jordan Avery`; test validation (e.g., invalid date range); save draft; edit draft terms; test signing (or voiding) and verify status updates | Draft creation, editing, and status transition (`Draft` → `Signed` → `Ended`/`Terminated`/`Voided`, or `Draft` → `Voided`) succeed with confirmation dialogs where required. |
 | L-03 | Lease Documents & Inspections | Inside a lease detail view, check document upload/linking and inspection creation (`/inspections/:id`) if available | Sub-flows open without errors; any created inspection can be edited/completed or archived. |
 | L-04 | Inspection Templates | Click `Manage inspection templates` (`/leasing?templates=true`); create a `[UI-TEST]` inspection template, edit it, archive/delete it, and click `← Back to Leasing` | Template CRUD works end-to-end and returns to `/leasing`. |
@@ -104,7 +104,7 @@ Target URL: `http://127.0.0.1:8001` (redirects to `/home?horizonDays=7&fromOn=20
 
 | ID | Interaction | Steps | Expected Result |
 | --- | --- | --- | --- |
-| MT-01 | `Issues` Filters & `More filters` | Test `Status`, `Property`, `Issue category`, `Issue priority`, expand `More filters` (`Reporter role/subject`, `Evidence`, `Linked paid Expense`, `Active follow-up Task`, date range), `Clear filters` | All filters narrow the 9 open issues accurately; `Clear filters` restores full list. |
+| MT-01 | `Issues` Filters & `More filters` | Test the `Issue status` checkboxes, `Property`, `Issue category`, `Issue priority`, expand `More filters` (`Reporter role/subject`, `Evidence`, `Linked paid Expense`, `Active follow-up Task`, date range), `Clear filters` | All filters narrow the 9 open issues accurately; `Clear filters` restores full list. |
 | MT-02 | Report Issue & Detail Lifecycle | Click `Report maintenance issue`; test validation; create `[UI-TEST] Leaky Faucet` on `[UI-TEST]` property; open detail view (`/maintenance?record=issue&id=...`); update status (`Open` → `In progress` → `Resolved`/`Cancelled`) | Issue persists across reload and status transitions record cleanly. |
 | MT-03 | Issue Sub-workflows (Quotes, Appointments, Tasks, Evidence, Linked Expenses) | Inside `[UI-TEST] Leaky Faucet`, add a quote, schedule an appointment, create/complete a follow-up task (`/tasks`), log a conversation (`/conversations`), and verify cross-links back to Home (`Upcoming` / `Calendar and appointments`) | Each sub-workflow saves, updates the issue journal, and reflects on Home when scheduled. |
 | MT-04 | `Owner concerns` (`/maintenance?tab=concerns`) | Switch to `Owner concerns`, click `Record concern`, create `[UI-TEST]` concern, test all concern filters (`Owner`, `Property`, `Concern type`, `Tenant`, `Status`, `Priority`, date range), transition status (`Open` → `Dismissed`/`Resolved`) | Concern creates, filters accurately, and transitions cleanly. |
@@ -114,7 +114,7 @@ Target URL: `http://127.0.0.1:8001` (redirects to `/home?horizonDays=7&fromOn=20
 | ID | Interaction | Steps | Expected Result |
 | --- | --- | --- | --- |
 | PR-01 | Filters, `More filters` & Pagination | Test `Search providers`, `Preference`, `Category`, expand `More filters` (`Show providers`, `Category assignment`, `Service`, `Service area`, `Has references`), `Clear filters`, and `Provider pages` pagination | Filters and pagination update the 20-provider list cleanly. |
-| PR-02 | Create, Edit, Preferences, References & Archive Provider | Click `Create provider`; test validation; create `[UI-TEST] Acme Plumbing`; open detail view (`/providers/:id/details`); edit preference (`Preferred`/`Avoid`), assign category, add a reference, archive and restore/archive for cleanup | All edits persist across reload; archived provider only shows when `Show providers` includes archived. |
+| PR-02 | Create, Edit, Preferences, References & Archive Provider | Click `Add provider`; test validation; create `[UI-TEST] Acme Plumbing`; open detail view (`/providers/:id/details`); edit preference (`Preferred`/`Avoid`), assign category, add a reference, archive and restore/archive for cleanup | All edits persist across reload; archived provider only shows when `Show providers` includes archived. |
 | PR-03 | Provider Categories Link & CRUD | Click `Manage provider categories` (`/settings/provider-categories`); click `Add category` to create `[UI-TEST] Calibration`, click `Edit category`, view `History`, click `Archive category` | Category CRUD and history view work without errors; active count returns to 7 after archiving. |
 
 ### Tab 9: Settings (`/settings`, `/settings/provider-categories`, `/settings/ai`, `/settings/recovery`)

@@ -22,16 +22,21 @@ class CoverageLocation:
 
 
 class PortfolioCoverageReader(Protocol):
-    def portfolio_facts(self, connection, *, as_of: datetime, property_id=None) -> FromClause: ...
+    def portfolio_facts(
+        self,
+        connection,
+        *,
+        as_of: datetime,
+        property_id=None,
+        property_ids=None,
+        include_history=False,
+    ) -> FromClause: ...
     def locations(
         self, connection, subjects: Collection[CoverageSubject], *, as_of: datetime
     ) -> Mapping[CoverageSubject, CoverageLocation]: ...
     def page_for_properties(
         self, connection, properties: FromClause, window: ReadWindow
     ) -> ReadPage: ...
-    def previews_for_groups(
-        self, connection, groups: FromClause, *, as_of: datetime, include_history: bool
-    ) -> Mapping[str, ReadPage]: ...
     def location(
         self, connection, subject: CoverageSubject, *, as_of: datetime
     ) -> CoverageLocation | None: ...

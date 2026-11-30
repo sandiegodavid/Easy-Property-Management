@@ -87,10 +87,10 @@ export function PropertyCreateFields({
         </div>
         <p className="property-edit-hint">
           {suites
-            ? "Add each independently rented suite. Each suite keeps its own occupancy, availability and leases."
+            ? "Add a suite for each space you rent separately."
             : value.propertyType === "office"
-              ? "A whole-office rental is created automatically. You can update its name and status after saving."
-              : "A whole-home rental is created automatically. You can record occupancy, availability and a lease after saving."}
+              ? "This creates one rental for the whole office."
+              : "This creates one rental for the whole home."}
         </p>
         {(suites || rentals.length > 0) &&
           rentals.map((rental, index) => (
@@ -139,6 +139,19 @@ export function PropertyCreateFields({
                   Remove suite {index + 1}
                 </button>
               )}
+              {!suites && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    const next = { ...value };
+                    delete next.spaces;
+                    onChange(next);
+                  }}
+                >
+                  Use default rental
+                </button>
+              )}
             </fieldset>
           ))}
         {suites && (
@@ -151,25 +164,22 @@ export function PropertyCreateFields({
           </button>
         )}
         {!suites && !rentals.length && (
-          <details className="property-create-advanced">
-            <summary>Customize the rental (optional)</summary>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                onChange({
-                  ...value,
-                  spaces: [
-                    {
-                      displayName: value.propertyType === "office" ? "Whole office" : "Whole home",
-                    },
-                  ],
-                })
-              }
-            >
-              Customize rental details
-            </button>
-          </details>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() =>
+              onChange({
+                ...value,
+                spaces: [
+                  {
+                    displayName: value.propertyType === "office" ? "Whole office" : "Whole home",
+                  },
+                ],
+              })
+            }
+          >
+            Customize rental details
+          </button>
         )}
       </fieldset>
       <OwnershipFields

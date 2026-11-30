@@ -54,9 +54,8 @@ test("tenant directory focuses on names, archived records and tenant creation", 
   expect(reads).toHaveLength(0);
   const search = directory.getByRole("searchbox", { name: "Search tenants", exact: true });
   await search.fill(term);
-  await expect(
-    directory.getByRole("link", { name: active.displayName, exact: true }),
-  ).toBeVisible();
+  const activeCard = directory.getByRole("link", { name: active.displayName, exact: true });
+  await expect(activeCard).toHaveText(active.displayName);
   await expect(
     directory.getByRole("link", { name: archived.displayName, exact: true }),
   ).toHaveCount(0);
@@ -66,6 +65,7 @@ test("tenant directory focuses on names, archived records and tenant creation", 
   await expect(
     directory.getByRole("link", { name: archived.displayName, exact: true }),
   ).toContainText("Archived");
+  await expect(activeCard).toHaveText(active.displayName);
   await expect(directory.getByText("2 matching tenants", { exact: true })).toBeVisible();
   expect(reads).toHaveLength(2);
   expect(reads.every((url) => new URL(url).searchParams.get("limit") === "20")).toBe(true);

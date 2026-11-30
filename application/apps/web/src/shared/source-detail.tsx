@@ -1,5 +1,12 @@
+import { useLayoutEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  NavigationType,
+  useLocation,
+  useNavigationType,
+  useSearchParams,
+} from "react-router-dom";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
@@ -210,6 +217,8 @@ async function readSource(kind: string, id: string, signal: AbortSignal): Promis
 }
 export function SourceDetail() {
   const location = useLocation();
+  const navigationType = useNavigationType();
+  const panel = useRef<HTMLElement>(null);
   const state: unknown = location.state;
   const [params] = useSearchParams();
   const { scope } = useWorkspace();
@@ -220,6 +229,11 @@ export function SourceDetail() {
     enabled: !!kind && !!id,
     queryFn: ({ signal }) => readSource(kind ?? "", id ?? "", signal),
   });
+  useLayoutEffect(() => {
+    if (!kind || !id || location.hash !== "#source-detail") return;
+    panel.current?.scrollIntoView({ block: "start", behavior: "instant" });
+    if (navigationType !== NavigationType.Pop) panel.current?.focus({ preventScroll: true });
+  }, [kind, id, location.hash, navigationType]);
   if (!kind || !id) return null;
   const back = new URLSearchParams(params);
   back.delete("sourceType");
@@ -227,6 +241,8 @@ export function SourceDetail() {
   return (
     <section
       id="source-detail"
+      ref={panel}
+      tabIndex={-1}
       aria-label="Record details"
       className={kind === "communication" ? "conversation-detail" : "context-section"}
     >
@@ -258,7 +274,7 @@ export function SourceDetail() {
               <PageAsOf asOf={result.data.facts["As of"]} priority={1} />
             )}
             <h4>{result.data.title}</h4>
-            {kind === "lease" && <Link to={`/leases/${id}/details`}>View lease</Link>}
+            {kind === "lease" && <Link to={`/leases/${id}`}>View lease</Link>}
             {["task", "maintenance_issue", "communication", "owner_concern"].includes(kind) && (
               <Link
                 to={`${kind === "task" ? "/tasks" : kind === "communication" ? "/conversations" : "/maintenance"}?record=${kind === "maintenance_issue" ? "issue" : kind === "owner_concern" ? "concern" : kind}&id=${id}`}

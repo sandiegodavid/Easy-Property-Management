@@ -5,7 +5,7 @@ import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, workflowUrl } from "./command";
 import { label } from "./fields";
-import { History, readResult } from "./reads";
+import { readResult } from "./reads";
 export { MoneyFacts } from "./money-presentation";
 import { MoneyFacts } from "./money-presentation";
 import { CheckContext } from "./check-context";
@@ -193,26 +193,45 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
       <ParentBackLink to={kind === "category" ? "/money?tab=categories" : "/money"}>
         ← Back to {kind === "category" ? "Expense categories" : "Money"}
       </ParentBackLink>
-      <h2>
-        {kind === "expectation"
-          ? "Rent due"
-          : kind === "category"
-            ? scalar(item.displayName, "Expense category")
-            : kind === "expense"
-              ? "Paid expense"
-              : kind === "receipt"
-                ? "Rent payment"
-                : kind === "late_fee_receipt"
-                  ? "Late-fee payment"
-                  : kind === "late_fee_assessment"
-                    ? "Late-fee assessment"
-                    : ({
-                        check: "Scheduled check",
-                        report: "Owner report",
-                        deposit: "Deposit account",
-                        settlement: "Settlement",
-                      }[kind] ?? label(kind))}
-      </h2>
+      <header className="record-detail-heading">
+        <h2>
+          {kind === "expectation"
+            ? "Rent due"
+            : kind === "category"
+              ? scalar(item.displayName, "Expense category")
+              : kind === "expense"
+                ? "Paid expense"
+                : kind === "receipt"
+                  ? "Rent payment"
+                  : kind === "late_fee_receipt"
+                    ? "Late-fee payment"
+                    : kind === "late_fee_assessment"
+                      ? "Late-fee assessment"
+                      : ({
+                          check: "Scheduled check",
+                          report: "Owner report",
+                          deposit: "Deposit account",
+                          settlement: "Settlement",
+                        }[kind] ?? label(kind))}
+        </h2>
+        {rentActions.length > 0 && !item.voidedAt && (
+          <CommandLinks
+            keys={rentActions}
+            target={leaseId}
+            child={id}
+            title="Rent ledger actions"
+            collapsible={false}
+            asButtons
+            labels={{
+              "finance.rent_receipt.create": "Record payment",
+              "finance.prepaid_check.create": "Record prepaid check",
+              "finance.rent_expectation.void": "Void rent expectation",
+              "finance.rent_expectation.timeliness_review": "Review payment timing",
+              "finance.rent_receipt.void": "Void payment",
+            }}
+          />
+        )}
+      </header>
       {kind === "expectation" ? (
         <RentExpectationDetail item={item} />
       ) : kind === "receipt" ? (
@@ -254,31 +273,6 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
             ) : null,
           )}
         </nav>
-      )}
-      {(leaseId || !!item.propertyId) && (
-        <nav aria-label="Related money records">
-          {leaseId && <Link to={`/leases/${leaseId}/details`}>View lease</Link>}
-          {!!item.propertyId && (
-            <Link to={`/properties/${scalar(item.propertyId)}/money`}>View property money</Link>
-          )}
-        </nav>
-      )}
-      {rentActions.length > 0 && !item.voidedAt && (
-        <CommandLinks
-          keys={rentActions}
-          target={leaseId}
-          child={id}
-          title="Rent ledger actions"
-          collapsible={false}
-          asButtons
-          labels={{
-            "finance.rent_receipt.create": "Record payment",
-            "finance.prepaid_check.create": "Record prepaid check",
-            "finance.rent_expectation.void": "Void rent expectation",
-            "finance.rent_expectation.timeliness_review": "Review payment timing",
-            "finance.rent_receipt.void": "Void payment",
-          }}
-        />
       )}
       {kind === "expense" && !item.voidedAt && (
         <CommandLinks
@@ -434,7 +428,8 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
       ].map(
         (name) =>
           !(kind === "receipt" && name === "allocations") &&
-          Array.isArray(item[name]) && (
+          Array.isArray(item[name]) &&
+          !(name === "timelinessReviews" && (item[name] as unknown[]).length === 0) && (
             <section key={name} aria-label={label(name)}>
               <h3>{label(name)}</h3>
               {(item[name] as unknown[]).map((entry) => {
@@ -625,23 +620,6 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
           Attach supporting evidence to this record
         </Link>
       )}
-      <History
-        kind={
-          {
-            expectation: "rent_expectation",
-            receipt: "rent_receipt",
-            late_fee_receipt: "late_fee_receipt",
-            late_fee_assessment: "late_fee_assessment",
-            expense: "expense",
-            check: "prepaid_check",
-            report: "owner_rent_report",
-            deposit: "security_deposit_account",
-            settlement: "security_deposit_settlement",
-            category: "expense_category",
-          }[kind]
-        }
-        id={id}
-      />
     </section>
   );
 }

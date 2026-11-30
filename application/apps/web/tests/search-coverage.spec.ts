@@ -259,12 +259,11 @@ test("maintenance review commits a source-bound receipt and dirty forms resume",
       .getByRole("region", { name: "Information review form", exact: true })
       .getByRole("heading", { name: "Review maintenance", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Review reason").fill("Checked maintenance records");
   const saving = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
+  await page.getByLabel("Review reason").fill("Checked maintenance records");
   const saved = (await (await saving).json()) as Schema["RecoveryResponse"];
   await expect(page.getByRole("status").filter({ hasText: "Unfinished form saved" })).toBeVisible();
   await page.goto(`/coverage/reviews/${saved.id}`);
@@ -568,7 +567,7 @@ test("missing rent and deposit tracking opens the matching setup form for its le
       area: "lease",
       cause: "lease_context_ambiguous_or_missing_term",
       label: "Review lease and terms",
-      url: `/leases/${lease.id}/details`,
+      url: `/leases/${lease.id}`,
     },
   ]) {
     await page.route(
@@ -607,7 +606,7 @@ test("source changes retain review text and require explicit revision review", a
   await page.goto(`/coverage/property/${item.id}/maintenance`);
   await page.getByLabel("Review reason").fill("Keep my review text");
   await issue(request, item.id);
-  await page.getByRole("button", { name: "Refresh maintenance information" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText(/Source information changed/)).toBeVisible();
   await expect(page.getByLabel("Review reason")).toHaveValue("Keep my review text");
   await expect(page.getByRole("button", { name: "Record review" })).toBeDisabled();
@@ -739,7 +738,7 @@ test("a coverage outage preserves an open review form", async ({ page, request }
       },
     }),
   );
-  await page.getByRole("button", { name: "Refresh maintenance information" }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByText(/Information review source unavailable/)).toBeVisible();
   await expect(page.getByLabel("Review reason")).toHaveValue("Retain this during an outage");
   await expect(page.getByRole("button", { name: "Record review" })).toBeDisabled();

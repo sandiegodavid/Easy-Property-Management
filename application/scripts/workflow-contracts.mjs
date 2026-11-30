@@ -456,6 +456,13 @@ export const workflowDefinitions = [
     "lease",
   ]),
   [
+    "lease.correct_start_date",
+    "Correct start date",
+    "post",
+    "/api/leases/{lease_id}/correct-start-date",
+    "lease",
+  ],
+  [
     "lease.renewal.add",
     "Add renewal option",
     "post",

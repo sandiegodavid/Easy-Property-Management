@@ -8457,6 +8457,69 @@
     }
   },
   {
+    "formKey": "lease.correct_start_date",
+    "title": "Correct start date",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/correct-start-date",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "leaseCorrectStartDate",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "contractStartsOn": {
+          "format": "date",
+          "title": "Contractstartson",
+          "type": "string"
+        },
+        "expectedLeaseRevision": {
+          "minimum": 0,
+          "title": "Expectedleaserevision",
+          "type": "integer"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "occupancyStartsOn": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Occupancystartson"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedLeaseRevision",
+        "idempotencyKey",
+        "expectedRevision",
+        "contractStartsOn",
+        "reason"
+      ],
+      "title": "CorrectStartDateRequest",
+      "type": "object"
+    }
+  },
+  {
     "formKey": "lease.renewal.add",
     "title": "Add renewal option",
     "method": "post",

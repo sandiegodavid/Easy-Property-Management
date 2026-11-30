@@ -16,34 +16,18 @@ import { expect, test } from "@playwright/test";
 
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
 
-test("tenant directory prompts for search or browse", async ({ page }) => {
+test("tenant directory shows search controls and validates short searches", async ({ page }) => {
   await page.goto("/tenants");
   const directory = page.getByRole("region", { name: "Tenant directory", exact: true });
   await expect(directory.getByRole("heading", { name: "Tenants", exact: true })).toBeVisible();
   await expect(directory.getByRole("button", { name: "Create tenant", exact: true })).toBeVisible();
-  await expect(
-    directory.getByRole("heading", { name: "Find a tenant", exact: true }),
-  ).toBeVisible();
-  await expect(
-    directory.getByText(
-      "Search by name or browse tenants to open contact details and preferences.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    directory.getByText("Enter at least 2 characters. Results update as you type.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    directory.getByRole("searchbox", { name: "Search tenants", exact: true }),
-  ).toBeVisible();
-  await expect(
-    directory.getByRole("button", { name: "Browse tenants", exact: true }),
-  ).toBeVisible();
+  const search = directory.getByRole("searchbox", { name: "Search tenants", exact: true });
+  await expect(search).toHaveAccessibleDescription("Type at least 2 characters to filter by name.");
   await expect(
     directory.getByRole("checkbox", { name: "Include archived tenants", exact: true }),
   ).toBeVisible();
+  await search.fill("A");
+  await expect(directory.getByText("Enter at least 2 characters to search by name.")).toBeVisible();
 });
 
 test("tenant search finds a demo tenant by name", async ({ page }) => {
@@ -72,11 +56,9 @@ test("tenant search matches every demo tenant", async ({ page }) => {
   }
 });
 
-test("browse tenants lists the full demo roster", async ({ page }) => {
+test("tenant directory lists the full demo roster by default", async ({ page }) => {
   await page.goto("/tenants");
   const directory = page.getByRole("region", { name: "Tenant directory", exact: true });
-  await directory.getByRole("button", { name: "Browse tenants", exact: true }).click();
-  await expect(page).toHaveURL(/browse=true/);
   await expect(directory.getByText("12 tenants", { exact: true })).toBeVisible();
   await expect(directory.locator(".tenant-directory-card")).toHaveCount(12);
 });

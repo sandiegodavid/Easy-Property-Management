@@ -184,11 +184,12 @@ test("lease draft saved screen contains the agreed rent and returns to the new d
 }) => {
   const f = await makeLease(request);
   await page.goto(`/leasing?workflow=lease.create&spaceId=${f.property.spaces[0].id}`);
-  await page.getByLabel("Contract starts on (required)").fill(f.today);
+  await page.getByLabel("Lease starts on (required)").fill(f.today);
   await page.getByLabel("Occupancy starts on (required)").fill(f.today);
-  await page.getByLabel("Base rent minor (required)").fill("123456");
+  await page.getByLabel("Rent (USD, required)").fill("1,234.56");
   await page.getByLabel("Payment due day", { exact: true }).fill("1");
-  await page.getByLabel("Tenant party id (required)").fill(f.tenant.id);
+  await page.getByLabel("Find tenant by name").fill(f.tenant.displayName);
+  await page.getByRole("button", { name: new RegExp(f.tenant.displayName) }).click();
   await page.getByLabel("Participant role (required)").selectOption("primary_tenant");
   await submit(page);
   await savedContract(
@@ -196,7 +197,7 @@ test("lease draft saved screen contains the agreed rent and returns to the new d
     "Lease draft saved",
     "USD 1,234.56",
     "Back to lease",
-    /\/leases\/[^/]+\/details$/,
+    /\/leases\/[^/]+$/,
   );
 });
 

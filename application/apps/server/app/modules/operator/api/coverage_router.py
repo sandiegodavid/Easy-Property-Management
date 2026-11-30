@@ -6,7 +6,11 @@ from uuid import UUID
 from pydantic import Field
 
 from app.modules.operator.domain.models import Contract
-from app.modules.operator.application.coverage_models import CoverageReview, CoverageResult
+from app.modules.operator.application.coverage_models import (
+    CoverageResult,
+    CoverageReview,
+    CoverageReviewHistoryResponse,
+)
 from app.platform.coverage import CoverageArea
 
 
@@ -34,6 +38,14 @@ def register_coverage(router, service, invoke):
     )
     def get_coverage(kind: Literal["property", "space"], subject_id: UUID, area: CoverageArea):
         return invoke(lambda: service.read(kind, str(subject_id), area))
+
+    @router.get(
+        "/coverage/{kind}/{subject_id}/{area}/reviews",
+        response_model=CoverageReviewHistoryResponse,
+        operation_id="listOperatorCoverageReviews",
+    )
+    def list_reviews(kind: Literal["property", "space"], subject_id: UUID, area: CoverageArea):
+        return invoke(lambda: service.reviews(kind, str(subject_id), area))
 
     @router.post(
         "/coverage/{kind}/{subject_id}/{area}/reviews",

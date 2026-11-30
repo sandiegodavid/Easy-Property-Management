@@ -1,29 +1,60 @@
-import { useState } from "react";
-import { type RequestSchema, record } from "@epm/contracts/workflows";
-import { Fields, type Choices } from "./fields";
+import { useId } from "react";
+import { type RequestSchema, scalar } from "@epm/contracts/workflows";
+import { type Choices } from "./fields";
 import { TaskRelatedRecord } from "./task-related-record";
 import { TimeZoneSelect, ZonedDateTimeInput, zonedInstant } from "../shared/zoned-date-time";
 import { useDefaultTimeZone } from "../shared/form-time-zone";
 
+function localDateOffset(days: number, timeZone: string) {
+  const target = new Date(Date.now() + days * 86_400_000);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(target);
+  return ["year", "month", "day"]
+    .map((part) => parts.find((item) => item.type === part)?.value)
+    .join("-");
+}
+
+function localMorningOffset(days: number, timeZone: string) {
+  return zonedInstant(`${localDateOffset(days, timeZone)}T09:00:00`, timeZone);
+}
+
+const PRIORITIES = [
+  ["low", "Low"],
+  ["normal", "Normal"],
+  ["high", "High"],
+  ["urgent", "Urgent"],
+] as const;
+
+const WAITING_KINDS = [
+  ["person", "Person"],
+  ["organization", "Organization"],
+  ["event", "Event"],
+  ["other", "Other"],
+] as const;
+
 export function TaskCreateFields({
-  schema,
   value,
   onChange,
-  choices,
   disabled,
+  editing = false,
 }: {
   schema: RequestSchema;
   value: Record<string, unknown>;
   onChange: (value: Record<string, unknown>) => void;
   choices: Choices;
   disabled: boolean;
+  editing?: boolean;
 }) {
-  const [noDate, setNoDate] = useState(!value.dueAtUtc && !value.dueTimezone);
+  const id = useId();
   const defaultZone = useDefaultTimeZone();
   const timeZone =
     typeof value.dueTimezone === "string" && value.dueTimezone ? value.dueTimezone : defaultZone;
   let dueDate = "";
-  if (typeof value.dueAtUtc === "string") {
+  if (typeof value.dueAtUtc === "string" && value.dueAtUtc) {
     try {
       const parts = new Intl.DateTimeFormat("en-US", {
         timeZone: typeof value.dueTimezone === "string" ? value.dueTimezone : timeZone,
@@ -38,125 +69,334 @@ export function TaskCreateFields({
       // Retain incomplete advanced input for validation without breaking the form.
     }
   }
-  function fields(keys: string[]) {
-    return {
-      ...schema,
-      properties: Object.fromEntries(
-        Object.entries(schema.properties ?? {}).filter(([key]) => keys.includes(key)),
-      ),
-    };
+
+  function setAllDayDate(isoDate: string) {
+    if (!isoDate) {
+      if (editing) {
+        onChange({
+          ...value,
+          dueAtUtc: null,
+          dueTimezone: null,
+          isAllDay: false,
+        });
+      } else {
+        const next = { ...value };
+        delete next.dueAtUtc;
+        delete next.dueTimezone;
+        next.isAllDay = false;
+        onChange(next);
+      }
+      return;
+    }
+    onChange({
+      ...value,
+      dueAtUtc: zonedInstant(`${isoDate}T00:00:00`, timeZone),
+      dueTimezone: timeZone,
+      isAllDay: true,
+    });
   }
+
   return (
     <>
-      <Fields
-        schema={fields(["title"])}
-        value={value}
-        onChange={(next) => onChange(record(next))}
-        disabled={disabled}
-      />
-      <label>
+      <div>
+        <label htmlFor={`${id}-title`}>Title</label>
         <input
-          type="checkbox"
-          checked={noDate}
+          id={`${id}-title`}
+          name="title"
+          required
+          maxLength={255}
           disabled={disabled}
-          onChange={(event) => {
-            setNoDate(event.target.checked);
-            if (event.target.checked) {
-              const next = { ...value };
-              delete next.dueAtUtc;
-              delete next.dueTimezone;
-              next.isAllDay = false;
-              onChange(next);
-            }
-          }}
+          value={scalar(value.title)}
+          onChange={(event) => onChange({ ...value, title: event.target.value })}
         />
-        No due date
-      </label>
-      {!noDate && (
-        <>
-          <label>
-            Due date
-            <input
-              type="date"
-              value={dueDate}
-              disabled={disabled}
-              required
-              onChange={(event) => {
-                if (!event.target.value) return;
-                onChange({
-                  ...value,
-                  dueAtUtc: zonedInstant(`${event.target.value}T00:00:00`, timeZone),
-                  dueTimezone: timeZone,
-                  isAllDay: true,
-                });
-              }}
-            />
-          </label>
-          <p>
-            Date selection creates an all-day deadline in {timeZone}. Open Optional Task details to
-            choose an exact time or another time zone.
-          </p>
-        </>
-      )}
-      <details>
-        <summary>Optional Task details</summary>
-        {!noDate && (
-          <>
-            <ZonedDateTimeInput
-              label="Due at"
-              value={typeof value.dueAtUtc === "string" ? value.dueAtUtc : ""}
-              timeZone={timeZone}
-              disabled={disabled}
-              onChange={(next) =>
-                onChange({
-                  ...value,
-                  dueAtUtc: next || undefined,
-                  dueTimezone: next ? timeZone : undefined,
-                  isAllDay: false,
-                })
-              }
-            />
-            <TimeZoneSelect
-              label="Due time zone"
-              value={timeZone}
-              disabled={disabled}
-              onChange={(next) =>
-                onChange({
-                  ...value,
-                  dueTimezone: next,
-                  ...(value.isAllDay === true && dueDate
-                    ? { dueAtUtc: zonedInstant(`${dueDate}T00:00:00`, next) }
-                    : {}),
-                })
-              }
-            />
-          </>
-        )}
-        <Fields
-          schema={{
-            ...schema,
-            properties: Object.fromEntries(
-              Object.entries(schema.properties ?? {}).filter(
-                ([key]) =>
-                  key !== "title" &&
-                  ![
-                    "dueAtUtc",
-                    "dueTimezone",
-                    "relatedEntityId",
-                    "relatedEntityType",
-                    "relatedLabel",
-                  ].includes(key) &&
-                  (!noDate || key !== "isAllDay"),
-              ),
-            ),
-          }}
-          value={value}
-          onChange={(next) => onChange(record(next))}
-          choices={choices}
+      </div>
+      <div className="task-due-date-field">
+        <label htmlFor={`${id}-due-date`}>Due date (optional)</label>
+        <input
+          id={`${id}-due-date`}
+          type="date"
+          value={dueDate}
           disabled={disabled}
+          onChange={(event) => setAllDayDate(event.target.value)}
         />
-        <TaskRelatedRecord value={value} onChange={onChange} disabled={disabled} />
+        <div className="review-date-presets" role="group" aria-label="Quick due date presets">
+          {(
+            [
+              [0, "Today"],
+              [1, "Tomorrow"],
+              [3, "+3 days"],
+              [7, "+7 days"],
+            ] as const
+          ).map(([days, label]) => (
+            <button
+              key={label}
+              type="button"
+              disabled={disabled}
+              onClick={() => setAllDayDate(localDateOffset(days, timeZone))}
+            >
+              {label}
+            </button>
+          ))}
+          {dueDate && (
+            <button type="button" disabled={disabled} onClick={() => setAllDayDate("")}>
+              Clear
+            </button>
+          )}
+        </div>
+      </div>
+      <div>
+        <label htmlFor={`${id}-priority`}>Priority</label>
+        <select
+          id={`${id}-priority`}
+          name="priority"
+          disabled={disabled}
+          value={scalar(value.priority, "normal")}
+          onChange={(event) => onChange({ ...value, priority: event.target.value })}
+        >
+          {PRIORITIES.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${id}-notes`}>Notes (optional)</label>
+        <textarea
+          id={`${id}-notes`}
+          name="notes"
+          rows={3}
+          maxLength={10000}
+          disabled={disabled}
+          value={scalar(value.notes)}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              notes: event.target.value || (editing ? null : undefined),
+            })
+          }
+        />
+      </div>
+      <TaskRelatedRecord value={value} onChange={onChange} disabled={disabled} editing={editing} />
+      <details className="task-exact-time-details">
+        <summary>Exact time &amp; time zone</summary>
+        <ZonedDateTimeInput
+          label="Due at"
+          value={typeof value.dueAtUtc === "string" ? value.dueAtUtc : ""}
+          timeZone={timeZone}
+          disabled={disabled}
+          onChange={(next) =>
+            onChange({
+              ...value,
+              dueAtUtc: next || (editing ? null : undefined),
+              dueTimezone: next ? timeZone : editing ? null : undefined,
+              isAllDay: false,
+            })
+          }
+        />
+        <TimeZoneSelect
+          label="Due time zone"
+          value={timeZone}
+          disabled={disabled}
+          onChange={(next) =>
+            onChange({
+              ...value,
+              dueTimezone: next,
+              ...(value.isAllDay === true && dueDate
+                ? { dueAtUtc: zonedInstant(`${dueDate}T00:00:00`, next) }
+                : {}),
+            })
+          }
+        />
       </details>
     </>
+  );
+}
+
+export function TaskWaitingFields({
+  formKey,
+  value,
+  onChange,
+  disabled,
+}: {
+  formKey: "task.waiting.set" | "task.waiting.reschedule";
+  value: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  disabled: boolean;
+}) {
+  const id = useId();
+  const defaultZone = useDefaultTimeZone();
+  const timeZone =
+    typeof value.followUpTimezone === "string" && value.followUpTimezone
+      ? value.followUpTimezone
+      : defaultZone;
+  const followUpAt = typeof value.followUpAt === "string" ? value.followUpAt : "";
+
+  function setFollowUp(nextUtc: string | null) {
+    if (!nextUtc) {
+      onChange({
+        ...value,
+        followUpAt: null,
+        followUpTimezone: null,
+        ...(formKey === "task.waiting.reschedule" ? { clearFollowUp: true } : {}),
+      });
+      return;
+    }
+    onChange({
+      ...value,
+      followUpAt: nextUtc,
+      followUpTimezone: timeZone,
+      ...(formKey === "task.waiting.reschedule" ? { clearFollowUp: false } : {}),
+    });
+  }
+
+  return (
+    <>
+      {formKey === "task.waiting.set" && (
+        <>
+          <div>
+            <label htmlFor={`${id}-kind`}>Waiting for type</label>
+            <select
+              id={`${id}-kind`}
+              name="waitingForKind"
+              disabled={disabled}
+              value={scalar(value.waitingForKind, "person")}
+              onChange={(event) => onChange({ ...value, waitingForKind: event.target.value })}
+            >
+              {WAITING_KINDS.map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${id}-label`}>Who or what you’re waiting for</label>
+            <input
+              id={`${id}-label`}
+              name="waitingForLabel"
+              required
+              maxLength={255}
+              disabled={disabled}
+              placeholder="e.g. Plumber quote, Tenant signed addendum"
+              value={scalar(value.waitingForLabel)}
+              onChange={(event) => onChange({ ...value, waitingForLabel: event.target.value })}
+            />
+          </div>
+        </>
+      )}
+      <div className="task-due-date-field">
+        <ZonedDateTimeInput
+          label={
+            formKey === "task.waiting.reschedule" ? "Follow-up time" : "Follow-up time (optional)"
+          }
+          value={followUpAt}
+          timeZone={timeZone}
+          disabled={disabled}
+          onChange={(next) => setFollowUp(next || null)}
+        />
+        <div className="review-date-presets" role="group" aria-label="Quick follow-up presets">
+          {(
+            [
+              [1, "Tomorrow 9 AM"],
+              [3, "+3 days"],
+              [7, "+7 days"],
+            ] as const
+          ).map(([days, label]) => (
+            <button
+              key={label}
+              type="button"
+              disabled={disabled}
+              onClick={() => setFollowUp(localMorningOffset(days, timeZone))}
+            >
+              {label}
+            </button>
+          ))}
+          {(followUpAt || formKey === "task.waiting.reschedule") && (
+            <button type="button" disabled={disabled} onClick={() => setFollowUp(null)}>
+              Clear follow-up
+            </button>
+          )}
+        </div>
+        {formKey === "task.waiting.reschedule" && value.clearFollowUp === true && (
+          <p className="field-hint">Follow-up time will be cleared when you save.</p>
+        )}
+      </div>
+      <details className="task-exact-time-details">
+        <summary>Time zone ({timeZone})</summary>
+        <TimeZoneSelect
+          label="Follow-up time zone"
+          value={timeZone}
+          disabled={disabled}
+          onChange={(next) =>
+            onChange({
+              ...value,
+              followUpTimezone: followUpAt ? next : null,
+            })
+          }
+        />
+      </details>
+    </>
+  );
+}
+
+export function TaskReminderFields({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  disabled: boolean;
+}) {
+  const defaultZone = useDefaultTimeZone();
+  const timeZone = defaultZone;
+  const remindAtUtc = typeof value.remindAtUtc === "string" ? value.remindAtUtc : "";
+
+  return (
+    <div className="task-due-date-field">
+      <ZonedDateTimeInput
+        label="Remind at"
+        value={remindAtUtc}
+        timeZone={timeZone}
+        disabled={disabled}
+        onChange={(next) => onChange({ ...value, remindAtUtc: next })}
+      />
+      <div className="review-date-presets" role="group" aria-label="Quick reminder presets">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() =>
+            onChange({
+              ...value,
+              remindAtUtc: new Date(Date.now() + 3_600_000).toISOString(),
+            })
+          }
+        >
+          In 1 hour
+        </button>
+        {(
+          [
+            [1, "Tomorrow 9 AM"],
+            [3, "+3 days"],
+            [7, "+7 days"],
+          ] as const
+        ).map(([days, label]) => (
+          <button
+            key={label}
+            type="button"
+            disabled={disabled}
+            onClick={() =>
+              onChange({
+                ...value,
+                remindAtUtc: localMorningOffset(days, timeZone),
+              })
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }

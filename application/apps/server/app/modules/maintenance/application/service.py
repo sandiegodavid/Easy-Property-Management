@@ -343,7 +343,7 @@ class MaintenanceService:
                 for x in tx.appointments_for_issue(issue_id)
             ):
                 raise MaintenanceConflictError(
-                    "Scheduled appointments must be completed or cancelled.",
+                    "This issue still has an upcoming scheduled appointment. Complete or cancel it before resolving the issue.",
                     "scheduled_appointment",
                 )
             new = {
@@ -1227,6 +1227,7 @@ class MaintenanceService:
         appointment_to=None,
         has_evidence=None,
         has_linked_expense=None,
+        expense_id=None,
         has_active_task=None,
         cursor=None,
         page_size=100,
@@ -1253,6 +1254,8 @@ class MaintenanceService:
             uuid(reporter_party_id, "reporterPartyId")
         if provider_party_id is not None:
             uuid(provider_party_id, "providerPartyId")
+        if expense_id is not None:
+            uuid(expense_id, "expenseId")
 
         def op(tx):
             for value, name in (
@@ -1282,6 +1285,7 @@ class MaintenanceService:
                 appointment_to=appointment_to,
                 has_evidence=has_evidence,
                 has_linked_expense=has_linked_expense,
+                expense_id=expense_id,
                 has_active_task=has_active_task,
                 cursor=cursor,
                 limit=page_size + 1,

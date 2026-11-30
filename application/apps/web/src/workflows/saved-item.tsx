@@ -8,7 +8,7 @@ import { label } from "./fields";
 import { formatDate, formatUsd } from "../shared/presentation";
 
 const hidden =
-  /(?:^id$|Ids?$|revision|fingerprint|correlation|idempotency|sha256|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$)/i;
+  /(?:^id$|Ids?$|revision|fingerprint|correlation|idempotency|sha256|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$|^statusSummary$)/i;
 const headings: Record<string, string> = {
   party: "Name and identity",
   profile: "Profile",
@@ -162,17 +162,162 @@ function SavedData({
               aria-label={headings[key] ?? fieldLabel(key)}
             >
               <h3>{headings[key] ?? fieldLabel(key)}</h3>
-              {rows.slice(0, 100).map((row, index) => (
-                <div key={index} className="saved-item-entry">
-                  {typeof row === "string" ||
-                  typeof row === "number" ||
-                  typeof row === "boolean" ? (
-                    <p>{text(key, row, record(value), displayTimeZone)}</p>
-                  ) : (
-                    <SavedData value={row} depth={depth + 1} displayTimeZone={displayTimeZone} />
-                  )}
-                </div>
-              ))}
+              {rows.slice(0, 100).map((row, index) => {
+                if (key === "ownerships" && typeof row === "object" && row !== null) {
+                  const ownerRow = record(row);
+                  const ownerParty = record(ownerRow.party);
+                  const ownerTitle =
+                    ownerRow.ownerKind === "local_operator"
+                      ? "You"
+                      : scalar(
+                          ownerParty.displayName ??
+                            ownerRow.ownerName ??
+                            ownerRow.partyDisplayName ??
+                            ownerRow.displayName,
+                          "Owner",
+                        );
+                  const ownerType =
+                    ownerRow.ownerKind === "local_operator"
+                      ? undefined
+                      : typeof ownerParty.partyKind === "string"
+                        ? text("partyKind", ownerParty.partyKind, ownerParty, displayTimeZone)
+                        : undefined;
+                  const shareText =
+                    ownerRow.sharePercent === null || ownerRow.sharePercent === undefined
+                      ? "Not recorded"
+                      : `${Number(ownerRow.sharePercent)}%`;
+                  const contactMethods = Array.isArray(ownerParty.contactMethods)
+                    ? ownerParty.contactMethods
+                    : undefined;
+                  const rest = Object.fromEntries(
+                    Object.entries(ownerRow).filter(
+                      ([field]) =>
+                        ![
+                          "ownerKind",
+                          "ownerName",
+                          "partyDisplayName",
+                          "displayName",
+                          "sharePercent",
+                          "party",
+                          "createdAt",
+                          "updatedAt",
+                        ].includes(field),
+                    ),
+                  );
+                  if (contactMethods?.length) {
+                    rest.contactMethods = contactMethods;
+                  }
+                  return (
+                    <div key={index} className="saved-item-entry">
+                      <div className="saved-item-entry-header">
+                        <div className="saved-item-entry-title">
+                          <strong>{ownerTitle}</strong>
+                          {ownerType && <span className="record-pill">{ownerType}</span>}
+                        </div>
+                        <span className="record-pill">{shareText}</span>
+                      </div>
+                      <SavedData value={rest} depth={depth + 1} displayTimeZone={displayTimeZone} />
+                    </div>
+                  );
+                }
+                if (key === "spaces" && typeof row === "object" && row !== null) {
+                  const spaceRow = record(row);
+                  const unitName = scalar(spaceRow.displayName, "Rental unit");
+                  const unitKind =
+                    typeof spaceRow.spaceKind === "string"
+                      ? text("spaceKind", spaceRow.spaceKind, spaceRow, displayTimeZone)
+                      : undefined;
+                  const unitStatus =
+                    typeof spaceRow.status === "string"
+                      ? text("status", spaceRow.status, spaceRow, displayTimeZone)
+                      : undefined;
+                  const occupancy = record(spaceRow.currentOccupancy);
+                  const availability = record(spaceRow.availability);
+                  const occStatus =
+                    typeof occupancy.occupancyStatus === "string"
+                      ? occupancy.occupancyStatus === "unknown"
+                        ? "Not set"
+                        : text(
+                            "occupancyStatus",
+                            occupancy.occupancyStatus,
+                            occupancy,
+                            displayTimeZone,
+                          )
+                      : undefined;
+                  const occStartsOn =
+                    typeof occupancy.startsOn === "string"
+                      ? formatDate(occupancy.startsOn)
+                      : undefined;
+                  const rawAvail =
+                    availability.effectiveStatus ??
+                    availability.availabilityStatus ??
+                    availability.recordedStatus;
+                  const availStatus =
+                    typeof rawAvail === "string"
+                      ? rawAvail === "unknown"
+                        ? "Not set"
+                        : text("availabilityStatus", rawAvail, availability, displayTimeZone)
+                      : undefined;
+                  const availFrom =
+                    typeof availability.availableOn === "string"
+                      ? formatDate(availability.availableOn)
+                      : undefined;
+                  const notes =
+                    typeof spaceRow.notes === "string" && spaceRow.notes.trim()
+                      ? spaceRow.notes
+                      : undefined;
+                  return (
+                    <div key={index} className="saved-item-entry">
+                      <div className="saved-item-entry-header">
+                        <div className="saved-item-entry-title">
+                          <strong>{unitName}</strong>
+                          {unitKind && unitKind.toLowerCase() !== unitName.toLowerCase() && (
+                            <span className="record-pill">{unitKind}</span>
+                          )}
+                          {unitStatus && <span className="record-pill">{unitStatus}</span>}
+                        </div>
+                      </div>
+                      <dl className="saved-item-facts">
+                        {occStatus && (
+                          <div>
+                            <dt>Occupancy</dt>
+                            <dd>
+                              {occStatus}
+                              {occStartsOn ? ` · since ${occStartsOn}` : ""}
+                            </dd>
+                          </div>
+                        )}
+                        {availStatus && (
+                          <div>
+                            <dt>Availability</dt>
+                            <dd>
+                              {availStatus}
+                              {availFrom ? ` · from ${availFrom}` : ""}
+                            </dd>
+                          </div>
+                        )}
+                        {notes && (
+                          <div>
+                            <dt>Notes</dt>
+                            <dd>{notes}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={index} className="saved-item-entry">
+                    {typeof row === "string" ||
+                    typeof row === "number" ||
+                    typeof row === "boolean" ? (
+                      <p>{text(key, row, record(value), displayTimeZone)}</p>
+                    ) : (
+                      <SavedData value={row} depth={depth + 1} displayTimeZone={displayTimeZone} />
+                    )}
+                  </div>
+                );
+              })}
               {rows.length > 100 && <p>More details are available on the item page.</p>}
             </section>
           ) : null;

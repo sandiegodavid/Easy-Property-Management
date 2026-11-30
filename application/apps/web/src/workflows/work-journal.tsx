@@ -33,19 +33,19 @@ export function journalProblem(values: Record<string, unknown>, terminal: boolea
   const correction = values.entryKind === "correction";
   const kind = correction ? values.correctedEntryKind : values.entryKind;
   if (terminal && values.historicalEntryConfirmed !== true)
-    return "Confirm this is historical work on a terminal issue; it does not reopen the issue.";
+    return "Confirm that this entry records past work on a closed issue.";
   if (values.sourceKind === "provider_report" && !values.assignmentId)
-    return "A Provider report requires an assignment from this issue.";
+    return "Select the assignment for the provider who reported the work.";
   if (correction && (!values.correctsEntryId || !scalar(values.correctionReason, "").trim()))
-    return "Select an effective entry and give a correction reason. Originals remain retained.";
+    return "Select the entry you’re correcting and give a reason.";
   if (kind === "work_completed") {
     if (!values.outcomeStatus || !scalar(values.outcomeSummary, "").trim())
-      return "Completed work requires an outcome and summary, not an issue-resolution command.";
+      return "Choose a work outcome and summarize what was done.";
     if (
       typeof values.operatorVerified !== "boolean" ||
       typeof values.followUpRequired !== "boolean"
     )
-      return "Explicitly record operator verification and follow-up need.";
+      return "Indicate whether you verified the work and whether it needs follow-up.";
   } else if (
     ["outcomeStatus", "outcomeSummary", "operatorVerified", "followUpRequired"].some(
       (key) => values[key] !== undefined && values[key] !== null,
@@ -63,33 +63,27 @@ export function JournalCommandContext({
   terminal: boolean;
 }) {
   const problem = journalProblem(values, terminal);
+  const correcting = values.entryKind === "correction";
+  if (!problem && !correcting) return null;
   return (
-    <section aria-label="Work journal review">
-      <p>
-        Append a fact, never edit or delete an entry. A correction retains its predecessor and
-        replaces the complete factual payload.
-      </p>
-      <p>
-        Provider-reported completion is not operator verification. Recording work does not resolve
-        the issue, end an assignment, finish an appointment or Task, or create spending. Keep money
-        in quotes, cost context and Finance.
-      </p>
-      <p>
-        Assignment selection includes current and ended engagements. Unassigned operator
-        observations are allowed. Evidence is optional and attached after saving the entry.
-      </p>
-      {terminal && (
-        <p>
-          This issue is terminal. Explicit historical confirmation is required; the issue stays
-          terminal.
-        </p>
+    <section aria-label="Work journal guidance">
+      {correcting && (
+        <p>Enter the full corrected account. The original entry stays in the journal history.</p>
       )}
       {problem && <p role="alert">{problem}</p>}
     </section>
   );
 }
 
-export function WorkJournal({ id, provider = false }: { id: string; provider?: boolean }) {
+export function WorkJournal({
+  id,
+  provider = false,
+  addUrl,
+}: {
+  id: string;
+  provider?: boolean;
+  addUrl?: string;
+}) {
   const { scope } = useWorkspace();
   const [cursor, setCursor] = useState<string>();
   const result = useQuery({
@@ -108,20 +102,18 @@ export function WorkJournal({ id, provider = false }: { id: string; provider?: b
       ),
   });
   const cursorQuery = cursor ? `&journalCursor=${encodeURIComponent(cursor)}` : "";
+  const Heading = provider ? "h4" : "h3";
+  const EntryHeading = provider ? "h5" : "h4";
   return (
-    <section aria-label={provider ? "Issue-backed Provider work" : "Work journal"}>
-      <h3>
-        {provider
-          ? "Issue-backed work — Maintenance history"
-          : "Work journal and physical verification"}
-      </h3>
-      {provider && (
-        <p>
-          Quoted dates are planned; occurrences are actual recorded facts. Recorded
-          assignment-to-work-start is not Provider response time. Manual Provider prior-work notes
-          remain separate.
-        </p>
-      )}
+    <section aria-label={provider ? "Maintenance jobs" : "Work journal"}>
+      <div className="record-detail-heading">
+        <Heading>{provider ? "Maintenance jobs" : "Work journal"}</Heading>
+        {addUrl && (
+          <Link className="button-link" to={addUrl}>
+            Add work entry
+          </Link>
+        )}
+      </div>
       {result.isPending && <p role="status">Loading work journal…</p>}
       {result.error && <p role="alert">Work journal unavailable: {result.error.message}</p>}
       {result.data?.items.length === 0 && <p>No work entries on this page.</p>}
@@ -133,7 +125,7 @@ export function WorkJournal({ id, provider = false }: { id: string; provider?: b
                 {formatHomeTemporal({ at: item.occurredAtUtc, timeZone: item.occurredTimezone })}
               </time>
               <header className="child-record-heading">
-                <h4>{item.summary}</h4>
+                <EntryHeading>{item.summary}</EntryHeading>
                 <span className="record-pill">
                   {item.isEffective ? "Current record" : "Superseded"}
                 </span>

@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useSearchParams } from "react-router-dom";
-import { ParentBackLink } from "../shared/home-navigation";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { formatScheduledTime } from "../shared/home-time";
+import { formatDate, formatUsd } from "../shared/presentation";
 import { api } from "@epm/contracts";
 import { workflows, record, scalar, type Workflow } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { CommandLoader } from "./command";
+import { CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
-import { Facts, IdentityLookup, readResult } from "./reads";
+import { IdentityLookup, readResult } from "./reads";
 import { type Choices } from "./fields";
 import { loadWorkRecord, workChildren } from "./work-records";
 import { workUrl, type WorkKind } from "./work-links";
@@ -15,9 +17,52 @@ import { CommunicationContext } from "./communication-context";
 import { MaintenanceContext } from "./maintenance-context";
 import { ReporterContext, reporterProblem, reporterChanged } from "./reporter-context";
 import { QuoteCommandContext, assignmentProblem, quoteProblem } from "./quote-context";
+import { WorkCommandFields } from "./work-command-fields";
+import { GroupedCommandFields } from "./grouped-command-fields";
 import { JournalCommandContext, journalProblem } from "./work-journal";
-import { ConcernContext, ConcernOwnerSearch, concernProblem } from "./concern-context";
+import { ConcernContext, concernProblem } from "./concern-context";
+import { IssueRecordAndLinkExpense } from "./issue-expense-link";
 import type { components } from "@epm/contracts/generated";
+
+function UnlinkExpenseSummary({ link }: { link?: Record<string, unknown> }) {
+  const { scope } = useWorkspace();
+  const expenseId = scalar(link?.expenseId);
+  const summary = record(link?.expense);
+  const detail = useQuery({
+    queryKey: scope.key("linked-expense-detail", expenseId),
+    enabled: !!expenseId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/expenses/{expense_id}", {
+          signal,
+          params: { path: { expense_id: expenseId } },
+        }),
+      ),
+  });
+  if (!link) return null;
+  const expense = detail.data;
+  const payee = expense?.payeeName ?? scalar(summary.payeeSnapshot, "Paid expense");
+  const amount = expense
+    ? formatUsd(expense.amount)
+    : summary.netAmountMinor != null
+      ? formatUsd((Number(summary.netAmountMinor) / 100).toFixed(2))
+      : "";
+  const paidOn = expense?.paidOn
+    ? formatDate(expense.paidOn)
+    : summary.occurredOn
+      ? formatDate(scalar(summary.occurredOn))
+      : "";
+  return (
+    <section className="record-detail-panel" aria-label="Expense to unlink">
+      <h3>{payee}</h3>
+      {expense?.description && <p className="record-narrative">{expense.description}</p>}
+      <p className="record-detail-note">
+        {[amount, paidOn, expense?.category.displayName].filter(Boolean).join(" · ")}
+      </p>
+    </section>
+  );
+}
 
 function sourceKind(definition: Workflow): WorkKind {
   return definition.sourceKind === "task"
@@ -123,7 +168,7 @@ async function source(
     );
     result.choices.propertyId = properties.items.map((item) => ({
       id: item.id,
-      label: `${item.displayName}${item.status === "archived" ? " · Archived — historical selection required" : ""}`,
+      label: `${item.displayName}${item.status === "archived" ? " · Archived" : ""}`,
     }));
     result.properties = properties.items;
   }
@@ -136,7 +181,13 @@ async function source(
     );
     result.choices.providerPartyId = providers.items.map((item) => ({
       id: item.party.id,
-      label: `${item.party.displayName} · ${item.profile.selectionStatus}`,
+      label: `${item.party.displayName}${
+        item.profile.selectionStatus === "neutral"
+          ? ""
+          : item.profile.selectionStatus === "preferred"
+            ? " · Preferred"
+            : " · Avoid"
+      }`,
     }));
   }
   if (definition.formKey === "maintenance.expense.link") {
@@ -150,7 +201,7 @@ async function source(
       .filter((item) => !item.voidedAt)
       .map((item) => ({
         id: item.id,
-        label: `${item.paidOn} · USD ${item.amount} · ${item.payeeName}`,
+        label: `${formatUsd(item.amount)} · ${item.payeeName} · ${formatDate(item.paidOn)}`,
       }));
   }
   return result;
@@ -159,11 +210,14 @@ export function WorkCommand() {
   const { completed, onSaved } = useSaveCompletion();
   const [params] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const { scope } = useWorkspace();
   const definition = workflows.find((item) => item.formKey === params.get("workflow"));
   const target = params.get("target") ?? undefined,
     child = params.get("child") ?? undefined;
   const [identities, setIdentities] = useState<Choices["partyId"]>([]);
+  const [nowMs] = useState(() => Date.now());
+  const [expenseLinkMode, setExpenseLinkMode] = useState<"record" | "existing">("record");
   const resume = params.get("resume");
   const priorConcern = useQuery({
     queryKey: scope.key("concern-replacement-command-source", params.get("replacesConcernId")),
@@ -274,7 +328,21 @@ export function WorkCommand() {
         )
         .map((key) => [key, context.value[key]]),
     );
-  if (definition.formKey === "task.create") initial = { priority: "normal", isAllDay: false };
+  if (definition.formKey === "task.waiting.set" && !initial.waitingForKind) {
+    initial = { ...initial, waitingForKind: "person" };
+  }
+  if (definition.formKey === "task.create") {
+    initial = {
+      priority: "normal",
+      isAllDay: false,
+      ...(!resume && params.get("relatedEntityType")
+        ? { relatedEntityType: params.get("relatedEntityType") }
+        : {}),
+      ...(!resume && params.get("relatedEntityId")
+        ? { relatedEntityId: params.get("relatedEntityId") }
+        : {}),
+    };
+  }
   if (definition.formKey === "maintenance.issue.create")
     initial = { priority: "normal", reporter: { role: "manager", subjectKind: "local_operator" } };
   if (definition.formKey === "owner_concern.create") {
@@ -338,7 +406,11 @@ export function WorkCommand() {
     };
   if (definition.formKey === "maintenance.appointment.finish") initial.cancelled = false;
   if (definition.formKey === "maintenance.journal.record") {
-    initial = { entryKind: "general_note", sourceKind: "operator_observation" };
+    initial = {
+      entryKind: "general_note",
+      sourceKind: "operator_observation",
+      occurredAtUtc: new Date().toISOString(),
+    };
     if (params.has("correctsEntryId")) {
       const previous = context.children.find((item) => item.id === params.get("correctsEntryId"));
       if (!completed && !originalOnly && !previous?.isEffective)
@@ -396,9 +468,17 @@ export function WorkCommand() {
       initial[key] = previous[key] ?? undefined;
     initial.replacesQuoteId = previous.id;
   }
+  if (
+    ["maintenance.issue.resolve", "maintenance.issue.cancel", "maintenance.issue.reopen"].includes(
+      definition.formKey,
+    )
+  ) {
+    initial.confirmed = true;
+  }
   if (definition.formKey === "maintenance.assignment.create") {
     for (const key of ["quoteId", "providerPartyId"])
       if (params.get(key)) initial[key] = params.get(key);
+    if (initial.providerPartyId && !initial.quoteId) initial.directAssignmentConfirmed = true;
     if (params.has("replacesAssignmentId")) {
       const previous = context.children.find(
         (item) => item.id === params.get("replacesAssignmentId"),
@@ -443,6 +523,21 @@ export function WorkCommand() {
         }
       : {}),
   };
+  const recordTitle =
+    definition.sourceKind === "task"
+      ? scalar(context.value.title)
+      : definition.sourceKind === "communication"
+        ? scalar(context.value.subject)
+        : definition.sourceKind === "owner_concern"
+          ? scalar(context.value.summary)
+          : "";
+  const upcomingAppointments =
+    definition.formKey === "maintenance.issue.resolve"
+      ? workChildren(context.value, "appointments").filter(
+          (item) =>
+            scalar(item.status) === "scheduled" && Date.parse(scalar(item.startsAtUtc)) > nowMs,
+        )
+      : [];
   return (
     <div
       className={
@@ -482,94 +577,149 @@ export function WorkCommand() {
                 />
               </>
             )}
-          {!definition.formKey.startsWith("maintenance.") &&
-            definition.formKey !== "communication.create" &&
-            ![
-              "maintenance.issue.create",
-              "owner_concern.create",
-              "maintenance.issue.patch",
-              "task.create",
-            ].includes(definition.formKey) && (
-              <>
-                <p>
-                  Choices are bounded to the first 100 relevant records. Use an existing contextual
-                  identity; server validation decides effective relationships and
-                  historical-selection eligibility.
-                </p>
-                <Facts
-                  value={context.value}
-                  fields={["summary", "subject", "title", "status", "revision", "priority"]}
-                />
-              </>
-            )}
-          {!(
-            definition.formKey === "communication.create" &&
-            params.get("entityType") === "maintenance_issue"
-          ) &&
-            [
-              "communication.create",
-              "communication.patch",
-              "communication.correct",
-              "maintenance.reporter.correct",
-            ].includes(definition.formKey) && (
-              <IdentityLookup
-                onSelect={(id, displayName) =>
-                  setIdentities((current) => [
-                    ...current.filter((item) => item.id !== id),
-                    { id, label: displayName },
-                  ])
-                }
-              />
-            )}
+          {recordTitle && (
+            <div className="selected-command-context">
+              <strong>{recordTitle}</strong>
+            </div>
+          )}
+          {definition.formKey === "maintenance.reporter.correct" && (
+            <IdentityLookup
+              onSelect={(id, displayName) =>
+                setIdentities((current) => [
+                  ...current.filter((item) => item.id !== id),
+                  { id, label: displayName },
+                ])
+              }
+            />
+          )}
         </>
       )}
-      <CommandLoader
-        onSaved={onSaved}
-        showParentLink={false}
-        definition={definition}
-        timeZoneSource={context.value}
-        sourceId={target}
-        childId={child}
-        revision={context.revision}
-        initial={initial}
-        choices={choices}
-        canSubmit={(values) =>
-          definition.formKey === "owner_concern.create"
-            ? !concernProblem(values)
-            : definition.formKey === "maintenance.journal.record"
-              ? !journalProblem(
-                  values,
-                  ["resolved", "cancelled"].includes(scalar(context.value.status)),
+      {!completed && definition.formKey === "maintenance.expense.link" && !resume && target && (
+        <div className="task-view-pills" role="group" aria-label="Paid expense mode">
+          <button
+            type="button"
+            className="task-filter-chip"
+            aria-pressed={expenseLinkMode === "record"}
+            onClick={() => setExpenseLinkMode("record")}
+          >
+            Record &amp; link new payment
+          </button>
+          <button
+            type="button"
+            className="task-filter-chip"
+            aria-pressed={expenseLinkMode === "existing"}
+            onClick={() => setExpenseLinkMode("existing")}
+          >
+            Link existing expense
+          </button>
+        </div>
+      )}
+      {!completed &&
+      definition.formKey === "maintenance.expense.link" &&
+      !resume &&
+      target &&
+      expenseLinkMode === "record" ? (
+        <IssueRecordAndLinkExpense
+          issueId={target}
+          issue={context.value}
+          revision={context.revision}
+          onLinked={() => {
+            void navigate(parentTarget);
+          }}
+        />
+      ) : (
+        <CommandLoader
+          onSaved={onSaved}
+          showParentLink={false}
+          definition={definition}
+          timeZoneSource={context.value}
+          sourceId={target}
+          childId={child}
+          revision={context.revision}
+          initial={initial}
+          choices={choices}
+          canSubmit={(values) =>
+            definition.formKey === "maintenance.issue.resolve"
+              ? upcomingAppointments.length === 0
+              : definition.formKey === "owner_concern.create"
+                ? !concernProblem(values)
+                : definition.formKey === "maintenance.journal.record"
+                  ? !journalProblem(
+                      values,
+                      ["resolved", "cancelled"].includes(scalar(context.value.status)),
+                    )
+                  : definition.formKey === "maintenance.quote.create"
+                    ? !quoteProblem(values)
+                    : ![
+                        "maintenance.issue.create",
+                        "maintenance.reporter.correct",
+                        "maintenance.issue.patch",
+                      ].includes(definition.formKey) ||
+                      (!reporterProblem(values) &&
+                        (definition.formKey !== "maintenance.issue.patch" ||
+                          !reporterChanged(values, context.value.reporter) ||
+                          !!scalar(values.reporterCorrectionReason, "").trim()))
+          }
+          renderFields={
+            definition.formKey === "maintenance.assignment.create"
+              ? (values, locked, onChange) => (
+                  <QuoteCommandContext
+                    values={values}
+                    source={context.value}
+                    renderAssignment={(providerSelectionStatus) => (
+                      <WorkCommandFields
+                        formKey={definition.formKey}
+                        schema={definition.schema}
+                        value={values}
+                        disabled={locked}
+                        onChange={(next) => onChange(record(next))}
+                        providerSelectionStatus={providerSelectionStatus}
+                        choices={{
+                          ...choices,
+                          quoteId: workChildren(context.value, "quotes")
+                            .filter(
+                              (quote) =>
+                                quote.providerPartyId === values.providerPartyId &&
+                                !quote.withdrawnAt,
+                            )
+                            .map((quote) => ({ id: scalar(quote.id), label: scalar(quote.label) })),
+                        }}
+                      />
+                    )}
+                  />
                 )
-              : definition.formKey === "maintenance.quote.create"
-                ? !quoteProblem(values)
-                : ![
-                    "maintenance.issue.create",
-                    "maintenance.reporter.correct",
-                    "maintenance.issue.patch",
-                  ].includes(definition.formKey) ||
-                  (!reporterProblem(values) &&
-                    (definition.formKey !== "maintenance.issue.patch" ||
-                      !reporterChanged(values, context.value.reporter) ||
-                      !!scalar(values.reporterCorrectionReason, "").trim()))
-        }
-        choicesForValues={(values) =>
-          definition.formKey === "maintenance.assignment.create"
-            ? {
-                ...choices,
-                quoteId: context.children
-                  .filter(
-                    (item) =>
-                      item.providerPartyId === values.providerPartyId &&
-                      "scopeSummary" in item &&
-                      !item.withdrawnAt,
+              : definition.formKey === "maintenance.issue.patch"
+                ? (values, locked, onChange) => (
+                    <GroupedCommandFields
+                      schema={definition.schema}
+                      value={values}
+                      disabled={locked}
+                      onChange={(next) => onChange(record(next))}
+                      choices={choices}
+                      formKey={definition.formKey}
+                      originalReporter={initial.reporter}
+                      propertyId={scalar(context.value.propertyId, "") || undefined}
+                      spaceId={scalar(context.value.spaceId, "") || undefined}
+                    />
                   )
-                  .map((item) => ({
-                    id: scalar(item.id),
-                    label: `${scalar(item.providerDisplayNameSnapshot)} · ${scalar(item.label)}`,
-                  })),
-              }
-            : context.properties
+                : definition.formKey === "maintenance.journal.record"
+                  ? (values, locked, onChange) => (
+                      <WorkCommandFields
+                        formKey={definition.formKey}
+                        schema={definition.schema}
+                        value={values}
+                        disabled={locked}
+                        onChange={(next) => onChange(record(next))}
+                        choices={choices}
+                        issueTerminal={["resolved", "cancelled"].includes(
+                          scalar(context.value.status),
+                        )}
+                      />
+                    )
+                  : undefined
+          }
+          choicesForValues={(values) =>
+            context.properties
               ? {
                   ...choices,
                   ...(definition.formKey === "owner_concern.create"
@@ -609,150 +759,169 @@ export function WorkCommand() {
                       )
                       .map((space) => ({
                         id: space.id,
-                        label: `${space.displayName}${space.status === "archived" ? " · Archived — historical selection required" : ""}`,
+                        label: `${space.displayName}${space.status === "archived" ? " · Archived" : ""}`,
                       })) ?? [],
                 }
               : choices
-        }
-        renderContext={(values, locked, onChange) =>
-          definition.formKey.startsWith("communication.") ? (
-            <CommunicationContext
-              values={values}
-              locked={locked}
-              onChange={onChange}
-              source={context.value}
-            />
-          ) : definition.formKey.startsWith("maintenance.") ? (
-            <>
-              {definition.formKey === "maintenance.issue.create" && (
-                <MaintenanceContext
-                  formKey={definition.formKey}
-                  values={values}
-                  source={context.value}
-                />
-              )}
-              {definition.formKey === "maintenance.journal.record" && (
-                <JournalCommandContext
-                  values={values}
-                  terminal={["resolved", "cancelled"].includes(scalar(context.value.status))}
-                />
-              )}
-              {["maintenance.quote.create", "maintenance.assignment.create"].includes(
-                definition.formKey,
-              ) && <QuoteCommandContext values={values} source={context.value} />}
-              {[
+          }
+          renderContext={(values, locked, onChange) =>
+            definition.formKey.startsWith("communication.") ? (
+              <CommunicationContext values={values} locked={locked} onChange={onChange} />
+            ) : definition.formKey.startsWith("maintenance.") ? (
+              <>
+                {definition.formKey === "maintenance.issue.resolve" &&
+                  upcomingAppointments.length > 0 && (
+                    <div role="alert" className="form-feedback">
+                      <strong>Complete or cancel upcoming appointments first</strong>
+                      <p>
+                        This issue has{" "}
+                        {upcomingAppointments.length === 1
+                          ? "an upcoming scheduled appointment"
+                          : `${upcomingAppointments.length} upcoming scheduled appointments`}
+                        . Finish or cancel {upcomingAppointments.length === 1 ? "it" : "them"}{" "}
+                        before resolving the issue:
+                      </p>
+                      <ul>
+                        {upcomingAppointments.map((appointment) => (
+                          <li key={scalar(appointment.id)}>
+                            {formatScheduledTime(
+                              scalar(appointment.startsAtUtc),
+                              scalar(appointment.scheduledTimezone, ""),
+                            )}{" "}
+                            ·{" "}
+                            <Link
+                              to={workflowUrl(
+                                "maintenance.appointment.finish",
+                                target,
+                                scalar(appointment.id),
+                              )}
+                            >
+                              Complete or cancel appointment
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                {definition.formKey === "maintenance.issue.create" && (
+                  <MaintenanceContext
+                    formKey={definition.formKey}
+                    values={values}
+                    source={context.value}
+                  />
+                )}
+                {definition.formKey === "maintenance.journal.record" && (
+                  <JournalCommandContext
+                    values={values}
+                    terminal={["resolved", "cancelled"].includes(scalar(context.value.status))}
+                  />
+                )}
+                {definition.formKey === "maintenance.quote.create" && (
+                  <QuoteCommandContext values={values} source={context.value} />
+                )}
+                {definition.formKey === "maintenance.expense.archive" && child && (
+                  <UnlinkExpenseSummary
+                    link={workChildren(context.value, "expenseLinks").find(
+                      (item) => scalar(item.id) === child,
+                    )}
+                  />
+                )}
+                {definition.formKey === "maintenance.reporter.correct" && (
+                  <ReporterContext
+                    values={values}
+                    source={context.value}
+                    locked={locked}
+                    onChange={onChange}
+                  />
+                )}
+              </>
+            ) : definition.formKey === "owner_concern.create" ? (
+              <ConcernContext values={values} />
+            ) : null
+          }
+          returnTo={parentTarget}
+          reviewSource={
+            definition.sourceKind
+              ? async () => {
+                  const latest = await source(definition, target);
+                  return { revision: latest.revision, value: latest.value };
+                }
+              : undefined
+          }
+          checkSource={async (values) => {
+            if (definition.formKey === "owner_concern.create") {
+              const problem = concernProblem(values);
+              if (problem) throw new Error(problem);
+            }
+            if (definition.formKey === "maintenance.journal.record") {
+              const problem = journalProblem(
+                values,
+                ["resolved", "cancelled"].includes(scalar(context.value.status)),
+              );
+              if (problem) throw new Error(problem);
+              if (values.correctsEntryId) {
+                const latest = await source(
+                  definition,
+                  target,
+                  undefined,
+                  params.get("journalCursor") ?? undefined,
+                );
+                if (
+                  !latest.children.some(
+                    (item) => item.id === values.correctsEntryId && item.isEffective,
+                  )
+                )
+                  throw new Error(
+                    "Correction target is not effective on this issue's bounded journal page.",
+                  );
+              }
+            }
+            if (definition.formKey === "maintenance.quote.create") {
+              const problem = quoteProblem(values);
+              if (problem) throw new Error(problem);
+            }
+            if (definition.formKey === "maintenance.assignment.create") {
+              const problem = assignmentProblem(values);
+              if (problem) throw new Error(problem);
+              const quote = context.children.find((item) => item.id === values.quoteId);
+              if (values.quoteId && (!quote || quote.providerPartyId !== values.providerPartyId))
+                throw new Error("Select a quote from this issue and Provider.");
+            }
+            if (
+              [
                 "maintenance.issue.create",
                 "maintenance.reporter.correct",
                 "maintenance.issue.patch",
-              ].includes(definition.formKey) && (
-                <ReporterContext
-                  values={values}
-                  source={context.value}
-                  locked={locked}
-                  onChange={onChange}
-                />
-              )}
-            </>
-          ) : definition.formKey.startsWith("owner_concern.") ? (
-            <>
-              {definition.formKey === "owner_concern.create" && (
-                <ConcernOwnerSearch
-                  disabled={locked}
-                  onSelect={(id, name) => {
-                    setIdentities((current) => [
-                      ...current.filter((item) => item.id !== id),
-                      { id, label: name },
-                    ]);
-                    onChange({ ...values, ownerPartyId: id });
-                  }}
-                />
-              )}
-              <ConcernContext values={values} source={context.value} />
-            </>
-          ) : null
-        }
-        returnTo={parentTarget}
-        reviewSource={
-          definition.sourceKind
-            ? async () => {
-                const latest = await source(definition, target);
-                return { revision: latest.revision, value: latest.value };
-              }
-            : undefined
-        }
-        checkSource={async (values) => {
-          if (definition.formKey === "owner_concern.create") {
-            const problem = concernProblem(values);
-            if (problem) throw new Error(problem);
-          }
-          if (definition.formKey === "maintenance.journal.record") {
-            const problem = journalProblem(
-              values,
-              ["resolved", "cancelled"].includes(scalar(context.value.status)),
-            );
-            if (problem) throw new Error(problem);
-            if (values.correctsEntryId) {
-              const latest = await source(
-                definition,
-                target,
-                undefined,
-                params.get("journalCursor") ?? undefined,
-              );
+              ].includes(definition.formKey)
+            ) {
+              const problem = reporterProblem(values);
+              if (problem) throw new Error(problem);
               if (
-                !latest.children.some(
-                  (item) => item.id === values.correctsEntryId && item.isEffective,
-                )
+                definition.formKey === "maintenance.issue.patch" &&
+                reporterChanged(values, context.value.reporter) &&
+                !scalar(values.reporterCorrectionReason, "").trim()
               )
+                throw new Error("Give a reason for correcting the reporter.");
+            }
+            const selectedChild = definition.childKey
+              ? scalar(values[definition.childKey], child)
+              : undefined;
+            if (selectedChild) {
+              const latest = await source(definition, target);
+              if (!latest.children.some((item) => item.id === selectedChild))
                 throw new Error(
-                  "Correction target is not effective on this issue's bounded journal page.",
+                  "The child record does not belong to this source, or lies beyond the bounded selection. Review it before submission.",
                 );
             }
-          }
-          if (definition.formKey === "maintenance.quote.create") {
-            const problem = quoteProblem(values);
-            if (problem) throw new Error(problem);
-          }
-          if (definition.formKey === "maintenance.assignment.create") {
-            const problem = assignmentProblem(values);
-            if (problem) throw new Error(problem);
-            const quote = context.children.find((item) => item.id === values.quoteId);
-            if (values.quoteId && (!quote || quote.providerPartyId !== values.providerPartyId))
-              throw new Error("Select a quote from this issue and Provider.");
-          }
-          if (
-            [
-              "maintenance.issue.create",
-              "maintenance.reporter.correct",
-              "maintenance.issue.patch",
-            ].includes(definition.formKey)
-          ) {
-            const problem = reporterProblem(values);
-            if (problem) throw new Error(problem);
             if (
-              definition.formKey === "maintenance.issue.patch" &&
-              reporterChanged(values, context.value.reporter) &&
-              !scalar(values.reporterCorrectionReason, "").trim()
+              definition.formKey === "maintenance.appointment.finish" &&
+              values.cancelled === true &&
+              !scalar(values.reason).trim()
             )
-              throw new Error("Give a reason for correcting the reporter.");
-          }
-          const selectedChild = definition.childKey
-            ? scalar(values[definition.childKey], child)
-            : undefined;
-          if (selectedChild) {
-            const latest = await source(definition, target);
-            if (!latest.children.some((item) => item.id === selectedChild))
-              throw new Error(
-                "The child record does not belong to this source, or lies beyond the bounded selection. Review it before submission.",
-              );
-          }
-          if (
-            definition.formKey === "maintenance.appointment.finish" &&
-            values.cancelled === true &&
-            !scalar(values.reason).trim()
-          )
-            throw new Error("Cancellation requires a reason.");
-        }}
-      />
+              throw new Error("Cancellation requires a reason.");
+          }}
+        />
+      )}
     </div>
   );
 }

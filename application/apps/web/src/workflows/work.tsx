@@ -2,18 +2,25 @@ import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { filterFormData } from "../shared/instant-filter";
 import { useQuery } from "@tanstack/react-query";
 import { PageAsOf } from "../shared/page-as-of";
-import { MaintenanceFilters, MaintenancePropertyFilter } from "./maintenance-context";
+import {
+  IssueStatusCheckboxes,
+  MaintenanceFilters,
+  MaintenancePropertyFilter,
+  parseIssueStatuses,
+  serializeIssueStatuses,
+  type IssueStatus,
+} from "./maintenance-context";
 import { ConcernFilters } from "./concern-filters";
 import { MaintenanceEvidenceArchive } from "./maintenance-evidence";
 import { useState } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
-import { SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { AttentionQueue, AttentionSection, type AttentionItem } from "@epm/ui";
+import { AttentionQueue } from "@epm/ui";
 import type { components } from "@epm/contracts/generated";
-import { record, scalar, workflows } from "@epm/contracts/workflows";
+import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { CommandLinks, CommandLoader } from "./command";
+import { CommandLinks } from "./command";
 import { TaskCompletion, TaskOutcome } from "./task-controls";
 import { readResult } from "./reads";
 import { WorkCommand } from "./work-command";
@@ -62,14 +69,24 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
             Record concern
           </Link>
         </header>
+      ) : current === "task" ? (
+        <>
+          <ParentBackLink to="/home">← Back to Home</ParentBackLink>
+          <header className="maintenance-directory-heading">
+            <h2>Tasks</h2>
+            <CommandLinks
+              keys={["task.create"]}
+              title="Task actions"
+              asButtons
+              collapsible={false}
+            />
+          </header>
+          <TaskSummaryBar />
+        </>
       ) : (
         <>
           <h2>
-            {current === "task"
-              ? "Tasks"
-              : current === "communication"
-                ? "Conversations"
-                : "Maintenance and owner concerns"}
+            {current === "communication" ? "Conversations" : "Maintenance and owner concerns"}
           </h2>
           <p>
             Recording a conversation does not send a message. Completing a task or appointment does
@@ -85,16 +102,8 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
               Conversations
             </Link>{" "}
             <Link to="/conversations?intake=true">Retained sources</Link>{" "}
-            <Link to="/tasks" aria-current={current === "task" ? "page" : undefined}>
-              Tasks
-            </Link>
+            <Link to="/tasks">Tasks</Link>
           </nav>
-        </>
-      )}
-      {current === "task" && (
-        <>
-          <TaskQuickAdd />
-          <TaskSummary />
         </>
       )}
       {(current === "issue" || current === "concern") && (
@@ -129,6 +138,8 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
   const follow = kind === "task" && params.get("followUps") === "true";
   const priority = params.get("priority") ?? undefined;
   const due = params.get("due") ?? undefined;
+  const selectedIssueStatuses = kind === "issue" ? parseIssueStatuses(status) : [];
+  const apiIssueStatus = selectedIssueStatuses.length === 1 ? selectedIssueStatuses[0] : undefined;
   const result = useQuery({
     queryKey: scope.key("work-directory", kind, params.toString()),
     retry: false,
@@ -143,7 +154,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   propertyId,
                   cursor,
                   pageSize: 25,
-                  status: status as "open" | "in_progress" | "resolved" | "cancelled" | undefined,
+                  status: apiIssueStatus,
                   spaceId: params.get("spaceId") ?? undefined,
                   reporterRole:
                     (params.get("reporterRole") as
@@ -280,8 +291,23 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
         ];
   return (
     <section aria-label="Work directory">
-      {kind !== "issue" && kind !== "concern" && (
-        <CommandLinks keys={[kind === "communication" ? "communication.create" : "task.create"]} />
+      {kind === "communication" && <CommandLinks keys={["communication.create"]} />}
+      {kind === "issue" && (
+        <IssueStatusCheckboxes
+          selected={selectedIssueStatuses}
+          onChange={(next) => {
+            const updated = new URLSearchParams(params);
+            updated.delete("cursor");
+            const serialized = serializeIssueStatuses(next);
+            if (serialized) updated.set("status", serialized);
+            else updated.delete("status");
+            setParams(updated, {
+              state: navigationState,
+              replace: true,
+              preventScrollReset: true,
+            });
+          }}
+        />
       )}
       {kind === "concern" ? (
         <ConcernFilters key={params.toString()} />
@@ -354,26 +380,26 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
             setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
           }}
         >
-          <label>
-            Status
-            <select name="status" defaultValue={status ?? ""}>
-              <option value="">All statuses</option>
-              {statuses.map((item) => (
-                <option key={item} value={item}>
-                  {workLabel(item)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {kind === "issue" && <MaintenancePropertyFilter key={propertyId ?? "all"} />}
-          {kind !== "task" && kind !== "issue" && (
+          {kind === "issue" ? (
+            <input type="hidden" name="status" value={status ?? ""} />
+          ) : (
             <label>
-              Property ID
-              <input name="propertyId" defaultValue={propertyId} />
+              Status
+              <select name="status" defaultValue={status ?? ""}>
+                <option value="">All statuses</option>
+                {statuses.map((item) => (
+                  <option key={item} value={item}>
+                    {workLabel(item)}
+                  </option>
+                ))}
+              </select>
             </label>
           )}
+          {(kind === "issue" || kind === "communication") && (
+            <MaintenancePropertyFilter key={propertyId ?? "all"} />
+          )}
           {kind === "issue" && <MaintenanceFilters />}
-          {(kind === "communication" || kind === "task") && (
+          {kind === "communication" && (
             <>
               <label>
                 Related entity type
@@ -449,31 +475,49 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   ))}
                 </select>
               </label>
-              <label>
-                Due period
-                <select name="due" defaultValue={due ?? ""} disabled={follow}>
-                  <option value="">All due dates</option>
-                  <option value="overdue">Overdue</option>
-                  <option value="today">Today</option>
-                  <option value="next7days">Next 7 days</option>
-                  <option value="nodate">No due date</option>
-                </select>
-              </label>
-              <label>
-                <input type="checkbox" name="followUps" value="true" defaultChecked={follow} />
-                Waiting follow-ups
-              </label>
-              <label>
-                Follow-up state
-                <select name="state" defaultValue={params.get("state") ?? ""}>
-                  <option value="">All follow-ups</option>
-                  {["scheduled", "due", "overdue", "unscheduled"].map((item) => (
-                    <option key={item} value={item}>
-                      {workLabel(item)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {!follow && (
+                <label>
+                  Due period
+                  <select name="due" defaultValue={due ?? ""}>
+                    <option value="">All due dates</option>
+                    <option value="overdue">Overdue</option>
+                    <option value="today">Today</option>
+                    <option value="next7days">Next 7 days</option>
+                    <option value="nodate">No due date</option>
+                  </select>
+                </label>
+              )}
+              {follow && (
+                <label>
+                  Follow-up state
+                  <select name="state" defaultValue={params.get("state") ?? ""}>
+                    <option value="">All follow-ups</option>
+                    {["scheduled", "due", "overdue", "unscheduled"].map((item) => (
+                      <option key={item} value={item}>
+                        {workLabel(item)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {(entityType || entityId) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.delete("entityType");
+                    next.delete("entityId");
+                    next.delete("cursor");
+                    setParams(next, {
+                      state: navigationState,
+                      replace: true,
+                      preventScrollReset: true,
+                    });
+                  }}
+                >
+                  Clear related record filter
+                </button>
+              )}
             </>
           )}
         </DynamicFilterForm>
@@ -489,154 +533,161 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
           Retry loading issues
         </button>
       )}
-      {result.data && (
-        <>
-          {"matchingTotal" in result.data && (
-            <p>{String(result.data.matchingTotal)} matching follow-ups</p>
-          )}
-          {"asOf" in result.data && <PageAsOf asOf={String(result.data.asOf)} />}
-          {result.data.items.length === 0 && (
-            <p className={kind === "issue" ? "maintenance-directory-empty" : undefined}>
-              {kind === "issue" ? (
-                "No maintenance issues match these filters."
-              ) : (
-                <>
-                  No matching recorded items on this page. This does not establish that no problems
-                  exist.
-                </>
+      {result.data &&
+        (() => {
+          const visibleItems =
+            kind === "issue"
+              ? result.data.items.filter((item) =>
+                  selectedIssueStatuses.includes(item.status as IssueStatus),
+                )
+              : result.data.items;
+          return (
+            <>
+              {"matchingTotal" in result.data && (
+                <p>{String(result.data.matchingTotal)} matching follow-ups</p>
               )}
-            </p>
-          )}
-          {follow && "asOf" in result.data && "matchingTotal" in result.data ? (
-            <AttentionQueue
-              showCaptureTime={false}
-              kind="waiting"
-              asOf={String(result.data.asOf)}
-              total={Number(result.data.matchingTotal)}
-              emptyMessage="No matching recorded follow-ups."
-              items={result.data.items.map((item) => ({
-                sourceKey: `task:${item.id}`,
-                title: scalar(record(item).title),
-                status: workLabel(scalar(record(item).followUpState)),
-                summary: `Waiting for ${scalar(record(item).waitingForLabel)} · ${workLabel(scalar(record(item).taskDeadlineState))}`,
-                renderDetails: () => (
-                  <>
-                    <p>
-                      Follow-up:{" "}
-                      {record(item).followUpAt
-                        ? formatScheduledTime(
-                            scalar(record(item).followUpAt),
-                            scalar(record(item).followUpTimezone, ""),
-                          )
-                        : "Not scheduled"}
-                    </p>
-                    <p>
-                      Task deadline:{" "}
-                      {record(item).dueAtUtc
-                        ? formatScheduledTime(
-                            scalar(record(item).dueAtUtc),
-                            scalar(record(item).dueTimezone, ""),
-                          )
-                        : "Not recorded"}
-                    </p>
-                    <p>Priority: {workLabel(scalar(record(item).priority))}</p>
-                    <p>Waiting does not resolve the original source or change its deadline.</p>
-                    <Link to={workUrl("task", item.id)}>Review Task and follow-up</Link>
-                  </>
-                ),
-              }))}
-            />
-          ) : (
-            <ul className={kind === "issue" ? "maintenance-issue-grid" : "work-directory-grid"}>
-              {result.data.items.map((item) => (
-                <li key={item.id}>
-                  {kind === "issue" && "reporter" in item ? (
-                    <Link className="maintenance-issue-card" to={workUrl("issue", item.id)}>
-                      <div className="maintenance-issue-card-heading">
-                        <h3>{item.summary}</h3>
-                        <span className={`maintenance-issue-status issue-status-${item.status}`}>
-                          {workLabel(item.status)}
-                        </span>
-                      </div>
-                      <p className="maintenance-issue-property">
-                        {item.property.displayName}
-                        {item.space ? ` · ${item.space.displayName}` : ""}
-                      </p>
-                      <div className="maintenance-issue-tags">
-                        <span
-                          className={`maintenance-issue-priority issue-priority-${item.priority}`}
-                        >
-                          {workLabel(item.priority)} priority
-                        </span>
-                        <span>{workLabel(item.category)}</span>
-                      </div>
-                      <p className="maintenance-issue-reported">
-                        Recorded {formatHomeTime(item.reportedAtUtc)} · {item.reporter.displayName}
-                      </p>
-                    </Link>
-                  ) : (
-                    <article className="work-directory-card">
-                      <header className="work-directory-card-heading">
-                        <h3>
-                          <Link to={workUrl(kind, item.id)}>
-                            {scalar(
-                              record(item).summary ?? record(item).subject ?? record(item).title,
-                            )}
-                          </Link>
-                        </h3>
-                        <span className="maintenance-issue-status">{workLabel(item.status)}</span>
-                      </header>
-                      <WorkDirectoryFacts kind={kind} value={record(item)} />
-                      {kind === "task" && (
-                        <>
-                          <TaskOutcome value={record(item)} />
-                          {["open", "in_progress"].includes(item.status) && (
-                            <details>
-                              <summary>Task details and completion</summary>
-                              <p>
-                                Task deadline:{" "}
-                                {record(item).dueAtUtc
-                                  ? formatScheduledTime(
-                                      scalar(record(item).dueAtUtc),
-                                      scalar(record(item).dueTimezone, ""),
-                                    )
-                                  : "No due date"}
-                              </p>
-                              <TaskCompletion value={record(item)} />
-                            </details>
+              {"asOf" in result.data && <PageAsOf asOf={String(result.data.asOf)} />}
+              {visibleItems.length === 0 && (
+                <p className={kind === "issue" ? "maintenance-directory-empty" : undefined}>
+                  {kind === "issue"
+                    ? "No maintenance issues match these filters."
+                    : kind === "task"
+                      ? "No tasks match these filters."
+                      : "No matching items on this page."}
+                </p>
+              )}
+              {follow && "asOf" in result.data && "matchingTotal" in result.data ? (
+                <AttentionQueue
+                  showCaptureTime={false}
+                  kind="waiting"
+                  asOf={String(result.data.asOf)}
+                  total={Number(result.data.matchingTotal)}
+                  emptyMessage="No matching recorded follow-ups."
+                  items={result.data.items.map((item) => ({
+                    sourceKey: `task:${item.id}`,
+                    title: scalar(record(item).title),
+                    status: workLabel(scalar(record(item).followUpState)),
+                    summary: `Waiting for ${scalar(record(item).waitingForLabel)} · ${workLabel(scalar(record(item).taskDeadlineState))}`,
+                    renderDetails: () => (
+                      <>
+                        <p>
+                          Follow-up:{" "}
+                          {record(item).followUpAt
+                            ? formatScheduledTime(
+                                scalar(record(item).followUpAt),
+                                scalar(record(item).followUpTimezone, ""),
+                              )
+                            : "Not scheduled"}
+                        </p>
+                        <p>
+                          Task deadline:{" "}
+                          {record(item).dueAtUtc
+                            ? formatScheduledTime(
+                                scalar(record(item).dueAtUtc),
+                                scalar(record(item).dueTimezone, ""),
+                              )
+                            : "Not recorded"}
+                        </p>
+                        <p>Priority: {workLabel(scalar(record(item).priority))}</p>
+                        <Link to={workUrl("task", item.id)}>Review task and follow-up</Link>
+                      </>
+                    ),
+                  }))}
+                />
+              ) : (
+                <ul className={kind === "issue" ? "maintenance-issue-grid" : "work-directory-grid"}>
+                  {visibleItems.map((item) => (
+                    <li key={item.id}>
+                      {kind === "issue" && "reporter" in item ? (
+                        <Link className="maintenance-issue-card" to={workUrl("issue", item.id)}>
+                          <div className="maintenance-issue-card-heading">
+                            <h3>{item.summary}</h3>
+                            <span
+                              className={`maintenance-issue-status issue-status-${item.status}`}
+                            >
+                              {workLabel(item.status)}
+                            </span>
+                          </div>
+                          <p className="maintenance-issue-property">
+                            {item.property.displayName}
+                            {item.space ? ` · ${item.space.displayName}` : ""}
+                          </p>
+                          <div className="maintenance-issue-tags">
+                            <span
+                              className={`maintenance-issue-priority issue-priority-${item.priority}`}
+                            >
+                              {workLabel(item.priority)} priority
+                            </span>
+                            <span>{workLabel(item.category)}</span>
+                          </div>
+                          <p className="maintenance-issue-reported">
+                            Recorded {formatHomeTime(item.reportedAtUtc)} ·{" "}
+                            {item.reporter.displayName}
+                          </p>
+                        </Link>
+                      ) : (
+                        <article className="work-directory-card">
+                          <header className="work-directory-card-heading">
+                            <h3>
+                              <Link to={workUrl(kind, item.id)}>
+                                {scalar(
+                                  record(item).summary ??
+                                    record(item).subject ??
+                                    record(item).title,
+                                )}
+                              </Link>
+                            </h3>
+                            <span className="maintenance-issue-status">
+                              {workLabel(item.status)}
+                            </span>
+                          </header>
+                          <WorkDirectoryFacts kind={kind} value={record(item)} />
+                          {kind === "task" && (
+                            <>
+                              <TaskOutcome value={record(item)} />
+                              <TaskCompletion
+                                value={record(item)}
+                                onMutated={() => {
+                                  void result.refetch();
+                                }}
+                              />
+                            </>
                           )}
-                        </>
+                        </article>
                       )}
-                    </article>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {result.data.nextCursor && (
-            <button
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                next.set("cursor", result.data.nextCursor!);
-                setParams(next, { state: navigationState, preventScrollReset: true });
-              }}
-            >
-              {kind === "issue" ? "Next issues" : "Next work page"}
-            </button>
-          )}
-          {cursor && (
-            <button
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                next.delete("cursor");
-                setParams(next, { state: navigationState, preventScrollReset: true });
-              }}
-            >
-              {kind === "issue" ? "Back to first page" : "First work page"}
-            </button>
-          )}
-        </>
-      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {result.data.nextCursor && (
+                <button
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.set("cursor", result.data.nextCursor!);
+                    setParams(next, { state: navigationState, preventScrollReset: true });
+                  }}
+                >
+                  {kind === "issue"
+                    ? "Next issues"
+                    : kind === "task"
+                      ? "Next tasks"
+                      : "Next work page"}
+                </button>
+              )}
+              {cursor && (
+                <button
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.delete("cursor");
+                    setParams(next, { state: navigationState, preventScrollReset: true });
+                  }}
+                >
+                  {kind === "issue" || kind === "task" ? "Back to first page" : "First work page"}
+                </button>
+              )}
+            </>
+          );
+        })()}
     </section>
   );
 }
@@ -685,31 +736,14 @@ function WorkDirectoryFacts({ kind, value }: { kind: WorkKind; value: Record<str
   );
 }
 
-function TaskQuickAdd() {
-  const [opened, setOpened] = useState(false);
-  const definition = workflows.find((item) => item.formKey === "task.create")!;
-  if (!opened)
-    return (
-      <button type="button" onClick={() => setOpened(true)}>
-        Quick add task
-      </button>
-    );
-  return (
-    <section aria-label="Quick add task">
-      <CommandLoader
-        embedded
-        showParentLink={false}
-        definition={definition}
-        revision={0}
-        initial={{ priority: "normal", isAllDay: false }}
-        returnTo="/tasks"
-      />
-    </section>
-  );
-}
-
-function TaskSummary() {
+function TaskSummaryBar() {
   const { scope } = useWorkspace();
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const navigationState: unknown = location.state;
+  const follow = params.get("followUps") === "true";
+  const status = params.get("status") ?? "";
+  const due = params.get("due") ?? "";
   const result = useQuery({
     queryKey: scope.key("task-work-summary"),
     queryFn: async ({ signal }) =>
@@ -717,67 +751,101 @@ function TaskSummary() {
         await api.GET("/api/tasks/summary", { signal, params: { query: { limitPerBucket: 10 } } }),
       ),
   });
+  function selectView(view: "all" | "open" | "in_progress" | "waiting" | "completed") {
+    const next = new URLSearchParams(params);
+    next.delete("cursor");
+    next.delete("due");
+    next.delete("state");
+    if (view === "waiting") {
+      next.set("followUps", "true");
+      next.delete("status");
+    } else if (view === "all") {
+      next.delete("followUps");
+      next.delete("status");
+    } else {
+      next.delete("followUps");
+      next.set("status", view);
+    }
+    setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
+  }
+  function toggleDue(bucket: "overdue" | "today" | "next7days") {
+    const next = new URLSearchParams(params);
+    next.delete("cursor");
+    next.delete("followUps");
+    next.delete("state");
+    if (status === "completed" || status === "cancelled") next.delete("status");
+    if (due === bucket && !follow) next.delete("due");
+    else next.set("due", bucket);
+    setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
+  }
+  const activeView = follow
+    ? "waiting"
+    : status === "open" || status === "in_progress" || status === "completed"
+      ? status
+      : "all";
   return (
-    <section aria-label="Task deadlines and reminders">
-      <h3>Deadlines and reminders</h3>
-      {result.isPending && <p role="status">Loading deadline summary…</p>}
-      {result.error && <p role="alert">Deadline summary unavailable: {result.error.message}</p>}
+    <section className="task-summary-bar" aria-label="Task views and deadlines">
+      <div className="task-view-pills" role="group" aria-label="Task view">
+        {(
+          [
+            ["all", "All tasks"],
+            ["open", "Open"],
+            ["in_progress", "In progress"],
+            ["waiting", "Waiting"],
+            ["completed", "Completed"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className="task-filter-chip"
+            aria-pressed={activeView === key}
+            onClick={() => selectView(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {result.data && (
         <>
           <PageAsOf asOf={result.data.asOf} priority={1} />
-          {(["overdue", "today", "next7days"] as const).map((key) => (
-            <AttentionSection
-              showCaptureTime={false}
-              key={key}
-              title={
-                key === "next7days"
-                  ? "Upcoming Task deadlines"
-                  : key === "overdue"
-                    ? "Overdue Tasks"
-                    : "Tasks due today"
-              }
-              total={result.data[`${key}Total`]}
-              asOf={result.data.asOf}
-              emptyMessage="No matching Task deadlines in this response."
-              items={result.data[key].map(taskAttentionItem)}
-            />
-          ))}
-          <h4>Due reminders · {result.data.dueRemindersTotal}</h4>
-          {result.data.dueReminders.map((item) => (
-            <article className="child-record-card due-reminder-card" key={item.id}>
-              <header className="child-record-heading">
-                <h5>
-                  <Link to={workUrl("task", item.taskId)}>{item.taskTitle}</Link>
-                </h5>
-                <span className="record-pill">Due</span>
-              </header>
-              <time dateTime={item.remindAtUtc}>
-                {formatHomeSchedule({ at: item.remindAtUtc })}
-              </time>
-            </article>
-          ))}
+          <div className="task-deadline-chips" role="group" aria-label="Deadline summary">
+            {(
+              [
+                ["overdue", "Overdue", result.data.overdueTotal],
+                ["today", "Due today", result.data.todayTotal],
+                ["next7days", "Next 7 days", result.data.next7daysTotal],
+              ] as const
+            ).map(([bucket, label, total]) => (
+              <button
+                key={bucket}
+                type="button"
+                className="task-filter-chip"
+                data-attention={bucket === "overdue" && total > 0 ? "true" : undefined}
+                aria-pressed={!follow && due === bucket}
+                onClick={() => toggleDue(bucket)}
+              >
+                {label} ({total})
+              </button>
+            ))}
+          </div>
+          {result.data.dueRemindersTotal > 0 && (
+            <div className="task-due-reminders" aria-label="Due reminders">
+              <strong>Due reminders ({result.data.dueRemindersTotal}):</strong>{" "}
+              {result.data.dueReminders.map((item, index) => (
+                <span key={item.id}>
+                  {index > 0 ? " · " : ""}
+                  <Link to={workUrl("task", item.taskId)}>{item.taskTitle}</Link> (
+                  <time dateTime={item.remindAtUtc}>
+                    {formatHomeSchedule({ at: item.remindAtUtc })}
+                  </time>
+                  )
+                </span>
+              ))}
+            </div>
+          )}
         </>
       )}
     </section>
   );
-}
-
-function taskAttentionItem(item: components["schemas"]["TaskResponse"]): AttentionItem {
-  return {
-    sourceKey: `task:${item.id}`,
-    title: item.title,
-    summary: `${workLabel(item.priority)}${item.isWaiting ? ` · Waiting for ${item.waitingForLabel}` : ""}`,
-    status: workLabel(item.status),
-    renderDetails: () => (
-      <>
-        <p>
-          Task deadline:{" "}
-          {formatHomeSchedule({ at: item.dueAtUtc, timeZone: item.dueTimezone }) || "Not scheduled"}
-        </p>
-        <p>Completing this Task does not resolve its related issue or verify physical work.</p>
-        <TaskCompletion value={item} />
-        <Link to={workUrl("task", item.id)}>Review Task and actions</Link>
-      </>
-    ),
-  };
 }

@@ -219,6 +219,9 @@ class SQLiteLeaseContextReader:
                 LeaseTerminationCaseModel.status.in_(("accepted", "completed")),
                 LeaseTerminationProposalModel.status == "accepted",
             )
-            .order_by(LeaseTerminationProposalModel.created_at.desc())
+            .order_by(
+                LeaseTerminationProposalModel.created_at.desc(),
+                LeaseTerminationProposalModel.id.desc(),
+            )
             .limit(1)
         ).scalar_one_or_none()

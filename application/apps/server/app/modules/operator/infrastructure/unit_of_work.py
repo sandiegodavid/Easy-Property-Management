@@ -10,6 +10,9 @@ from app.modules.finance.application.money_ports import MoneyContextReader
 from app.modules.portfolio.application.directory_ports import PortfolioDirectoryReader
 from app.modules.tasks.application.ports import TaskContextReader
 from app.modules.operator.infrastructure.overview_sources import OverviewSources
+from app.modules.operator.infrastructure.coverage_attention_reader import (
+    SQLiteCoverageAttentionReader,
+)
 from app.modules.finance.application.money_models import MoneyBusy, MoneyUnavailable
 from app.modules.operator.application.search_ports import MetadataSearchRegistry
 from app.modules.operator.application.coverage_sources import CoverageSources
@@ -185,28 +188,16 @@ class SQLiteOperatorTransaction:
             groups = self.overview.portfolio.coverage_preview_groups(
                 self.connection, kind, ids, query, as_of=as_of
             )
-            pages = self.coverage.portfolio.previews_for_groups(
+            return SQLiteCoverageAttentionReader(self.coverage).previews_for_groups(
                 self.connection,
                 groups,
                 as_of=as_of,
-                include_history=query.status != "active"
-                if kind == "property"
-                else query.relationship_scope != "current",
+                include_history=(
+                    query.status != "active"
+                    if kind == "property"
+                    else query.relationship_scope != "current"
+                ),
             )
-            items = self._coverage_items(
-                [row for page in pages.values() for row in page.items], as_of
-            )
-            return {
-                key: ReadPage(
-                    page.total,
-                    [
-                        items[CoverageSubject(row["subject_kind"], row["id"]), row["area"]]
-                        for row in page.items
-                    ],
-                    None,
-                )
-                for key, page in pages.items()
-            }
         except DBAPIError as error:
             raise OperatorSectionUnavailable("Coverage source could not be read safely.") from error
 
@@ -233,6 +224,23 @@ class SQLiteOperatorTransaction:
             )
             .mappings()
             .first()
+        )
+
+    def coverage_reviews(self, subject, area, *, limit=20):
+        table = OperatorCoverageReviewModel.__table__
+        return list(
+            self.connection.execute(
+                select(table)
+                .where(
+                    table.c.subject_kind == subject.kind,
+                    table.c.subject_id == subject.id,
+                    table.c.area == area,
+                )
+                .order_by(literal_column("rowid").desc())
+                .limit(limit)
+            )
+            .mappings()
+            .all()
         )
 
     def coverage_operation(self, key):

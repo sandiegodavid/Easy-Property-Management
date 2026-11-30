@@ -135,9 +135,9 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
     has: page.getByRole("heading", { name: "Willow House — Prepaid", exact: true }),
   });
   await card.getByRole("link").first().click();
-  await expect(page).toHaveURL(/\/leases\/[^/]+\/details$/);
-  await page.getByRole("link", { name: "View rent and deposits →", exact: true }).click();
-  await expect(page).toHaveURL(/\/money\?leaseId=[^&]+$/);
+  await expect(page).toHaveURL(/\/leases\/[^/]+$/);
+  await page.getByRole("link", { name: "View rent", exact: true }).click();
+  await expect(page).toHaveURL(/\/money\?tab=rent&leaseId=[^&]+$/);
   await expect(page.getByText(/Showing this lease.s records./)).toBeVisible();
   const rent = page.getByRole("region", { name: "Rent records", exact: true });
   await expect(rent.getByRole("article")).toHaveCount(2);
@@ -156,7 +156,15 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
 test("expenses tab lists the seeded paid expenses", async ({ page }) => {
   await page.goto("/money?tab=expenses");
   const records = page.getByRole("region", { name: "Expenses records", exact: true });
-  await expect(records.getByRole("article")).toHaveCount(25);
+  const group = records.getByRole("region", {
+    name: "Birch Townhome — Rent Follow-up",
+    exact: true,
+  });
+  await expect(group.getByRole("article")).toHaveCount(3);
+  await group.getByRole("button", { name: "Next page", exact: true }).click();
+  await expect(group.getByRole("status")).toContainText("Page 2 of 2");
+  await expect(group.getByRole("article")).toHaveCount(1);
+  await expect(records.getByRole("button", { name: "Next results", exact: true })).toBeVisible();
   await expect(records.getByRole("combobox", { name: "Paid by", exact: true })).toBeVisible();
   const first = records.getByRole("article").first();
   await expect(first.getByText("You", { exact: true })).toBeVisible();
@@ -201,9 +209,27 @@ test("late fees tab lists paid and unpaid assessments and filters by payment sta
   await expect(queue).toBeVisible();
   await expect(queue).toContainText("Assessed USD 160.00");
   await expect(queue).toContainText("Assessed USD 100.00");
-  await expect(queue).toContainText("USD 50.00 initial + (8 day(s) × USD 10.00/day) = USD 130.00");
-  await expect(queue).toContainText("min(USD 130.00, USD 100.00 cap) = USD 100.00");
-  await expect(queue).toContainText("USD 3,200.00 × 5.00% = USD 160.00");
+  const birch = queue.getByRole("region", { name: "Birch Townhome — Rent Follow-up", exact: true });
+  const office = queue.getByRole("region", { name: "Owner 2 Office", exact: true });
+  for (const group of [birch, office]) {
+    await group.getByText(/^Rent period /).click();
+    await group.getByText("Calculation breakdown", { exact: true }).click();
+    await expect(group.getByRole("list", { name: "Frozen calculation steps" })).toBeVisible();
+  }
+  const birchSteps = birch.getByRole("list", { name: "Frozen calculation steps" });
+  const officeSteps = office.getByRole("list", { name: "Frozen calculation steps" });
+  await expect(
+    birchSteps.getByRole("listitem").filter({ hasText: "Fee calculation" }).getByRole("definition"),
+  ).toHaveText(["USD 50.00", "USD 10.00 per day", "8", "USD 130.00"]);
+  await expect(
+    birchSteps.getByRole("listitem").filter({ hasText: "Fee after cap" }).getByRole("definition"),
+  ).toHaveText(["USD 130.00", "USD 100.00", "USD 100.00"]);
+  await expect(
+    officeSteps
+      .getByRole("listitem")
+      .filter({ hasText: "Fee calculation" })
+      .getByRole("definition"),
+  ).toHaveText(["USD 3,200.00", "5.00%", "USD 160.00"]);
 
   await queue.getByLabel("Payment status").selectOption({ label: "Unpaid" });
   await expect(queue).toContainText("Assessed USD 160.00");
@@ -214,10 +240,18 @@ test("late fees tab lists paid and unpaid assessments and filters by payment sta
   await expect(queue).not.toContainText("Assessed USD 160.00");
 });
 
-test("reporting tab shows late fees received from seeded payments", async ({ page }) => {
+test("reporting tab shows late fees received from seeded payments", async ({ page, request }) => {
+  const response = await request.get("/api/rent-expectations");
+  expect(response.ok(), await response.text()).toBe(true);
+  const { items } = (await response.json()) as { items: { dueOn: string }[] };
+  const dueDates = items.map(({ dueOn }) => dueOn).sort();
+  expect(dueDates.length).toBeGreaterThan(1);
   await page.goto("/money?tab=reporting");
   const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
-  await expect(reporting).toBeVisible();
+  await reporting.getByLabel("Reporting from (required)", { exact: true }).fill(dueDates[0]);
+  await reporting
+    .getByLabel("Reporting through (required)", { exact: true })
+    .fill(dueDates.at(-1)!);
   await expect(reporting).toContainText("Late fees received");
   await expect(reporting).toContainText("USD 105.00");
 });

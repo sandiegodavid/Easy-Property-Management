@@ -1,8 +1,11 @@
 """Lease-owned location join composed with portfolio-owned relations."""
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
-from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel
+from app.modules.leases.infrastructure.sqlalchemy_models import (
+    LeaseModel,
+    LeaseParticipantModel,
+)
 from app.modules.portfolio.application.location_ports import PortfolioLocationRelations
 
 
@@ -28,4 +31,55 @@ class SQLiteLeaseLocationRelation:
                 ).outerjoin(properties, spaces.c.property_id == properties.c.property_id)
             )
             .subquery("lease_locations")
+        )
+
+    def tenant_properties(self):
+        spaces, properties = self.portfolio.spaces(), self.portfolio.properties()
+        participant = LeaseParticipantModel.__table__
+        lease = LeaseModel.__table__
+        status_rank = case(
+            (lease.c.status == "executed", 0),
+            (lease.c.status == "draft", 1),
+            else_=2,
+        )
+        ranked = (
+            select(
+                participant.c.tenant_party_id,
+                properties.c.property_name,
+                func.min(status_rank).label("best_rank"),
+            )
+            .select_from(
+                participant.join(lease, participant.c.lease_id == lease.c.id)
+                .join(spaces, lease.c.space_id == spaces.c.space_id)
+                .join(properties, spaces.c.property_id == properties.c.property_id)
+            )
+            .where(lease.c.status != "void")
+            .group_by(participant.c.tenant_party_id, properties.c.property_name)
+            .subquery("tenant_property_ranks")
+        )
+        best = (
+            select(
+                ranked.c.tenant_party_id,
+                func.min(ranked.c.best_rank).label("min_rank"),
+            )
+            .group_by(ranked.c.tenant_party_id)
+            .subquery("tenant_property_best")
+        )
+        ordered = (
+            select(ranked.c.tenant_party_id, ranked.c.property_name)
+            .join(
+                best,
+                (ranked.c.tenant_party_id == best.c.tenant_party_id)
+                & (ranked.c.best_rank == best.c.min_rank),
+            )
+            .order_by(ranked.c.tenant_party_id, func.lower(ranked.c.property_name))
+            .subquery("tenant_property_ordered")
+        )
+        return (
+            select(
+                ordered.c.tenant_party_id,
+                func.group_concat(ordered.c.property_name, ", ").label("property_context"),
+            )
+            .group_by(ordered.c.tenant_party_id)
+            .subquery("tenant_properties")
         )

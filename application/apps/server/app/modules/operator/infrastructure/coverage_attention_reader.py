@@ -10,7 +10,13 @@ from app.modules.operator.application.coverage_sources import CoverageSources
 from app.modules.operator.application.coverage_models import coverage_view
 from app.modules.operator.infrastructure.sqlalchemy_models import OperatorCoverageReviewModel
 from app.modules.portfolio.application.coverage_ports import CoverageLocation
-from app.platform.coverage import CoverageSubject, CoverageFacts, CoverageResolution
+from app.platform.context_reads import ReadPage
+from app.platform.coverage import (
+    COVERAGE_PREVIEW_LIMIT,
+    CoverageSubject,
+    CoverageFacts,
+    CoverageResolution,
+)
 from app.platform.attention_reads import (
     AttentionFact,
     AttentionKey,
@@ -25,8 +31,17 @@ class SQLiteCoverageAttentionReader:
         self.sources = sources
 
     def facts(self, connection, window):
+        return self._facts(connection, as_of=window.as_of, property_id=window.property_id)
+
+    def _facts(
+        self, connection, *, as_of, property_id=None, property_ids=None, include_history=False
+    ):
         locations = self.sources.portfolio.portfolio_facts(
-            connection, as_of=window.as_of, property_id=window.property_id
+            connection,
+            as_of=as_of,
+            property_id=property_id,
+            property_ids=property_ids,
+            include_history=include_history,
         )
         contexts = self.sources.leases.context_relation(connection, locations)
         financial = self.sources.finance.fact_relation(connection, contexts)
@@ -92,7 +107,7 @@ class SQLiteCoverageAttentionReader:
             financial.c.finance_facts,
             maintenance.c.revision,
             review,
-            func.json_quote(window.as_of.isoformat()),
+            func.json_quote(as_of.isoformat()),
             func.json_quote(financial.c.id),
         )
         views = (
@@ -128,6 +143,63 @@ class SQLiteCoverageAttentionReader:
                 + views.c.area
             ).label("identity"),
         ).cte("classified_coverage")
+
+    def previews_for_groups(self, connection, groups, *, as_of, include_history):
+        # Keep the membership relation out of the deeply nested coverage source graph.
+        property_ids = connection.scalars(select(groups.c.property_id).distinct()).all()
+        groups = select(groups).cte("review_preview_groups")
+        facts = self._facts(
+            connection,
+            as_of=as_of,
+            property_ids=property_ids,
+            include_history=include_history,
+        )
+        f = facts.c
+        ranked = (
+            select(
+                groups.c.group_id,
+                groups.c.property_name,
+                f.property_id,
+                f.title,
+                f.view,
+                func.count().over(partition_by=groups.c.group_id).label("total"),
+                func.row_number()
+                .over(
+                    partition_by=groups.c.group_id,
+                    order_by=(
+                        f.priority,
+                        func.unicode_casefold(groups.c.property_name),
+                        func.unicode_casefold(f.title),
+                        f.identity,
+                    ),
+                )
+                .label("position"),
+            )
+            .select_from(facts)
+            .join(groups, groups.c.property_id == f.property_id)
+            .where(
+                f.area != "maintenance",
+                f.state.in_(("missing_required_information", "needs_review")),
+            )
+            .subquery()
+        )
+        rows = connection.execute(
+            select(ranked)
+            .where(ranked.c.position <= COVERAGE_PREVIEW_LIMIT)
+            .order_by(ranked.c.group_id, ranked.c.position)
+        ).mappings()
+        result = {}
+        for row in rows:
+            total, items = result.setdefault(row["group_id"], (row["total"], []))
+            items.append(
+                {
+                    **json.loads(row["view"]),
+                    "subjectName": row["title"],
+                    "propertyId": row["property_id"],
+                    "propertyName": row["property_name"],
+                }
+            )
+        return {key: ReadPage(total, items, None) for key, (total, items) in result.items()}
 
     def attention(self, connection, window):
         if window.collection != "information_review" or window.source_kind not in (

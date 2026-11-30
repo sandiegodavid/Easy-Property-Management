@@ -126,6 +126,27 @@ class OperatorCoverageService:
 
         return self.unit_of_work.write(write)
 
+    def reviews(self, kind, subject_id, area, *, limit=20):
+        subject = self._subject(kind, subject_id, area)
+        self._instant()
+
+        def read(tx):
+            rows = tx.coverage_reviews(subject, area, limit=limit)
+            return {
+                "items": [
+                    {
+                        "id": row["id"],
+                        "basis": row["basis"],
+                        "reason": row["reason"],
+                        "nextReviewOn": row["next_review_on"],
+                        "recordedAt": row["created_at"],
+                    }
+                    for row in rows
+                ]
+            }
+
+        return self.unit_of_work.read(read)
+
     def operation(self, key: str):
         identifier(key)
         self._instant()

@@ -37,10 +37,12 @@ export function collectionUrl(
 export function HomeSourceLink({
   to,
   children,
+  className,
   collectionCursor,
 }: {
   to: string;
   children: ReactNode;
+  className?: string;
   collectionCursor?: string | null;
 }) {
   const location = useLocation(),
@@ -53,6 +55,7 @@ export function HomeSourceLink({
   return (
     <Link
       to={to}
+      className={className}
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
           return;
@@ -106,7 +109,7 @@ export function SourceWorkflowLink({ state, ...props }: LinkProps) {
           return;
         event.preventDefault();
         void navigate(props.to, {
-          state: navigationState(state, props.to),
+          state: navigationState(state, props.to, event.currentTarget),
           replace: props.replace,
           preventScrollReset: props.preventScrollReset,
           relative: props.relative,
@@ -116,7 +119,13 @@ export function SourceWorkflowLink({ state, ...props }: LinkProps) {
   );
 }
 
-type Parent = { href: string; label: string; scroll: number };
+type Parent = {
+  href: string;
+  label: string;
+  scroll: number;
+  paneScroll?: number;
+  focusId?: string;
+};
 function safePath(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return;
   const url = new URL(value, window.location.origin);
@@ -149,6 +158,7 @@ function parentLabel(href: string) {
     );
   if (/^\/properties\//.test(path)) return "property";
   if (/^\/owners\//.test(path)) return "owner";
+  if (/^\/providers\/[^/]+\/details$/.test(path)) return "provider";
   if (/^\/leases\//.test(path)) return "lease";
   if (/^\/inspections\//.test(path)) return "inspection";
   if (url.searchParams.has("identity")) return path === "/tenants" ? "tenant" : "contact details";
@@ -228,7 +238,7 @@ export function useSourceNavigationState() {
         rootReturnScroll: back.parentScroll,
       }
     : {};
-  return (supplied?: unknown, to?: LinkProps["to"]) => {
+  return (supplied?: unknown, to?: LinkProps["to"], trigger?: HTMLAnchorElement) => {
     const href = location.pathname + location.search + location.hash;
     const target = to ? resolvePath(to, location.pathname) : undefined;
     const samePage = target && pageIdentity(target.pathname + target.search) === pageIdentity(href);
@@ -249,6 +259,10 @@ export function useSourceNavigationState() {
         href,
         label: typeof name === "string" && name.length <= 300 ? name : parentLabel(href),
         scroll: window.scrollY,
+        ...(trigger?.hasAttribute("data-restore-record-focus") && {
+          paneScroll: trigger.closest(".property-workspace-content")?.scrollTop,
+          focusId: trigger.id,
+        }),
       });
     }
     return {
@@ -322,6 +336,8 @@ export function ParentBackLink({ to, children }: { to: string; children?: ReactN
         parentRuntime: runtime,
         parentTrail: trail.slice(0, -1),
         parentScroll: parent?.scroll,
+        parentPaneScroll: parent?.paneScroll,
+        parentFocusId: parent?.focusId,
         ...(home && href === home.href
           ? {
               homeScroll: home.scroll,
@@ -364,7 +380,7 @@ export function DirectoryParentReturn() {
     return null;
   const fallback =
     location.pathname === "/money" && params.get("leaseId")
-      ? `/leases/${params.get("leaseId")}/details`
+      ? `/leases/${params.get("leaseId")}`
       : location.pathname === "/money" && params.get("propertyId")
         ? `/properties/${params.get("propertyId")}/overview`
         : location.pathname === "/maintenance" && params.get("tab") === "concerns"
@@ -379,15 +395,39 @@ export function useParentScroll() {
   const { scope } = useWorkspace();
   useEffect(() => {
     const value = location.state as Record<string, unknown> | null;
+    const runtime = `${scope.workspaceId}:${scope.runtimeEpoch}`;
     if (
-      value?.parentRuntime !== `${scope.workspaceId}:${scope.runtimeEpoch}` ||
+      value?.parentRuntime !== runtime ||
       typeof value.parentScroll !== "number" ||
       !Number.isFinite(value.parentScroll) ||
       value.parentScroll < 0
-    )
+    ) {
+      if (parents(value, runtime).at(-1)?.focusId) {
+        window.scrollTo(0, 0);
+        document.querySelector(".property-workspace-content")?.scrollTo(0, 0);
+        document.getElementById("workspace-content")?.focus({ preventScroll: true });
+      }
       return;
+    }
     const scroll = value.parentScroll;
-    const restore = () => window.scrollTo(0, scroll);
+    const focusId = typeof value.parentFocusId === "string" ? value.parentFocusId : undefined;
+    const paneScroll =
+      typeof value.parentPaneScroll === "number" && Number.isFinite(value.parentPaneScroll)
+        ? value.parentPaneScroll
+        : undefined;
+    const restore = () => {
+      if (!focusId) {
+        window.scrollTo(0, scroll);
+        return;
+      }
+      const trigger = document.getElementById(focusId);
+      if (!trigger?.hasAttribute("data-restore-record-focus")) return;
+      window.scrollTo(0, scroll);
+      const pane = trigger.closest(".property-workspace-content");
+      if (pane && paneScroll !== undefined) pane.scrollTop = paneScroll;
+      trigger.focus({ preventScroll: true });
+      observer.disconnect();
+    };
     const observer = new MutationObserver(restore);
     observer.observe(document.getElementById("workspace-content") ?? document.body, {
       childList: true,
@@ -405,7 +445,14 @@ export function useParentScroll() {
       window.removeEventListener("wheel", stop);
       window.removeEventListener("touchstart", stop);
     };
-  }, [location.key, location.state, scope.workspaceId, scope.runtimeEpoch]);
+  }, [
+    location.key,
+    location.pathname,
+    location.search,
+    location.state,
+    scope.workspaceId,
+    scope.runtimeEpoch,
+  ]);
 }
 
 function useReturn() {

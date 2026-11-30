@@ -31,6 +31,33 @@ export function MoneyReporting() {
     throughOn = params.get("throughOn") ?? "";
   const propertyId = params.get("propertyId") ?? undefined,
     ownerId = params.get("ownerId");
+  const leaseId = params.get("leaseId");
+  const leaseProperty = useQuery({
+    queryKey: scope.key("lease-reporting-property", leaseId),
+    enabled: !!leaseId && !propertyId,
+    queryFn: async ({ signal }) => {
+      const lease = readResult(
+        await api.GET("/api/leases/{lease_id}", {
+          signal,
+          params: { path: { lease_id: leaseId! } },
+        }),
+      );
+      return readResult(
+        await api.GET("/api/spaces/{space_id}/status", {
+          signal,
+          params: { path: { space_id: lease.spaceId } },
+        }),
+      ).propertyId;
+    },
+  });
+  const reportProperty = propertyId || leaseProperty.data;
+  const propertyReportParams = new URLSearchParams({
+    tab: "reporting",
+    propertyState: params.get("propertyState") ?? "all",
+  });
+  if (reportProperty) propertyReportParams.set("propertyId", reportProperty);
+  if (fromOn) propertyReportParams.set("fromOn", fromOn);
+  if (throughOn) propertyReportParams.set("throughOn", throughOn);
   const metric = params.get("metric") as Metric | null,
     cursor = params.get("cursor") ?? undefined;
   const sourceRevision = params.get("sourceRevision") ?? undefined;
@@ -99,11 +126,26 @@ export function MoneyReporting() {
     <section aria-label="Money reporting" className="money-reporting">
       <h3>{metric ? `${metricName(metric)} records` : "Recorded money summary"}</h3>
       <MoneyScope />
-      {params.has("leaseId") && (
-        <p>
-          Reporting describes whole Properties. Remove the Lease filter before requesting these
-          totals.
-        </p>
+      {leaseId && (
+        <div>
+          <p>Reports total all activity for the selected property.</p>
+          {reportProperty && (
+            <Link className="button-link" to={`/money?${propertyReportParams}`}>
+              View property reporting
+            </Link>
+          )}
+          {leaseProperty.isError && (
+            <p role="alert">
+              The lease’s property is unavailable.{" "}
+              <button type="button" onClick={() => void leaseProperty.refetch()}>
+                Retry
+              </button>
+            </p>
+          )}
+          {leaseProperty.isPending && !propertyId && (
+            <p role="status">Finding the lease’s property…</p>
+          )}
+        </div>
       )}
       {ownerId && !propertyId && (
         <p>

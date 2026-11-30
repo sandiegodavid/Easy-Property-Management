@@ -1,6 +1,6 @@
 import type { RequestSchema } from "@epm/contracts/workflows";
 import { Fields, type Choices } from "./fields";
-import { reporterChanged } from "./reporter-context";
+import { reporterChanged, ReporterFields } from "./reporter-context";
 
 export function GroupedCommandFields({
   schema,
@@ -10,6 +10,8 @@ export function GroupedCommandFields({
   disabled,
   formKey,
   originalReporter,
+  propertyId,
+  spaceId,
 }: {
   schema: RequestSchema;
   value: Record<string, unknown>;
@@ -18,6 +20,8 @@ export function GroupedCommandFields({
   disabled: boolean;
   formKey: string;
   originalReporter?: unknown;
+  propertyId?: string;
+  spaceId?: string;
 }) {
   const issue = formKey === "maintenance.issue.patch";
   const groups: [string, string[], string?][] = issue
@@ -26,14 +30,6 @@ export function GroupedCommandFields({
         [
           "Category and priority",
           ["category", ...(value.category === "other" ? ["categoryDetail"] : []), "priority"],
-        ],
-        [
-          "Reporter",
-          [
-            "reporter",
-            ...(reporterChanged(value, originalReporter) ? ["reporterCorrectionReason"] : []),
-          ],
-          "Correct the person or role recorded for the original report. A changed reporter requires a reason.",
         ],
       ]
     : [
@@ -47,7 +43,7 @@ export function GroupedCommandFields({
     ...groups.flatMap(([, keys]) => keys),
     "expectedRevision",
     "idempotencyKey",
-    ...(issue ? ["categoryDetail", "reporterCorrectionReason"] : []),
+    ...(issue ? ["categoryDetail", "reporter", "reporterCorrectionReason"] : []),
   ]);
   const remaining = Object.keys(schema.properties ?? {}).filter((key) => !used.has(key));
   function fields(keys: string[]) {
@@ -93,6 +89,26 @@ export function GroupedCommandFields({
           <div className="tidy-form-grid">{fields(keys)}</div>
         </section>
       ))}
+      {issue && (
+        <section className="tidy-form-section" aria-label="Reporter">
+          <h3>Reporter</h3>
+          <ReporterFields
+            value={value}
+            onChange={(next) => {
+              const edited = { ...next };
+              if (!reporterChanged(edited, originalReporter))
+                delete edited.reporterCorrectionReason;
+              onChange(edited);
+            }}
+            disabled={disabled}
+            propertyId={propertyId}
+            spaceId={spaceId}
+          />
+          {reporterChanged(value, originalReporter) && (
+            <div className="tidy-form-grid">{fields(["reporterCorrectionReason"])}</div>
+          )}
+        </section>
+      )}
       {remaining.length > 0 && (
         <details
           className="tidy-form-section"

@@ -347,6 +347,12 @@ class LeaseTerminateForm(LeaseEndForm):
     endReason: Literal["early_termination", "mutual_termination", "other"] | None = None
 
 
+class LeaseCorrectStartDateForm(LeaseTimelineForm):
+    contractStartsOn: date | None = None
+    occupancyStartsOn: date | None = None
+    reason: str | None = Field(default=None, max_length=1000)
+
+
 class LeaseRenewalForm(LeaseRevisionForm):
     proposedStartsOn: date | None = None
     proposedEndsOn: date | None = None
@@ -717,6 +723,7 @@ COMMAND_SCHEMAS = {
     "lease.end": LeaseEndForm,
     "lease.terminate": LeaseTerminateForm,
     "lease.void": LeaseTimelineForm,
+    "lease.correct_start_date": LeaseCorrectStartDateForm,
     "lease.renewal.add": LeaseRenewalForm,
     "lease.renewal.update": LeaseRenewalEditForm,
     "lease.renewal.decide": LeaseRenewalDecisionForm,

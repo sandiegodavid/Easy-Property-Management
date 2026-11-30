@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    RentExpectationModel,
     RentReceiptModel,
     SecurityDepositAccountModel,
     SecurityDepositReceiptModel,
@@ -14,7 +15,18 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
 
 
 class SQLiteLeaseFinanceActivityReader:
-    """Reports whether a lease has active (non-voided) rent or deposit receipts."""
+    """Reports whether a lease has active (non-voided) rent or deposit activity."""
+
+    def has_rent_expectations(self, connection: Any, lease_id: str) -> bool:
+        row = connection.execute(
+            select(RentExpectationModel.id)
+            .where(
+                RentExpectationModel.lease_id == lease_id,
+                RentExpectationModel.voided_at.is_(None),
+            )
+            .limit(1)
+        ).first()
+        return row is not None
 
     def has_active_financial_activity(self, connection: Any, lease_id: str) -> bool:
         rent_row = connection.execute(

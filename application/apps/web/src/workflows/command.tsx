@@ -23,12 +23,12 @@ import type { Recovery } from "../shared/recovery";
 import { clean, Fields, type Choices } from "./fields";
 import { Facts, readResult } from "./reads";
 import { MoneyFacts } from "./money-presentation";
-import { TaskCreateFields } from "./task-fields";
+import { TaskCreateFields, TaskReminderFields, TaskWaitingFields } from "./task-fields";
 import { MaintenanceCreateFields } from "./maintenance-create-fields";
 import { GroupedCommandFields } from "./grouped-command-fields";
 import { WorkCommandFields, hasWorkCommandFields } from "./work-command-fields";
 import { AppointmentFields } from "./appointment-fields";
-import { PropertyEditFields } from "./property-edit-fields";
+import { PropertyEditFields, SpaceFields } from "./property-edit-fields";
 import { PropertyCreateFields } from "./property-create-fields";
 import { OwnershipFields } from "./ownership-fields";
 import { ownershipShareProblem } from "../shared/ownership-shares";
@@ -37,36 +37,153 @@ import { FormFeedback, fieldName, validateForm } from "./form-feedback";
 import { DraftSaveStatus, draftSaveLabel } from "../shared/draft-save-status";
 
 const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
-  "maintenance.issue.start": "Mark this issue as In progress when work is being handled.",
+  "maintenance.issue.start": "Use the work journal to record progress after starting the issue.",
   "maintenance.issue.resolve":
-    "Review the issue and describe its resolution. Scheduled appointments must be completed or cancelled first.",
-  "maintenance.issue.cancel":
-    "Record why the issue no longer needs to be handled. Its history will be retained.",
+    "Finish or cancel scheduled appointments before resolving the issue.",
+  "maintenance.issue.cancel": "The issue’s history remains available after cancellation.",
+  "maintenance.issue.reopen": "Give a reason for reopening this issue.",
+  "maintenance.issue.return_to_open": "Move this issue from In progress back to Open.",
+  "maintenance.reporter.correct": "Select who reported the issue and explain the correction.",
   "maintenance.appointment.create":
     "Schedule a visit for this issue and add any access instructions.",
+  "maintenance.appointment.update":
+    "Enter a reschedule reason if you change the start or end time.",
+  "maintenance.appointment.finish":
+    "Confirm the visit is complete, or select Cancelled and enter a reason. Resolve the issue separately.",
   "maintenance.quote.create":
     "Record a provider's offer so you can compare its scope, price and proposed dates.",
-  "maintenance.assignment.create":
-    "Select the provider handling this issue and record why you chose them.",
+  "maintenance.assignment.create": "Choose a provider and add any work instructions.",
+  "maintenance.assignment.end": "Give a reason for ending this provider’s assignment.",
   "maintenance.cost.create":
     "Record an estimate or reported cost. Record actual spending separately as a paid expense.",
+  "maintenance.cost.void": "Give a reason for voiding this estimate or reported cost.",
   "maintenance.expense.link":
-    "Associate an existing paid expense with this issue without recording it twice.",
+    "Choose a paid expense for this property. Each expense can be linked to one issue at a time.",
+  "maintenance.expense.archive": "Removing the link leaves the paid expense in Money.",
   "maintenance.follow_up.create": "Create a task to track the next step for this issue.",
   "maintenance.journal.record":
-    "Record what happened, who reported it, and whether completed work was verified.",
-  "maintenance.quote.withdraw":
-    "Withdraw an offer that is no longer valid. The original remains in history.",
-  "communication.create":
-    "Record a conversation that happened outside the app, or save it as a draft. Nothing is sent.",
+    "Record what happened, when it happened, and who reported it. You can attach evidence after saving.",
+  "maintenance.quote.withdraw": "Withdraw an offer that is no longer valid.",
+  "communication.create": "Log a conversation that took place outside the app.",
+  "communication.patch":
+    "Save your changes to the draft. To add it to conversation history, use Record conversation from the draft’s page.",
+  "communication.draft.record":
+    "Add this draft to conversation history. You can create a follow-up task at the same time.",
+  "communication.correct":
+    "Explain what you’re correcting. The original conversation and its follow-up tasks stay in history.",
+  "task.create": "Open Exact time & time zone to set a deadline at a specific time of day.",
+  "task.edit": "Open Exact time & time zone to set a deadline at a specific time of day.",
+  "task.start": "Starting the task keeps its deadline and reminders in place.",
+  "task.complete":
+    "Add an outcome note if useful. Completing the task clears pending reminders and waiting status.",
+  "task.cancel": "Cancel a task you no longer need. Its outcome note stays in history.",
+  "task.reopen":
+    "Reopening brings the task back to your active list. Add any reminders you still need.",
+  "task.delete": "Deleting removes the task from the task list.",
+  "task.reminder.add":
+    "Choose when the reminder should appear. The task’s deadline stays the same.",
+  "task.reminder.acknowledge": "Mark this reminder as seen. The task stays active.",
+  "task.reminder.dismiss": "Remove this reminder from the queue. The task stays active.",
+  "task.waiting.set":
+    "Say who or what you’re waiting for. Set a follow-up time if you want to check back later.",
+  "task.waiting.clear":
+    "Clear what you’re waiting for and any scheduled follow-up. The task stays active.",
+  "task.waiting.reschedule":
+    "Choose a new time or select Clear follow-up to leave it unscheduled. The task deadline stays the same.",
+  "owner_concern.create":
+    "Choose the property’s current owner. The concern’s time is recorded when you save.",
+  "owner_concern.patch": "The original owner, property, and recorded time stay the same.",
+  "owner_concern.in_progress": "Confirm when you begin addressing this concern.",
+  "owner_concern.open":
+    "Move this concern back to Open. If it was closed, give a reason for reopening it.",
+  "owner_concern.resolved":
+    "Summarize how you addressed the concern. Manage any outstanding follow-up tasks separately.",
+  "owner_concern.dismissed":
+    "Explain why this concern no longer needs action. It stays in history.",
+  "owner_concern.follow_up":
+    "Name the next step and add a deadline if needed. Resolve the concern separately.",
   "maintenance.issue.patch":
     "Update issue details and reporter information together. A reporter change requires a correction reason. The property and issue status stay unchanged.",
-  "finance.expense_category.create":
-    "Add a category for grouping paid expenses. No spending is recorded by creating a category.",
-  "finance.expense_category.patch":
-    "Update this expense category. Existing expenses keep their recorded amounts and history.",
+  "finance.expense.create":
+    "Record an expense you’ve already paid. Use Maintenance to track estimates.",
+  "finance.expense.void":
+    "Give a reason for voiding a payment recorded in error. Record money returned to you as a refund instead.",
+  "finance.expense_refund.create": "Enter the amount and date of the refund you received.",
+  "finance.expense_category.archive":
+    "Archived categories stay on existing expenses and are hidden when you record a new expense.",
+  "finance.expense_category.restore":
+    "Restore the category so it can be selected for new expenses.",
+  "finance.rent_expectation.void": "Give a reason for removing this charge from rent due.",
   "finance.rent_receipt.create":
-    "Record money already received, how it was paid, and the rent periods it covers. Review the totals before saving.",
+    "Choose the rent periods this payment covers. You can adjust the amount applied to each period.",
+  "finance.rent_receipt.void":
+    "Give a reason for voiding the receipt and removing its payments from rent totals.",
+  "finance.prepaid_check.deposit":
+    "Record the date you deposited the check. This creates a rent receipt.",
+  "finance.prepaid_check.return": "Record when the check was returned and why.",
+  "finance.deposit_settlement.approve":
+    "Review the refund amount and attach evidence to each deduction before approving.",
+  "finance.deposit_settlement.complete":
+    "Complete the settlement after recording any refund due. Confirm a zero refund if nothing is owed.",
+  "finance.deposit_refund.create": "Enter the amount and date of the refund you sent.",
+  "owner_rent_report.create":
+    "Use Received on for the date the owner received the payment. Only a verified rent receipt counts as income.",
+  "owner_rent_report.patch": "Use Received on for the date the owner received the payment.",
+  "owner_rent_report.reject": "Explain why you’re rejecting the report. It stays in history.",
+  "lease.create":
+    "Use the dates in the lease agreement. Leave Last covered day blank for an open-ended lease.",
+  "lease.participant.add":
+    "Enter the dates this tenant participates in the lease. The end date is the first day they are no longer a participant.",
+  "lease.participant.update":
+    "The participation end date is the first day the tenant is no longer a participant.",
+  "lease.participant.remove":
+    "Remove a tenant added in error. To keep their participation history, edit their end date instead.",
+  "lease.execute":
+    "Enter the date the lease was signed. Occupancy follows the move-in date in the lease.",
+  "lease.end":
+    "Enter the tenant’s actual move-out date, even if it differs from the contract end date.",
+  "lease.terminate": "Record the actual move-out date and the reason the lease ended early.",
+  "lease.void":
+    "Use Void to correct an invalid lease record. Use Record lease end or Terminate lease to record a move-out.",
+  "lease.renewal.add": "Enter the proposed term and any deadlines for notice or response.",
+  "lease.renewal.decide":
+    "Record the decision and its date. If the renewal is exercised, record the new lease separately.",
+  "lease.termination.create":
+    "Enter when notice was received, the requested lease end date, and when the tenant expects to move out.",
+  "lease.termination.proposal.add":
+    "Use the expected move-out date for the tenant’s departure. Use the proposed termination date for the contract end.",
+  "lease.termination.proposal.accept":
+    "Select the proposal the parties agreed to and enter the date they accepted it.",
+  "lease.termination.complete":
+    "Enter the date the tenant actually moved out after meeting the agreed conditions.",
+  "inspection.report.create":
+    "Pick the inspection type and walkthrough date. Select a template to start with its checklist.",
+  "inspection.report.areas.replace":
+    "Review the full checklist before saving. This replaces the draft’s current areas and observations.",
+  "inspection.report.acknowledge":
+    "Record one acknowledgment for every lease participant active on the walkthrough date.",
+  "inspection.report.finalize":
+    "Review the observations and acknowledgments before finalizing. Later changes require a correction draft.",
+  "inspection.report.correct":
+    "Explain the correction. The original stays in history while you prepare and finalize the corrected draft.",
+  "inspection.evidence.attach": "Choose a file that documents the selected observation.",
+  "inspection.template.patch":
+    "Template changes apply to new inspections. Existing inspections keep their saved checklists.",
+  "portfolio.property.archive":
+    "Archiving also archives the property’s active rentals. The property and rental history remain available.",
+  "portfolio.property.restore": "Restore the property and its rentals that were archived with it.",
+  "portfolio.space.restore": "Return this rental to the property’s active rental list.",
+  "portfolio.space.classify":
+    "Set the occupancy or availability that is missing. You can set both at once.",
+  "portfolio.availability.change":
+    "Choose Available later to set the first date the rental will be available.",
+  "portfolio.occupancy.change": "A future date schedules the change in the property’s time zone.",
+  "portfolio.occupancy.cancel": "Remove the scheduled change and keep the current occupancy.",
+  "portfolio.occupancy.replace":
+    "Choose the occupancy status and date that should replace the scheduled change.",
+  "portfolio.occupancy.reschedule": "Choose a new effective date in the property’s time zone.",
+  "portfolio.occupancy.correct":
+    "Correct what was recorded for this period and explain why. To schedule a new change, use Change occupancy.",
 };
 
 export function workflowUrl(formKey: string, sourceId?: string, childId?: string) {
@@ -526,6 +643,11 @@ function CommandEditor({
     project,
   });
   const values = useWatch({ control: form.control, name: "data" }) ?? {};
+  const leasingDocumentUpload =
+    definition.formKey === "file.upload" &&
+    ["lease", "lease_termination_case"].includes(scalar(values.entityType));
+  const leasingEvidence =
+    leasingDocumentUpload || definition.formKey === "inspection.evidence.attach";
   const defaultZone = useFormTimeZone(
     values,
     timeZoneSource,
@@ -788,7 +910,7 @@ function CommandEditor({
           ? "Check latest contact record"
           : definition.formKey === "portfolio.ownerships.replace"
             ? "Check latest property record"
-            : "Review current source"}
+            : "Refresh latest record"}
       </button>
     ) : null;
   const saveActions = (
@@ -817,23 +939,27 @@ function CommandEditor({
                           ? "Save name and identity"
                           : definition.formKey === "portfolio.ownerships.replace"
                             ? "Save ownership change"
-                            : editSubject
-                              ? `Save ${editSubject.toLowerCase()} changes`
-                              : correctionSubject
-                                ? `Save ${correctionSubject.toLowerCase()} correction`
-                                : `Save ${definition.title.toLowerCase()}`}
+                            : definition.formKey === "portfolio.availability.change"
+                              ? "Save availability"
+                              : definition.formKey === "portfolio.occupancy.change"
+                                ? "Save occupancy"
+                                : editSubject
+                                  ? `Save ${editSubject.toLowerCase()} changes`
+                                  : correctionSubject
+                                    ? `Save ${correctionSubject.toLowerCase()} correction`
+                                    : `Save ${definition.title.toLowerCase()}`}
       </button>
-      <button
-        type="button"
-        disabled={
-          !scope.canWrite || addingOwner || state.draft === "saved" || state.draft === "saving"
-        }
-        onClick={() => {
-          void action(() => controller.flush());
-        }}
-      >
-        {draftSaveLabel(state.draft)}
-      </button>
+      {state.draft === "failed" && (
+        <button
+          type="button"
+          disabled={!scope.canWrite || addingOwner}
+          onClick={() => {
+            void action(() => controller.flush());
+          }}
+        >
+          {draftSaveLabel(state.draft)}
+        </button>
+      )}
       <button
         type="button"
         disabled={recoveryBusy || addingOwner || selecting || !scope.canWrite}
@@ -957,42 +1083,37 @@ function CommandEditor({
           </div>
         </section>
       )}
-      <p>
-        {addingContact
-          ? "Choose email, phone number or mailing address, then enter the details. Add an optional label, such as Work or Mobile. The first contact of each type is automatically primary. These contact details are shared wherever this person or organization appears in the app."
-          : editingContact
-            ? "Update the contact details or make this the primary contact for its type. Saving a primary contact replaces the previous primary of that type. To switch away from a primary contact, make another contact of that type primary."
-            : removingContact
-              ? "Remove this contact from active use and retain its history. If it is primary and other contacts of the same type exist, make another primary first. Any role preferences that use this contact must be explicitly replaced or cleared below."
-              : definition.formKey === "party.patch"
-                ? "Update the name used throughout the app. Contact details and existing relationships stay unchanged."
-                : definition.formKey === "portfolio.ownerships.replace"
-                  ? "Review the complete owner list below, then save the ownership change. Saving an unfinished form keeps your input without changing ownership."
-                  : definition.formKey === "portfolio.property.create"
-                    ? "Start with the property name and address, choose its rental layout, and confirm the owners. Occupancy, availability and lease records can be added afterward."
-                    : definition.formKey === "portfolio.space.classify"
-                      ? "Add occupancy, availability, or both below. Save to apply your changes; saving an unfinished form does not update the property’s records."
-                      : definition.formKey === "portfolio.availability.change"
-                        ? "Choose whether the property is not available, available now, or available from a future date. For a future date, enter when it becomes available. Add an optional note, then save."
-                        : definition.formKey === "portfolio.occupancy.change"
-                          ? "Choose the new occupancy status and when it takes effect in the property’s time zone. A future date schedules the change; it does not change today’s occupancy. Add an optional note, then save."
-                          : ["portfolio.space.patch", "portfolio.property.patch"].includes(
-                                definition.formKey,
-                              )
-                            ? "Edit the details below, then save your changes. Saving an unfinished form does not update the property’s records."
-                            : definition.formKey === "portfolio.space.archive"
-                              ? "Confirm that you want to archive this rental, then select Archive below. Saving an unfinished form does not archive it."
-                              : definition.formKey === "maintenance.issue.create"
-                                ? "Describe the issue, choose the property, and record who reported it. You can add appointments, quotes and evidence after saving."
-                                : definition.formKey === "owner_concern.create"
-                                  ? "Record what the owner has raised and which property it concerns. A concern does not change the property’s occupancy, rent or repair records."
-                                  : (workflowIntroductions[definition.formKey] ??
-                                    "Review the displayed record and make an explicit change. Saved input is an unfinished form, not an official record.")}
-      </p>
-      {(sourceCheckFailed || state.command === "rejected" || state.draft === "conflicted") &&
+      {(workflowIntroductions[definition.formKey] ||
+        (!/^(finance|owner_rent_report|lease|inspection|portfolio)\./.test(definition.formKey) &&
+          !(definition.formKey === "file.link.archive" && location.pathname === "/leasing") &&
+          !leasingDocumentUpload)) && (
+        <p>
+          {addingContact
+            ? "Choose email, phone number or mailing address, then enter the details. Add an optional label, such as Work or Mobile. The first contact of each type is automatically primary. These contact details are shared wherever this person or organization appears in the app."
+            : editingContact
+              ? "Update the contact details or make this the primary contact for its type. Saving a primary contact replaces the previous primary of that type. To switch away from a primary contact, make another contact of that type primary."
+              : removingContact
+                ? "Remove this contact from active use and retain its history. If it is primary and other contacts of the same type exist, make another primary first. Any role preferences that use this contact must be explicitly replaced or cleared below."
+                : definition.formKey === "party.patch"
+                  ? "Update the name used throughout the app. Contact details and existing relationships stay unchanged."
+                  : definition.formKey === "maintenance.issue.create"
+                    ? "Describe the issue, choose the property, and record who reported it. You can add appointments, quotes and evidence after saving."
+                    : (workflowIntroductions[definition.formKey] ??
+                      "Review the displayed record and make an explicit change. Saved input is an unfinished form, not an official record.")}
+        </p>
+      )}
+      {(sourceCheckFailed ||
+        state.draft === "conflicted" ||
+        state.problem?.code === "stale_revision" ||
+        state.problem?.code === "revision_conflict") &&
         currentSourceAction}
       <FormFeedback
         focusKey={feedbackAttempt}
+        title={
+          state.command === "rejected" && !Object.keys(state.problem?.fieldErrors ?? {}).length
+            ? "Couldn’t complete this action"
+            : undefined
+        }
         message={
           [
             error ?? state.error,
@@ -1041,13 +1162,14 @@ function CommandEditor({
         <section aria-label="Possible duplicate concerns">
           <h3>Review existing Owner concerns</h3>
           <p>
-            No concern was merged or created. Review the candidates, then start a separate
-            independent-concern review with explicit confirmation and a reason. The original attempt
-            remains retained for recovery.
+            Review the existing concerns first. If yours is separate, start an independent concern
+            review and explain why it needs its own record.
           </p>
-          {concernCandidates.map((id) => (
+          {concernCandidates.map((id, index) => (
             <p key={id}>
-              <Link to={`/maintenance?record=concern&id=${id}`}>Review existing concern {id}</Link>
+              <Link to={`/maintenance?record=concern&id=${id}`}>
+                Review existing concern{concernCandidates.length > 1 ? ` ${index + 1}` : ""}
+              </Link>
             </p>
           ))}
           <Link
@@ -1139,8 +1261,11 @@ function CommandEditor({
           {evidence && (
             <>
               <p>
-                Files are never saved in unfinished forms. After restart, reselect the original
-                file; its name, size and SHA-256 must match before replay.
+                {leasingEvidence
+                  ? recovered
+                    ? "Reselect the original file to continue."
+                    : "Keep the original file so you can reselect it if you resume this form."
+                  : "Files are never saved in unfinished forms. After restart, reselect the original file; its name, size and SHA-256 must match before replay."}
               </p>
               <label>
                 Evidence file (required)
@@ -1196,7 +1321,11 @@ function CommandEditor({
               ) : (
                 <Facts
                   value={values}
-                  fields={["originalName", "mediaType", "sizeBytes", "contentSha256"]}
+                  fields={
+                    leasingEvidence
+                      ? ["originalName"]
+                      : ["originalName", "mediaType", "sizeBytes", "contentSha256"]
+                  }
                 />
               )}
             </>
@@ -1310,12 +1439,27 @@ function CommandEditor({
               choices={choicesForValues?.(values) ?? choices}
               disabled={locked}
             />
-          ) : definition.formKey === "task.create" ? (
+          ) : definition.formKey === "task.create" || definition.formKey === "task.edit" ? (
             <TaskCreateFields
               schema={definition.schema}
               value={values}
               onChange={(next) => form.setValue("data", next)}
               choices={choicesForValues?.(values) ?? choices}
+              disabled={locked}
+              editing={definition.formKey === "task.edit"}
+            />
+          ) : definition.formKey === "task.waiting.set" ||
+            definition.formKey === "task.waiting.reschedule" ? (
+            <TaskWaitingFields
+              formKey={definition.formKey}
+              value={values}
+              onChange={(next) => form.setValue("data", next)}
+              disabled={locked}
+            />
+          ) : definition.formKey === "task.reminder.add" ? (
+            <TaskReminderFields
+              value={values}
+              onChange={(next) => form.setValue("data", next)}
               disabled={locked}
             />
           ) : ["maintenance.issue.create", "owner_concern.create"].includes(definition.formKey) ? (
@@ -1365,6 +1509,15 @@ function CommandEditor({
               value={values}
               onChange={(next) => form.setValue("data", next)}
               disabled={locked}
+            />
+          ) : definition.formKey === "portfolio.space.create" ||
+            definition.formKey === "portfolio.space.patch" ? (
+            <SpaceFields
+              schema={definition.schema}
+              value={values}
+              onChange={(next) => form.setValue("data", next)}
+              disabled={locked}
+              editing={definition.formKey === "portfolio.space.patch"}
             />
           ) : (
             <Fields

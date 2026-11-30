@@ -6,7 +6,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { HomeCollection } from "./home-sections";
 import { collections, collectionTitles, HomeBackLink, useHomeScroll } from "./home-navigation";
 import { homeFilters, homeParams, useHomeItems } from "./home-transport";
-import { HomePropertyFilter, HomePropertyName } from "./home-property-filter";
+import { HomePropertyFilter } from "./home-property-filter";
 
 function CollectionPage({ collection }: { collection: (typeof collections)[number] }) {
   const { bootstrap, scope } = useWorkspace();
@@ -56,45 +56,44 @@ function CollectionPage({ collection }: { collection: (typeof collections)[numbe
         ← Back to Home
       </HomeBackLink>
       <h2>{collectionTitles[collection]}</h2>
-      <p>
-        Scope: <HomePropertyName propertyId={filters.propertyId} /> · Horizon: {filters.horizonDays}{" "}
-        days. Each page uses the capture shown below.
-      </p>
-      <DynamicFilterForm
-        aria-label="Collection filters"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          const changed = new URLSearchParams(query);
-          for (const key of ["propertyId", "horizonDays", "limit"]) {
-            const value = data.get(key);
-            changed.set(key, typeof value === "string" ? value : "");
-          }
-          changed.delete("cursor");
-          setParams(changed, {
-            state: { ...state, homeCollectionCursor: undefined, homeCollectionPrevious: [] },
-            replace: true,
-            preventScrollReset: true,
-          });
-        }}
-      >
-        <HomePropertyFilter propertyId={filters.propertyId} horizonDays={filters.horizonDays} />
-        <label>
-          Upcoming horizon
-          <select name="horizonDays" defaultValue={filters.horizonDays}>
-            <option value="7">7 days</option>
-            <option value="30">30 days</option>
-            <option value="90">90 days</option>
-          </select>
-        </label>
-        <label>
-          Page size
-          <input type="number" name="limit" defaultValue={limit} min={1} max={100} required />
-        </label>
-      </DynamicFilterForm>
-      <button disabled={read.updating} onClick={restart}>
-        Refresh collection
-      </button>
+      <div className="home-collection-toolbar">
+        <DynamicFilterForm
+          className="home-collection-filters"
+          aria-label="Collection filters"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            const changed = new URLSearchParams(query);
+            for (const key of ["propertyId", "horizonDays", "limit"]) {
+              const value = data.get(key);
+              changed.set(key, typeof value === "string" ? value : "");
+            }
+            changed.delete("cursor");
+            setParams(changed, {
+              state: { ...state, homeCollectionCursor: undefined, homeCollectionPrevious: [] },
+              replace: true,
+              preventScrollReset: true,
+            });
+          }}
+        >
+          <HomePropertyFilter propertyId={filters.propertyId} horizonDays={filters.horizonDays} />
+          <label>
+            Upcoming horizon
+            <select name="horizonDays" defaultValue={filters.horizonDays}>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+            </select>
+          </label>
+          <label className="home-collection-limit">
+            Page size
+            <input type="number" name="limit" defaultValue={limit} min={1} max={100} required />
+          </label>
+        </DynamicFilterForm>
+        <button disabled={read.updating} onClick={restart}>
+          Refresh collection
+        </button>
+      </div>
       {read.status === 409 ? (
         <div role="alert">
           This collection changed or its continuation expired. Refresh collection to continue with

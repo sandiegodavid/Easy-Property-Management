@@ -1,4 +1,4 @@
-import { fieldSchema, type RequestSchema } from "@epm/contracts/workflows";
+import { fieldSchema, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useId } from "react";
 import { label } from "./fields";
 import { usStateCode, usStates } from "../shared/us-states";
@@ -17,103 +17,213 @@ export function PropertyEditFields({
   disabled: boolean;
   creating?: boolean;
 }) {
-  const stateId = useId();
+  const id = useId();
+  const currentTimeZone = typeof value.timeZone === "string" ? value.timeZone : "";
+  const currentRegion = typeof value.region === "string" ? value.region : "";
+  const selectedState = usStateCode(currentRegion);
+
+  function updateField(key: string, next: string) {
+    onChange({
+      ...value,
+      [key]:
+        next === "" && ["addressLine2", "region", "postalCode", "notes"].includes(key)
+          ? creating
+            ? undefined
+            : null
+          : next,
+    });
+  }
+
+  function maxLen(key: string) {
+    return fieldSchema(schema.properties?.[key] ?? {}).maxLength;
+  }
+
   return (
-    <div className="property-edit-groups">
-      {[
-        { title: "Property name", fields: ["displayName"] },
-        {
-          title: "Address",
-          fields: ["addressLine1", "addressLine2", "city", "region", "postalCode", "timeZone"],
-        },
-        { title: "Notes", fields: ["notes"] },
-      ].map((group) => (
-        <fieldset key={group.title} className="property-edit-group">
-          <legend>{group.title}</legend>
-          {group.fields.map((key) => {
-            const shape = fieldSchema(schema.properties?.[key] ?? {});
-            const current = typeof value[key] === "string" ? value[key] : "";
-            const update = (next: string) =>
-              onChange({
-                ...value,
-                [key]:
-                  next === "" && ["addressLine2", "region", "postalCode", "notes"].includes(key)
-                    ? null
-                    : next,
-              });
-            if (key === "timeZone")
-              return (
-                <div key={key} className="workflow-field">
-                  <TimeZoneSelect
-                    label="Property time zone (optional override)"
-                    emptyOption="Determine from address"
-                    value={current}
-                    disabled={disabled}
-                    onChange={(next) =>
-                      onChange({ ...value, timeZone: next || (creating ? undefined : null) })
-                    }
-                  />
-                  <p>
-                    Leave blank to determine the time zone from the address. Choose a zone manually
-                    when the lookup cannot resolve it. This does not verify that the address exists.
-                  </p>
-                </div>
-              );
-            if (key === "region") {
-              const selectedState = usStateCode(current);
-              return (
-                <div key={key} className="workflow-field">
-                  <label htmlFor={stateId}>State</label>
-                  <select
-                    id={stateId}
-                    name="region"
-                    value={selectedState}
-                    disabled={disabled}
-                    autoComplete="address-level1"
-                    onChange={(event) => update(event.target.value)}
-                  >
-                    <option value="">Choose a state</option>
-                    {current && !usStates.some(([code]) => code === selectedState) && (
-                      <option value={current}>{current} (current value)</option>
-                    )}
-                    {usStates.map(([code, name]) => (
-                      <option key={code} value={code}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              );
-            }
-            return (
-              <div key={key} className="workflow-field">
-                <label>
-                  {label(key)}
-                  {creating && schema.required?.includes(key) && " (required)"}
-                  {key === "notes" ? (
-                    <textarea
-                      value={current}
-                      disabled={disabled}
-                      maxLength={shape.maxLength}
-                      onChange={(event) => update(event.target.value)}
-                    />
-                  ) : (
-                    <input
-                      value={current}
-                      disabled={disabled}
-                      maxLength={shape.maxLength}
-                      required={["displayName", "addressLine1", "city", "countryCode"].includes(
-                        key,
-                      )}
-                      onChange={(event) => update(event.target.value)}
-                    />
-                  )}
-                </label>
-              </div>
-            );
-          })}
-        </fieldset>
-      ))}
-    </div>
+    <fieldset className="property-edit-group">
+      <legend>Property details</legend>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-name`}>
+          {label("displayName")}
+          {creating && " (required)"}
+        </label>
+        <input
+          id={`${id}-name`}
+          name="displayName"
+          value={scalar(value.displayName)}
+          disabled={disabled}
+          maxLength={maxLen("displayName")}
+          required
+          onChange={(event) => updateField("displayName", event.target.value)}
+        />
+      </div>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-addr1`}>
+          {label("addressLine1")}
+          {creating && " (required)"}
+        </label>
+        <input
+          id={`${id}-addr1`}
+          name="addressLine1"
+          value={scalar(value.addressLine1)}
+          disabled={disabled}
+          maxLength={maxLen("addressLine1")}
+          required
+          onChange={(event) => updateField("addressLine1", event.target.value)}
+        />
+      </div>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-addr2`}>{label("addressLine2")} (optional)</label>
+        <input
+          id={`${id}-addr2`}
+          name="addressLine2"
+          value={scalar(value.addressLine2)}
+          disabled={disabled}
+          maxLength={maxLen("addressLine2")}
+          onChange={(event) => updateField("addressLine2", event.target.value)}
+        />
+      </div>
+      <div className="property-create-layout">
+        <div className="workflow-field">
+          <label htmlFor={`${id}-city`}>
+            {label("city")}
+            {creating && " (required)"}
+          </label>
+          <input
+            id={`${id}-city`}
+            name="city"
+            value={scalar(value.city)}
+            disabled={disabled}
+            maxLength={maxLen("city")}
+            required
+            onChange={(event) => updateField("city", event.target.value)}
+          />
+        </div>
+        <div className="workflow-field">
+          <label htmlFor={`${id}-state`}>State</label>
+          <select
+            id={`${id}-state`}
+            name="region"
+            value={selectedState}
+            disabled={disabled}
+            autoComplete="address-level1"
+            onChange={(event) => updateField("region", event.target.value)}
+          >
+            <option value="">Choose a state</option>
+            {currentRegion && !usStates.some(([code]) => code === selectedState) && (
+              <option value={currentRegion}>{currentRegion} (current value)</option>
+            )}
+            {usStates.map(([code, name]) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="workflow-field">
+          <label htmlFor={`${id}-postal`}>{label("postalCode")}</label>
+          <input
+            id={`${id}-postal`}
+            name="postalCode"
+            value={scalar(value.postalCode)}
+            disabled={disabled}
+            maxLength={maxLen("postalCode")}
+            onChange={(event) => updateField("postalCode", event.target.value)}
+          />
+        </div>
+      </div>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-notes`}>{label("notes")} (optional)</label>
+        <textarea
+          id={`${id}-notes`}
+          name="notes"
+          rows={3}
+          value={scalar(value.notes)}
+          disabled={disabled}
+          maxLength={maxLen("notes")}
+          onChange={(event) => updateField("notes", event.target.value)}
+        />
+      </div>
+      <details className="task-exact-time-details">
+        <summary>Time zone override ({currentTimeZone || "Determine from address"})</summary>
+        <TimeZoneSelect
+          label="Property time zone"
+          emptyOption="Determine from address"
+          value={currentTimeZone}
+          disabled={disabled}
+          onChange={(next) =>
+            onChange({ ...value, timeZone: next || (creating ? undefined : null) })
+          }
+        />
+      </details>
+    </fieldset>
+  );
+}
+
+export function SpaceFields({
+  schema,
+  value,
+  onChange,
+  disabled,
+  editing = false,
+}: {
+  schema: RequestSchema;
+  value: Record<string, unknown>;
+  onChange: (next: Record<string, unknown>) => void;
+  disabled: boolean;
+  editing?: boolean;
+}) {
+  const id = useId();
+  function maxLen(key: string) {
+    return fieldSchema(schema.properties?.[key] ?? {}).maxLength;
+  }
+  return (
+    <fieldset className="property-edit-group">
+      <legend>Suite details</legend>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-name`}>Suite name</label>
+        <input
+          id={`${id}-name`}
+          name="displayName"
+          required
+          disabled={disabled}
+          maxLength={maxLen("displayName")}
+          value={scalar(value.displayName)}
+          onChange={(event) => onChange({ ...value, displayName: event.target.value })}
+        />
+      </div>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-floor`}>Suite or floor (optional)</label>
+        <input
+          id={`${id}-floor`}
+          name="suiteOrFloor"
+          disabled={disabled}
+          maxLength={maxLen("suiteOrFloor")}
+          value={scalar(value.suiteOrFloor)}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              suiteOrFloor: event.target.value || (editing ? null : undefined),
+            })
+          }
+        />
+      </div>
+      <div className="workflow-field">
+        <label htmlFor={`${id}-notes`}>Notes (optional)</label>
+        <textarea
+          id={`${id}-notes`}
+          name="notes"
+          rows={3}
+          disabled={disabled}
+          maxLength={maxLen("notes")}
+          value={scalar(value.notes)}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              notes: event.target.value || (editing ? null : undefined),
+            })
+          }
+        />
+      </div>
+    </fieldset>
   );
 }

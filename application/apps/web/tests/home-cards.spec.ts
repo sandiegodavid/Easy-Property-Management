@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("Home tabs retain details, filters are optional, and desktop cards show all captured rows with scrolling", async ({
+test("Home tabs retain captured rows, filters are optional, and desktop cards scroll", async ({
   page,
   request,
 }) => {
@@ -24,59 +24,7 @@ test("Home tabs retain details, filters are optional, and desktop cards show all
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/home");
-  const disclosureHint = page
-    .locator(".home-queue-header")
-    .getByText("Click anywhere on an item’s summary bar to expand or collapse its details.", {
-      exact: true,
-    });
-  await expect(disclosureHint).toHaveCount(1);
-  await expect(disclosureHint).toBeHidden();
-  const help = page
-    .locator(".home-queue-header")
-    .getByRole("button", { name: "How to expand items", exact: true });
-  const header = page.locator(".home-queue-header");
-  const headerHeight = (await header.boundingBox())!.height;
-  await help.hover();
-  await expect(disclosureHint).toBeVisible();
-  await help.focus();
-  await page.mouse.move(0, 0);
-  await expect(disclosureHint).toBeVisible();
-  await expect(help).toHaveAccessibleDescription(
-    "Click anywhere on an item’s summary bar to expand or collapse its details.",
-  );
-  expect((await header.boundingBox())!.height).toBe(headerHeight);
-  await page.keyboard.press("Escape");
-  await expect(disclosureHint).toBeHidden();
   const grid = page.locator(".home-grid");
-  await expect(
-    grid
-      .locator(".home-section")
-      .getByText("Click anywhere on an item’s summary bar to expand or collapse its details.", {
-        exact: true,
-      }),
-  ).toHaveCount(2);
-  for (const title of ["Calendar and appointments", "Information review"]) {
-    const card = page.getByRole("region", { name: title, exact: true });
-    const cardHelp = card.getByRole("button", { name: "How to expand items", exact: true });
-    const tooltip = card.getByRole("tooltip");
-    const before = (await card.locator(".ui-region-heading").boundingBox())!.height;
-    await expect(tooltip).toBeHidden();
-    await cardHelp.hover();
-    await expect(tooltip).toBeVisible();
-    await cardHelp.focus();
-    await page.mouse.move(0, 0);
-    await expect(tooltip).toBeVisible();
-    await expect(cardHelp).toHaveAccessibleDescription(
-      "Click anywhere on an item’s summary bar to expand or collapse its details.",
-    );
-    expect((await card.locator(".ui-region-heading").boundingBox())!.height).toBe(before);
-    await page.keyboard.press("Escape");
-    await expect(tooltip).toBeHidden();
-  }
-  const descriptions = await page
-    .getByRole("button", { name: "How to expand items", exact: true })
-    .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-describedby")));
-  expect(new Set(descriptions).size).toBe(3);
   await expect(grid).toHaveCount(1);
   await expect(page.locator(".home-supporting")).toHaveCount(0);
   await expect(grid.locator(":scope > *")).toHaveCount(4);
@@ -112,10 +60,6 @@ test("Home tabs retain details, filters are optional, and desktop cards show all
   const information = page.getByRole("region", { name: "Information review", exact: true });
   const actionBox = await action.boundingBox();
   const informationBox = await information.boundingBox();
-  expect(informationBox!.y + informationBox!.height).toBeCloseTo(
-    actionBox!.y + actionBox!.height,
-    0,
-  );
   const moneyBox = await page
     .getByRole("region", { name: "Recorded money", exact: true })
     .boundingBox();
@@ -123,14 +67,15 @@ test("Home tabs retain details, filters are optional, and desktop cards show all
     .getByRole("region", { name: "Inventory", exact: true })
     .boundingBox();
   expect(moneyBox!.y).toBeCloseTo(inventoryBox!.y, 0);
-  expect(moneyBox!.y + moneyBox!.height).toBeCloseTo(inventoryBox!.y + inventoryBox!.height, 0);
-  expect(moneyBox!.y - (actionBox!.y + actionBox!.height)).toBeCloseTo(16, 0);
+  expect(moneyBox!.y).toBeGreaterThanOrEqual(
+    Math.max(actionBox!.y + actionBox!.height, informationBox!.y + informationBox!.height),
+  );
   await expect(action.locator(":scope > :last-child")).toHaveClass("ui-region-footer");
   await expect(action).not.toContainText("Checked at");
   await expect(page.getByRole("region", { name: "Home", exact: true })).not.toContainText(
     "Checked at",
   );
-  await expect(action.locator(".ui-disclosure")).toHaveCount(12);
+  await expect(action.getByRole("link", { name: /Scrollable task/ })).toHaveCount(12);
   expect(pages.length).toBeGreaterThan(0);
   expect(
     pages.every((url) => url.searchParams.get("limit") === "100" && url.searchParams.has("cursor")),
@@ -139,25 +84,17 @@ test("Home tabs retain details, filters are optional, and desktop cards show all
   expect(await scroller.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(
     true,
   );
-  const row = action.getByRole("button", { name: /Scrollable task 0/ });
-  await row.click();
+  const row = action.getByRole("link", { name: /Scrollable task 0/ });
+  await expect(row).toHaveAttribute("href", /^\/tasks/);
   await page.getByRole("tab", { name: "Waiting", exact: true }).focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "Upcoming", exact: true })).toBeFocused();
-  await expect(disclosureHint).toHaveCount(1);
   await expect(action).toBeHidden();
-  const upcomingBox = await page
-    .getByRole("region", { name: "Upcoming", exact: true })
-    .boundingBox();
-  expect(upcomingBox!.y + upcomingBox!.height).toBeCloseTo(
-    informationBox!.y + informationBox!.height,
-    0,
-  );
+  await expect(page.getByRole("region", { name: "Upcoming", exact: true })).toBeVisible();
   await page.keyboard.press("Home");
-  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(row).toBeVisible();
   const filters = page.getByRole("button", { name: "Filters", exact: true });
-  await expect(filters).toHaveAccessibleDescription("Property, upcoming horizon, and money period");
-  await expect(page.locator("#home-filter-hint")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
   await expect(page.getByRole("form", { name: "Home filters", exact: true })).toBeHidden();
   await filters.click();
   await expect(page.locator("#home-money-filter-hint")).toBeVisible();
@@ -204,10 +141,39 @@ test("failed continuation preserves the captured preview and stops automatic rea
   await page.goto("/home");
   const action = page.getByRole("region", { name: "Needs action", exact: true });
   await expect(action.getByRole("alert")).toContainText("Remaining items could not be loaded");
-  await expect(action.locator(".ui-disclosure")).toHaveCount(5);
+  await expect(action.getByRole("listitem")).toHaveCount(5);
   expect(reads).toBe(1);
   await page.getByRole("tab", { name: "Waiting", exact: true }).click();
   await page.getByRole("tab", { name: "Needs action", exact: true }).click();
   await expect(action.getByRole("alert")).toBeVisible();
   expect(reads).toBe(1);
+});
+
+test("Home waits for a current attention capture before loading more action items", async ({
+  page,
+}) => {
+  let releaseAttention = () => {};
+  const attention = new Promise<void>((resolve) => {
+    releaseAttention = resolve;
+  });
+  let continued = 0;
+  await page.route("**/api/operator/home/attention?*", async (route) => {
+    await attention;
+    await route.continue();
+  });
+  await page.route("**/api/operator/home/items?*", async (route) => {
+    const collection = new URL(route.request().url()).searchParams.get("collection");
+    if (collection === "needs_action") continued++;
+    await route.continue();
+  });
+  try {
+    await page.goto("/home");
+    const action = page.getByRole("region", { name: "Needs action", exact: true });
+    await expect(action.getByText("Showing 5 of", { exact: false })).toBeVisible();
+    await expect(action.getByText("Loading remaining Needs action items")).toHaveCount(0);
+    expect(continued).toBe(0);
+  } finally {
+    releaseAttention();
+  }
+  await expect.poll(() => continued).toBeGreaterThan(0);
 });

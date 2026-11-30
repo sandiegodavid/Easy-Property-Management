@@ -7,9 +7,9 @@ import { api } from "@epm/contracts";
 import { workflows, record } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
-import { CommandLinks, CommandLoader } from "./command";
+import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
-import { History, readResult } from "./reads";
+import { readResult } from "./reads";
 import { InspectionList } from "./inspections";
 import { ReadableFacts } from "./readable-facts";
 import { LeaseDocuments } from "./lease-documents";
@@ -17,6 +17,8 @@ import { LeaseLateFeesSection } from "./late-fees";
 import { MoneyFacts } from "./money-presentation";
 import { PageAsOf } from "../shared/page-as-of";
 import { useWorkflowRecovery } from "./use-workflow-recovery";
+import { LeaseFields, LeaseNamePicker } from "./lease-fields";
+import { usePropertyRecord } from "../shared/use-property-record";
 
 type Lease = components["schemas"]["LeaseResponse"];
 export function LeasingWorkspace() {
@@ -32,14 +34,34 @@ function LeaseDirectory() {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") as Lease["status"] | null;
   const propertyId = params.get("propertyId") ?? undefined;
+  const tenantPartyId = params.get("tenantPartyId") ?? undefined;
+  const spaceId = params.get("spaceId") ?? undefined;
   const cursor = params.get("cursor") ?? undefined;
+  const property = usePropertyRecord(propertyId ?? "");
+  function setFilter(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (key === "propertyId") next.delete("spaceId");
+    next.delete("cursor");
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const leases = useQuery({
-    queryKey: scope.key("lease-directory", status, propertyId, cursor),
+    queryKey: scope.key("lease-directory", status, propertyId, spaceId, tenantPartyId, cursor),
     retry: false,
     queryFn: async ({ signal }) => {
       const response = await api.GET("/api/leases/directory", {
         signal,
-        params: { query: { status: status ?? undefined, propertyId, cursor, limit: 25 } },
+        params: {
+          query: {
+            status: status ?? undefined,
+            propertyId,
+            spaceId,
+            tenantPartyId,
+            cursor,
+            limit: 25,
+          },
+        },
       });
       if (response.response.status === 409)
         throw new DirectoryContinuationConflict(
@@ -76,20 +98,49 @@ function LeaseDirectory() {
             ))}
           </select>
         </div>
+        <LeaseNamePicker
+          group="properties"
+          id={propertyId ?? ""}
+          name={property.data?.displayName}
+          onSelect={(id) => setFilter("propertyId", id)}
+          disabled={false}
+          includeArchived
+        />
         {propertyId && (
-          <p>
-            Showing leases for one property.{" "}
-            <button
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                next.delete("propertyId");
-                next.delete("cursor");
-                setParams(next, { preventScrollReset: true });
-              }}
-            >
+          <>
+            <button type="button" onClick={() => setFilter("propertyId", "")}>
               Remove property filter
             </button>
-          </p>
+            {property.data && (
+              <label>
+                Rental
+                <select
+                  value={spaceId ?? ""}
+                  onChange={(event) => setFilter("spaceId", event.target.value)}
+                >
+                  <option value="">All rentals</option>
+                  {property.data.spaces.map((rental) => (
+                    <option key={rental.id} value={rental.id}>
+                      {rental.displayName}
+                      {rental.archivedAt ? " · Archived" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </>
+        )}
+        <LeaseNamePicker
+          group="tenants"
+          id={tenantPartyId ?? ""}
+          onSelect={(id) => setFilter("tenantPartyId", id)}
+          disabled={false}
+          includeArchived
+        />
+        {tenantPartyId && (
+          <button type="button" onClick={() => setFilter("tenantPartyId", "")}>
+            Remove tenant filter
+          </button>
         )}
       </div>
       {leases.isPending && <p role="status">Loading leases…</p>}
@@ -124,8 +175,8 @@ function LeaseDirectory() {
         <div className="lease-directory-empty">
           <h3>No leases match these filters</h3>
           <p>
-            {status || propertyId
-              ? "Choose another status or remove the property filter."
+            {status || propertyId || tenantPartyId || spaceId
+              ? "Change or clear a filter to find other leases."
               : "Create a lease draft to get started."}
           </p>
         </div>
@@ -133,7 +184,7 @@ function LeaseDirectory() {
       <ul className="lease-directory-grid">
         {leases.data?.items.map((lease) => (
           <li key={lease.id}>
-            <Link className="lease-directory-card" to={`/leases/${lease.id}/details`}>
+            <Link className="lease-directory-card" to={`/leases/${lease.id}`}>
               <div className="lease-directory-card-heading">
                 <h3>{lease.propertyName ?? "Property unavailable"}</h3>
                 <span className={`lease-directory-status lease-status-${lease.status}`}>
@@ -215,15 +266,6 @@ function leaseDate(value: string) {
   );
 }
 
-function todayInTimeZone(timeZone: string | null | undefined): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    ...(timeZone ? { timeZone } : {}),
-  }).format(new Date());
-}
-
 function useLeaseSpaceContext(spaceId: string | undefined) {
   const { scope } = useWorkspace();
   const space = useQuery({
@@ -264,6 +306,17 @@ function LeaseRecord({ id }: { id: string }) {
       ),
   });
   const { space, property } = useLeaseSpaceContext(lease.data?.spaceId);
+  const expectations = useQuery({
+    queryKey: scope.key("lease-has-expectations", id),
+    enabled: lease.data?.status === "executed",
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/rent-expectations", {
+          signal,
+          params: { query: { leaseId: id, pageSize: 1 } },
+        }),
+      ),
+  });
   if (lease.isPending || lease.error)
     return (
       <>
@@ -276,6 +329,35 @@ function LeaseRecord({ id }: { id: string }) {
       </>
     );
   const item = lease.data;
+  const requiredRole = item.leaseKind === "commercial" ? "business_signatory" : "primary_tenant";
+  const draftGaps = [
+    ...(item.participants.filter(
+      (person) =>
+        person.participantRole === requiredRole &&
+        (!person.startsOn || person.startsOn <= item.occupancyStartsOn) &&
+        (!person.endsOn || person.endsOn > item.occupancyStartsOn),
+    ).length !== 1
+      ? [
+          item.leaseKind === "commercial"
+            ? "Add one business signatory who participates on the occupancy start date."
+            : "Add one primary tenant who participates on the occupancy start date.",
+        ]
+      : []),
+    ...(item.terms.length !== 1 ||
+    item.terms[0]?.effectiveOn !== item.contractStartsOn ||
+    item.terms[0]?.endsOn !== item.contractEndsOn
+      ? ["Record initial rent terms covering the lease dates."]
+      : []),
+    ...(space.data && item.occupancyStartsOn < space.data.effectiveLocalDate
+      ? ["Update the occupancy start to today or a future date."]
+      : []),
+    ...(space.data?.archivedAt || property.data?.archivedAt
+      ? ["Restore the property and rental before signing."]
+      : []),
+  ];
+  const canVoidSigned =
+    item.occupancyState === "scheduled" ||
+    (!!space.data && item.occupancyStartsOn >= space.data.effectiveLocalDate);
   const lastDay = leaseLastCoveredOn(item.contractEndsOn);
   return (
     <section aria-label="Lease workspace" className="lease-detail">
@@ -289,56 +371,122 @@ function LeaseRecord({ id }: { id: string }) {
         </span>
       </header>
       <LeaseSpaceContext spaceId={item.spaceId} />
-      <div className="lease-detail-actions">
-        <CommandLinks
-          target={id}
-          keys={
-            item.status === "draft"
-              ? [
-                  "lease.patch",
-                  "lease.term.replace",
-                  "lease.participant.add",
-                  "lease.execute",
-                  "lease.void",
-                ]
-              : item.status === "executed"
-                ? [
-                    "lease.end",
-                    ...(item.occupancyState === "scheduled" ||
-                    item.occupancyStartsOn >= todayInTimeZone(property.data?.timeZone)
-                      ? ["lease.void"]
-                      : []),
-                    "lease.renewal.add",
-                    "lease.termination.create",
-                  ]
-                : []
-          }
-          title="Lease actions"
-          labels={{
-            "lease.execute": "Record signed lease",
-            "lease.patch": "Edit lease",
-            "lease.term.replace": "Change rent terms",
-            "lease.participant.add": "Add participant",
-            "lease.end": "Record lease end",
-          }}
-          collapsible={false}
-        />
-      </div>
       {item.status === "draft" && (
-        <p className="lease-detail-note">
-          Review the tenants, dates and rent terms before recording the signed lease. This also
-          updates the rental's occupancy timeline.
-        </p>
+        <section className="lease-detail-panel" aria-labelledby="lease-signing-heading">
+          <h3 id="lease-signing-heading">Signing</h3>
+          {draftGaps.length ? (
+            <ul>
+              {draftGaps.map((gap) => (
+                <li key={gap}>{gap}</li>
+              ))}
+            </ul>
+          ) : (
+            <>
+              <p>
+                Recording the signed lease will{" "}
+                {space.data && item.occupancyStartsOn > space.data.effectiveLocalDate
+                  ? "schedule"
+                  : "record"}{" "}
+                occupancy from {leaseDate(item.occupancyStartsOn)}. Have an official ID recorded for
+                each participant.
+              </p>
+              <CommandLinks
+                target={id}
+                keys={["lease.execute"]}
+                title="Lease actions"
+                labels={{ "lease.execute": "Record signed lease" }}
+                asButtons
+                collapsible={false}
+              />
+            </>
+          )}
+        </section>
       )}
-      {item.status === "executed" && (
-        <p className="lease-detail-note">
-          Rent due entries are created separately from signing the lease.{" "}
-          <Link
-            to={`/money?workflow=finance.rent_expectation.synchronize&target=${id}&leaseId=${id}`}
-          >
-            Review and create rent schedule
+      {item.status === "void" && (
+        <Link className="button-link" to={`${workflowUrl("lease.create")}&replacesLeaseId=${id}`}>
+          Create replacement lease
+        </Link>
+      )}
+      {(item.status === "draft" || item.status === "executed") && (
+        <details className="lease-detail-section">
+          <summary>Record actions</summary>
+          {item.status === "executed" && expectations.data?.items.length !== 0 && (
+            <p>
+              {expectations.isError || expectations.isPending
+                ? "Rent activity must be checked before offering a start date correction."
+                : "Start date correction is unavailable after rent periods have been recorded."}
+            </p>
+          )}
+          {item.status === "executed" && !canVoidSigned && (
+            <p>Once occupancy has started, use the lease ending or early termination workflow.</p>
+          )}
+          <CommandLinks
+            target={id}
+            keys={
+              item.status === "draft"
+                ? ["lease.void"]
+                : [
+                    ...(expectations.data?.items.length === 0 ? ["lease.correct_start_date"] : []),
+                    ...(canVoidSigned ? ["lease.void"] : []),
+                  ]
+            }
+            title="Corrections and voiding"
+            labels={{ "lease.correct_start_date": "Correct start date" }}
+            collapsible={false}
+          />
+          <Link to={`/tasks?workflow=task.create&relatedEntityType=lease&relatedEntityId=${id}`}>
+            Add task
           </Link>
-        </p>
+        </details>
+      )}
+      {["executed", "ended", "terminated"].includes(item.status) && (
+        <section className="lease-detail-panel" aria-labelledby="lease-rent-heading">
+          <h3 id="lease-rent-heading">
+            {item.status === "executed" ? "Rent tracking" : "Recorded transactions"}
+          </h3>
+          {item.status !== "executed" ? (
+            <Link className="button-link" to={`/money?tab=rent&leaseId=${id}`}>
+              View rent
+            </Link>
+          ) : expectations.isPending ? (
+            <p role="status">Checking the rent schedule…</p>
+          ) : expectations.isError ? (
+            <p role="alert">
+              The rent schedule is unavailable.{" "}
+              <button type="button" onClick={() => void expectations.refetch()}>
+                Retry rent schedule
+              </button>
+            </p>
+          ) : expectations.data.items.length ? (
+            <Link className="button-link" to={`/money?tab=rent&leaseId=${id}`}>
+              View rent
+            </Link>
+          ) : (
+            <Link
+              className="button-link"
+              to={`/money?workflow=finance.rent_expectation.synchronize&target=${id}&leaseId=${id}`}
+            >
+              Set up rent schedule
+            </Link>
+          )}
+          <nav className="lease-detail-actions" aria-label="Lease transactions">
+            {[
+              ["receipts", "Received rent"],
+              ["checks", "Scheduled checks"],
+              ["deposits", "Deposits"],
+              ["late_fees", "Late fees"],
+            ].map(([tab, label]) => (
+              <Link key={tab} to={`/money?tab=${tab}&leaseId=${id}`}>
+                {label}
+              </Link>
+            ))}
+            {property.data && (
+              <Link to={`/money?tab=reporting&propertyId=${property.data.id}`}>
+                View property reporting
+              </Link>
+            )}
+          </nav>
+        </section>
       )}
       <LeaseLateFeesSection
         leaseId={id}
@@ -349,7 +497,18 @@ function LeaseRecord({ id }: { id: string }) {
           <>
             <div className="lease-detail-grid">
               <section aria-label="Lease milestones" className="lease-detail-panel">
-                <h3>Dates and occupancy</h3>
+                <div className="lease-detail-section-heading">
+                  <h3>Dates and occupancy</h3>
+                  {item.status === "draft" && (
+                    <CommandLinks
+                      target={id}
+                      keys={["lease.patch"]}
+                      title="Lease dates actions"
+                      labels={{ "lease.patch": "Edit lease" }}
+                      collapsible={false}
+                    />
+                  )}
+                </div>
                 <dl className="lease-detail-facts">
                   {[
                     ["Lease starts", leaseDate(item.contractStartsOn)],
@@ -359,6 +518,7 @@ function LeaseRecord({ id }: { id: string }) {
                     ],
                     ["Occupancy starts", leaseDate(item.occupancyStartsOn)],
                     ...(item.executedOn ? [["Signed on", leaseDate(item.executedOn)]] : []),
+                    ...(item.occupancyState === "scheduled" ? [["Occupancy", "Scheduled"]] : []),
                     ...(item.actualMoveOutOn
                       ? [["Moved out", leaseDate(item.actualMoveOutOn)]]
                       : []),
@@ -372,15 +532,19 @@ function LeaseRecord({ id }: { id: string }) {
                     </div>
                   ))}
                 </dl>
-                <p className="lease-detail-note">
-                  The end date is the last covered day. Record physical move-out separately;
-                  contract expiry does not make the rental vacant.
-                </p>
               </section>
               <section aria-label="Lease terms" className="lease-detail-panel">
                 <div className="lease-detail-section-heading">
                   <h3>Lease terms</h3>
-                  <Link to={`/money?leaseId=${id}`}>View rent and deposits →</Link>
+                  {item.status === "draft" && (
+                    <CommandLinks
+                      target={id}
+                      keys={["lease.term.replace"]}
+                      title="Rent terms actions"
+                      labels={{ "lease.term.replace": "Change rent terms" }}
+                      collapsible={false}
+                    />
+                  )}
                 </div>
                 {!item.terms.length && <p>No rent terms recorded.</p>}
                 {item.terms.map((term, index) => (
@@ -434,6 +598,14 @@ function LeaseRecord({ id }: { id: string }) {
         <summary>
           Renewal options{item.renewalOptions.length ? ` (${item.renewalOptions.length})` : ""}
         </summary>
+        {item.status === "executed" && (
+          <CommandLinks
+            target={id}
+            keys={["lease.renewal.add"]}
+            title="Renewal actions"
+            collapsible={false}
+          />
+        )}
         {!item.renewalOptions.length && <p>No renewal options recorded.</p>}
         {item.renewalOptions.map((option) => (
           <article className="child-record-card" key={option.id}>
@@ -455,6 +627,14 @@ function LeaseRecord({ id }: { id: string }) {
                 "notes",
               ]}
             />
+            {option.status === "exercised" && (
+              <Link
+                className="button-link"
+                to={`${workflowUrl("lease.create")}&renewalLeaseId=${id}&renewalOptionId=${option.id}`}
+              >
+                Create renewal draft
+              </Link>
+            )}
             {item.status === "executed" && option.status === "open" && (
               <CommandLinks
                 target={id}
@@ -469,20 +649,32 @@ function LeaseRecord({ id }: { id: string }) {
         ))}
       </details>
       <TerminationCases lease={item} />
+      <section className="lease-detail-section" aria-label="Move-out and lease ending">
+        <h3>
+          {item.status === "ended" || item.status === "terminated"
+            ? "Move-out recorded"
+            : "Lease ending"}
+        </h3>
+        {item.status === "executed" && (
+          <CommandLinks
+            target={id}
+            keys={["lease.end"]}
+            title="Lease end actions"
+            labels={{ "lease.end": "Record lease end" }}
+            collapsible={false}
+          />
+        )}
+        {(item.status === "ended" || item.status === "terminated") && (
+          <>
+            {item.actualMoveOutOn && <p>Moved out {leaseDate(item.actualMoveOutOn)}.</p>}
+            <Link className="button-link" to={`/money?tab=deposits&leaseId=${id}`}>
+              Review deposit settlement
+            </Link>
+          </>
+        )}
+      </section>
       <InspectionList lease={item} />
-      {item.status === "ended" || item.status === "terminated" ? (
-        <section aria-label="Move-out next steps">
-          <h3>Move-out recorded</h3>
-          <p>
-            Finish the post-move-out inspection, compare condition, then prepare settlement.
-            Inspection findings do not create deductions; settlement approval and refund recording
-            are separate decisions.
-          </p>
-          <Link to={`/money?leaseId=${id}`}>Review deposit settlement</Link>
-        </section>
-      ) : null}
       <LeaseDocuments leaseId={id} entityId={id} entityType="lease" files={item.files} />
-      <History kind="lease" id={id} presentation="timeline" />
     </section>
   );
 }
@@ -511,7 +703,18 @@ function LeaseParticipants({ lease }: { lease: Lease }) {
   });
   return (
     <section className="lease-detail-section" aria-label="Lease participants">
-      <h3>Tenants and other participants</h3>
+      <div className="lease-detail-section-heading">
+        <h3>Tenants and other participants</h3>
+        {lease.status === "draft" && (
+          <CommandLinks
+            target={lease.id}
+            keys={["lease.participant.add"]}
+            title="Participant actions"
+            labels={{ "lease.participant.add": "Add participant" }}
+            collapsible={false}
+          />
+        )}
+      </div>
       {names.error && (
         <p role="alert">Participant names are unavailable. You can still open tenant details.</p>
       )}
@@ -594,10 +797,18 @@ function TerminationCases({ lease }: { lease: Lease }) {
   });
   return (
     <section aria-label="Termination requests" className="lease-detail-section">
-      <details open={cases.isPending || !!cases.error || !!cases.data?.length}>
+      <details open={cases.isPending || !!cases.error || !!cases.data?.length || undefined}>
         <summary>
           Early termination requests{cases.data?.length ? ` (${cases.data.length})` : ""}
         </summary>
+        {lease.status === "executed" && (
+          <CommandLinks
+            target={lease.id}
+            keys={["lease.termination.create"]}
+            title="Early termination actions"
+            collapsible={false}
+          />
+        )}
         {cases.isPending && <p role="status">Loading termination requests…</p>}
         {cases.error && <p role="alert">{cases.error.message}</p>}
         {cases.data?.length === 0 && <p>No early termination requests recorded.</p>}
@@ -630,11 +841,13 @@ function TerminationCases({ lease }: { lease: Lease }) {
                 child={item.id}
                 keys={
                   item.status === "accepted"
-                    ? ["lease.termination.complete", "lease.terminate"]
+                    ? ["lease.termination.complete"]
                     : ["requested", "under_review", "proposed"].includes(item.status)
                       ? [
                           "lease.termination.proposal.add",
-                          "lease.termination.proposal.accept",
+                          ...(item.proposals.some((proposal) => proposal.status === "open")
+                            ? ["lease.termination.proposal.accept"]
+                            : []),
                           "lease.termination.transition",
                         ]
                       : []
@@ -693,9 +906,26 @@ function LeaseCommand() {
   const [params] = useSearchParams();
   const definition = workflows.find((item) => item.formKey === params.get("workflow"))!;
   const target = params.get("target") ?? undefined;
+  const replacesLeaseId = params.get("replacesLeaseId") ?? undefined;
+  const renewalLeaseId = params.get("renewalLeaseId") ?? undefined;
+  const renewalOptionId = params.get("renewalOptionId");
+  const priorId = renewalLeaseId ?? replacesLeaseId;
   const { scope } = useWorkspace();
   const [session] = useState(() => crypto.randomUUID());
   const { resume, recovery, child } = useWorkflowRecovery(definition);
+  const priorLease = useQuery({
+    queryKey: scope.key("lease-prior-source", session, priorId),
+    enabled: definition.formKey === "lease.create" && !!priorId,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}", {
+          signal,
+          params: { path: { lease_id: priorId! } },
+        }),
+      ),
+  });
   const source = useQuery({
     queryKey: scope.key("lease-command-source", session, target),
     enabled: !!target,
@@ -731,11 +961,24 @@ function LeaseCommand() {
   });
   if (!definition.formKey.startsWith("lease."))
     return <p role="alert">Unsupported Leasing workflow.</p>;
-  if (definition.sourceKind && !target) return <p role="alert">Select the owning Lease first.</p>;
-  if ((target && source.isPending) || (resume && recovery.isPending))
-    return <p role="status">Loading displayed lease…</p>;
-  if (source.error || recovery.error)
-    return <p role="alert">{source.error?.message ?? recovery.error?.message}</p>;
+  if (definition.sourceKind && !target) return <p role="alert">Open a lease to use this action.</p>;
+  if (
+    (target && source.isPending) ||
+    (resume && recovery.isPending) ||
+    (definition.formKey === "lease.create" && !!priorId && priorLease.isPending)
+  )
+    return <p role="status">Loading lease…</p>;
+  if (source.error || recovery.error || priorLease.error)
+    return (
+      <p role="alert">
+        {source.error?.message ?? recovery.error?.message ?? priorLease.error?.message}
+      </p>
+    );
+  const renewal = priorLease.data?.renewalOptions.find(
+    (option) => option.id === renewalOptionId && option.status === "exercised",
+  );
+  if (renewalLeaseId && !renewal)
+    return <p role="alert">Choose an exercised renewal option from the original lease.</p>;
   const lease = source.data?.lease;
   const selected =
     definition.childKey === "participantId"
@@ -753,7 +996,7 @@ function LeaseCommand() {
     ((savedAttempt.status === "outcome_unknown" && savedAttempt.attemptKey) || savedAttempt.receipt)
   );
   if (definition.childKey && !selected && !canRecoverMissingChild)
-    return <p role="alert">This child record does not belong to the selected Lease.</p>;
+    return <p role="alert">This record does not belong to the selected lease.</p>;
   const initial: Record<string, unknown> = {
     ...(source.data?.space ? { expectedRevision: source.data.space.revision } : {}),
   };
@@ -762,20 +1005,60 @@ function LeaseCommand() {
     for (const key of Object.keys(definition.schema.properties ?? {}))
       if (key in record(facts) && !key.startsWith("expected") && record(facts)[key] !== null)
         initial[key] = record(facts)[key];
-  if (definition.formKey === "lease.create")
+  if (definition.formKey === "lease.correct_start_date" && lease) {
+    initial.contractStartsOn = lease.contractStartsOn;
+    initial.occupancyStartsOn = lease.occupancyStartsOn;
+  }
+  if (definition.formKey === "lease.create") {
+    const prior = priorLease.data;
+    const priorTerm = renewal
+      ? prior?.terms.filter((term) => term.effectiveOn <= renewal.proposedStartsOn).at(-1)
+      : prior?.terms[0];
     Object.assign(initial, {
-      spaceId: params.get("spaceId") ?? undefined,
-      leaseKind: "residential",
-      occupancyStartsOn: todayInTimeZone(undefined),
-      initialTerm: {
-        currencyCode: "USD",
-        paymentFrequency: "monthly",
-        agreedSecurityDepositMinor: 0,
-      },
-      participants: [{}],
+      spaceId: prior?.spaceId ?? params.get("spaceId") ?? undefined,
+      leaseKind: prior?.leaseKind,
+      contractStartsOn: renewal?.proposedStartsOn ?? prior?.contractStartsOn,
+      contractEndsOn: renewal ? renewal.proposedEndsOn : prior?.contractEndsOn,
+      occupancyStartsOn: renewal?.proposedStartsOn ?? prior?.occupancyStartsOn,
+      ...(prior?.notes ? { notes: prior.notes } : {}),
+      initialTerm: priorTerm
+        ? {
+            baseRentMinor: priorTerm.baseRentMinor,
+            currencyCode: priorTerm.currencyCode,
+            paymentFrequency: priorTerm.paymentFrequency,
+            ...(priorTerm.paymentDueDay != null ? { paymentDueDay: priorTerm.paymentDueDay } : {}),
+            agreedSecurityDepositMinor: priorTerm.agreedSecurityDepositMinor,
+          }
+        : {
+            currencyCode: "USD",
+            paymentFrequency: "monthly",
+            paymentDueDay: 1,
+            agreedSecurityDepositMinor: 0,
+          },
+      participants: prior?.participants.length
+        ? prior.participants
+            .filter((p) => !renewal || !p.endsOn || p.endsOn >= renewal.proposedStartsOn)
+            .map((p) => ({
+              tenantPartyId: p.tenantPartyId,
+              participantRole: p.participantRole,
+              startsOn: renewal?.proposedStartsOn ?? p.startsOn,
+              ...(!renewal && p.endsOn ? { endsOn: p.endsOn } : {}),
+              ...(p.notes ? { notes: p.notes } : {}),
+            }))
+        : [{}],
     });
+  }
   return (
     <>
+      {priorLease.data && (
+        <p>
+          {renewal ? "Renewing " : "Replacing "}
+          <Link to={`/leases/${priorLease.data.id}`}>
+            lease starting {leaseDate(priorLease.data.contractStartsOn)}
+          </Link>
+          . Review the dates, participants and terms before saving.
+        </p>
+      )}
       <CommandLoader
         onSaved={onSaved}
         definition={definition}
@@ -802,10 +1085,28 @@ function LeaseCommand() {
                   );
                   if (current.revision !== values.expectedRevision)
                     throw new Error(
-                      "Space timeline changed. Review the current source before submitting; your input is retained.",
+                      "The rental’s occupancy timeline changed. Review the current record before saving again.",
                     );
                 }
               : undefined
+        }
+        renderFields={
+          [
+            "lease.create",
+            "lease.patch",
+            "lease.term.replace",
+            "lease.participant.add",
+            "lease.participant.update",
+          ].includes(definition.formKey)
+            ? (values, disabled, onChange) => (
+                <LeaseFields
+                  schema={definition.schema}
+                  values={values}
+                  disabled={disabled}
+                  onChange={onChange}
+                />
+              )
+            : undefined
         }
         choices={{
           proposalId:
@@ -817,7 +1118,7 @@ function LeaseCommand() {
                 label: `${p.proposedTerminationOn} · ${p.otherTerms ?? "proposal"}`,
               })) ?? [],
         }}
-        returnTo={target ? `/leases/${target}/details` : "/leasing"}
+        returnTo={target || priorId ? `/leases/${target ?? priorId}` : "/leasing"}
       />
     </>
   );

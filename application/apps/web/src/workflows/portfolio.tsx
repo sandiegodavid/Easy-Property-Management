@@ -11,7 +11,7 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
-import { Facts, History, readResult } from "./reads";
+import { Facts, readResult } from "./reads";
 import { useState } from "react";
 import { PortfolioStatusSummary, statusLabel } from "./portfolio-status";
 import { PageAsOf } from "../shared/page-as-of";
@@ -122,16 +122,21 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
             }
             title="Property actions"
             labels={{
-              "portfolio.property.patch": "Edit Property",
-              "portfolio.space.create": "Add Suite",
+              "portfolio.property.patch": "Edit property",
+              "portfolio.space.create": "Add suite",
             }}
             collapsible={false}
             asButtons
           />
         </div>
         <Facts
-          value={item}
-          fields={["propertyType", "inventoryLayout", "timeZone", "status", "propertyRevision"]}
+          value={{
+            propertyType: statusLabel(item.propertyType),
+            inventoryLayout: statusLabel(item.inventoryLayout),
+            timeZone: item.timeZone,
+            status: statusLabel(item.status),
+          }}
+          fields={["propertyType", "inventoryLayout", "timeZone", "status"]}
         />
         {item.notes && <p className="property-details-notes">{item.notes}</p>}
       </section>
@@ -161,7 +166,7 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
                                 });
                               }}
                             >
-                              Edit Suite
+                              Edit suite
                             </button>
                             <CommandLinks
                               collapsible={false}
@@ -170,7 +175,7 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
                               child={space.id}
                               keys={["portfolio.space.archive"]}
                               title={`Actions for ${space.displayName}`}
-                              labels={{ "portfolio.space.archive": "Archive Suite" }}
+                              labels={{ "portfolio.space.archive": "Archive suite" }}
                             />
                           </>
                         )}
@@ -182,7 +187,7 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
                             child={space.id}
                             keys={["portfolio.space.restore"]}
                             title="Restore suite"
-                            labels={{ "portfolio.space.restore": "Restore Suite" }}
+                            labels={{ "portfolio.space.restore": "Restore suite" }}
                           />
                         )}
                       </div>
@@ -199,9 +204,6 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
           )}
         </section>
       )}
-      <div className="property-details-panel">
-        <History kind="property" id={id} presentation="timeline" />
-      </div>
     </section>
   );
 }
@@ -331,16 +333,21 @@ function SpaceRecord({ space }: { space: Space }) {
                 )}
               </>
             )}
-            {space.currentOccupancy.sourceKind === "lease" && space.currentOccupancy.sourceId && (
-              <Link
-                className="property-space-lease"
-                to={`/leases/${space.currentOccupancy.sourceId}`}
-              >
-                View lease
-              </Link>
-            )}
             {space.currentOccupancy.sourceKind === "lease" && (
-              <span className="property-space-note">Managed by lease</span>
+              <p className="property-space-note">
+                From active lease
+                {space.currentOccupancy.sourceId && (
+                  <>
+                    {" · "}
+                    <Link
+                      className="property-space-lease"
+                      to={`/leases/${space.currentOccupancy.sourceId}`}
+                    >
+                      View lease
+                    </Link>
+                  </>
+                )}
+              </p>
             )}
           </dd>
         </div>
@@ -401,7 +408,7 @@ function SpaceRecord({ space }: { space: Space }) {
             )}
             {space.availability.recordedStatus !== space.availability.effectiveStatus && (
               <span className="property-space-note">
-                Recorded availability intention: {statusLabel(space.availability.recordedStatus)}
+                Saved availability: {statusLabel(space.availability.recordedStatus)}
               </span>
             )}
           </dd>
@@ -425,7 +432,17 @@ function SpaceRecord({ space }: { space: Space }) {
               </p>
               {period.note && <p className="property-space-note">{period.note}</p>}
               {period.sourceKind === "lease" && (
-                <p className="property-space-note">Managed by lease</p>
+                <p className="property-space-note">
+                  From active lease
+                  {period.sourceId && (
+                    <>
+                      {" · "}
+                      <Link className="property-space-lease" to={`/leases/${period.sourceId}`}>
+                        View lease
+                      </Link>
+                    </>
+                  )}
+                </p>
               )}
               {space.status === "active" && period.sourceKind === "manual" && (
                 <CommandLinks
@@ -446,7 +463,6 @@ function SpaceRecord({ space }: { space: Space }) {
           ))}
         </section>
       )}
-      <History kind="space" id={space.id} />
     </article>
   );
 }
@@ -507,6 +523,7 @@ export function PortfolioCommand() {
                 region: property.region,
                 postalCode: property.postalCode,
                 countryCode: property.countryCode,
+                timeZone: property.timeZone,
                 notes: property.notes,
               }
             : definition?.formKey === "portfolio.space.patch" && rental
@@ -537,11 +554,12 @@ export function PortfolioCommand() {
     },
   });
   if (!definition || !definition.formKey.startsWith("portfolio."))
-    return <p role="alert">Unknown Portfolio workflow.</p>;
+    return <p role="alert">This property action is unavailable.</p>;
   if (resume && recovery.isPending) return <p role="status">Loading unfinished form…</p>;
   if (recovery.error) return <p role="alert">{recovery.error.message}</p>;
-  if (definition.sourceKind && !target) return <p role="alert">Select the owning record first.</p>;
-  if (target && source.isPending) return <p role="status">Loading displayed revision…</p>;
+  if (definition.sourceKind && !target)
+    return <p role="alert">Open a property or rental to use this action.</p>;
+  if (target && source.isPending) return <p role="status">Loading property details…</p>;
   if (source.error) return <p role="alert">{source.error.message}</p>;
   const initial: Record<string, unknown> =
     definition.formKey === "portfolio.property.create"
@@ -561,7 +579,10 @@ export function PortfolioCommand() {
       return (
         <>
           <ParentBackLink to={space ? `/properties/${space.propertyId}/units` : "/properties"} />
-          <p role="alert">This occupancy period is no longer in the displayed timeline.</p>
+          <p role="alert">
+            This occupancy period is no longer available. Choose a period from the rental’s
+            occupancy history.
+          </p>
         </>
       );
     if (period)
@@ -660,22 +681,7 @@ export function PortfolioCommand() {
                 ← Back to {source.data.property.displayName}
               </ParentBackLink>
               <section className="property-edit-context" aria-label="Selected property">
-                <p className="space-classification-property">Editing property</p>
                 <h2>{source.data.property.displayName}</h2>
-                <p>
-                  {[
-                    source.data.property.addressLine1,
-                    source.data.property.city,
-                    source.data.property.region,
-                    source.data.property.postalCode,
-                  ]
-                    .filter(Boolean)
-                    .join(", ")}
-                </p>
-                <p>
-                  Update the property name, address and notes. Ownership, rental units, occupancy,
-                  availability and lease records stay unchanged.
-                </p>
               </section>
             </>
           )}
@@ -690,38 +696,17 @@ export function PortfolioCommand() {
               >
                 <p className="space-classification-property">{source.data.property.displayName}</p>
                 <h2>{selectedUnit.displayName}</h2>
-                <dl>
-                  <div>
-                    <dt>Current lifecycle</dt>
-                    <dd>{statusLabel(selectedUnit.status)}</dd>
-                  </div>
-                  <div>
-                    <dt>Current occupancy</dt>
-                    <dd>{statusLabel(selectedUnit.currentOccupancy.occupancyStatus)}</dd>
-                  </div>
-                  <div>
-                    <dt>Current availability</dt>
-                    <dd>{statusLabel(selectedUnit.availability.effectiveStatus)}</dd>
-                  </div>
-                </dl>
-                {archivingRental ? (
+                {archivingRental && (
                   <div className="space-archive-notice">
-                    <h3>Retire this {unit}, not the property</h3>
                     <p>
-                      The property and its other suites remain active. Existing records and history
-                      are retained; archiving does not delete them.
+                      The property and its other suites remain active. This suite’s history stays
+                      available.
                     </p>
                     <p>
-                      For temporary vacancy or a pause in leasing, change occupancy or leasing
-                      status instead. An occupied suite, a suite with scheduled occupancy changes,
-                      or the property’s last active suite cannot be archived.
+                      Wait until any occupant moves out and cancel scheduled occupancy changes
+                      before archiving. To retire the last active suite, archive the property.
                     </p>
                   </div>
-                ) : (
-                  <p>
-                    Update the name, suite or floor, and notes. Occupancy, availability and lease
-                    records stay unchanged.
-                  </p>
                 )}
               </section>
             </>
@@ -749,19 +734,15 @@ export function PortfolioCommand() {
                       source.data.space.availability.availableOn && (
                         <dd>
                           <time dateTime={source.data.space.availability.availableOn}>
-                            {source.data.space.availability.availableOn}
+                            {formatDate(source.data.space.availability.availableOn)}
                           </time>
                         </dd>
                       )}
                   </div>
                 </dl>
-                <p>
-                  {classifying
-                    ? "Set only the information that needs classification. Leave an already classified status unchanged."
-                    : changingOccupancy
-                      ? `Occupancy records whether this ${unit} is occupied or vacant. Changing it does not change availability or an existing lease. Lease-managed occupancy must be changed through Leasing.`
-                      : `Availability describes whether this ${unit} is open to a new tenancy. Changing it does not change occupancy or an existing lease.`}
-                </p>
+                {changingOccupancy && source.data.space.currentOccupancy.sourceKind === "lease" && (
+                  <p>Use Leasing to change occupancy recorded by a lease.</p>
+                )}
               </section>
             </>
           )}
@@ -773,26 +754,24 @@ export function PortfolioCommand() {
             !archivingRental &&
             !editingProperty &&
             !changingOwners &&
-            !creatingProperty && (
-              <p>
-                Effective dates use the property time zone. Inventory uses the Property revision;
-                manual status uses its own status revision. Lease-owned occupancy must be changed
-                through Leasing.
-              </p>
+            !creatingProperty &&
+            (source.data?.property || selectedUnit) && (
+              <section
+                className="property-edit-context"
+                aria-label={selectedUnit ? "Selected rental" : "Selected property"}
+              >
+                {selectedUnit && source.data?.property && <p>{source.data.property.displayName}</p>}
+                <h2>{selectedUnit?.displayName ?? source.data?.property?.displayName}</h2>
+              </section>
             )}
           {source.data?.space && (
             <>
               <PageAsOf asOf={source.data.space.asOf} />
-              {!statusCommand && (
-                <Facts
-                  value={source.data.space}
-                  fields={["displayName", "effectiveLocalDate", "revision"]}
-                />
-              )}
               {statusCommand && (
                 <p className="space-classification-date">
                   {classifying ? "Classification takes effect today" : "Property-local date"}:{" "}
-                  {source.data.space.effectiveLocalDate} · {source.data.property?.timeZone}.
+                  {formatDate(source.data.space.effectiveLocalDate)} ·{" "}
+                  {source.data.property?.timeZone}.
                 </p>
               )}
             </>

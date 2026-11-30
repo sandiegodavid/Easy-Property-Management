@@ -6,29 +6,30 @@
 
 Task details show deadlines and follow-ups in their saved scheduling zone, normally the property's zone. Reminder details use the related property's zone; unlinked reminders use your browser's zone. Home's combined schedule uses your browser's time and also shows source-local time when different. Recorded, updated and history times use your browser's zone. All-day dates stay on their original calendar day.
 
-Open **Tasks** from Home or work navigation. Quick add begins with a title and due-date/no-date choice. A date creates an all-day deadline in the displayed time zone. Under **Optional Task details**, **Due at** offers an editable date/time picker and **Due time zone** selects its zone; choosing an exact time makes the deadline timed rather than all-day. Priority and related records are also optional. New deadline, reminder and follow-up time inputs default to the related property's time zone, including links through a rental unit, lease or maintenance issue. Without one related property, they use your browser's time zone. Saved or explicitly selected zones stay unchanged when editing or resuming a form.
+Open **Tasks** using the **Tasks** button in the **Home** header (`/tasks`), or use a contextual **Add task** link on Property Maintenance, Lease details, or Owner Overview (which pre-fills the related record).
 
-1. Enter a clear action, correct priority and deadline/context.
-2. Save; review the resulting Task rather than assuming saved input means creation.
-3. Use filters for status, priority, overdue/today/next-seven-days/no-date and related records.
-4. Start/Edit as appropriate. Complete with the actual outcome/note; Cancel for work no longer required.
-5. Reopen explicitly when needed. Completed/cancelled outcome and time remain visible in history.
+On **Tasks**, use **Create task** in the header to add a new task:
 
-A completion checkbox inside expanded content opens the confirmed completion form. Delete is a separate action and retains command history. Completing a Task never resolves the linked repair, concern or Lease obligation.
+1. Enter a **Title** (required).
+2. Optionally pick a **Due date** using the date field or quick presets (**Today**, **Tomorrow**, **+3 days**, **+7 days**, or **Clear**). Selecting a date creates an all-day deadline in the default time zone. Open **Exact time & time zone** to set a timed deadline or override the time zone.
+3. Optionally set **Priority**, **Notes**, and **Related record** (Property, Lease, Maintenance issue, Owner, or Tenant). New deadline, reminder, and follow-up time inputs default to the related property's time zone when linked; otherwise they use your browser's time zone. Saved or explicitly selected zones stay unchanged when editing or resuming a form.
+4. Save and review the resulting Task.
+
+On the **Tasks** list, switch between **All tasks**, **Waiting**, and **Completed**, or click **Overdue**, **Due today**, and **Next 7 days** summary chips to focus by deadline. Due reminders appear in an inline strip above the list. On a Task detail page, use the primary actions (**Complete task**, **Start**, **Edit**, **Cancel task**, **Delete**, or **Reopen task**) in the summary panel. Completing a Task records your outcome note and never resolves a linked repair, concern, or Lease obligation.
 
 ## Waiting and follow-ups
 
-Use **Set waiting context** on the Task. Name the person/event and, if useful, an exact follow-up time/zone. This replaces the complete waiting context; recheck every field before saving.
+Use **Mark as waiting** (or **Update waiting**) inside the **Waiting and follow-up** card on the Task detail page. Name the person or event and, if useful, an exact follow-up time and zone. Saving replaces the waiting context; recheck every field before saving.
 
 **Follow up at** uses an editable calendar/time picker in the selected time zone. Changing the time zone shows the same instant in that zone; editing the displayed clock time changes the follow-up. Times skipped by daylight saving are rejected without losing your input.
 
-Use **Reschedule follow-up** to change the date or explicitly remove it. Date removal retains the label and shows Not scheduled. **Clear waiting context** removes waiting with confirmation; it does not acknowledge/dismiss reminders.
+Use **Reschedule follow-up** to change the date or explicitly remove it (removing the date retains the label and shows **Follow-up not scheduled**). **Clear waiting** removes waiting with confirmation; it does not acknowledge or dismiss reminders.
 
-Due follow-ups become actionable at their exact instant; a future time today remains scheduled. An overdue Task can remain overdue while waiting. Completing/cancelling clears waiting; reopening does not recreate old waiting/reminders.
+Due follow-ups become actionable at their exact instant; a future time today remains scheduled. An overdue Task can remain overdue while waiting. Completing or cancelling clears waiting; reopening does not recreate old waiting or reminders.
 
 ## Reminders
 
-Add a reminder with its own time. Acknowledge or dismiss the specific reminder when appropriate. Reminder state, Task deadline and waiting follow-up are three separate concepts. Deferring follow-up cannot erase an actual deadline. Current reminders require the application to be running; do not assume phone, email or closed-app alerts.
+Use **Add reminder** in the **Reminders** card header on the Task detail page to schedule a reminder with its own time. Acknowledge or dismiss individual reminders as appropriate. Reminder state, Task deadline, and waiting follow-up are three separate concepts. Deferring follow-up cannot erase an actual deadline. Current reminders require the application to be running; do not assume phone, email, or closed-app alerts.
 
 The saved reminder confirmation and Task reminder details use the related property's time zone, even when the Task deadline uses a different zone. Reopening a checked submission uses the same display rule. Without a related property, they use your browser's zone.
 

@@ -1,19 +1,21 @@
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { workflows, record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader } from "./command";
-import { Facts, History, readResult } from "./reads";
+import { Facts, readResult } from "./reads";
 import { WorkJournal } from "./work-journal";
 import type { Choices } from "./fields";
+import { ProviderCreateFields, ProviderProfileFields } from "./provider-fields";
 import { OfficialIdList } from "../shared/official-identification";
 import { formatHomeTime } from "../shared/home-time";
 import { ReadableFacts } from "./readable-facts";
+import { ContactValue } from "./identity-detail";
 
 type Category = components["schemas"]["app__modules__vendors__api__router__CategoryResponse"];
 
@@ -25,7 +27,27 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     child = params.get("child") ?? undefined;
   const { scope } = useWorkspace();
   const [session] = useState(() => crypto.randomUUID());
+  const [duplicateWarning, setDuplicateWarning] = useState<string>();
   const archived = params.get("history") === "true" || !!definition;
+  const needsProperties =
+    Boolean(target) ||
+    definition?.formKey === "provider.work_history.add" ||
+    definition?.formKey === "provider.work_history.update";
+  const properties = useQuery({
+    queryKey: scope.key("provider-property-choices"),
+    enabled: needsProperties,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties", {
+          signal,
+          params: { query: { pageSize: 100 } },
+        }),
+      ),
+  });
+  const propertyNames = Object.fromEntries(
+    (properties.data?.items ?? []).map((item) => [item.id, item.displayName]),
+  );
   const categories = useQuery({
     queryKey: definition
       ? scope.key("category-command-source", session)
@@ -69,6 +91,11 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       categories.data
         ?.filter((item) => !item.archivedAt)
         .map((item) => ({ id: item.id, label: item.displayName, revision: item.revision })) ?? [],
+    propertyId:
+      properties.data?.items.map((item) => ({
+        id: item.id,
+        label: `${item.displayName}${item.status === "archived" ? " · Archived" : ""}`,
+      })) ?? [],
   };
   if (definition) {
     if (!definition.formKey.startsWith("provider."))
@@ -155,6 +182,54 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                 : "/providers"
           }
           choices={choices}
+          renderFields={
+            definition.formKey === "provider.create"
+              ? (values, locked, onChange) => (
+                  <ProviderCreateFields
+                    schema={definition.schema}
+                    values={values}
+                    choices={choices}
+                    disabled={locked}
+                    onChange={onChange}
+                    duplicateWarning={duplicateWarning}
+                  />
+                )
+              : definition.formKey === "provider.profile.patch"
+                ? (values, locked, onChange) => (
+                    <ProviderProfileFields
+                      schema={definition.schema}
+                      values={values}
+                      disabled={locked}
+                      onChange={onChange}
+                    />
+                  )
+                : undefined
+          }
+          checkSource={
+            definition.formKey === "provider.create"
+              ? async (values) => {
+                  const name = scalar(record(values.party).displayName, "").trim();
+                  if (!name || values.confirmedNewParty === true) {
+                    setDuplicateWarning(undefined);
+                    return;
+                  }
+                  const existing = readResult(
+                    await api.GET("/api/providers", {
+                      params: { query: { search: name, archiveState: "all", limit: 5 } },
+                    }),
+                  );
+                  const match = existing.items.find(
+                    (item) => item.party.displayName.toLowerCase() === name.toLowerCase(),
+                  );
+                  if (match) {
+                    const message = `A provider named “${match.party.displayName}” already exists. Check the box below if you still want to create a separate provider.`;
+                    setDuplicateWarning(message);
+                    throw new Error(message);
+                  }
+                  setDuplicateWarning(undefined);
+                }
+              : undefined
+          }
         />
       </>
     );
@@ -177,17 +252,22 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       <section aria-label="Provider record" className="provider-detail">
         <ParentBackLink to="/providers">← Back to Providers</ParentBackLink>
         <header className="record-detail-heading">
-          <div>
+          <div className="record-title-line">
             <h2>{item.party.displayName}</h2>
-            <p className="record-detail-note">
-              {active ? "Active provider" : "Archived provider"} ·{" "}
-              {item.party.partyKind === "organization" ? "Business" : "Individual"}
-            </p>
+            <div className="record-badges">
+              <span className="record-pill">
+                {item.party.partyKind === "organization" ? "Business" : "Individual"}
+              </span>
+              <span className="record-pill">{active ? "Active" : "Archived"}</span>
+            </div>
           </div>
           <CommandLinks
             target={target}
-            keys={active ? ["provider.profile.patch"] : ["provider.restore"]}
-            labels={{ "provider.profile.patch": "Edit provider" }}
+            keys={active ? ["provider.profile.patch", "provider.archive"] : ["provider.restore"]}
+            labels={{
+              "provider.profile.patch": "Edit provider",
+              "provider.archive": "Archive provider",
+            }}
             title="Provider actions"
             asButtons
             collapsible={false}
@@ -195,26 +275,28 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
         </header>
         <section className="record-detail-panel" aria-label="Provider summary">
           <Facts
-            value={item.profile}
+            value={{
+              selectionStatus:
+                item.profile.selectionStatus === "preferred"
+                  ? "Preferred"
+                  : item.profile.selectionStatus === "avoid"
+                    ? "Avoid"
+                    : "No preference",
+              selectionReason: item.profile.selectionReason,
+              notes: item.profile.notes,
+            }}
             fields={[
               "selectionStatus",
               ...(item.profile.selectionReason ? ["selectionReason"] : []),
               ...(item.profile.notes ? ["notes"] : []),
             ]}
           />
-          <Link className="button-link" to={`/parties?identity=${target}`}>
-            View contact details
-          </Link>
         </section>
+        <ProviderContacts partyId={item.party.id} />
         <section className="context-section" aria-label="Official identification">
           <header className="person-detail-section-heading">
             <h3>Official identification</h3>
           </header>
-          <p>
-            Record at least one official ID before assigning maintenance work. Full ID numbers are
-            optional and hidden until you choose to show them. Recording an ID does not verify
-            identity, qualifications or license validity.
-          </p>
           {item.profile.officialIds.length ? (
             <OfficialIdList items={item.profile.officialIds} />
           ) : (
@@ -250,7 +332,6 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
               />
             )}
           </header>
-          <p>Categories describe this provider’s services, not an engagement or endorsement.</p>
           {!item.categories.length && <p className="record-detail-note">None recorded.</p>}
           {item.categories.map((category) => (
             <article className="child-record-card" key={category.assignmentId}>
@@ -276,10 +357,14 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
               />
               {active && (
                 <CommandLinks
-                  asButtons={!!category.assignmentArchivedAt}
-                  collapsible={!category.assignmentArchivedAt}
+                  asButtons
+                  collapsible={false}
                   target={target}
                   child={category.assignmentId}
+                  labels={{
+                    "provider.category_assignment.restore": "Restore",
+                    "provider.category_assignment.archive": "Remove",
+                  }}
                   keys={
                     category.assignmentArchivedAt
                       ? ["provider.category_assignment.restore"]
@@ -309,14 +394,6 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             active={active}
           />
           <ProviderChildren
-            kind="work_history"
-            title="Work history"
-            rows={item.workHistory}
-            fields={["performedOn", "summary", "propertyId", "outcomeNotes"]}
-            target={target}
-            active={active}
-          />
-          <ProviderChildren
             kind="reference"
             title="References"
             rows={item.references}
@@ -340,22 +417,19 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             active={active}
           />
         </div>
-        <WorkJournal id={target} provider />
-        <details className="record-detail-section">
-          <summary>Record details and history</summary>
-          <Facts
-            value={{
-              updatedAt: formatHomeTime(item.profile.updatedAt),
-              archivedAt: item.profile.archivedAt ? formatHomeTime(item.profile.archivedAt) : null,
-            }}
-            fields={["updatedAt", "archivedAt"]}
-            verbatim
+        <section className="context-section" aria-label="Work history">
+          <h3>Work history</h3>
+          <WorkJournal id={target} provider />
+          <ProviderChildren
+            kind="work_history"
+            title="Other work"
+            rows={item.workHistory}
+            fields={["performedOn", "summary", "propertyId", "outcomeNotes"]}
+            propertyNames={propertyNames}
+            target={target}
+            active={active}
           />
-          <History kind="provider_profile" id={target} />
-          {active && (
-            <CommandLinks target={target} keys={["provider.archive"]} title="Archive provider" />
-          )}
-        </details>
+        </section>
       </section>
     );
   }
@@ -366,6 +440,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
           <h2>Providers</h2>
           <CommandLinks
             keys={["provider.create"]}
+            labels={{ "provider.create": "Add provider" }}
             title="Provider actions"
             asButtons
             collapsible={false}
@@ -518,9 +593,55 @@ function ProviderCategoryCard({ category, canWrite }: { category: Category; canW
       )}
       <footer className="provider-category-footer">
         <span className="ui-muted">Display order: {category.displayOrder}</span>
-        <History kind="provider_category" id={category.id} presentation="timeline" />
       </footer>
     </article>
+  );
+}
+
+function ProviderContacts({ partyId }: { partyId: string }) {
+  const { scope } = useWorkspace();
+  const { pathname, search } = useLocation();
+  const party = useQuery({
+    queryKey: scope.key("identity-record", partyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/parties/{party_id}", {
+          signal,
+          params: { path: { party_id: partyId } },
+        }),
+      ),
+  });
+  const contacts = (party.data?.contactMethods ?? [])
+    .filter((contact) => contact.status === "active")
+    .sort((left, right) => Number(right.isPrimary) - Number(left.isPrimary));
+  return (
+    <section className="context-section" aria-label="Contact details">
+      <header className="person-detail-section-heading">
+        <h3>Contact details</h3>
+        <Link
+          className="button-link"
+          to={`/parties?identity=${partyId}`}
+          state={{ returnTo: pathname + search }}
+        >
+          Manage contact details
+        </Link>
+      </header>
+      {party.isPending ? (
+        <p role="status">Loading contact details…</p>
+      ) : party.isError ? (
+        <p role="alert">Contact details are unavailable.</p>
+      ) : contacts.length ? (
+        <ul className="person-contact-list">
+          {contacts.map((contact) => (
+            <li key={contact.id} className="person-contact-row">
+              <ContactValue contact={contact} linkContact />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="person-detail-empty">No active contact details recorded.</p>
+      )}
+    </section>
   );
 }
 
@@ -529,6 +650,7 @@ function ProviderChildren({
   title,
   rows,
   fields,
+  propertyNames,
   target,
   active,
 }: {
@@ -536,99 +658,94 @@ function ProviderChildren({
   title: string;
   rows: { id: string; archivedAt: string | null }[];
   fields: string[];
+  propertyNames?: Record<string, string>;
   target: string;
   active: boolean;
 }) {
+  const isOtherWork = kind === "work_history";
+  const Heading = isOtherWork ? "h4" : "h3";
+  const EntryHeading = isOtherWork ? "h5" : "h4";
   return (
-    <section className="context-section" aria-label={title}>
+    <section className={isOtherWork ? undefined : "context-section"} aria-label={title}>
       <header className="person-detail-section-heading">
-        <h3>{title}</h3>
+        <Heading>{title}</Heading>
         {active && (
           <CommandLinks
             target={target}
             keys={[`provider.${kind}.add`]}
-            title={`Add ${title.toLowerCase()}`}
+            title={isOtherWork ? "Add work history" : `Add ${title.toLowerCase()}`}
             asButtons
             collapsible={false}
           />
         )}
       </header>
-      {kind === "work_history" && (
-        <p>Manually recorded prior work. Maintenance owns issue-backed work journals.</p>
-      )}
-      {kind === "reputation_link" && (
-        <p>
-          These are manually recorded pointers, not verified ratings or endorsements. Last checked
-          records your review date. Opening a link visits an external site; saving and reading this
-          record do not contact it.
-        </p>
-      )}
       {rows.length === 0 && <p className="record-detail-note">None recorded.</p>}
-      {rows.map((row) => (
-        <article className="child-record-card" key={row.id}>
-          <header className="child-record-heading">
-            <h4>
-              {scalar(
-                record(row).displayName ??
-                  record(row).summary ??
-                  record(row).referenceName ??
-                  record(row).sourceName,
-                title.replace(/s$/, ""),
-              )}
-            </h4>
-            <span className="record-pill">{row.archivedAt ? "Archived" : "Active"}</span>
-          </header>
-          <ReadableFacts
-            value={row}
-            fields={[...fields, "archivedAt"].filter(
-              (key) =>
-                !key.endsWith("Id") &&
-                !["displayName", "summary", "referenceName", "sourceName"].includes(key) &&
-                record(row)[key] != null &&
-                record(row)[key] !== "",
+      {rows.map((row) => {
+        const propertyId = scalar(record(row).propertyId);
+        return (
+          <article className="child-record-card" key={row.id}>
+            <header className="child-record-heading">
+              <EntryHeading>
+                {scalar(
+                  record(row).displayName ??
+                    record(row).summary ??
+                    record(row).referenceName ??
+                    record(row).sourceName,
+                  title.replace(/s$/, ""),
+                )}
+              </EntryHeading>
+              <span className="record-pill">{row.archivedAt ? "Archived" : "Active"}</span>
+            </header>
+            {propertyId && propertyNames?.[propertyId] && (
+              <p className="record-detail-note">
+                Property:{" "}
+                <Link to={`/properties/${propertyId}/overview`}>{propertyNames[propertyId]}</Link>
+              </p>
             )}
-          />
-          {kind === "reputation_link" && (
-            <>
-              {!row.archivedAt && reputationUrl(row) && (
+            <ReadableFacts
+              value={row}
+              fields={[...fields, "archivedAt"].filter(
+                (key) =>
+                  !key.endsWith("Id") &&
+                  !["displayName", "summary", "referenceName", "sourceName"].includes(key) &&
+                  record(row)[key] != null &&
+                  record(row)[key] !== "",
+              )}
+            />
+            {kind === "reputation_link" && !row.archivedAt && reputationUrl(row) && (
+              <p>
                 <a
                   href={reputationUrl(row)}
                   target="_blank"
                   rel="noopener noreferrer"
                   referrerPolicy="no-referrer"
                 >
-                  Review {scalar(record(row).sourceName ?? record(row).sourceKind)} externally (new
-                  tab)
+                  Open {scalar(record(row).sourceName ?? record(row).sourceKind)} (new tab)
                 </a>
-              )}
-              <History
-                kind="provider_reputation_link"
-                id={row.id}
-                snapshotFields={[
-                  "sourceKind",
-                  "sourceName",
-                  "url",
-                  "notes",
-                  "lastCheckedOn",
-                  "archivedAt",
-                ]}
+              </p>
+            )}
+            {active && (
+              <CommandLinks
+                asButtons
+                collapsible={false}
+                target={target}
+                child={row.id}
+                labels={{
+                  [`provider.${kind}.update`]: "Edit",
+                  [`provider.${kind}.archive`]: "Archive",
+                  [`provider.${kind}.restore`]: "Restore",
+                }}
+                keys={
+                  row.archivedAt
+                    ? [`provider.${kind}.restore`]
+                    : [`provider.${kind}.update`, `provider.${kind}.archive`]
+                }
+                title={`Actions for ${scalar(record(row).displayName ?? record(row).summary ?? record(row).referenceName ?? record(row).sourceKind, title)}`}
               />
-            </>
-          )}
-          {active && (
-            <CommandLinks
-              target={target}
-              child={row.id}
-              keys={
-                row.archivedAt
-                  ? [`provider.${kind}.restore`]
-                  : [`provider.${kind}.update`, `provider.${kind}.archive`]
-              }
-              title={`Actions for ${scalar(record(row).displayName ?? record(row).summary ?? record(row).referenceName ?? record(row).sourceKind, title)}`}
-            />
-          )}
-        </article>
-      ))}
+            )}
+          </article>
+        );
+      })}
     </section>
   );
 }
@@ -814,8 +931,7 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         <>
           {result.data.items.length > 0 && (
             <p className="provider-directory-count">
-              {result.data.items.length} {result.data.items.length === 1 ? "provider" : "providers"}{" "}
-              on this page
+              {result.data.items.length} {result.data.items.length === 1 ? "provider" : "providers"}
             </p>
           )}
           {result.data.items.length === 0 && (
@@ -896,7 +1012,7 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
                   setParams(next, { preventScrollReset: true });
                 }}
               >
-                Next Providers
+                Next providers
               </button>
             )}
           </nav>

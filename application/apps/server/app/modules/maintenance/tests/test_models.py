@@ -54,8 +54,21 @@ class MaintenanceCommandTests(TestCase):
         self.assertEqual(
             CostCreate("operator_estimate", "Plumber", "12.34", "2026-09-20").amount, 1234
         )
+        self.assertEqual(
+            CostCreate("operator_estimate", "Plumber", "12", "2026-09-20").amount, 1200
+        )
+        self.assertEqual(
+            CostCreate("operator_estimate", "Plumber", "12.3", "2026-09-20").amount, 1230
+        )
+        self.assertEqual(
+            CostCreate("operator_estimate", "Plumber", "$1,200.50", "2026-09-20").amount, 120050
+        )
         with self.assertRaises(MaintenanceError):
-            CostCreate("operator_estimate", "Plumber", "12.3", "2026-09-20")
+            CostCreate("operator_estimate", "Plumber", "12.345", "2026-09-20")
+        with self.assertRaises(MaintenanceError):
+            CostCreate("operator_estimate", "Plumber", "12,50", "2026-09-20")
+        with self.assertRaises(MaintenanceError):
+            CostCreate("operator_estimate", "Plumber", "0", "2026-09-20")
         with self.assertRaises(MaintenanceError):
             CostCreate("operator_estimate", "Plumber", "12.00", "2026-09-20T12:30:00")
 

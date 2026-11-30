@@ -1,16 +1,29 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
+import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record } from "@epm/contracts/workflows";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
-import { CommandLinks, workflowUrl } from "./command";
+import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { formatDate } from "../shared/presentation";
+import { CommandLinks } from "./command";
 import { useWorkspace } from "../app/workspace-gate";
-import { History } from "./reads";
+import { readResult } from "./reads";
 import { OfficialIdList } from "../shared/official-identification";
+import { MapsAddressLink } from "../shared/maps-address-link";
 
 type Schemas = components["schemas"];
 type Person = Schemas["app__modules__parties__api__router__PartyResponse"];
 type Contact = Schemas["app__modules__parties__api__router__ContactResponse"];
+
+const LEASE_STATUS_LABELS: Record<string, string> = {
+  draft: "Draft",
+  executed: "Signed",
+  ended: "Ended",
+  terminated: "Terminated",
+  void: "Voided",
+};
 
 function contactName(contact: Contact) {
   return contact.methodKind === "mailing_address"
@@ -20,33 +33,85 @@ function contactName(contact: Contact) {
       : "Phone";
 }
 
+export function ContactValue({
+  contact,
+  linkContact = false,
+}: {
+  contact: Contact;
+  linkContact?: boolean;
+}) {
+  let value = contact.displayValue;
+  let href: string | undefined;
+  if (linkContact && contact.methodKind === "phone") {
+    value = value.replace(/\s*(?:x|ext\.?|extension|#)\s*[0-9]{1,6}\s*$/i, "");
+    const number = value.replace(/[^+0-9]/g, "");
+    href = `tel:${number}${contact.extension ? `;ext=${contact.extension}` : ""}`;
+  } else if (linkContact && contact.methodKind === "email") {
+    href = `mailto:${encodeURIComponent(value).replace("%40", "@")}`;
+  }
+  const display = contact.extension ? `${value} ext. ${contact.extension}` : value;
+  return (
+    <div className="person-contact-value">
+      <div className="person-contact-label">
+        <strong>{contactName(contact)}</strong>
+        {contact.label && <span>{contact.label}</span>}
+        {contact.status === "active" && contact.isPrimary && (
+          <span className="person-contact-primary">Primary</span>
+        )}
+      </div>
+      <p>
+        {linkContact && contact.methodKind === "mailing_address" ? (
+          <MapsAddressLink address={display} />
+        ) : href ? (
+          <a href={href}>{display}</a>
+        ) : (
+          display
+        )}
+      </p>
+      {contact.archivedAt && <small>Archived {formatHomeTime(contact.archivedAt)}</small>}
+    </div>
+  );
+}
+
 function ContactRow({
   contact,
   partyId,
+  partyRevision,
   archivedParty,
+  linkContact = false,
 }: {
   contact: Contact;
   partyId: string;
+  partyRevision: number;
   archivedParty: boolean;
+  linkContact?: boolean;
 }) {
   const { scope } = useWorkspace();
-  const location = useLocation();
+  const queryClient = useQueryClient();
+  const makePrimary = useMutation({
+    mutationFn: async () =>
+      readResult(
+        await api.PATCH("/api/parties/{party_id}/contact-methods/{method_id}", {
+          params: { path: { party_id: partyId, method_id: contact.id } },
+          body: {
+            methodKind: contact.methodKind,
+            value: contact.displayValue,
+            extension: contact.extension ?? null,
+            label: contact.label ?? null,
+            isPrimary: true,
+            expectedRevision: partyRevision,
+            idempotencyKey: crypto.randomUUID(),
+          },
+        }),
+      ),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: scope.key("identity-record", partyId) });
+      await queryClient.invalidateQueries({ queryKey: scope.key("tenant-record", partyId) });
+    },
+  });
   return (
     <li className="person-contact-row">
-      <div className="person-contact-value">
-        <div className="person-contact-label">
-          <strong>{contactName(contact)}</strong>
-          {contact.label && <span>{contact.label}</span>}
-          {contact.status === "active" && contact.isPrimary && (
-            <span className="person-contact-primary">Primary</span>
-          )}
-        </div>
-        <p>
-          {contact.displayValue}
-          {contact.extension && ` ext. ${contact.extension}`}
-        </p>
-        {contact.archivedAt && <small>Archived {formatHomeTime(contact.archivedAt)}</small>}
-      </div>
+      <ContactValue contact={contact} linkContact={linkContact} />
       {!archivedParty && (
         <div className="person-contact-actions">
           <CommandLinks
@@ -67,13 +132,15 @@ function ContactRow({
             }}
           />
           {scope.canWrite && contact.status === "active" && !contact.isPrimary && (
-            <Link
-              to={`${workflowUrl("party.contact.update", partyId, contact.id)}&setPrimary=true`}
-              state={{ returnTo: location.pathname + location.search }}
+            <button
+              type="button"
+              disabled={makePrimary.isPending}
+              onClick={() => makePrimary.mutate()}
             >
-              Make primary
-            </Link>
+              {makePrimary.isPending ? "Updating…" : "Make primary"}
+            </button>
           )}
+          {makePrimary.error && <p role="alert">{makePrimary.error.message}</p>}
         </div>
       )}
     </li>
@@ -84,10 +151,12 @@ export function ContactList({
   party,
   allowAdd = false,
   allowEditName = false,
+  linkContacts = false,
 }: {
   party: Person;
   allowAdd?: boolean;
   allowEditName?: boolean;
+  linkContacts?: boolean;
 }) {
   const active = party.contactMethods?.filter((contact) => contact.status === "active") ?? [];
   const archived = party.contactMethods?.filter((contact) => contact.status === "archived") ?? [];
@@ -112,11 +181,6 @@ export function ContactList({
           />
         )}
       </header>
-      <p>
-        Keep multiple emails, phone numbers and mailing addresses. Each type has one primary
-        contact. To remove a primary contact with alternatives, make another contact of that type
-        primary first.
-      </p>
       {active.length ? (
         <ul className="person-contact-list">
           {active.map((contact) => (
@@ -124,7 +188,9 @@ export function ContactList({
               key={contact.id}
               contact={contact}
               partyId={party.id}
+              partyRevision={party.revision}
               archivedParty={!!party.archivedAt}
+              linkContact={linkContacts}
             />
           ))}
         </ul>
@@ -140,6 +206,7 @@ export function ContactList({
                 key={contact.id}
                 contact={contact}
                 partyId={party.id}
+                partyRevision={party.revision}
                 archivedParty={!!party.archivedAt}
               />
             ))}
@@ -161,8 +228,22 @@ export function IdentityDetail({
   tenantLoading: boolean;
   tenantError?: string;
 }) {
+  const { scope } = useWorkspace();
   const location = useLocation();
   const tenantPage = location.pathname === "/tenants";
+  const isTenant = Boolean(tenant || party.activeRoles?.includes("tenant"));
+  const tenantLeases = useQuery({
+    queryKey: scope.key("tenant-leases", party.id),
+    enabled: isTenant,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/directory", {
+          signal,
+          params: { query: { tenantPartyId: party.id, limit: 25 } },
+        }),
+      ),
+  });
+  const leases = tenantLeases.data?.items ?? [];
   const state = record(location.state);
   const fallbackBack = tenantPage
     ? "/tenants"
@@ -180,6 +261,9 @@ export function IdentityDetail({
       ? state.returnTo
       : fallbackBack;
   const roles = { client_owner: "Owner", tenant: "Tenant", provider: "Provider" };
+  const partyType = party.partyKind === "individual" ? "Person" : "Organization";
+  const archived = tenantPage && tenant ? tenant.profile.archivedAt : party.archivedAt;
+  const badgeClass = tenantPage ? "record-pill" : undefined;
   const preferred = party.contactMethods?.find(
     (contact) => contact.id === tenant?.profile.preferredContactMethodId,
   );
@@ -187,36 +271,94 @@ export function IdentityDetail({
     <section className="person-detail" aria-label="Person or organization details">
       <ParentBackLink to={back} />
       <header className="person-detail-heading">
-        <div>
-          <p className="person-detail-kind">
-            {party.partyKind === "individual" ? "Person" : "Organization"}
-          </p>
+        <div className={tenantPage ? "record-title-line" : undefined}>
+          {!tenantPage && <p className="person-detail-kind">{partyType}</p>}
           <h2>{party.displayName}</h2>
-          <div className="person-detail-badges">
-            <span>{party.archivedAt ? "Archived" : "Active"}</span>
-            {party.activeRoles?.map((role) => (
-              <span key={role}>{roles[role]}</span>
-            ))}
+          <div className={tenantPage ? "record-badges" : "person-detail-badges"}>
+            {tenantPage && <span className="record-pill">{partyType}</span>}
+            {(!tenantPage || tenant) && (
+              <span className={badgeClass}>{archived ? "Archived" : "Active"}</span>
+            )}
+            {party.activeRoles
+              ?.filter((role) => !tenantPage || role !== "tenant")
+              .map((role) => (
+                <span className={badgeClass} key={role}>
+                  {roles[role]}
+                </span>
+              ))}
           </div>
         </div>
         <CommandLinks
           target={party.id}
-          keys={party.archivedAt ? ["party.restore"] : ["party.patch"]}
+          keys={[
+            ...(party.archivedAt ? ["party.restore"] : ["party.patch"]),
+            ...(tenant ? [tenant.profile.archivedAt ? "tenant.restore" : "tenant.archive"] : []),
+          ]}
           labels={{
             "party.patch": "Edit name and identity",
             "party.contact.add": "Add contact details",
             "party.restore": "Restore person or organization",
+            "tenant.archive": "Archive tenant",
+            "tenant.restore": "Restore tenant",
           }}
           title="Contact record actions"
           asButtons
           collapsible={false}
         />
       </header>
-      <p className="person-detail-intro">
-        Names and contact details are shared wherever this person or organization appears in the
-        app.
-      </p>
-      <ContactList party={party} allowAdd />
+      <ContactList party={party} allowAdd linkContacts={tenantPage} />
+      {isTenant && (
+        <section className="person-detail-panel" aria-label="Properties and leases">
+          <header className="person-detail-section-heading">
+            <h3>Properties &amp; leases</h3>
+          </header>
+          {tenantLeases.isPending ? (
+            <p role="status">Loading properties and leases…</p>
+          ) : tenantLeases.error ? (
+            <p role="alert">Could not load properties and leases: {tenantLeases.error.message}</p>
+          ) : leases.length === 0 ? (
+            <p className="person-detail-intro">No leases recorded for this tenant.</p>
+          ) : (
+            <ul className="tenant-property-list">
+              {leases.map((lease) => (
+                <li key={lease.id} className="tenant-property-card">
+                  <div className="tenant-property-card-header">
+                    <div className="tenant-property-card-title">
+                      {lease.propertyId && lease.propertyName ? (
+                        <Link to={`/properties/${lease.propertyId}/overview`}>
+                          {lease.propertyName}
+                        </Link>
+                      ) : (
+                        <strong>{lease.propertyName ?? "Property"}</strong>
+                      )}
+                      {lease.rentalName && (
+                        <span className="tenant-property-card-unit">{lease.rentalName}</span>
+                      )}
+                    </div>
+                    <div className="property-lease-badges">
+                      <span className="record-pill">
+                        {LEASE_STATUS_LABELS[lease.status] ?? lease.status.replaceAll("_", " ")}
+                      </span>
+                      <span className="record-pill">
+                        {lease.leaseKind === "commercial" ? "Commercial" : "Residential"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="tenant-property-card-footer">
+                    <p>
+                      Contract: {formatDate(lease.contractStartsOn)} through{" "}
+                      {lease.contractEndsOn
+                        ? formatDate(leaseLastCoveredOn(lease.contractEndsOn)!)
+                        : "ongoing"}
+                    </p>
+                    <Link to={`/leases/${lease.id}`}>View lease</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       {tenantLoading && <p role="status">Loading tenant preferences…</p>}
       {tenantError && <p role="alert">{tenantError}</p>}
       {tenant && (
@@ -234,11 +376,6 @@ export function IdentityDetail({
               />
             )}
           </header>
-          <p className="person-detail-intro">
-            Record at least one official ID before executing a lease. Store only the last four
-            letters or digits, not the full number or a document scan. Recording an ID does not
-            verify its authenticity.
-          </p>
           {tenant.profile.officialIds.length ? (
             <OfficialIdList items={tenant.profile.officialIds} />
           ) : (
@@ -263,10 +400,6 @@ export function IdentityDetail({
               />
             )}
           </header>
-          <p className="person-detail-intro">
-            Choose which contact to use for tenant matters. Notes can include preferred contact
-            times and time zone, communication channel, language or accessibility needs.
-          </p>
           <dl className="person-detail-facts">
             <div>
               <dt>Preferred contact</dt>
@@ -280,25 +413,15 @@ export function IdentityDetail({
               <dt>Contact permission</dt>
               <dd>{tenant.profile.doNotContact ? "Do not contact" : "Contact allowed"}</dd>
             </div>
-            <div>
-              <dt>Tenant role</dt>
-              <dd>{tenant.profile.archivedAt ? "Archived" : "Active"}</dd>
-            </div>
+            {!tenantPage && (
+              <div>
+                <dt>Tenant role</dt>
+                <dd>{tenant.profile.archivedAt ? "Archived" : "Active"}</dd>
+              </div>
+            )}
           </dl>
           {tenant.profile.notes && <p className="person-detail-notes">{tenant.profile.notes}</p>}
-          <History kind="tenant_profile" id={party.id} presentation="timeline" />
         </section>
-      )}
-      {tenant && (
-        <div className="person-tenant-lifecycle">
-          <CommandLinks
-            target={party.id}
-            keys={tenant.profile.archivedAt ? ["tenant.restore"] : ["tenant.archive"]}
-            title="Tenant lifecycle"
-            asButtons
-            collapsible={false}
-          />
-        </div>
       )}
       {!party.archivedAt && !tenantPage && (
         <section className="person-detail-more">
@@ -318,28 +441,6 @@ export function IdentityDetail({
           />
         </section>
       )}
-      <section className="person-detail-history">
-        <History kind="party" id={party.id} presentation="timeline" />
-        <details className="person-record-details">
-          <summary>Record details</summary>
-          <dl className="person-detail-facts">
-            <div>
-              <dt>Created</dt>
-              <dd>{formatHomeTime(party.createdAt)}</dd>
-            </div>
-            <div>
-              <dt>Last updated</dt>
-              <dd>{formatHomeTime(party.updatedAt)}</dd>
-            </div>
-            {party.archivedAt && (
-              <div>
-                <dt>Archived</dt>
-                <dd>{formatHomeTime(party.archivedAt)}</dd>
-              </div>
-            )}
-          </dl>
-        </details>
-      </section>
     </section>
   );
 }

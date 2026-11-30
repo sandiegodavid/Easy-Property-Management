@@ -7813,6 +7813,59 @@
         "title": "CorrectInput",
         "type": "object"
       },
+      "CorrectStartDateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "contractStartsOn": {
+            "format": "date",
+            "title": "Contractstartson",
+            "type": "string"
+          },
+          "expectedLeaseRevision": {
+            "minimum": 0.0,
+            "title": "Expectedleaserevision",
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "occupancyStartsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occupancystartson"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedLeaseRevision",
+          "idempotencyKey",
+          "expectedRevision",
+          "contractStartsOn",
+          "reason"
+        ],
+        "title": "CorrectStartDateRequest",
+        "type": "object"
+      },
       "CorrectionInput": {
         "additionalProperties": false,
         "properties": {
@@ -8624,6 +8677,29 @@
             ],
             "title": "Operationid"
           },
+          "propertyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyid"
+          },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
+          },
           "resolutionRoute": {
             "anyOf": [
               {
@@ -8664,6 +8740,17 @@
             "title": "Subjectkind",
             "type": "string"
           },
+          "subjectName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subjectname"
+          },
           "trigger": {
             "anyOf": [
               {
@@ -8691,6 +8778,70 @@
           "asOf"
         ],
         "title": "CoverageResult",
+        "type": "object"
+      },
+      "CoverageReviewHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CoverageReviewRecord"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "CoverageReviewHistoryResponse",
+        "type": "object"
+      },
+      "CoverageReviewRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "enum": [
+              "acknowledged",
+              "not_applicable"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "nextReviewOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextreviewon"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "recordedAt": {
+            "format": "date-time",
+            "title": "Recordedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "basis",
+          "reason",
+          "recordedAt"
+        ],
+        "title": "CoverageReviewRecord",
         "type": "object"
       },
       "CoverageSection": {
@@ -31892,6 +32043,7 @@
               "lease.end",
               "lease.terminate",
               "lease.void",
+              "lease.correct_start_date",
               "lease.renewal.add",
               "lease.renewal.update",
               "lease.renewal.decide",
@@ -32156,6 +32308,7 @@
               "lease.end",
               "lease.terminate",
               "lease.void",
+              "lease.correct_start_date",
               "lease.renewal.add",
               "lease.renewal.update",
               "lease.renewal.decide",
@@ -56819,6 +56972,40 @@
           },
           {
             "in": "query",
+            "name": "tenantPartyId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tenantpartyid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "spaceId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Spaceid"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -57430,6 +57617,79 @@
         "summary": "Create",
         "tags": [
           "inspections"
+        ]
+      }
+    },
+    "/api/leases/{lease_id}/correct-start-date": {
+      "post": {
+        "operationId": "leaseCorrectStartDate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectStartDateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimelineLeaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaseConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct Start Date",
+        "tags": [
+          "leases"
         ]
       }
     },
@@ -60395,6 +60655,23 @@
           },
           {
             "in": "query",
+            "name": "expenseId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expenseid"
+            }
+          },
+          {
+            "in": "query",
             "name": "hasActiveTask",
             "required": false,
             "schema": {
@@ -62780,6 +63057,86 @@
       }
     },
     "/api/operator/coverage/{kind}/{subject_id}/{area}/reviews": {
+      "get": {
+        "operationId": "listOperatorCoverageReviews",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "property",
+                "space"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "subject_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Subject Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "area",
+            "required": true,
+            "schema": {
+              "enum": [
+                "occupancy",
+                "lease",
+                "rent",
+                "deposit",
+                "maintenance"
+              ],
+              "title": "Area",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverageReviewHistoryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Reviews",
+        "tags": [
+          "operator"
+        ]
+      },
       "post": {
         "operationId": "recordOperatorCoverageReview",
         "parameters": [

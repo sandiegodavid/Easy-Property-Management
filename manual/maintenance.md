@@ -27,8 +27,8 @@ Full numbers are hidden by default and excluded from directory summaries and gen
 
 1. Open the issue and **Record provider quote** for each candidate. Enter provider, scope, amount, received/valid dates and applicable proposed start/finish dates/terms.
 2. Compare the retained quotes. A quote is not spending.
-3. **Assign provider** using the selected quote, or use the explicit direct-assignment option with the required reason.
-4. Review avoided-provider overrides and reassignment reasons before confirming.
+3. Choose **Assign provider** and select a provider. Pick one of their quotes or check **Assign without a quote** and explain why you chose them.
+4. If the provider is marked **Avoid**, confirm the exception and give a reason. If you select a previous assignment to replace, confirm that it will end and give a reason.
 5. Withdraw a quote or end an assignment through its explicit action; retain history.
 
 A provider assignment does not send a booking or prove work is complete. Contact the provider outside the app and record the contact/appointment.

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -15,8 +16,7 @@ export function ownerVerificationProblem(
   mode?: string,
 ) {
   if (report.status !== "pending") return "Only a pending report can be verified.";
-  if (Number(report.evidenceCount) < 1)
-    return "Attach available evidence before verification; a claim alone is not income.";
+  if (Number(report.evidenceCount) < 1) return "Attach evidence to verify this report.";
   if (
     mode === "create" &&
     receiptBalance({ ...values, amountMinor: report.amountMinor }).remaining !== 0n
@@ -44,7 +44,7 @@ export function OwnerReportContext({
   const leaseId = scalar(values.leaseId ?? report.leaseId, "");
   const context = useQuery({
     queryKey: scope.key("owner-report-property", leaseId),
-    enabled: !!leaseId,
+    enabled: editableOwner && !!leaseId,
     queryFn: async ({ signal }) => {
       const lease = readResult(
         await api.GET("/api/leases/{lease_id}", {
@@ -70,7 +70,7 @@ export function OwnerReportContext({
   const ownerId = scalar(values.ownerPartyId ?? report.ownerPartyId, "");
   const party = useQuery({
     queryKey: scope.key("owner-report-selected-party", ownerId),
-    enabled: !!ownerId,
+    enabled: editableOwner && !!ownerId,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/parties/{party_id}", {
@@ -86,28 +86,26 @@ export function OwnerReportContext({
         owner.startsOn <= received &&
         (!owner.endsOn || received < owner.endsOn),
     ) ?? [];
+  const soleEligiblePartyId =
+    editableOwner && !ownerId && eligible.length === 1 ? eligible[0].partyId : null;
+  useEffect(() => {
+    if (soleEligiblePartyId && !locked) {
+      onChange({ ...values, ownerPartyId: soleEligiblePartyId });
+    }
+  }, [soleEligiblePartyId, locked, values, onChange]);
+  const problem =
+    mode && Number(report.evidenceCount) >= 1
+      ? ownerVerificationProblem(values, report, mode)
+      : undefined;
   return (
     <section aria-label="Owner report review">
-      <p>
-        This is one client Owner's claim, not income. Only its active Finance receipt counts. No
-        ownership percentage, legal entitlement, statement or disbursement is inferred.
-      </p>
-      <p>
-        The recorded time is saved automatically. Received on is the date the owner received the
-        payment.
-      </p>
-      <p>
-        Eligibility uses the payment date in the Property's time zone. Ended ownership and archived
-        identity can be truthful historical context; Local operator uses ordinary Finance receipts,
-        never a fabricated Owner Party.
-      </p>
-      {context.isPending && leaseId && <p role="status">Loading historical ownership context…</p>}
-      {context.error && <p role="alert">Ownership context unavailable: {context.error.message}</p>}
-      {context.data && (
+      {context.isLoading && <p role="status">Loading ownership details…</p>}
+      {editableOwner && context.error && <p role="alert">Ownership details are unavailable.</p>}
+      {editableOwner && context.data && (
         <>
           <p>
-            {context.data.displayName} · {context.data.timeZone} · Current ownership context for
-            payment on {received ? formatDate(received) : "the selected payment date"}
+            {context.data.displayName}
+            {received && ` · Payment received ${formatDate(received)}`}
           </p>
           {eligible.map((owner) => (
             <p key={owner.id}>
@@ -125,23 +123,18 @@ export function OwnerReportContext({
               )}
             </p>
           ))}
-          <p>
-            Ended relationships are not included in this current Property view. For historical
-            reports use the retained Owner identity; the server checks its ownership on the payment
-            date.
-          </p>
+          {received && (
+            <p>Choose the person or business that owned the property on the payment date.</p>
+          )}
         </>
       )}
-      {party.data && (
+      {editableOwner && party.data && (
         <p>
-          Selected Owner: {party.data.displayName}
-          {party.data.archivedAt
-            ? " · Archived identity — historical selection only"
-            : " · Active identity"}
-          . This is identity state, not proof of date-effective ownership.
+          Selected owner: {party.data.displayName}
+          {party.data.archivedAt && " · Archived"}
         </p>
       )}
-      {party.error && <p role="alert">Selected Owner unavailable: {party.error.message}</p>}
+      {editableOwner && party.error && <p role="alert">Selected owner details are unavailable.</p>}
       {Object.keys(report).length > 0 && (
         <MoneyFacts
           value={report}
@@ -164,16 +157,15 @@ export function OwnerReportContext({
       {mode === "create" && (
         <ReceiptAllocationContext values={{ ...values, amountMinor: report.amountMinor }} />
       )}
-      {mode && ownerVerificationProblem(values, report, mode) && (
-        <p role="alert">{ownerVerificationProblem(values, report, mode)}</p>
-      )}
+      {problem && <p role="alert">{problem}</p>}
       {!!report.replacesReportId && (
         <p>
           Replacement of{" "}
           <Link to={`/money?record=report&id=${scalar(report.replacesReportId)}`}>
             prior report
           </Link>
-          . A verified predecessor's receipt must be voided first and its exact replacement linked.
+          . If the prior report had a verified receipt, link the replacement receipt when verifying
+          this report.
         </p>
       )}
       {report.priorReceiptLifecycleStatus === "active" && (

@@ -1572,3 +1572,70 @@ class PortfolioTests(unittest.TestCase):
                 availability_space_id,
                 OccupancyCommand("occupied", "2090-01-01"),
             )
+
+    def test_initial_ownership_start_date_can_be_extended_earlier_without_prior_history(
+        self,
+    ) -> None:
+        owner = self.service.create_party(PartyCreateCommand("individual", "Sam Rivera"))
+        property = self._property([OwnershipInput("client_owner", party_id=owner.id)])
+        earlier = (date.today() - timedelta(days=30)).isoformat()
+        updated = inventory_command(
+            self.service,
+            "replace_ownerships",
+            property.id,
+            (OwnershipInput("client_owner", party_id=owner.id),),
+            earlier,
+        )
+        active = [item for item in updated["ownerships"] if item["endsOn"] is None]
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["startsOn"], earlier)
+        self.assertEqual(active[0]["partyId"], owner.id)
+
+        # Scheduled future ownership changes still block earlier effective dates.
+        future_date = (date.today() + timedelta(days=30)).isoformat()
+        inventory_command(
+            self.service,
+            "replace_ownerships",
+            property.id,
+            (OwnershipInput("local_operator"),),
+            future_date,
+        )
+        with self.assertRaisesRegex(
+            PortfolioError,
+            "Ownership changes cannot be scheduled before an existing future change.",
+        ):
+            inventory_command(
+                self.service,
+                "replace_ownerships",
+                property.id,
+                (OwnershipInput("client_owner", party_id=owner.id),),
+                (date.today() - timedelta(days=45)).isoformat(),
+            )
+
+        # Prior ended ownership history also blocks backdating before it.
+        property_with_history = self._property([OwnershipInput("local_operator")])
+        inventory_command(
+            self.service,
+            "replace_ownerships",
+            property_with_history.id,
+            (OwnershipInput("local_operator"),),
+            earlier,
+        )
+        inventory_command(
+            self.service,
+            "replace_ownerships",
+            property_with_history.id,
+            (OwnershipInput("client_owner", party_id=owner.id),),
+            (date.today() - timedelta(days=10)).isoformat(),
+        )
+        with self.assertRaisesRegex(
+            PortfolioError,
+            "Ownership effective date cannot precede an active relationship.",
+        ):
+            inventory_command(
+                self.service,
+                "replace_ownerships",
+                property_with_history.id,
+                (OwnershipInput("client_owner", party_id=owner.id),),
+                (date.today() - timedelta(days=20)).isoformat(),
+            )

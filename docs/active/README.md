@@ -11,13 +11,17 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 - [Full Codebase Review Plan](FULL_CODEBASE_REVIEW_PLAN.md): completed end-to-end audit across all backend modules, frontend, database stores, deployment/infra, scripts, tests, and docs.
 - [Full Codebase Remediation Plan](FULL_CODEBASE_REMEDIATION_PLAN.md): 3-batch remediation plan for all 18 confirmed findings from `FULL_CODEBASE_3db88c2c_REVIEW_COMMENTS.txt`.
 - [Live UI Interaction Remediation Plan](LIVE_UI_INTERACTION_REMEDIATION_PLAN.md): 4-batch remediation plan for confirmed Phase 1 & Phase 2 findings from live testing `https://demo-a.epmdemo.xyz/` (`pilot0-20261124-review` / `5ed202f5`).
+- [Demo A release qualification and UI remediation](DEMO_A_RELEASE_UI_REMEDIATION_2026-12-01.md) tracks the staged December 1 candidate, smoke failures, and new-release UI test gate.
 - [Hosted Operator Post-Deployment Smoke Tests Design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md): implemented & verified 5-check, self-cleaning Operator workflow smoke gate (`SMOKE-01`..`SMOKE-05`) run after every hosted deployment.
+- [Task Workflow UI Design](TASK_WORKFLOW_UI_DESIGN.md): proposed operator task navigation, `/tasks` workspace consolidation, streamlined task creation, and task detail reorganization (4 ordered slices).
 - [PORTAL-001/002 plan](PORTALS_IMPLEMENTATION_PLAN.md): tenant/owner workflows using the delivered Finance late-fee source contract.
 - [PAY-001](PAY-001_DESIGN.md): qualified payment engine reused by the tenant portal; operator subscriptions are owned by HOSTED-001.
 
 ## Operator interface delivery
 
 Each functional backlog includes its own UI and browser acceptance. DATA-002/003 own import; INGEST-002 owns issue review; ASST-001 owns shared assistant setup with MCP-001/ASST-FILE-001 transport diagnostics and ASST-INTAKE-001 source controls; AI-DRAFT-001 owns drafting; LEGAL-001 and HOA-001 own their post-MVP workflows. The former UI-002/003/004 plans are archived as superseded allocation history, not separate delivery gates.
+
+- [Leasing workflow remediation](leasing-workflow-remediation.md) covers drafting, signing, tracking money, renewing, and moving out, with implementation status in the linked checkpoint.
 
 ## Proposed domain and integration changes
 

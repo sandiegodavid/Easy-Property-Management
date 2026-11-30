@@ -21,6 +21,11 @@ const reportKindLabels: Record<Report["reportKind"], string> = {
   pre_move_in: "Move-in",
   post_move_out: "Move-out",
 };
+const reportStatusLabels: Record<Report["status"], string> = {
+  draft: "Draft",
+  finalized: "Finalized",
+  superseded: "Superseded",
+};
 
 export function InspectionList({ lease }: { lease: Lease }) {
   const { scope } = useWorkspace();
@@ -41,15 +46,56 @@ export function InspectionList({ lease }: { lease: Lease }) {
         value={reports.data?.attention ?? lease.inspectionAttention}
         fields={["preMoveIn", "postMoveOut"]}
       />
-      {["executed", "ended", "terminated"].includes(lease.status) && (
-        <CommandLinks
-          target={lease.id}
-          keys={["inspection.report.create", "inspection.comparison.review"]}
-          title="Inspection actions"
-          asButtons
-          collapsible={false}
-        />
-      )}
+      {reports.data &&
+        ["executed", "ended", "terminated"].includes(lease.status) &&
+        (() => {
+          const kind = lease.status === "executed" ? "pre_move_in" : "post_move_out";
+          const current = reports.data.reports.find(
+            (report) => report.reportKind === kind && report.status === "draft",
+          );
+          const finalized = reports.data.reports.filter((report) => report.status === "finalized");
+          const missing = (["pre_move_in", "post_move_out"] as const).filter(
+            (required) => !finalized.some((report) => report.reportKind === required),
+          );
+          return (
+            <>
+              {scope.canWrite &&
+                (current ? (
+                  <Link className="button-link" to={`/inspections/${current.id}`}>
+                    Resume {reportKindLabels[kind].toLowerCase()} inspection
+                  </Link>
+                ) : (
+                  !finalized.some((report) => report.reportKind === kind) && (
+                    <Link
+                      className="button-link"
+                      to={`${workflowUrl("inspection.report.create", lease.id)}&reportKind=${kind}`}
+                    >
+                      Start {reportKindLabels[kind].toLowerCase()} inspection
+                    </Link>
+                  )
+                ))}
+              <CommandLinks
+                target={lease.id}
+                keys={
+                  missing.length
+                    ? ["inspection.report.create"]
+                    : ["inspection.report.create", "inspection.comparison.review"]
+                }
+                title="Inspection actions"
+                labels={{ "inspection.report.create": "Create another inspection draft" }}
+                asButtons
+                collapsible={false}
+              />
+              {missing.length > 0 && (
+                <p>
+                  To compare condition, finalize the{" "}
+                  {missing.map((entry) => reportKindLabels[entry].toLowerCase()).join(" and ")}{" "}
+                  {missing.length === 1 ? "report" : "reports"}.
+                </p>
+              )}
+            </>
+          );
+        })()}
       {reports.isPending && <p role="status">Loading inspection reports…</p>}
       {reports.error && (
         <p role="alert">
@@ -66,9 +112,7 @@ export function InspectionList({ lease }: { lease: Lease }) {
                 {formatDate(report.walkthroughOn)}
               </Link>
             </h4>
-            <span className="record-pill">
-              {report.status.replace(/^\w/, (letter) => letter.toUpperCase())}
-            </span>
+            <span className="record-pill">{reportStatusLabels[report.status]}</span>
           </header>
           <ReadableFacts value={report} fields={["conductedBy", "finalizedAt"]} />
         </article>
@@ -155,11 +199,13 @@ function ReportRecord({ id }: { id: string }) {
       <ParentBackLink to={`/leases/${item.leaseId}/inspections`}>
         ← Back to lease inspections
       </ParentBackLink>
-      <h2>{reportKindLabels[item.reportKind]} inspection</h2>
+      <header className="record-badges inspection-report-heading">
+        <h2>{reportKindLabels[item.reportKind]} inspection</h2>
+        <span className="record-pill">{reportStatusLabels[item.status]}</span>
+      </header>
       <ReadableFacts
         value={item}
         fields={[
-          "status",
           "walkthroughOn",
           "conductedBy",
           "tenantPresence",
@@ -360,10 +406,7 @@ function EvidenceArchive() {
   return (
     <>
       <ParentBackLink to={`/inspections/${report.id}`} />
-      <p>
-        Archiving removes this association from current evidence. The file, reason and history
-        remain retained.
-      </p>
+      <p>Remove the evidence link from this draft. The file stays in history.</p>
       <CommandLoader
         definition={workflows.find((item) => item.formKey === "file.link.archive")!}
         sourceId={target}
@@ -586,6 +629,11 @@ function InspectionCommand() {
   if (source.isPending) return <p role="status">Loading displayed inspection…</p>;
   if (source.error) return <p role="alert">{source.error.message}</p>;
   const item = source.data;
+  const kind = params.get("reportKind");
+  const initial =
+    definition.formKey === "inspection.report.create" && kind === "post_move_out"
+      ? { ...item.initial, reportKind: kind }
+      : item.initial;
   const choices = {
     templateId:
       templates.data
@@ -616,8 +664,8 @@ function InspectionCommand() {
         <>
           <p>
             {item.comparison.requiresFreshReview
-              ? "The report pair changed; review the current evidence again."
-              : "Review condition evidence; comparisons do not create deductions."}
+              ? "The reports changed. Review the updated observations before saving."
+              : "Pair the move-in and move-out observations you want to compare. Record any deductions separately in Money."}
           </p>
           {[item.comparison.preReport, item.comparison.postReport].map(
             (report) =>
@@ -637,7 +685,7 @@ function InspectionCommand() {
         definition={{ ...definition, schema: item.schema }}
         sourceId={target}
         revision={item.revision}
-        initial={item.initial}
+        initial={initial}
         choices={choices}
         returnTo={item.returnTo}
         reviewSource={async () => {

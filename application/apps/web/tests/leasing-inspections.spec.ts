@@ -22,7 +22,7 @@ test("leasing directory shows named rentals with clear filters and responsive le
   ).toBeVisible();
   await expect(directory.getByText("1 matching lease", { exact: true })).toBeVisible();
   const card = directory.getByRole("link", { name: new RegExp(f.property.displayName) });
-  await expect(card).toHaveAttribute("href", `/leases/${f.lease.id}/details`);
+  await expect(card).toHaveAttribute("href", `/leases/${f.lease.id}`);
   await expect(card).not.toContainText("View lease");
   await expect(card.getByRole("heading", { name: f.property.displayName })).toBeVisible();
   await expect(card).toContainText(f.property.spaces[0].displayName);
@@ -61,7 +61,7 @@ test("leasing directory shows named rentals with clear filters and responsive le
   await directory.getByLabel("Lease status", { exact: true }).selectOption("draft");
   await expect(directory.getByText("1 matching lease", { exact: true })).toBeVisible();
   await card.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/leases/${f.lease.id}/details`));
+  await expect(page).toHaveURL(`/leases/${f.lease.id}`);
 });
 
 test("lease end shows the last covered day while preserving the stored exclusive boundary", async ({
@@ -71,7 +71,7 @@ test("lease end shows the last covered day while preserving the stored exclusive
   const boundary = `${new Date().getUTCFullYear() + 1}-05-01`;
   const f = await fixture(request, false, false, boundary);
   const covered = `Apr 30, ${boundary.slice(0, 4)}`;
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const milestones = page.getByRole("region", { name: "Lease milestones", exact: true });
   const back = page.getByRole("link", { name: "← Back to Leasing", exact: true });
   await expect(back).toHaveAttribute("href", "/leasing");
@@ -114,7 +114,7 @@ test("property leases show tenant names with direct identity and lease links", a
   await expect(tenantLine).not.toContainText(/\d{4}-\d{2}-\d{2}/);
   await expect(leases.getByRole("link", { name: "View lease", exact: true })).toHaveAttribute(
     "href",
-    `/leases/${f.lease.id}/details`,
+    `/leases/${f.lease.id}`,
   );
   await leases.getByRole("link", { name: f.tenant.displayName, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/tenants\\?identity=${f.tenant.id}`));
@@ -162,9 +162,9 @@ test("property pages remain usable when tenant previews are unavailable", async 
   await expect(page.getByText("Unexpected Application Error!", { exact: true })).toHaveCount(0);
   await expect(leases.getByText("Tenants: None recorded", { exact: true })).toHaveCount(0);
   const leaseLink = leases.getByRole("link", { name: "View lease", exact: true });
-  await expect(leaseLink).toHaveAttribute("href", `/leases/${f.lease.id}/details`);
+  await expect(leaseLink).toHaveAttribute("href", `/leases/${f.lease.id}`);
   await leaseLink.click();
-  await expect(page).toHaveURL(`/leases/${f.lease.id}/details`);
+  await expect(page).toHaveURL(`/leases/${f.lease.id}`);
   await expect(page.getByRole("region", { name: "Lease workspace", exact: true })).toBeVisible();
 });
 
@@ -173,7 +173,7 @@ test("Lease documents resume with original bytes and reconcile one committed upl
   request,
 }) => {
   const f = await fixture(request);
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const documents = page.getByRole("region", {
     name: `Lease documents ${f.lease.id}`,
     exact: true,
@@ -184,12 +184,11 @@ test("Lease documents resume with original bytes and reconcile one committed upl
     mimeType: "text/plain",
     buffer: Buffer.from("Signed lease document for retained evidence"),
   };
-  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles(attachment);
   const saving = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await page.getByRole("button", { name: "Save unfinished form", exact: true }).click();
+  await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles(attachment);
   const recovery = (await (await saving).json()) as Schemas["RecoveryResponse"];
   await page.goto(
     `/money?workflow=file.upload&leaseId=${f.lease.id}&entityType=lease&entityId=${f.lease.id}&resume=${recovery.id}`,
@@ -219,7 +218,7 @@ test("Lease documents resume with original bytes and reconcile one committed upl
     if (/\/api\/files\/[0-9a-f-]{36}$/.test(new URL(request.url()).pathname)) metadataReads++;
   });
   await page.locator(".parent-back-link").click();
-  await expect(page).toHaveURL(new RegExp(`/leases/${f.lease.id}/details`));
+  await expect(page).toHaveURL(`/leases/${f.lease.id}`);
   await expect(
     documents.getByRole("link", { name: "Download signed-lease.txt", exact: true }),
   ).toBeVisible();
@@ -274,7 +273,7 @@ test("termination documents and full proposal context preserve truthful occupanc
     },
   });
   expect(proposed.ok(), await proposed.text()).toBe(true);
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const requests = page.getByRole("region", { name: "Termination requests", exact: true });
   await expect(requests.locator(".record-pill").first()).toBeVisible();
   for (const text of await requests.locator(".record-pill").allTextContents())
@@ -324,7 +323,7 @@ test("lease details organize names, dates, rent and actions without technical cl
   page.on("request", (entry) => {
     if (new URL(entry.url()).pathname === "/api/parties/names") nameReads.push(entry.url());
   });
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const workspace = page.getByRole("region", { name: "Lease workspace", exact: true });
   await expect(
     workspace.getByRole("heading", { name: "Residential lease", exact: true }),
@@ -345,7 +344,7 @@ test("lease details organize names, dates, rent and actions without technical cl
   await expect(workspace.getByText("Lease revision", { exact: true })).toHaveCount(0);
   await expect(workspace.getByText("Not recorded", { exact: true })).toHaveCount(0);
   await expect(
-    workspace.getByRole("link", { name: "Record signed lease", exact: true }),
+    workspace.getByRole("button", { name: "Record signed lease", exact: true }),
   ).toBeVisible();
   await expect(workspace.getByText("No fixed end date", { exact: true })).toBeVisible();
   await expect(workspace.getByText("Rent schedule needs review.")).toHaveCount(0);
@@ -376,7 +375,7 @@ test("lease details organize names, dates, rent and actions without technical cl
   await page.reload();
   await expect(workspace.locator(".lease-detail-heading")).toContainText("Signed");
   await expect(
-    workspace.getByRole("link", { name: "Review and create rent schedule", exact: true }),
+    workspace.getByRole("link", { name: "Set up rent schedule", exact: true }),
   ).toHaveAttribute(
     "href",
     `/money?workflow=finance.rent_expectation.synchronize&target=${f.lease.id}&leaseId=${f.lease.id}`,
@@ -397,7 +396,7 @@ test("unavailable participant names do not hide lease facts or tenant links", as
   await page.route("**/api/parties/names?*", (route) =>
     route.fulfill({ status: 503, json: { detail: "Unavailable" } }),
   );
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const participants = page.getByRole("region", { name: "Lease participants", exact: true });
   await expect(participants.getByRole("alert")).toContainText("Participant names are unavailable");
   await expect(
@@ -415,6 +414,10 @@ test("commercial Lease execution and milestones support narrow keyboard review i
   const f = await fixture(request, true, true);
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`/leasing?workflow=lease.execute&target=${f.lease.id}`);
+  await expect(page.getByText(/Occupancy follows the move-in date/)).toBeVisible();
+  await expect(
+    page.getByText(/Review the displayed record and make an explicit change/),
+  ).toHaveCount(0);
   await page.getByLabel("Executed on (required)").fill(f.today);
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   const submit = page.getByRole("button", { name: "Save execute lease", exact: true });
@@ -428,7 +431,7 @@ test("commercial Lease execution and milestones support narrow keyboard review i
       .check();
     await page.getByRole("button", { name: "Save preferences", exact: true }).click();
     await expect(page.getByText("Preferences saved.")).toBeVisible();
-    await page.goto(`/leases/${f.lease.id}/details`);
+    await page.goto(`/leases/${f.lease.id}`);
     await expect(page.getByRole("region", { name: "Lease milestones", exact: true })).toContainText(
       new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(
         new Date(`${f.lease.occupancyStartsOn}T00:00:00Z`),
@@ -497,7 +500,7 @@ test("unavailable documents and Space context keep Lease facts visible without o
       json: { detail: { code: "source_unavailable", message: "Space status unavailable" } },
     }),
   );
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   await expect(
     page.getByRole("region", { name: "Lease property", exact: true }).getByRole("alert"),
   ).toContainText("Lease records remain available");
@@ -527,6 +530,7 @@ async function fixture(
   futureOccupancy = false,
   commercial = false,
   contractEndsOn?: string,
+  currencyCode = "USD",
 ) {
   expect((await request.post("/__test__/lease-clock", { data: { days: 0 } })).ok()).toBe(true);
   const propertyResponse = await request.post("/api/properties", {
@@ -571,7 +575,7 @@ async function fixture(
       occupancyStartsOn: startsOn,
       initialTerm: {
         baseRentMinor: 100000,
-        currencyCode: "USD",
+        currencyCode,
         paymentFrequency: "monthly",
         paymentDueDay: 1,
         agreedSecurityDepositMinor: 100000,
@@ -642,7 +646,6 @@ test("draft edits resume and execution uses independent Lease and Space revision
   const f = await fixture(request);
   await page.goto(`/leasing?workflow=lease.patch&target=${f.lease.id}`);
   await page.getByLabel("Notes", { exact: true }).fill("Saved lease draft");
-  await page.getByRole("button", { name: "Save unfinished form", exact: true }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await page
@@ -673,9 +676,9 @@ test("draft edits resume and execution uses independent Lease and Space revision
   await page.goto(`/leases/${f.lease.id}/inspections`);
   await expect(
     page
-      .getByRole("region", { name: "Lease terms", exact: true })
-      .getByRole("link", { name: "View rent and deposits →", exact: true }),
-  ).toHaveAttribute("href", `/money?leaseId=${f.lease.id}`);
+      .getByRole("navigation", { name: "Lease transactions", exact: true })
+      .getByRole("link", { name: "Deposits", exact: true }),
+  ).toHaveAttribute("href", `/money?tab=deposits&leaseId=${f.lease.id}`);
 });
 
 test("foreign lease children fail closed and incomplete drafts never dispatch", async ({
@@ -705,17 +708,302 @@ test("a complete Lease draft is created through its saved command contract", asy
 }) => {
   const f = await fixture(request);
   await page.goto(`/leasing?workflow=lease.create&spaceId=${f.property.spaces[0].id}`);
-  await page.getByLabel("Contract starts on (required)").fill(f.today);
-  await page.getByLabel("Occupancy starts on (required)").fill(f.today);
-  await page.getByLabel("Base rent minor (required)").fill("123456");
-  await page.getByLabel("Payment due day", { exact: true }).fill("1");
-  await page.getByLabel("Tenant party id (required)").fill(f.tenant.id);
-  await page.getByLabel("Participant role (required)").selectOption("primary_tenant");
+  await expect(page.getByLabel("Rental (required)")).toHaveValue(f.property.spaces[0].id);
+  await expect(page.getByLabel("Last covered day", { exact: true })).toBeVisible();
+  const leaseStart = page.getByLabel("Lease starts on (required)");
+  const occupancyStart = page.getByLabel("Occupancy starts on (required)");
+  const participantStart = page.getByLabel("Starts on", { exact: true });
+  const nextDay = new Date(`${f.today}T00:00:00Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  const laterLeaseStart = nextDay.toISOString().slice(0, 10);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  const manualOccupancyStart = nextDay.toISOString().slice(0, 10);
+  await leaseStart.fill(f.today);
+  await expect(occupancyStart).toHaveValue(f.today);
+  await expect(participantStart).toHaveValue(f.today);
+  await leaseStart.fill(laterLeaseStart);
+  await expect(occupancyStart).toHaveValue(laterLeaseStart);
+  await expect(participantStart).toHaveValue(laterLeaseStart);
+  const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+  await expect(notes).toHaveCount(2);
+  for (const field of await notes.all()) {
+    await field.fill("Temporary note");
+    await field.clear();
+  }
+  await expect(page.getByRole("checkbox", { name: /^Clear / })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /unchanged \/ omit/i })).toHaveCount(0);
+  await participantStart.clear();
+  await expect(participantStart).toHaveValue("");
+  await occupancyStart.fill(manualOccupancyStart);
+  await participantStart.fill(manualOccupancyStart);
+  await leaseStart.fill(f.today);
+  await expect(occupancyStart).toHaveValue(manualOccupancyStart);
+  await expect(participantStart).toHaveValue(manualOccupancyStart);
+  await expect(page.getByLabel("Currency code", { exact: false })).toHaveCount(0);
+  await page.getByLabel("Rent (USD, required)").fill("1,234.56");
+  const dueDay = page.getByLabel("Payment due day", { exact: true });
+  await expect(dueDay).toHaveValue("1");
+  await dueDay.fill("15");
+  await page.getByLabel("Find tenant by name").fill(f.tenant.displayName);
+  await page.getByRole("button", { name: new RegExp(f.tenant.displayName) }).click();
+  await expect(page.getByLabel("Participant role (required)")).toHaveValue("primary_tenant");
+  const submitted = page.waitForRequest(
+    (entry) => entry.method() === "POST" && new URL(entry.url()).pathname === "/api/leases",
+  );
   await save(page, "Create lease draft");
+  const payload = (await submitted).postDataJSON() as Schemas["LeaseCreateRequest"];
+  expect(payload).toMatchObject({
+    contractStartsOn: f.today,
+    occupancyStartsOn: manualOccupancyStart,
+    participants: [{ startsOn: manualOccupancyStart }],
+    initialTerm: { currencyCode: "USD", paymentFrequency: "monthly", paymentDueDay: 15 },
+  });
+  expect(payload.notes).toBeUndefined();
+  expect(payload.participants[0].notes).toBeUndefined();
   await page
     .getByRole("link", { name: /^(Open committed Lease and related setup|Back to lease)$/ })
     .click();
   await expect(page.getByRole("region", { name: "Lease workspace" })).toContainText("USD 1,234.56");
+});
+
+test("replacement lease draft requests USD amounts for a lease recorded in another currency", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request, false, false, undefined, "CAD");
+  const response = await request.post(`/api/leases/${f.lease.id}/void`, {
+    data: {
+      confirmed: true,
+      expectedLeaseRevision: f.lease.leaseRevision,
+      expectedRevision: f.property.spaces[0].revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByRole("link", { name: "Create replacement lease", exact: true }).click();
+  await expect(page.getByText(/previous amounts were recorded in CAD/)).toBeVisible();
+  await expect(page.getByLabel("Rent (USD, required)")).toHaveValue("");
+  await expect(page.getByLabel("Security deposit (USD, required)")).toHaveValue("");
+  await page.getByLabel("Rent (USD, required)").fill("1,234.56");
+  await page.getByLabel("Security deposit (USD, required)").fill("500");
+  const submitted = page.waitForRequest(
+    (entry) => entry.method() === "POST" && new URL(entry.url()).pathname === "/api/leases",
+  );
+  await save(page, "Create replacement lease draft");
+  expect((await submitted).postDataJSON()).toMatchObject({
+    initialTerm: { currencyCode: "USD", baseRentMinor: 123456, agreedSecurityDepositMinor: 50000 },
+  });
+});
+
+test("lease draft opened from a whole office defaults to Commercial and permits a manual choice", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request, false, true);
+  await page.goto(`/leasing?workflow=lease.create&spaceId=${f.lease.spaceId}`);
+  const leaseType = page.getByLabel("Lease type (required)");
+  const participantRoles = page.getByLabel("Participant role (required)");
+  await expect(leaseType).toHaveValue("commercial");
+  await expect(participantRoles).toHaveValue("business_signatory");
+  await leaseType.selectOption("residential");
+  await page.getByLabel("Lease starts on (required)").fill(f.today);
+  await expect(leaseType).toHaveValue("residential");
+  await expect(participantRoles).toHaveValue("primary_tenant");
+  await participantRoles.selectOption("guarantor");
+  await leaseType.selectOption("commercial");
+  await expect(participantRoles).toHaveValue("guarantor");
+  const first = page.getByRole("group", { name: "Participant 1", exact: true });
+  const second = page.getByRole("group", { name: "Participant 2", exact: true });
+  await expect(first).toBeVisible();
+  const participants = page.getByRole("group", { name: /^Participants(?: \(required\))?$/ });
+  const add = participants.getByRole("button", { name: "Add participant", exact: true });
+  await add.click();
+  await expect(participantRoles).toHaveCount(2);
+  await expect(participantRoles.nth(0)).toHaveValue("guarantor");
+  await expect(participantRoles.nth(1)).toHaveValue("");
+  const remove = second.getByRole("button", { name: "Remove participant", exact: true });
+  await expect(remove).toHaveAccessibleDescription("Participant 2");
+  await expect(remove).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const tenant = await first
+      .getByRole("searchbox", { name: "Find tenant by name" })
+      .boundingBox();
+    const role = await first.getByLabel("Participant role (required)").boundingBox();
+    const start = await first.getByLabel("Starts on", { exact: true }).boundingBox();
+    const end = await first.getByLabel("Ends on", { exact: true }).boundingBox();
+    expect(tenant!.y + tenant!.height).toBeLessThan(role!.y);
+    expect(role!.y + role!.height).toBeLessThan(start!.y);
+    if (width === 1280) {
+      expect(end!.x).toBeGreaterThan(start!.x + start!.width);
+      expect(end!.y).toBeCloseTo(start!.y, 0);
+    } else {
+      expect(end!.x).toBeCloseTo(start!.x, 0);
+      expect(end!.y).toBeGreaterThan(start!.y + start!.height);
+    }
+    for (const [label, action] of [
+      [participants.getByText(/^Participants(?: \(required\))?$/), add],
+      [second.getByText("Participant 2", { exact: true }), remove],
+    ]) {
+      const heading = await label.boundingBox();
+      const button = await action.boundingBox();
+      expect(heading).not.toBeNull();
+      expect(button).not.toBeNull();
+      expect(button!.x).toBeGreaterThan(heading!.x + heading!.width);
+      expect(
+        Math.abs(button!.y + button!.height / 2 - heading!.y - heading!.height / 2),
+      ).toBeLessThan(1);
+    }
+  }
+  await remove.click();
+  await expect(second).toHaveCount(0);
+  await expect(first).toBeVisible();
+  await expect(participantRoles).toHaveValue("guarantor");
+});
+
+test("standalone lease draft picks a named property, rental and tenant and saves exact cents and dates", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  await request
+    .patch(`/api/properties/${f.property.id}`, {
+      data: {
+        displayName: "Lease picker Portland home",
+        expectedPropertyRevision: f.property.propertyRevision,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    })
+    .then(async (response) => expect(response.ok(), await response.text()).toBe(true));
+  const officeResponse = await request.post("/api/properties", {
+    data: {
+      displayName: "Lease picker Portland office",
+      addressLine1: "10 Maple Street",
+      city: "Portland",
+      region: "OR",
+      postalCode: "97201",
+      countryCode: "US",
+      propertyType: "office",
+      inventoryLayout: "office_suites",
+      spaces: [{ displayName: "Suite 201" }, { displayName: "Suite 202" }],
+      ownerships: [{ ownerKind: "local_operator" }],
+      expectedPropertyRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(officeResponse.ok(), await officeResponse.text()).toBe(true);
+  const office = (await officeResponse.json()) as Schemas["PropertyMutationResponse"];
+  await page.goto("/leasing?workflow=lease.create");
+  const rental = page.getByLabel("Rental (required)");
+  const leaseType = page.getByLabel("Lease type (required)");
+  await expect(rental).toBeDisabled();
+  const propertySelect = page.getByLabel("Property (required)");
+  await propertySelect.selectOption(office.id);
+  await expect(rental.getByRole("option", { name: "Suite 202" })).toBeAttached();
+  await expect(rental).toHaveValue("");
+  await rental.selectOption({ label: "Suite 202" });
+  const suite201 = office.spaces.find((space) => space.displayName === "Suite 201")!;
+  const suite202 = office.spaces.find((space) => space.displayName === "Suite 202")!;
+  await expect(rental).toHaveValue(suite202.id);
+  await expect(leaseType).toHaveValue("commercial");
+  await leaseType.selectOption("residential");
+  await expect(leaseType).toHaveValue("residential");
+
+  const archived = await request.post(`/api/spaces/${suite202.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedPropertyRevision: office.propertyRevision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(archived.ok(), await archived.text()).toBe(true);
+
+  await propertySelect.selectOption(f.property.id);
+  await expect(rental).toHaveValue(f.property.spaces[0].id);
+  await expect(leaseType).toHaveValue("residential");
+  await propertySelect.selectOption(office.id);
+  await expect(rental).toHaveValue(suite201.id);
+  await expect(leaseType).toHaveValue("commercial");
+  await expect(rental.getByRole("option", { name: "Suite 202" })).toHaveCount(0);
+  await propertySelect.selectOption(f.property.id);
+  await expect(rental).toHaveValue(f.property.spaces[0].id);
+  await expect(leaseType).toHaveValue("residential");
+  await page.getByLabel("Lease starts on (required)").fill(f.today);
+  await page.getByLabel("Occupancy starts on (required)").fill(f.today);
+  const leaseEnd = page.getByLabel("Last covered day", { exact: true });
+  const participantEnd = page.getByLabel("Ends on", { exact: true });
+  const followingDay = new Date(`${f.today}T00:00:00Z`);
+  followingDay.setUTCDate(followingDay.getUTCDate() + 1);
+  const laterLeaseEnd = followingDay.toISOString().slice(0, 10);
+  await expect(participantEnd).toHaveValue("");
+  await leaseEnd.fill(f.today);
+  await expect(participantEnd).toHaveValue(f.today);
+  await leaseEnd.fill(laterLeaseEnd);
+  await expect(participantEnd).toHaveValue(laterLeaseEnd);
+  await leaseEnd.fill("");
+  await expect(participantEnd).toHaveValue("");
+  await leaseEnd.fill(laterLeaseEnd);
+  await participantEnd.fill(f.today);
+  followingDay.setUTCDate(followingDay.getUTCDate() + 1);
+  const finalLeaseEnd = followingDay.toISOString().slice(0, 10);
+  await leaseEnd.fill(finalLeaseEnd);
+  await expect(participantEnd).toHaveValue(f.today);
+  followingDay.setUTCDate(followingDay.getUTCDate() + 1);
+  await page.getByLabel("Find tenant by name").fill(f.tenant.displayName);
+  await page.getByRole("button", { name: new RegExp(f.tenant.displayName) }).click();
+  await page.getByLabel("Participant role (required)").selectOption("primary_tenant");
+  const frequency = page.getByLabel("Payment frequency (required)");
+  const dueDay = page.getByLabel("Payment due day", { exact: true });
+  await dueDay.fill("15");
+  await frequency.selectOption("weekly");
+  await expect(dueDay).toHaveCount(0);
+  await frequency.selectOption("monthly");
+  await expect(dueDay).toHaveValue("1");
+  await frequency.selectOption("weekly");
+  await expect(dueDay).toHaveCount(0);
+  await page.getByLabel("Security deposit (USD, required)").fill("1,000.23");
+  await page.getByLabel("Rent (USD, required)").fill("2,600.501");
+  await page.getByRole("button", { name: "Create lease draft", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(/rent/i);
+  await expect(page.getByLabel("Rent (USD, required)")).toHaveValue("2,600.501");
+  await page.getByLabel("Rent (USD, required)").fill("2,600.50");
+  const create = page.waitForRequest(
+    (entry) => entry.method() === "POST" && new URL(entry.url()).pathname === "/api/leases",
+  );
+  await save(page, "Create lease draft");
+  const submitted = (await create).postDataJSON() as Schemas["LeaseCreateRequest"];
+  expect(submitted).toMatchObject({
+    spaceId: f.property.spaces[0].id,
+    leaseKind: "residential",
+    contractEndsOn: followingDay.toISOString().slice(0, 10),
+    initialTerm: {
+      currencyCode: "USD",
+      baseRentMinor: 260050,
+      agreedSecurityDepositMinor: 100023,
+      paymentFrequency: "weekly",
+    },
+    participants: [{ tenantPartyId: f.tenant.id, endsOn: laterLeaseEnd }],
+  });
+  expect(submitted.initialTerm).not.toHaveProperty("paymentDueDay");
+});
+
+test("lease-scoped reporting links to the property and keeps the selected dates", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  await page.goto(
+    `/money?tab=reporting&leaseId=${f.lease.id}&fromOn=${f.today}&throughOn=${f.today}`,
+  );
+  const handoff = page.getByRole("link", { name: "View property reporting", exact: true });
+  await expect(handoff).toBeVisible();
+  await handoff.click();
+  const params = new URL(page.url()).searchParams;
+  expect(params.get("propertyId")).toBe(f.property.id);
+  expect(params.has("leaseId")).toBe(false);
+  expect(params.get("fromOn")).toBe(f.today);
+  expect(params.get("throughOn")).toBe(f.today);
 });
 
 test("renewal editing and decisions use different request shapes", async ({ page, request }) => {
@@ -730,14 +1018,17 @@ test("renewal editing and decisions use different request shapes", async ({ page
   const response = await request.get(`/api/leases/${f.lease.id}`);
   const lease = (await response.json()) as Schemas["LeaseResponse"];
   const option = lease.renewalOptions[0];
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   await expect(
-    page.getByRole("button", { name: "Create inspection draft", exact: true }),
+    page.getByRole("link", { name: "Start move-in inspection", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Decide renewal option", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Edit renewal option", exact: true }).click();
+  await expect(
+    page.getByText(/Review the displayed record and make an explicit change/),
+  ).toHaveCount(0);
   await expect(page.getByLabel("Status", { exact: true })).toHaveCount(0);
   await page.getByLabel("Notes", { exact: true }).fill("Review renewal offer");
   await save(page, "Edit renewal option");
@@ -751,6 +1042,29 @@ test("renewal editing and decisions use different request shapes", async ({ page
   );
 });
 
+test("exercised renewal opens a prefilled draft for review", async ({ page, request }) => {
+  const f = await fixture(request);
+  await execute(request, f);
+  const future = new Date(`${f.today}T12:00:00Z`);
+  future.setUTCDate(future.getUTCDate() + 30);
+  const startsOn = future.toISOString().slice(0, 10);
+  await page.goto(`/leasing?workflow=lease.renewal.add&target=${f.lease.id}`);
+  await page.getByLabel("Proposed starts on (required)").fill(startsOn);
+  await save(page, "Add renewal option");
+  const response = await request.get(`/api/leases/${f.lease.id}`);
+  const option = ((await response.json()) as Schemas["LeaseResponse"]).renewalOptions[0];
+  await page.goto(`/leasing?workflow=lease.renewal.decide&target=${f.lease.id}&child=${option.id}`);
+  await page.getByLabel("Status (required)").selectOption("exercised");
+  await page.getByLabel("Decided on (required)").fill(f.today);
+  await save(page, "Exercise renewal");
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByRole("link", { name: "Create renewal draft", exact: true }).click();
+  await expect(page.getByLabel("Rental (required)")).toHaveValue(f.lease.spaceId);
+  await expect(page.getByLabel("Lease starts on (required)")).toHaveValue(startsOn);
+  await expect(page.getByLabel("Rent (USD, required)")).toHaveValue("1,000.00");
+  await expect(page.getByText(f.tenant.displayName, { exact: false }).first()).toBeVisible();
+});
+
 test("draft participants and rent terms retain child membership and explicit removal", async ({
   page,
   request,
@@ -758,7 +1072,8 @@ test("draft participants and rent terms retain child membership and explicit rem
   const f = await fixture(request),
     other = await fixture(request);
   await page.goto(`/leasing?workflow=lease.participant.add&target=${f.lease.id}`);
-  await page.getByLabel("Tenant party id (required)").fill(other.tenant.id);
+  await page.getByLabel("Find tenant by name").fill(other.tenant.displayName);
+  await page.getByRole("button", { name: new RegExp(other.tenant.displayName) }).click();
   await page.getByLabel("Participant role (required)").selectOption("co_tenant");
   await save(page, "Add lease participant");
   const response = await request.get(`/api/leases/${f.lease.id}`);
@@ -776,7 +1091,7 @@ test("draft participants and rent terms retain child membership and explicit rem
   await page.getByLabel("I confirm removal of this Lease participant").check();
   await save(page, "Remove lease participant");
   await page.goto(`/leasing?workflow=lease.term.replace&target=${f.lease.id}`);
-  await page.getByLabel("Base rent minor (required)").fill("234567");
+  await page.getByLabel("Rent (USD, required)").fill("2,345.67");
   await save(page, "Replace draft rent terms");
   const updated = await request.get(`/api/leases/${f.lease.id}`);
   const lease = (await updated.json()) as Schemas["LeaseResponse"];
@@ -953,9 +1268,10 @@ test("termination negotiation and completion preserve the Lease and Space contra
   ])
     await page.getByLabel(name).fill(f.today);
   await save(page, "Request termination");
-  const cases = await request.get(`/api/leases/${f.lease.id}/termination-cases`);
-  const item = ((await cases.json()) as Schemas["TerminationCaseResponse"][])[0];
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
+  await expect(
+    page.getByRole("button", { name: "Accept termination proposal", exact: true }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "Add termination proposal", exact: true }).click();
   await page.getByLabel("Proposed termination on (required)").fill(f.today);
   await page.getByLabel("Expected move out on (required)").fill(f.today);
@@ -963,16 +1279,14 @@ test("termination negotiation and completion preserve the Lease and Space contra
   const proposalResponse = await request.get(`/api/leases/${f.lease.id}/termination-cases`);
   const proposal = ((await proposalResponse.json()) as Schemas["TerminationCaseResponse"][])[0]
     .proposals[0];
-  await page.goto(
-    `/leasing?workflow=lease.termination.proposal.accept&target=${f.lease.id}&child=${item.id}`,
-  );
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByRole("button", { name: "Accept termination proposal", exact: true }).click();
   await page.getByLabel("Proposal id (required)").selectOption(proposal.id);
   await page.getByLabel("Accepted on (required)").fill(f.today);
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await save(page, "Accept termination proposal");
-  await page.goto(
-    `/leasing?workflow=lease.termination.complete&target=${f.lease.id}&child=${item.id}`,
-  );
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByRole("button", { name: "Complete termination", exact: true }).click();
   await page.getByLabel("Actual move out on (required)").fill(f.today);
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await save(page, "Complete termination");
@@ -1087,7 +1401,7 @@ test("inspection template, correction and comparison forms preserve their own li
   await page.goto(`/leasing?workflow=inspection.comparison.review&target=${f.lease.id}`);
   await expect(
     page.getByText(
-      /Review condition evidence; comparisons do not create deductions\.|The report pair changed; review the current evidence again\./,
+      /Pair the move-in and move-out observations|The reports changed\. Review the updated observations/,
     ),
   ).toBeVisible();
 });
@@ -1126,8 +1440,12 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
     },
   });
   expect(ended.ok(), await ended.text()).toBe(true);
-  await page.goto(`/leasing?workflow=inspection.report.create&target=${f.lease.id}`);
-  await page.getByLabel("Report kind (required)").selectOption("post_move_out");
+  await page.goto(`/leases/${f.lease.id}`);
+  await expect(
+    page.getByRole("link", { name: "Review deposit settlement", exact: true }),
+  ).toHaveAttribute("href", `/money?tab=deposits&leaseId=${f.lease.id}`);
+  await page.getByRole("link", { name: "Start move-out inspection", exact: true }).click();
+  await expect(page.getByLabel("Report kind (required)")).toHaveValue("post_move_out");
   await page.getByLabel("Walkthrough on (required)").fill(moveOut);
   await page.getByLabel("Conducted by (required)").fill("Move-out operator");
   await save(page, "Create inspection draft");
@@ -1152,7 +1470,8 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   await page.goto(`/leasing?workflow=inspection.report.finalize&target=${post.id}`);
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await save(page, "Finalize inspection");
-  await page.goto(`/leasing?workflow=inspection.comparison.review&target=${f.lease.id}`);
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByRole("button", { name: "Review condition comparison", exact: true }).click();
   await page.getByRole("button", { name: "Add comparisons entry", exact: true }).click();
   await page
     .getByRole("combobox", { name: "Pre observation id", exact: true })
@@ -1211,7 +1530,6 @@ test("inspection evidence resumes with original bytes and reconciles a lost resp
     buffer: Buffer.from("Condition evidence"),
   });
   await page.getByLabel("Purpose (required)").selectOption("supporting_document");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await page
@@ -1251,7 +1569,7 @@ test("inspection acknowledgments and finalization remain distinct from move-out"
 }) => {
   const f = await fixture(request),
     draft = await report(request, f);
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   const inspectionCard = page
     .locator(".child-record-card")
     .filter({ has: page.locator(`a[href="/inspections/${draft.id}"]`) });
@@ -1267,6 +1585,7 @@ test("inspection acknowledgments and finalization remain distinct from move-out"
     ),
   );
   await page.goto(`/leasing?workflow=inspection.report.acknowledge&target=${draft.id}`);
+  await expect(page.getByText(/one acknowledgment for every lease participant/)).toBeVisible();
   await page.getByLabel("Status (required)").selectOption("not_requested");
   await save(page, "Record inspection acknowledgments");
   await page.goto(`/leasing?workflow=inspection.report.finalize&target=${draft.id}`);
@@ -1276,6 +1595,9 @@ test("inspection acknowledgments and finalization remain distinct from move-out"
   await expect(page.getByRole("link", { name: "Attach evidence for Counter" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Correct finalized inspection" })).toBeVisible();
   const reportDetail = page.getByRole("region", { name: "Inspection report", exact: true });
+  await expect(reportDetail.locator(".inspection-report-heading .record-pill")).toHaveText(
+    "Finalized",
+  );
   await expect(reportDetail).not.toContainText(draft.spaceId);
   await expect(reportDetail.locator(".readable-facts").first()).not.toContainText("Revision");
   await expect(
@@ -1422,7 +1744,7 @@ test("inspection section failure preserves the committed Lease and unavailable e
   await page.route(`**/api/leases/${f.lease.id}/condition-reports`, (route) =>
     route.fulfill({ status: 503, json: { detail: { message: "Inspection read unavailable" } } }),
   );
-  await page.goto(`/leases/${f.lease.id}/details`);
+  await page.goto(`/leases/${f.lease.id}`);
   await expect(page.getByRole("alert")).toContainText("Lease result remains committed");
   await expect(page.getByRole("region", { name: "Lease terms", exact: true })).toBeVisible();
 });

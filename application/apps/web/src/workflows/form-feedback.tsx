@@ -6,6 +6,9 @@ export function fieldName(path: string): string {
   const names: Record<string, string> = {
     propertyId: "Property",
     spaceId: "Rental unit",
+    baseRentMinor: "Rent amount",
+    agreedSecurityDepositMinor: "Security deposit amount",
+    contractEndsOn: "Last covered day",
     partyId: "Person or business",
     tenantPartyId: "Tenant",
     ownerId: "Owner",
@@ -52,8 +55,22 @@ export function validateForm(schema: RequestSchema, value: unknown, name = "Your
   const errors: string[] = [];
   for (const [key, child] of Object.entries(shape.properties ?? {})) {
     const childName = name === "Your form" ? fieldName(key) : `${name} · ${fieldName(key)}`;
-    if (values[key] === undefined) {
-      if (shape.required?.includes(key)) errors.push(`Choose or enter ${childName.toLowerCase()}.`);
+    const childShape = fieldSchema(child);
+    if (
+      values[key] === undefined ||
+      (childShape.type === "boolean" &&
+        (key === "confirmed" || key === "operatorConfirmed") &&
+        values[key] !== true)
+    ) {
+      if (shape.required?.includes(key)) {
+        errors.push(
+          childShape.type === "boolean"
+            ? key === "confirmed" || key === "operatorConfirmed"
+              ? "Check the confirmation box before continuing."
+              : `Check ${childName.toLowerCase()} before continuing.`
+            : `Choose or enter ${childName.toLowerCase()}.`,
+        );
+      }
     } else {
       try {
         validateForm(child, values[key], childName);
@@ -68,7 +85,15 @@ export function validateForm(schema: RequestSchema, value: unknown, name = "Your
   validateRequest(schema, value, name);
 }
 
-export function FormFeedback({ message, focusKey = 0 }: { message?: string; focusKey?: number }) {
+export function FormFeedback({
+  message,
+  focusKey = 0,
+  title = "Please review your form",
+}: {
+  message?: string;
+  focusKey?: number;
+  title?: string;
+}) {
   const summary = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (message) {
@@ -79,7 +104,7 @@ export function FormFeedback({ message, focusKey = 0 }: { message?: string; focu
   if (!message) return null;
   return (
     <div ref={summary} role="alert" tabIndex={-1} className="form-feedback">
-      <strong>Please review your form</strong>
+      <strong>{title}</strong>
       <ul>
         {message.split("\n").map((item, index) => (
           <li key={index}>

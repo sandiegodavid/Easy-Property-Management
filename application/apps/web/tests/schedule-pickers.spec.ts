@@ -155,13 +155,15 @@ test("Task due time accepts typed picker input and saves the selected zone", asy
   const f = await issue(request);
   await page.goto("/tasks?workflow=task.create");
   await page.getByLabel("Title (required)", { exact: true }).fill("Call after lunch");
-  await page.getByLabel("No due date", { exact: true }).uncheck();
-  await page.getByText("Optional Task details", { exact: true }).click();
   await expect(page.getByLabel("Related entity id", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Related entity type", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Choices are bounded/)).toHaveCount(0);
   await page.getByLabel("Find a related record").fill(f.property.displayName);
   await page.getByRole("button", { name: `Use ${f.property.displayName}`, exact: true }).click();
+  await page
+    .locator("summary")
+    .filter({ hasText: /^Exact time & time zone$/ })
+    .click();
   await page.getByLabel("Due time zone", { exact: true }).selectOption("America/New_York");
   const due = page.getByLabel("Due at", { exact: true });
   await expect(due).toHaveAttribute("type", "datetime-local");

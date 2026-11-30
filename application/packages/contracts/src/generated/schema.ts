@@ -1432,6 +1432,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/leases/{lease_id}/correct-start-date": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Correct Start Date */
+        post: operations["leaseCorrectStartDate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/leases/{lease_id}/end": {
         parameters: {
             query?: never;
@@ -2417,7 +2434,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Reviews */
+        get: operations["listOperatorCoverageReviews"];
         put?: never;
         /** Review */
         post: operations["recordOperatorCoverageReview"];
@@ -8145,6 +8163,24 @@ export interface components {
             /** Subject */
             subject?: string | null;
         };
+        /** CorrectStartDateRequest */
+        CorrectStartDateRequest: {
+            /**
+             * Contractstartson
+             * Format: date
+             */
+            contractStartsOn: string;
+            /** Expectedleaserevision */
+            expectedLeaseRevision: number;
+            /** Expectedrevision */
+            expectedRevision: number;
+            /** Idempotencykey */
+            idempotencyKey: string;
+            /** Occupancystartson */
+            occupancyStartsOn?: string | null;
+            /** Reason */
+            reason: string;
+        };
         /** CorrectionInput */
         CorrectionInput: {
             /** Body */
@@ -8421,6 +8457,10 @@ export interface components {
             leaseId?: string | null;
             /** Operationid */
             operationId?: string | null;
+            /** Propertyid */
+            propertyId?: string | null;
+            /** Propertyname */
+            propertyName?: string | null;
             resolutionRoute?: components["schemas"]["ResolutionTarget"] | null;
             /** State */
             state: ("recorded" | "needs_review" | "missing_required_information" | "not_applicable") | null;
@@ -8434,8 +8474,37 @@ export interface components {
              * @enum {string}
              */
             subjectKind: "property" | "space";
+            /** Subjectname */
+            subjectName?: string | null;
             /** Trigger */
             trigger?: ("source_changed" | "review_date_reached" | "manual_review_required") | null;
+        };
+        /** CoverageReviewHistoryResponse */
+        CoverageReviewHistoryResponse: {
+            /** Items */
+            items: components["schemas"]["CoverageReviewRecord"][];
+        };
+        /** CoverageReviewRecord */
+        CoverageReviewRecord: {
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "acknowledged" | "not_applicable";
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Nextreviewon */
+            nextReviewOn?: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Recordedat
+             * Format: date-time
+             */
+            recordedAt: string;
         };
         /** CoverageSection */
         CoverageSection: {
@@ -16742,7 +16811,7 @@ export interface components {
              * Formkey
              * @enum {string}
              */
-            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
+            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
             /** Payloadschema */
             payloadSchema: {
                 [key: string]: unknown;
@@ -16765,7 +16834,7 @@ export interface components {
              * Formkey
              * @enum {string}
              */
-            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
+            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
             /**
              * Idempotencykey
              * Format: uuid
@@ -27379,6 +27448,8 @@ export interface operations {
             query?: {
                 status?: ("draft" | "executed" | "ended" | "terminated" | "void") | null;
                 propertyId?: string | null;
+                tenantPartyId?: string | null;
+                spaceId?: string | null;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -27821,6 +27892,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InspectionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    leaseCorrectStartDate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectStartDateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineLeaseResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29737,6 +29861,7 @@ export interface operations {
                 appointmentTo?: string | null;
                 hasEvidence?: boolean | null;
                 hasLinkedExpense?: boolean | null;
+                expenseId?: string | null;
                 hasActiveTask?: boolean | null;
                 cursor?: string | null;
                 pageSize?: number;
@@ -31185,6 +31310,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CoverageResult"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listOperatorCoverageReviews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "property" | "space";
+                subject_id: string;
+                area: "occupancy" | "lease" | "rent" | "deposit" | "maintenance";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverageReviewHistoryResponse"];
                 };
             };
             /** @description Local transport rejected. */

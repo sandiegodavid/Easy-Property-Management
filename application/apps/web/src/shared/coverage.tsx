@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { PageAsOf } from "./page-as-of";
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, useParams, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "./home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -14,6 +14,7 @@ import { formatHomeTime } from "./home-time";
 import { rentableUnitLabel } from "./property-labels";
 import { DraftSaveStatus, draftSaveLabel } from "./draft-save-status";
 import { FormFeedback } from "../workflows/form-feedback";
+import { coverageMoneyAction } from "./coverage-money-action";
 
 type Coverage = components["schemas"]["CoverageResult"];
 type Area = Coverage["area"];
@@ -89,15 +90,7 @@ function MaintenanceIssuesPreview({ propertyId }: { propertyId: string }) {
       className="information-review-card information-review-issues"
       aria-label="Recorded maintenance issues"
     >
-      <div className="information-review-issues-header">
-        <h4>Recorded maintenance issues</h4>
-        <div className="information-review-issues-actions">
-          <Link to={`/maintenance?workflow=maintenance.issue.create&propertyId=${propertyId}`}>
-            Record new issue
-          </Link>
-          <Link to={`/maintenance?propertyId=${propertyId}`}>Open all in Maintenance</Link>
-        </div>
-      </div>
+      <h4>Recorded maintenance issues</h4>
       {result.isPending ? (
         <p role="status">Loading maintenance issues…</p>
       ) : result.error ? (
@@ -269,7 +262,7 @@ function CoverageResolution({
     current.causes.includes("lease_context_ambiguous_or_missing_term")
   ) {
     if (current.leaseId)
-      return <Link to={`/leases/${current.leaseId}/details`}>Review lease and terms</Link>;
+      return <Link to={`/leases/${current.leaseId}`}>Review lease and terms</Link>;
     if (space.error)
       return <p role="alert">Current property context unavailable: {space.error.message}</p>;
     if (!space.data) return <p role="status">Loading current property context…</p>;
@@ -281,30 +274,13 @@ function CoverageResolution({
         Lease context is unavailable. Review the property’s leases before setting up money records.
       </p>
     );
-  const needsRentSetup =
-    current.causes.includes("rent_expectations_missing") ||
-    current.causes.includes("rent_synchronization_required");
-  const needsDepositSetup = current.causes.includes("deposit_account_missing");
-  const url =
-    target.section === "rent" && needsRentSetup
-      ? `/money?workflow=finance.rent_expectation.synchronize&target=${current.leaseId}`
-      : target.section === "deposit" && needsDepositSetup
-        ? `/money?workflow=finance.deposit_account.create&leaseId=${current.leaseId}`
-        : `/money?tab=${target.section === "deposit" ? "deposits" : "rent"}&leaseId=${current.leaseId}`;
+  const action = coverageMoneyAction(target.section, current.leaseId, current.causes);
   return (
     <>
-      <Link className="information-review-primary" to={url}>
-        {target.section === "rent"
-          ? needsRentSetup
-            ? current.causes.includes("rent_expectations_missing")
-              ? "Set up rent schedule"
-              : "Update rent schedule"
-            : "Review rent records"
-          : needsDepositSetup
-            ? "Set up deposit tracking"
-            : "Review deposit records"}
+      <Link className="information-review-primary" to={action.to}>
+        {action.label}
       </Link>
-      <Link to={`/leases/${current.leaseId}/details`}>Review lease and terms</Link>
+      <Link to={`/leases/${current.leaseId}`}>Review lease and terms</Link>
     </>
   );
 }
@@ -318,11 +294,13 @@ function ReviewEditor({
   refresh: () => void;
 }) {
   const { scope } = useWorkspace();
+  const navigate = useNavigate();
   const [id] = useState(() => recovered?.id ?? crypto.randomUUID());
   const [error, setError] = useState<string>();
   const [receipt, setReceipt] = useState<Coverage>();
   const [showSubmitted, setShowSubmitted] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const payload = recovered?.payload;
   const { form, controller, state, blocker } = useRecoverableForm<ReviewValues>({
     id,
@@ -343,7 +321,16 @@ function ReviewEditor({
           : current.evidenceRevision!,
       basis: payload?.basis === "not_applicable" ? "not_applicable" : "acknowledged",
       reason: typeof payload?.reason === "string" ? payload.reason : "",
-      nextReviewOn: typeof payload?.nextReviewOn === "string" ? payload.nextReviewOn : "",
+      nextReviewOn: recovered
+        ? typeof payload?.nextReviewOn === "string"
+          ? payload.nextReviewOn
+          : ""
+        : current.area === "maintenance"
+          ? addDaysToIsoDate(
+              current.effectiveLocalDate ?? new Date().toISOString().slice(0, 10),
+              90,
+            )
+          : "",
     },
     recovered,
     project: projectReview,
@@ -417,219 +404,303 @@ function ReviewEditor({
     state.command === "submitting" ||
     state.command === "outcome_unknown" ||
     state.command === "committed";
+  const committed = state.command === "committed";
+  const confirmation = receipt ?? original.data;
+  const recordedReason = form.getValues("reason").trim();
+  const recordedNextReviewOn = form.getValues("nextReviewOn");
   return (
     <section className="information-review-editor" aria-label="Information review form">
-      <h3>Review {words(current.area)}</h3>
-      {state.command === "outcome_unknown" && (
-        <section aria-label="Submission needs checking">
-          <h4>Check whether your review was recorded</h4>
-          <p>
-            Your submitted information is saved and protected. Check its result before changing it.
-          </p>
-          <button
-            type="button"
-            disabled={checking || !scope.canWrite}
-            onClick={() => {
-              setChecking(true);
-              void action(() => controller.reconcile()).finally(() => setChecking(false));
-            }}
-          >
-            Check submission
-          </button>
-          <button
-            type="button"
-            disabled={checking || !scope.canWrite}
-            onClick={() => {
-              if (
-                !window.confirm(
-                  "Close the old review submission before returning to editing? A completed review cannot be changed here.",
-                )
-              )
-                return;
-              setChecking(true);
-              void action(() => controller.returnToEditing()).finally(() => setChecking(false));
-            }}
-          >
-            Fix and continue
-          </button>
-          <button
-            type="button"
-            disabled={checking || !scope.canWrite}
-            onClick={() => {
-              setChecking(true);
-              void action(() => controller.replay(dispatch)).finally(() => setChecking(false));
-            }}
-          >
-            Retry same submission
-          </button>
-          <button
-            type="button"
-            aria-expanded={showSubmitted}
-            onClick={() => setShowSubmitted(!showSubmitted)}
-          >
-            View submitted information
-          </button>
-          <RecoveryNavigation controller={controller} blocker={blocker} />
-        </section>
-      )}
-
-      <p className="information-review-intro">
-        {current.area === "maintenance"
-          ? noMaintenanceIssues
-            ? "Confirm that there are no unrecorded maintenance issues for this property."
-            : "Confirm that the recorded maintenance issues above are complete and up to date. This does not modify individual issues."
-          : "Record your review of the information shown above. This does not change the underlying records."}
-      </p>
-      {changed && (
-        <>
-          <p role="alert">
-            Source information changed. Your review edits are retained. Review the latest facts
-            before accepting their evidence revision.
-          </p>
-          <details className="information-review-revision">
-            <summary>Source reference</summary>
-            <p>Evidence revision: {displayed}</p>
-          </details>
-          {!locked && current.evidenceRevision && (
-            <button
-              onClick={() =>
-                form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
-                  shouldDirty: true,
-                })
-              }
-            >
-              Use displayed evidence revision
-            </button>
+      <h3>{committed ? "Review recorded" : `Review ${words(current.area)}`}</h3>
+      {committed ? (
+        <div className="information-review-committed">
+          {confirmation && (
+            <p className="information-review-confirmation">
+              Recorded review: {words(confirmation.state ?? "unavailable")} ·{" "}
+              <time dateTime={confirmation.asOf}>{formatHomeTime(confirmation.asOf)}</time>
+            </p>
           )}
-        </>
-      )}
-      <form
-        hidden={state.command === "outcome_unknown" && !showSubmitted}
-        onSubmit={(event) => {
-          void form.handleSubmit(() => void action(() => controller.submit(dispatch)))(event);
-        }}
-      >
-        <fieldset disabled={locked || !scope.canWrite}>
-          {current.applicability === "not_applicable" && (
-            <label>
-              Review basis
-              <select {...form.register("basis")}>
-                <option value="acknowledged">Acknowledged</option>
-                <option value="not_applicable">Not applicable</option>
-              </select>
-            </label>
+          {original.error && (
+            <p role="alert">Original review receipt unavailable: {original.error.message}</p>
           )}
-          <label>
-            Review reason
-            <textarea
-              required
-              maxLength={1000}
-              placeholder={
-                suggestedReason
-                  ? `${suggestedReason} (Tab to fill)`
-                  : "Add a brief note about what you reviewed"
-              }
-              onKeyDown={(event) => {
-                if (
-                  suggestedReason &&
-                  event.key === "Tab" &&
-                  !event.shiftKey &&
-                  !event.altKey &&
-                  !event.ctrlKey &&
-                  !event.metaKey &&
-                  !event.currentTarget.value.trim()
-                ) {
-                  event.preventDefault();
-                  form.setValue("reason", suggestedReason, {
-                    shouldDirty: true,
-                    shouldValidate: true,
-                  });
-                }
-              }}
-              {...form.register("reason", { required: true, validate: (value) => !!value.trim() })}
-            />
-          </label>
-          <div className="information-review-date-field">
-            <label>
-              Next review date (optional)
-              <input
-                type="date"
-                min={current.effectiveLocalDate ?? undefined}
-                {...form.register("nextReviewOn")}
-              />
-            </label>
-            <div className="information-review-date-presets" role="group" aria-label="Date presets">
-              {[
-                { label: "+30 days", days: 30 },
-                { label: "+90 days", days: 90 },
-                { label: "+6 months", days: 180 },
-              ].map((preset) => (
-                <button
-                  key={preset.days}
-                  type="button"
-                  onClick={() => {
-                    const base =
-                      current.effectiveLocalDate ?? new Date().toISOString().slice(0, 10);
-                    form.setValue("nextReviewOn", addDaysToIsoDate(base, preset.days), {
-                      shouldDirty: true,
-                    });
-                  }}
-                >
-                  {preset.label}
-                </button>
-              ))}
-              {form.watch("nextReviewOn") && (
-                <button
-                  type="button"
-                  onClick={() => form.setValue("nextReviewOn", "", { shouldDirty: true })}
-                >
-                  Clear
-                </button>
+          {(recordedReason || recordedNextReviewOn) && (
+            <dl className="information-review-facts">
+              {recordedReason && (
+                <div>
+                  <dt>Review note</dt>
+                  <dd>{recordedReason}</dd>
+                </div>
+              )}
+              {recordedNextReviewOn && (
+                <div>
+                  <dt>Next review date</dt>
+                  <dd>{recordedNextReviewOn}</dd>
+                </div>
+              )}
+            </dl>
+          )}
+          {current.subjectKind === "property" && (
+            <div className="result-card-actions">
+              <Link
+                className="information-review-primary"
+                to={`/properties/${current.subjectId}/overview`}
+              >
+                Back to property
+              </Link>
+              {current.area === "maintenance" && (
+                <Link to={`/properties/${current.subjectId}/maintenance`}>Open Maintenance</Link>
               )}
             </div>
-          </div>
-        </fieldset>
-        <div className="command-form-actions" role="group" aria-label="Form actions">
-          <button
-            type="submit"
-            disabled={locked || !scope.canWrite || changed || current.availability !== "available"}
-          >
-            Record review
-          </button>
-          <button
-            type="button"
-            disabled={
-              locked || !scope.canWrite || state.draft === "saved" || state.draft === "saving"
-            }
-            onClick={() => void action(() => controller.flush())}
-          >
-            {draftSaveLabel(state.draft)}
-          </button>
-          <DraftSaveStatus
-            draft={state.draft}
-            command={state.command}
-            savedAt={state.record?.savedAt}
-          />
+          )}
         </div>
-      </form>
-      <FormFeedback message={error ?? state.error} />
-      {receipt && (
-        <p>
-          Recorded review: {words(receipt.state ?? "unavailable")} ·{" "}
-          <time dateTime={receipt.asOf}>{formatHomeTime(receipt.asOf)}</time>
-        </p>
-      )}
-      {original.data && !receipt && (
-        <p>
-          Recorded review: {words(original.data.state ?? "unavailable")} ·{" "}
-          <time dateTime={original.data.asOf}>{formatHomeTime(original.data.asOf)}</time>
-        </p>
-      )}
-      {original.error && (
-        <p role="alert">Original review receipt unavailable: {original.error.message}</p>
-      )}
-      {state.command !== "outcome_unknown" && (
-        <RecoveryNavigation controller={controller} blocker={blocker} />
+      ) : (
+        <>
+          {state.command === "outcome_unknown" && (
+            <section aria-label="Submission needs checking">
+              <h4>Check whether your review was recorded</h4>
+              <p>
+                Your submitted information is saved and protected. Check its result before changing
+                it.
+              </p>
+              <button
+                type="button"
+                disabled={checking || !scope.canWrite}
+                onClick={() => {
+                  setChecking(true);
+                  void action(() => controller.reconcile()).finally(() => setChecking(false));
+                }}
+              >
+                Check submission
+              </button>
+              <button
+                type="button"
+                disabled={checking || !scope.canWrite}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "Close the old review submission before returning to editing? A completed review cannot be changed here.",
+                    )
+                  )
+                    return;
+                  setChecking(true);
+                  void action(() => controller.returnToEditing()).finally(() => setChecking(false));
+                }}
+              >
+                Fix and continue
+              </button>
+              <button
+                type="button"
+                disabled={checking || !scope.canWrite}
+                onClick={() => {
+                  setChecking(true);
+                  void action(() => controller.replay(dispatch)).finally(() => setChecking(false));
+                }}
+              >
+                Retry same submission
+              </button>
+              <button
+                type="button"
+                aria-expanded={showSubmitted}
+                onClick={() => setShowSubmitted(!showSubmitted)}
+              >
+                View submitted information
+              </button>
+              <RecoveryNavigation controller={controller} blocker={blocker} />
+            </section>
+          )}
+
+          <p className="information-review-intro">
+            {current.area === "maintenance"
+              ? noMaintenanceIssues
+                ? "Confirm that there are no unrecorded maintenance issues for this property."
+                : "Confirm that the recorded maintenance issues above are complete and up to date. This does not modify individual issues."
+              : "Record your review of the information shown above. This does not change the underlying records."}
+          </p>
+          {changed && (
+            <>
+              <p role="alert">
+                Source information changed. Your review edits are retained. Review the latest facts
+                before accepting their evidence revision.
+              </p>
+              <details className="information-review-revision">
+                <summary>Source reference</summary>
+                <p>Evidence revision: {displayed}</p>
+              </details>
+              {!locked && current.evidenceRevision && (
+                <button
+                  onClick={() =>
+                    form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
+                      shouldDirty: true,
+                    })
+                  }
+                >
+                  Use displayed evidence revision
+                </button>
+              )}
+            </>
+          )}
+          <form
+            hidden={state.command === "outcome_unknown" && !showSubmitted}
+            onSubmit={(event) => {
+              void form.handleSubmit(() => void action(() => controller.submit(dispatch)))(event);
+            }}
+          >
+            <fieldset disabled={locked || !scope.canWrite}>
+              {current.applicability === "not_applicable" && (
+                <label>
+                  Review basis
+                  <select {...form.register("basis")}>
+                    <option value="acknowledged">Acknowledged</option>
+                    <option value="not_applicable">Not applicable</option>
+                  </select>
+                </label>
+              )}
+              <label>
+                Review reason
+                <textarea
+                  required
+                  maxLength={1000}
+                  placeholder={
+                    suggestedReason
+                      ? `${suggestedReason} (Tab to fill)`
+                      : "Add a brief note about what you reviewed"
+                  }
+                  onKeyDown={(event) => {
+                    if (
+                      suggestedReason &&
+                      event.key === "Tab" &&
+                      !event.shiftKey &&
+                      !event.altKey &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.currentTarget.value.trim()
+                    ) {
+                      event.preventDefault();
+                      form.setValue("reason", suggestedReason, {
+                        shouldDirty: true,
+                        shouldValidate: true,
+                      });
+                    }
+                  }}
+                  {...form.register("reason", {
+                    required: true,
+                    validate: (value) => !!value.trim(),
+                  })}
+                />
+              </label>
+              <div className="information-review-date-field">
+                <label>
+                  Next review date (optional)
+                  <input
+                    type="date"
+                    min={current.effectiveLocalDate ?? undefined}
+                    {...form.register("nextReviewOn")}
+                  />
+                </label>
+                <div
+                  className="information-review-date-presets"
+                  role="group"
+                  aria-label="Date presets"
+                >
+                  {[
+                    { label: "+30 days", days: 30 },
+                    { label: "+90 days", days: 90 },
+                    { label: "+6 months", days: 180 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.days}
+                      type="button"
+                      onClick={() => {
+                        const base =
+                          current.effectiveLocalDate ?? new Date().toISOString().slice(0, 10);
+                        form.setValue("nextReviewOn", addDaysToIsoDate(base, preset.days), {
+                          shouldDirty: true,
+                        });
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  {form.watch("nextReviewOn") && (
+                    <button
+                      type="button"
+                      onClick={() => form.setValue("nextReviewOn", "", { shouldDirty: true })}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+            </fieldset>
+            <div className="command-form-actions" role="group" aria-label="Form actions">
+              <button
+                type="submit"
+                disabled={
+                  locked ||
+                  recoveryBusy ||
+                  !scope.canWrite ||
+                  changed ||
+                  current.availability !== "available"
+                }
+              >
+                Record review
+              </button>
+              {state.draft === "failed" && (
+                <button
+                  type="button"
+                  disabled={locked || recoveryBusy || !scope.canWrite}
+                  onClick={() => void action(() => controller.flush())}
+                >
+                  {draftSaveLabel(state.draft)}
+                </button>
+              )}
+              {!["committed", "submitting", "outcome_unknown"].includes(state.command) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={recoveryBusy || checking || !scope.canWrite}
+                    onClick={() => {
+                      setRecoveryBusy(true);
+                      void action(async () => {
+                        await controller.flush();
+                        await navigate("/settings/recovery");
+                      }).finally(() => setRecoveryBusy(false));
+                    }}
+                  >
+                    Save and close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={recoveryBusy || checking || !scope.canWrite}
+                    onClick={() => {
+                      if (
+                        !window.confirm(
+                          "Discard this unfinished form? Existing official records will not be deleted.",
+                        )
+                      )
+                        return;
+                      setRecoveryBusy(true);
+                      void action(async () => {
+                        await controller.discard();
+                        await navigate("/settings/recovery");
+                      }).finally(() => setRecoveryBusy(false));
+                    }}
+                  >
+                    Discard…
+                  </button>
+                </>
+              )}
+              <DraftSaveStatus
+                draft={state.draft}
+                command={state.command}
+                savedAt={state.record?.savedAt}
+              />
+            </div>
+          </form>
+          <FormFeedback message={error ?? state.error} />
+          {state.command !== "outcome_unknown" && (
+            <RecoveryNavigation controller={controller} blocker={blocker} showActions={false} />
+          )}
+        </>
       )}
     </section>
   );
@@ -685,6 +756,23 @@ function CoveragePanel({
       return value;
     },
   });
+  const reviews = useQuery({
+    queryKey: scope.key("coverage-reviews", kind, id, area),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/operator/coverage/{kind}/{subject_id}/{area}/reviews", {
+          signal,
+          params: { path: { kind, subject_id: id, area } },
+        }),
+      ),
+  });
+  const reviewHistory = reviews.data?.items ?? [];
+  const latestReview = reviewHistory[0];
+  const previousReviews = reviewHistory.slice(1);
+  const refreshAll = () => {
+    void result.refetch();
+    void reviews.refetch();
+  };
   const current = result.data;
   if (
     area === "maintenance" &&
@@ -703,9 +791,6 @@ function CoveragePanel({
           </h2>
           <p>{explain[area]}</p>
         </div>
-        <button className="secondary-action" onClick={() => void result.refetch()}>
-          Refresh {words(area)} information
-        </button>
       </header>
       {propertyName && <p className="information-review-property">{propertyName}</p>}
       {result.error ? (
@@ -776,7 +861,37 @@ function CoveragePanel({
                     )}
                   </dd>
                 </div>
+                {latestReview && (
+                  <div>
+                    <dt>Next review due</dt>
+                    <dd>{latestReview.nextReviewOn ?? "Not scheduled"}</dd>
+                  </div>
+                )}
+                {latestReview && (
+                  <div>
+                    <dt>Last review note</dt>
+                    <dd>{latestReview.reason}</dd>
+                  </div>
+                )}
               </dl>
+              {previousReviews.length > 0 && (
+                <details className="information-review-history">
+                  <summary>Earlier reviews ({previousReviews.length})</summary>
+                  <ul className="information-review-history-list">
+                    {previousReviews.map((entry) => (
+                      <li key={entry.id}>
+                        <div className="information-review-history-meta">
+                          <time dateTime={entry.recordedAt}>
+                            {formatHomeTime(entry.recordedAt)}
+                          </time>
+                          {entry.nextReviewOn && <span>Next review: {entry.nextReviewOn}</span>}
+                        </div>
+                        <p>{entry.reason}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <p className="information-review-intro">
                 {area === "occupancy"
                   ? "Optional: record that you checked this information. A review note does not change occupancy or availability, or resolve missing information."
@@ -799,7 +914,7 @@ function CoveragePanel({
           key={`${kind}:${id}:${area}:${resume}`}
           current={current}
           recovered={recovery.data}
-          refresh={() => void result.refetch()}
+          refresh={refreshAll}
         />
       )}
       {recovery.error && <p role="alert">{recovery.error.message}</p>}

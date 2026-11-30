@@ -70,9 +70,10 @@ function calendarDate(value: string | null): value is string {
 export function homeFilters(params: URLSearchParams, serverTime: string): HomeFilters {
   const instant = new Date(serverTime);
   if (!Number.isFinite(instant.getTime())) throw new Error("Server calendar is unavailable.");
-  const month = instant.toISOString().slice(0, 7);
-  const last = new Date(instant.getTime());
-  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const year = instant.getFullYear();
+  const monthIndex = instant.getMonth();
+  const month = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
   const from = params.get("fromOn"),
     through = params.get("throughOn");
   const validPeriod = calendarDate(from) && calendarDate(through) && from <= through;
@@ -84,8 +85,8 @@ export function homeFilters(params: URLSearchParams, serverTime: string): HomeFi
         ? property
         : undefined,
     horizonDays: horizon === "30" ? 30 : horizon === "90" ? 90 : 7,
-    fromOn: validPeriod ? from : month + "-01",
-    throughOn: validPeriod ? through : last.toISOString().slice(0, 10),
+    fromOn: validPeriod ? from : `${month}-01`,
+    throughOn: validPeriod ? through : `${month}-${String(lastDay).padStart(2, "0")}`,
   };
 }
 
@@ -127,7 +128,8 @@ function useRead<T>(
     queryKey: key,
     enabled: ready,
     retry: false,
-    // Home reads refresh while visible; continuation pages retain their capture.
+    // Home reads refresh on mount and while visible; continuation pages retain their capture.
+    refetchOnMount: options?.refreshDelay ? "always" : true,
     refetchOnWindowFocus: options?.refreshDelay ? "always" : false,
     refetchInterval: options?.refreshDelay
       ? (current) => options.refreshDelay?.(current.state.data) ?? false

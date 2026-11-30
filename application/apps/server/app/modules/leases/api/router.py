@@ -116,6 +116,13 @@ class TerminateRequest(EndRequest):
     endReason: Literal["early_termination", "mutual_termination", "other"]
 
 
+class CorrectStartDateRequest(LeaseCommandRequest):
+    expectedRevision: StrictInt = Field(ge=0)
+    contractStartsOn: date
+    occupancyStartsOn: date | None = None
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class TerminationCaseRequest(LeaseCommandRequest):
     reason: Literal["job_relocation", "military", "habitability", "mutual", "other"]
     noticeReceivedOn: date
@@ -452,6 +459,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             None, alias="status"
         ),
         property_id: UUID | None = Query(None, alias="propertyId"),
+        tenant_party_id: UUID | None = Query(None, alias="tenantPartyId"),
+        space_id: UUID | None = Query(None, alias="spaceId"),
         cursor: str | None = Query(None, max_length=4096),
         limit: int = Query(25, ge=1, le=100),
     ):
@@ -461,6 +470,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
                 identity=(runtime.workspace_id or "", runtime.read_epoch),
                 status=lease_status,
                 property_id=None if property_id is None else str(property_id),
+                tenant_party_id=None if tenant_party_id is None else str(tenant_party_id),
+                space_id=None if space_id is None else str(space_id),
                 cursor=cursor,
                 limit=limit,
             )
@@ -643,6 +654,29 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             lambda: service.void(
                 str(lease_id),
                 confirmed=data.confirmed,
+                expected_revision=data.expectedRevision,
+                expected_lease_revision=data.expectedLeaseRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @leases.post(
+        "/{lease_id}/correct-start-date",
+        response_model=TimelineLeaseResponse,
+        operation_id="leaseCorrectStartDate",
+    )
+    def correct_start_date(lease_id: UUID, data: CorrectStartDateRequest):
+        ready(True)
+        return invoke(
+            lambda: service.correct_start_date(
+                str(lease_id),
+                contract_starts_on=data.contractStartsOn.isoformat(),
+                occupancy_starts_on=(
+                    data.occupancyStartsOn.isoformat()
+                    if data.occupancyStartsOn is not None
+                    else None
+                ),
+                reason=data.reason,
                 expected_revision=data.expectedRevision,
                 expected_lease_revision=data.expectedLeaseRevision,
                 idempotency_key=data.idempotencyKey,

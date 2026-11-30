@@ -77,18 +77,18 @@ const PAYMENT_METHODS: { value: PaymentMethodKind; label: string }[] = [
   { value: "other", label: "Other" },
 ];
 
-const LATE_FEE_RECOVERY_FORM_KEYS = new Set([
-  "finance.late_fee_policy.create",
-  "finance.late_fee_policy.void",
-  "finance.late_fee_assessment.create",
-  "finance.late_fee_assessment.waive",
-  "finance.late_fee_assessment.void",
-  "finance.late_fee_lease_waiver.create",
-  "finance.late_fee_lease_waiver.revoke",
-  "finance.late_fee_receipt.create",
-  "finance.late_fee_receipt.void",
-  "finance.combined_receipt.create",
-]);
+const lateFeeSubmissionTitles: Partial<Record<string, string>> = {
+  "finance.late_fee_policy.create": "Save late-fee policy",
+  "finance.late_fee_policy.void": "Void late-fee policy",
+  "finance.late_fee_assessment.create": "Assess late fee",
+  "finance.late_fee_assessment.waive": "Waive late fee",
+  "finance.late_fee_assessment.void": "Void assessment",
+  "finance.late_fee_lease_waiver.create": "Waive late fees for lease",
+  "finance.late_fee_lease_waiver.revoke": "Resume automatic late fees",
+  "finance.late_fee_receipt.create": "Record late-fee payment",
+  "finance.late_fee_receipt.void": "Void late-fee payment",
+  "finance.combined_receipt.create": "Record combined payment",
+};
 
 interface ActiveAttempt {
   recordId: string;
@@ -720,7 +720,7 @@ export function LeasePendingRecoveryBanner({
     (item) =>
       item.sourceKind === "lease" &&
       item.sourceId === leaseId &&
-      LATE_FEE_RECOVERY_FORM_KEYS.has(item.formKey) &&
+      Object.hasOwn(lateFeeSubmissionTitles, item.formKey) &&
       item.status === "outcome_unknown",
   );
 
@@ -729,8 +729,7 @@ export function LeasePendingRecoveryBanner({
       <div className="record-detail-panel" role="alert" aria-label="Pending operation recovery">
         <h4>Pending late-fee operation recovery unavailable</h4>
         <p>
-          Pending recovery operations could not be verified ({recoveryQuery.error.message}). Retry
-          before submitting new late-fee commands.
+          We couldn’t check for unfinished late-fee submissions. Retry before saving another change.
         </p>
         <button type="button" onClick={() => void recoveryQuery.refetch()}>
           Retry recovery check
@@ -741,7 +740,7 @@ export function LeasePendingRecoveryBanner({
 
   if (pendingOps.length === 0) return null;
 
-  async function verifyOp(item: { id: string; revision: number; formKey: string }) {
+  async function verifyOp(item: { id: string; revision: number }) {
     setChecking(true);
     setMessage(null);
     try {
@@ -753,7 +752,7 @@ export function LeasePendingRecoveryBanner({
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
-        setMessage(`Recovered committed operation (${item.formKey}).`);
+        setMessage("The previous submission saved successfully.");
         onRecovered();
       } else if (reconciled.status === "active" || reconciled.status === "outcome_unknown") {
         const editable =
@@ -770,14 +769,12 @@ export function LeasePendingRecoveryBanner({
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
-        setMessage(
-          `Operation (${item.formKey}) was not committed on the server and has been cleared. You may submit again.`,
-        );
+        setMessage("The previous submission did not save. You can submit again.");
       } else {
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
-        setMessage("Operation outcome is still pending. Try checking again.");
+        setMessage("The result is still pending. Try checking again.");
       }
     } catch (error) {
       if (error instanceof MutationFailure && error.status === 409) {
@@ -793,9 +790,7 @@ export function LeasePendingRecoveryBanner({
           void queryClient.invalidateQueries({
             queryKey: scope.key("lease-late-fee-recovery", leaseId),
           });
-          setMessage(
-            `Operation (${item.formKey}) was not committed on the server and has been cleared. You may submit again.`,
-          );
+          setMessage("The previous submission did not save. You can submit again.");
           return;
         } catch {
           // Fall through to generic error.
@@ -814,8 +809,8 @@ export function LeasePendingRecoveryBanner({
       {pendingOps.map((item) => (
         <div key={item.id} className="child-record-card">
           <p>
-            Previous <strong>{item.formKey}</strong> submission did not receive a final response.
-            Check whether it committed before submitting again.
+            <strong>{lateFeeSubmissionTitles[item.formKey]}</strong>. Check whether it saved before
+            submitting again.
           </p>
           <div className="form-actions">
             <button type="button" disabled={checking} onClick={() => void verifyOp(item)}>
@@ -1207,10 +1202,7 @@ export function LeaseLateFeesSection({
         {/* Calculation preview & review panel */}
         <div className="record-detail-panel" aria-label="Late-fee preview">
           <h4>Calculation preview &amp; review</h4>
-          <p>
-            <strong>Preview only — not an assessed charge.</strong> Previews create no debt or audit
-            entries. Editing the date invalidates an active preview until refreshed.
-          </p>
+          <p>Preview the fee before assessing it. Refresh the preview after changing the date.</p>
           {replacingAssessment && (
             <div className="child-record-card" role="status">
               <p>
@@ -2164,7 +2156,7 @@ function AssessedLateFeeRow({
             : `${confirmation.message} The assessment details could not be refreshed.`)}
       </p>
       <nav className="late-fee-assessment-links" aria-label="Related records">
-        {showLeaseLink && <Link to={`/leases/${item.leaseId}/details`}>View lease</Link>}
+        {showLeaseLink && <Link to={`/leases/${item.leaseId}`}>View lease</Link>}
         <Link to={`/money?record=expectation&id=${item.rentExpectationId}`}>View rent due</Link>
       </nav>
       {item.sourceDriftWarning && (
@@ -2927,144 +2919,158 @@ export function CombinedReceiptForm({
 
   return (
     <form
-      className="child-record-card"
+      className="child-record-card combined-receipt-form"
       aria-label="Record combined rent and late-fee payment"
       onSubmit={(e) => void submit(e)}
     >
-      <h5>Record combined rent + assessed late-fee payment</h5>
-      <p>
-        Creates separate rent and late-fee receipts atomically linked by one batch ID. Rent
-        subtotal: <strong>{usd(rentMinor)}</strong> · Late fee subtotal:{" "}
-        <strong>{usd(feeMinor)}</strong> · Total received:{" "}
-        <strong>{usd(rentMinor + feeMinor)}</strong>
-      </p>
+      <h5>Rent and late-fee payment</h5>
+      <dl className="combined-receipt-totals">
+        <div>
+          <dt>Rent subtotal</dt>
+          <dd>{usd(rentMinor)}</dd>
+        </div>
+        <div>
+          <dt>Late fee subtotal</dt>
+          <dd>{usd(feeMinor)}</dd>
+        </div>
+        <div>
+          <dt>Total received</dt>
+          <dd>{usd(rentMinor + feeMinor)}</dd>
+        </div>
+      </dl>
       {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
-      <label>
-        Received date (required)
-        <input
-          type="date"
-          required
-          disabled={inputsLocked}
-          value={effectiveReceivedOn}
-          onChange={(e) => {
-            setReceivedOn(e.target.value);
-            clearDuplicateState();
-          }}
-        />
-      </label>
-      <label>
-        Rent period (required)
-        <select
-          required
-          disabled={inputsLocked}
-          value={selectedExpId}
-          onChange={(e) => {
-            setSelectedExpId(e.target.value);
-            const found = openRent.find((x) => x.id === e.target.value);
-            if (found) setRentDollars(cents(found.outstandingAmountMinor));
-            clearDuplicateState();
-          }}
-        >
-          <option value="">Select open rent period…</option>
-          {openRent.map((exp) => (
-            <option key={exp.id} value={exp.id}>
-              Due {formatDate(exp.dueOn)} — {usd(exp.outstandingAmountMinor)} open
-            </option>
-          ))}
-        </select>
-      </label>
-      {expPages.hasNextPage && (
-        <button
-          type="button"
-          disabled={inputsLocked || expPages.isFetchingNextPage}
-          onClick={() => void expPages.fetchNextPage()}
-        >
-          {expPages.isFetchingNextPage ? "Loading rent periods…" : "Load more rent periods"}
-        </button>
-      )}
-      <label>
-        Rent subtotal USD (required)
-        <input
-          type="text"
-          inputMode="decimal"
-          required
-          disabled={inputsLocked}
-          value={effectiveRentDollars}
-          onChange={(e) => {
-            setRentDollars(e.target.value);
-            clearDuplicateState();
-          }}
-        />
-      </label>
-      <label>
-        Assessed late fee (required)
-        <select
-          required
-          value={effectiveFeeId}
-          onChange={(e) => {
-            setSelectedFeeId(e.target.value);
-            const found = unpaidAssessments.find((x) => x.id === e.target.value);
-            if (found) setFeeDollars(cents(found.remainingBalanceMinor));
-          }}
-        >
-          <option value="">Select unpaid late fee…</option>
-          {unpaidAssessments.map((fee) => (
-            <option key={fee.id} value={fee.id}>
-              As of {formatDate(fee.asOfDate)} — {usd(fee.remainingBalanceMinor)} open
-            </option>
-          ))}
-        </select>
-      </label>
-      {feePages.hasNextPage && (
-        <button
-          type="button"
-          disabled={feePages.isFetchingNextPage}
-          onClick={() => void feePages.fetchNextPage()}
-        >
-          {feePages.isFetchingNextPage ? "Loading late fees…" : "Load more late fees"}
-        </button>
-      )}
-      <label>
-        Late fee subtotal USD (required)
-        <input
-          type="text"
-          inputMode="decimal"
-          required
-          value={effectiveFeeDollars}
-          onChange={(e) => setFeeDollars(e.target.value)}
-        />
-      </label>
-      <label>
-        Payment method (required)
-        <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethodKind)}>
-          {PAYMENT_METHODS.map((item) => (
-            <option key={item.value} value={item.value}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {method === "other" && (
+      <div className="combined-receipt-grid">
         <label>
-          Other payment method note (required)
+          Received date (required)
           <input
-            type="text"
+            type="date"
             required
-            maxLength={200}
-            value={otherNote}
-            onChange={(e) => setOtherNote(e.target.value)}
+            disabled={inputsLocked}
+            value={effectiveReceivedOn}
+            onChange={(e) => {
+              setReceivedOn(e.target.value);
+              clearDuplicateState();
+            }}
           />
         </label>
-      )}
-      <label>
-        Masked reference (optional, e.g. Check •••• 8888)
-        <input
-          type="text"
-          maxLength={80}
-          value={maskedReference}
-          onChange={(e) => setMaskedReference(e.target.value)}
-        />
-      </label>
+        <label>
+          Payment method (required)
+          <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethodKind)}>
+            {PAYMENT_METHODS.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {method === "other" && (
+          <label className="combined-receipt-wide">
+            Other payment method note (required)
+            <input
+              type="text"
+              required
+              maxLength={200}
+              value={otherNote}
+              onChange={(e) => setOtherNote(e.target.value)}
+            />
+          </label>
+        )}
+        <div className="combined-receipt-field">
+          <label>
+            Rent period (required)
+            <select
+              required
+              disabled={inputsLocked}
+              value={selectedExpId}
+              onChange={(e) => {
+                setSelectedExpId(e.target.value);
+                const found = openRent.find((x) => x.id === e.target.value);
+                if (found) setRentDollars(cents(found.outstandingAmountMinor));
+                clearDuplicateState();
+              }}
+            >
+              <option value="">Select open rent period…</option>
+              {openRent.map((exp) => (
+                <option key={exp.id} value={exp.id}>
+                  Due {formatDate(exp.dueOn)} — {usd(exp.outstandingAmountMinor)} open
+                </option>
+              ))}
+            </select>
+          </label>
+          {expPages.hasNextPage && (
+            <button
+              type="button"
+              disabled={inputsLocked || expPages.isFetchingNextPage}
+              onClick={() => void expPages.fetchNextPage()}
+            >
+              {expPages.isFetchingNextPage ? "Loading rent periods…" : "Load more rent periods"}
+            </button>
+          )}
+        </div>
+        <label>
+          Rent subtotal USD (required)
+          <input
+            type="text"
+            inputMode="decimal"
+            required
+            disabled={inputsLocked}
+            value={effectiveRentDollars}
+            onChange={(e) => {
+              setRentDollars(e.target.value);
+              clearDuplicateState();
+            }}
+          />
+        </label>
+        <div className="combined-receipt-field">
+          <label>
+            Assessed late fee (required)
+            <select
+              required
+              value={effectiveFeeId}
+              onChange={(e) => {
+                setSelectedFeeId(e.target.value);
+                const found = unpaidAssessments.find((x) => x.id === e.target.value);
+                if (found) setFeeDollars(cents(found.remainingBalanceMinor));
+              }}
+            >
+              <option value="">Select unpaid late fee…</option>
+              {unpaidAssessments.map((fee) => (
+                <option key={fee.id} value={fee.id}>
+                  As of {formatDate(fee.asOfDate)} — {usd(fee.remainingBalanceMinor)} open
+                </option>
+              ))}
+            </select>
+          </label>
+          {feePages.hasNextPage && (
+            <button
+              type="button"
+              disabled={feePages.isFetchingNextPage}
+              onClick={() => void feePages.fetchNextPage()}
+            >
+              {feePages.isFetchingNextPage ? "Loading late fees…" : "Load more late fees"}
+            </button>
+          )}
+        </div>
+        <label>
+          Late fee subtotal USD (required)
+          <input
+            type="text"
+            inputMode="decimal"
+            required
+            value={effectiveFeeDollars}
+            onChange={(e) => setFeeDollars(e.target.value)}
+          />
+        </label>
+        <label className="combined-receipt-wide">
+          Masked reference (optional, e.g. Check •••• 8888)
+          <input
+            type="text"
+            maxLength={80}
+            value={maskedReference}
+            onChange={(e) => setMaskedReference(e.target.value)}
+          />
+        </label>
+      </div>
       {needsDuplicateConfirm && (
         <div className="record-detail-panel" role="region" aria-label="Duplicate payment review">
           <p>
@@ -3145,7 +3151,7 @@ export function IncludeAssessedLateFeesSection({
           checked={includeFees}
           onChange={(e) => setIncludeFees(e.target.checked)}
         />{" "}
-        Include assessed late fees with this payment (atomic rent + late-fee split)
+        Include assessed late fees with this payment
       </label>
       {includeFees && (
         <CombinedReceiptForm
@@ -3499,7 +3505,7 @@ export function MoneyLateFeesQueue() {
   return (
     <section aria-label="Late fees queue" className="money-directory">
       {leaseId && (
-        <Link className="parent-back-link" to={`/leases/${leaseId}/details`}>
+        <Link className="parent-back-link" to={`/leases/${leaseId}`}>
           ← Back to lease
         </Link>
       )}
@@ -3979,7 +3985,7 @@ export function ExpectationLateFeesPanel({
     <section className="record-detail-panel" aria-label="Late fees for this rent period">
       <div className="child-record-heading">
         <h4>Late fees</h4>
-        <Link to={`/leases/${leaseId}/details`}>Manage late fees on lease →</Link>
+        <Link to={`/leases/${leaseId}`}>Manage late fees on lease →</Link>
       </div>
       {activeWaiver && (
         <p role="status">

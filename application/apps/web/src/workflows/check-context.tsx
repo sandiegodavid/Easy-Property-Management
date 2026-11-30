@@ -1,5 +1,5 @@
 import { MoneyMoreFilters } from "./money-more-filters";
-import { MoneyPartyFilter, MoneySpaceFilter } from "./money-named-filters";
+import { MoneyPartyFilter, MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
 import { useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { Link, useSearchParams } from "react-router-dom";
@@ -7,22 +7,95 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
-import { record, scalar } from "@epm/contracts/workflows";
+import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
+import { Fields, type Choices } from "./fields";
 import { MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { readMoneyPropertyContexts } from "./money-property-pages";
+
+const prepaidCheckFieldLabels: Record<string, string> = {
+  expectationId: "Rent period",
+  payerPartyId: "Payer",
+  receivedOn: "Received on",
+  checkDatedOn: "Check date",
+  maskedReference: "Check reference (masked)",
+};
+
+export function PrepaidCheckFields({
+  schema,
+  values,
+  onChange,
+  locked,
+  choices,
+}: {
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  locked: boolean;
+  choices: Choices;
+}) {
+  function fields(keys: string[]) {
+    return (
+      <Fields
+        schema={{
+          ...schema,
+          properties: Object.fromEntries(
+            keys
+              .filter((key) => schema.properties?.[key])
+              .map((key) => [key, schema.properties![key]]),
+          ),
+        }}
+        value={values}
+        onChange={(next) => onChange(record(next))}
+        choices={choices}
+        disabled={locked}
+        showChangeControls={false}
+        fieldLabels={prepaidCheckFieldLabels}
+      />
+    );
+  }
+  const extraKeys = Object.keys(schema.properties ?? {}).filter(
+    (key) =>
+      !["expectationId", "payerPartyId", "receivedOn", "checkDatedOn", "maskedReference"].includes(
+        key,
+      ),
+  );
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Prepaid check details">
+        <p className="field-hint">
+          Tracks custody of a post-dated check. Rent income is recorded when you deposit it.
+        </p>
+        <div className="tidy-form-grid">{fields(["expectationId", "payerPartyId"])}</div>
+        <div className="tidy-form-grid">{fields(["receivedOn", "checkDatedOn"])}</div>
+        {fields(["maskedReference"])}
+        <p className="field-hint">
+          Optional masked reference such as Check •••• 9182. Do not enter full check, account, or
+          routing numbers.
+        </p>
+      </section>
+      {extraKeys.length > 0 && (
+        <section className="tidy-form-section" aria-label="Additional details">
+          {fields(extraKeys)}
+        </section>
+      )}
+    </div>
+  );
+}
 
 export function CheckContext({
   check,
   lease,
+  showDepositEligibility = true,
 }: {
   check?: Record<string, unknown>;
   lease?: Record<string, unknown>;
+  showDepositEligibility?: boolean;
 }) {
   const { scope } = useWorkspace();
   const propertyId = scalar(check?.propertyId ?? lease?.propertyId, "");
   const property = useQuery({
     queryKey: scope.key("check-property-context", propertyId),
-    enabled: !!propertyId,
+    enabled: showDepositEligibility && !!propertyId,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/properties/{property_id}", {
@@ -33,22 +106,11 @@ export function CheckContext({
   });
   return (
     <section aria-label="Prepaid check review">
-      <h3>Physical check, not received income</h3>
-      <p>
-        Scheduling records custody only. No receipt or income exists until an explicit deposit.
-        Deposit records what happened outside this application; it does not contact a bank.
-      </p>
-      <p>
-        One check covers exactly one complete USD expectation period. The printed date must follow
-        the custody date. Eligibility uses the Property local date, not your browser clock.
-      </p>
-      {property.data && (
+      {showDepositEligibility && property.data && (
         <MoneyFacts value={property.data} fields={["timeZone", "effectiveLocalDate"]} />
       )}
-      {property.error && (
-        <p role="alert">
-          Property clock context unavailable. Eligibility is still rechecked by the server.
-        </p>
+      {showDepositEligibility && property.error && (
+        <p role="alert">The property’s local date is unavailable.</p>
       )}
       {check && (
         <>
@@ -56,8 +118,7 @@ export function CheckContext({
             value={check}
             fields={[
               "status",
-              "depositEligibility",
-              "payerPartyId",
+              ...(showDepositEligibility ? ["depositEligibility"] : []),
               "amountMinor",
               "checkDatedOn",
               "reminderStatus",
@@ -71,11 +132,8 @@ export function CheckContext({
             value={record(check.expectation)}
             fields={["periodStartsOn", "periodEndsOn", "dueOn", "amountMinor"]}
           />
-          {check.depositEligibility === "not_yet_eligible" && (
-            <p>
-              Not yet eligible: deposit is unavailable until the Property local date reaches the
-              printed date.
-            </p>
+          {showDepositEligibility && check.depositEligibility === "not_yet_eligible" && (
+            <p>Wait until the date printed on the check to deposit it.</p>
           )}
           {check.reminderTaskId && (
             <Link to={`/tasks/${scalar(check.reminderTaskId)}`}>Deposit reminder Task</Link>
@@ -85,22 +143,8 @@ export function CheckContext({
               Correlated rent receipt
             </Link>
           )}
-          <p>
-            Acknowledging a reminder does not deposit the check. Returning a deposited check voids
-            its linked receipt together; voiding a scheduled check creates no income. Replacement
-            preserves the original check and reasons.
-          </p>
         </>
       )}
-      <p>
-        Use only a safe masked reference, such as Check •••• 9182. Never enter raw check, account or
-        routing numbers or upload a check image.
-      </p>
-      <p>
-        On deposit, leave Existing receipt ID empty to create one receipt and its full allocation,
-        or explicitly select a compatible existing check receipt. The server rechecks compatibility
-        and duplicate protection; it never adopts a receipt automatically.
-      </p>
     </section>
   );
 }
@@ -207,15 +251,31 @@ function CheckRentPeriodFilter({ enabled }: { enabled: boolean }) {
 export function CheckFilters() {
   const [params, setParams] = useSearchParams();
   const [moreOpened, setMoreOpened] = useState(false);
+  const propertyId = params.get("propertyId") ?? "";
   return (
     <DynamicFilterForm
+      key={`check-filters:${propertyId}`}
       className="money-directory-filters"
       aria-label="Prepaid check filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
           next = new URLSearchParams(params);
-        for (const key of ["status", "eligibility", "spaceId", "payerPartyId", "expectationId"]) {
+        const nextProperty = data.get("propertyId");
+        const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
+        if (nextPropertyId !== propertyId) {
+          next.delete("leaseId");
+          next.delete("spaceId");
+          next.delete("expectationId");
+        }
+        for (const key of [
+          "propertyId",
+          "status",
+          "eligibility",
+          "spaceId",
+          "payerPartyId",
+          "expectationId",
+        ]) {
           const entry = data.get(key);
           const value = typeof entry === "string" ? entry : "";
           if (value) next.set(key, value);
@@ -227,10 +287,7 @@ export function CheckFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
-      <p>
-        Scheduled checks are not received rent. Filter each deposit queue explicitly; viewing a
-        queue never changes a check.
-      </p>
+      <MoneyPropertySelect value={propertyId} />
       <label>
         Check lifecycle
         <select name="status" defaultValue={params.get("status") ?? ""}>

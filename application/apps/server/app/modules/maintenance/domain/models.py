@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -85,15 +86,26 @@ def zone(value: str) -> str:
         raise MaintenanceError("Timezone is invalid.") from error
 
 
+_MONEY_PATTERN = re.compile(r"^\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$")
+
+
 def money(value: str) -> int:
     if not isinstance(value, str):
         raise MaintenanceError("amount must be an exact decimal string.")
+    trimmed = value.strip()
+    if not trimmed or not _MONEY_PATTERN.fullmatch(trimmed):
+        raise MaintenanceError(
+            "Enter a valid amount between 0.01 and 99,999,999.99 (up to two decimal places)."
+        )
+    normalized = trimmed.lstrip("$").replace(",", "")
     try:
-        amount = Decimal(value)
+        amount = Decimal(normalized)
     except InvalidOperation as error:
         raise MaintenanceError("amount is invalid.") from error
-    if amount.as_tuple().exponent != -2 or amount <= 0 or amount > Decimal("99999999.99"):
-        raise MaintenanceError("amount must be between 0.01 and 99,999,999.99 with two decimals.")
+    if not amount.is_finite() or amount <= 0 or amount > Decimal("99999999.99"):
+        raise MaintenanceError(
+            "Enter a valid amount between 0.01 and 99,999,999.99 (up to two decimal places)."
+        )
     return int(amount * 100)
 
 

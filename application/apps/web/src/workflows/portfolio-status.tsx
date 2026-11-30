@@ -5,6 +5,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { PageAsOf } from "../shared/page-as-of";
 import { leasingStatusLabels } from "../shared/leasing-status";
+import { formatDate } from "../shared/presentation";
 
 export function statusLabel(value: string) {
   return (
@@ -17,6 +18,15 @@ export function statusLabel(value: string) {
         manual: "Recorded manually",
         lease: "Lease-owned",
         listing: "Listing-owned",
+        single_family_home: "Single-family home",
+        condo: "Condo",
+        townhome: "Townhome",
+        office: "Office",
+        whole_home: "Whole home",
+        whole_office: "Whole office",
+        office_suites: "Office suites",
+        active: "Active",
+        archived: "Archived",
       } as Record<string, string>
     )[value] ?? value.replaceAll("_", " ")
   );
@@ -86,7 +96,7 @@ export function PortfolioStatusSummary() {
             })}
           </nav>
           {result.data.nearestAvailableOn && (
-            <p>Next available date: {result.data.nearestAvailableOn}</p>
+            <p>Next available date: {formatDate(result.data.nearestAvailableOn)}</p>
           )}
         </>
       )}

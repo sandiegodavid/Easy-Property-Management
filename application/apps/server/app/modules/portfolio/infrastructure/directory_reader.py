@@ -253,7 +253,17 @@ class SQLitePortfolioDirectoryReader:
             .subquery()
         )
         previews = _previews(
-            connection, facts, ids, "display_name", limit=OWNER_RECOGNITION_PREVIEW_LIMIT
+            connection,
+            facts,
+            ids,
+            "display_name",
+            limit=OWNER_RECOGNITION_PREVIEW_LIMIT,
+            order_by=(
+                facts.c.share_basis_points.desc().nullslast(),
+                case((facts.c.owner_kind == "local_operator", 0), else_=1),
+                func.unicode_casefold(facts.c.display_name),
+                facts.c.party_id,
+            ),
         )
         for owners, _ in previews.values():
             for owner in owners:
@@ -261,10 +271,13 @@ class SQLitePortfolioDirectoryReader:
         return previews
 
 
-def _previews(connection, facts, ids, label, *, limit=RECOGNITION_PREVIEW_LIMIT):
+def _previews(connection, facts, ids, label, *, limit=RECOGNITION_PREVIEW_LIMIT, order_by=None):
     if not ids:
         return {}
     identity = facts.c.id if "id" in facts.c else facts.c.party_id
+    ordering = (
+        order_by if order_by is not None else (func.unicode_casefold(facts.c[label]), identity)
+    )
     ranked = (
         select(
             *facts.c,
@@ -272,7 +285,7 @@ def _previews(connection, facts, ids, label, *, limit=RECOGNITION_PREVIEW_LIMIT)
             func.row_number()
             .over(
                 partition_by=facts.c.property_id,
-                order_by=(func.unicode_casefold(facts.c[label]), identity),
+                order_by=ordering,
             )
             .label("position"),
         )

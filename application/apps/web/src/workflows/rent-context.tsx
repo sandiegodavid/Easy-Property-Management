@@ -88,10 +88,9 @@ export function RentScheduleContext({
           </button>
         </p>
       )}
-      <p>
-        A responsibility override changes the covered boundary. It requires its own confirmation and
-        reason.
-      </p>
+      {Boolean(values.responsibilityEndsOnOverride) && (
+        <p>Confirm the change to the rent end date and enter a reason.</p>
+      )}
       <button
         type="button"
         disabled={locked || loading || !values.leaseTermId || !values.throughOn}
@@ -123,9 +122,9 @@ export function RentScheduleContext({
       >
         Preview rent schedule
       </button>
-      {loading && <p role="status">Loading exact schedule…</p>}
+      {loading && <p role="status">Loading rent schedule…</p>}
       {error && <p role="alert">{error}</p>}
-      {!current && <p>Preview and confirm the current inputs before synchronizing.</p>}
+      {!current && <p>Preview the rent schedule, then confirm it before saving.</p>}
       {current && (
         <>
           <MoneyFacts
@@ -139,12 +138,10 @@ export function RentScheduleContext({
               "scheduleAnchorOn",
             ]}
           />
-          <p>{current.items.length} new expectations. Existing snapshots remain retained.</p>
+          <p>{current.items.length} new rent charges</p>
           {[...current.existingItems, ...current.items].map((item, index) => (
             <article key={index}>
-              <p>
-                {index < current.existingItems.length ? "Retained snapshot" : "New expectation"}
-              </p>
+              <p>{index < current.existingItems.length ? "Existing charge" : "New charge"}</p>
               <MoneyFacts
                 value={item}
                 fields={[
@@ -158,7 +155,7 @@ export function RentScheduleContext({
               />
               <p>
                 {item.isProrated
-                  ? `Prorated: ${item.prorationNumeratorDays}/${item.prorationDenominatorDays} covered days; rounded half up.`
+                  ? `Prorated for ${item.prorationNumeratorDays} of ${item.prorationDenominatorDays} days.`
                   : "Full period"}
               </p>
             </article>
@@ -220,10 +217,7 @@ export function ReceiptAllocationContext({ values }: { values: Record<string, un
           </div>
         ))}
       </dl>
-      <p>
-        All money must be allocated to 1–100 open expectations from this Lease. An omitted recipient
-        means the local operator; a Party recipient must use an existing shared identity.
-      </p>
+      <p>Apply the full payment to open rent charges on this lease.</p>
     </section>
   );
 }
@@ -240,69 +234,4 @@ export function paymentMethodProblem(values: Record<string, unknown>, schema: Re
   if (reference && (reference.length > 80 || !pattern || !new RegExp(pattern).test(reference)))
     return "Use a safe masked reference, such as Check •••• 9182; never enter raw account, routing or card numbers.";
   return undefined;
-}
-
-export function PaymentMethodReview({
-  values,
-  suggestion,
-  replacement,
-}: {
-  values: Record<string, unknown>;
-  suggestion: Record<string, unknown> | undefined;
-  replacement: boolean;
-}) {
-  return (
-    <section aria-label="Actual payment method review">
-      <h3>How was this rent actually received?</h3>
-      <p>
-        This records a payment already received. It does not collect, initiate, schedule or
-        authorize a payment.
-      </p>
-      {suggestion?.paymentMethodKind ? (
-        <>
-          <p>
-            {replacement
-              ? "Replacement starts with the voided receipt's method."
-              : "Editable suggestion from the latest non-voided receipt."}{" "}
-            This is not an expected method or recurring instruction. Review and change it for this
-            payment.
-          </p>
-        </>
-      ) : (
-        <p>No prior method is suggested. Select the actual method explicitly.</p>
-      )}
-      <details>
-        <summary>Payment method and reference guidance</summary>
-        <ul>
-          <li>
-            <strong>Automatic bank payment:</strong> Choose this for a payment arranged outside the
-            app. It does not connect to a bank or authorize a debit.
-          </li>
-          <li>
-            <strong>Method description (optional):</strong> Add a short label to help recognize the
-            payment, up to 100 characters.
-          </li>
-          <li>
-            <strong>Payment reference (optional):</strong> Leave it blank if not needed, especially
-            for cash. For a reference, use at least two • or * characters to hide the number and
-            show no more than its last four digits—for example, <strong>Check •••• 9182</strong>.
-            Any label before the masked number must use English letters and spaces only.
-          </li>
-          <li>
-            <strong>Changing the method:</strong> Clears the previous description, reference and
-            Other explanation. Add new details only if needed for this payment.
-          </li>
-        </ul>
-        <p>
-          <strong>Keep sensitive details out:</strong> Never enter full bank account, card or
-          routing numbers, passwords, access tokens or payment-service credentials.
-        </p>
-      </details>
-      {values.paymentMethodKind === "other" && (
-        <p>
-          Explain Other in the required 1–200 character note; it is retained with this receipt only.
-        </p>
-      )}
-    </section>
-  );
 }

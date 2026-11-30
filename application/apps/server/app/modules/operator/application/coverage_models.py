@@ -20,6 +20,9 @@ class ResolutionTarget(Contract):
 class CoverageResult(Contract):
     subjectKind: Literal["property", "space"]
     subjectId: UUID
+    subjectName: str | None = None
+    propertyId: UUID | None = None
+    propertyName: str | None = None
     area: CoverageArea
     availability: Literal["available", "unavailable"]
     applicability: Literal["applicable", "not_applicable"] | None = None
@@ -48,6 +51,18 @@ class CoverageReview(Contract):
     reason: str = Field(min_length=1, max_length=1000)
     next_review_on: date | None = None
     idempotency_key: UUID
+
+
+class CoverageReviewRecord(Contract):
+    id: UUID
+    basis: Literal["acknowledged", "not_applicable"]
+    reason: str
+    nextReviewOn: date | None = None
+    recordedAt: AwareDatetime
+
+
+class CoverageReviewHistoryResponse(Contract):
+    items: list[CoverageReviewRecord]
 
 
 def review_audit_snapshot(row, result):

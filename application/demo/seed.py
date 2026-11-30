@@ -6,6 +6,7 @@ from http import HTTPStatus
 import importlib
 import json
 from pathlib import Path
+import shutil
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
@@ -72,6 +73,8 @@ class Seeder:
         self.prev_month = month_before(self.start)
         self.next_month = month_after(as_of)
         self.catalog = {"owners": {}, "providers": [], "properties": [], "issues": []}
+        self.created_count = 0
+        self.reused_count = 0
 
     def get(self, path, **params):
         response = self.client.get(path, params=params)
@@ -86,6 +89,7 @@ class Seeder:
             if previous["path"] != path or previous["method"] != method:
                 raise RuntimeError(f"Demo plan changed for {label}; choose a new destination.")
             if "result" in previous:
+                self.reused_count += 1
                 return previous["result"]
             payload = previous["request"]
         else:
@@ -114,6 +118,7 @@ class Seeder:
         result = response.json()
         self.journal[label]["result"] = result
         save_json(self.path, self.journal)
+        self.created_count += 1
         return result
 
     def upload_file(self, *, target, attachment, label):
@@ -122,6 +127,7 @@ class Seeder:
         key = str(uuid5(NAMESPACE_URL, f"epm-synthetic-demo-v1/{label}"))
         previous = self.journal.get(label)
         if previous and "result" in previous:
+            self.reused_count += 1
             return previous["result"]
         form = {
             "entity_type": entity_type,
@@ -144,6 +150,7 @@ class Seeder:
         result = response.json()
         self.journal[label]["result"] = result
         save_json(self.path, self.journal)
+        self.created_count += 1
         return result
 
     def owners(self, plan):
@@ -153,7 +160,7 @@ class Seeder:
                 {
                     "expectedRevision": 0,
                     "confirmedNewParty": True,
-                    "partyKind": "individual",
+                    "partyKind": owner.get("partyKind", "individual"),
                     "displayName": owner["name"],
                     "contacts": [{"methodKind": "email", "value": owner["email"]}],
                 },
@@ -1231,19 +1238,43 @@ class Seeder:
             label="owner-report-rejected-reject",
         )
 
+    def owner_concerns(self, plan):
+        by_key = {p["key"]: p for p in self.catalog["properties"]}
+        for item in plan.get("ownerConcerns", []):
+            row = by_key[item["property"]]
+            payload = {
+                "expectedRevision": 0,
+                "ownerPartyId": self.catalog["owners"][item["owner"]],
+                "propertyId": row["id"],
+                "spaceId": row["spaceId"],
+                "concernType": item["concernType"],
+                "priority": item["priority"],
+                "summary": item["summary"],
+                "description": item["description"],
+                "raisedAtUtc": self.instant(0, zone=row["timeZone"]),
+            }
+            if item.get("linkLease") and row.get("leaseId"):
+                payload["leaseId"] = row["leaseId"]
+            self.write("/api/owner-concerns", payload, label=item["key"])
+
 
 def prepare(args):
     root = args.workspace.expanduser().resolve()
     runtime = root.parent / f"{root.name}-demo-runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    config = runtime / "config.json"
-    if not config.exists():
-        save_json(config, {"localWorkspacePath": str(root)})
     journal = runtime / "seed-journal.json"
     if root.exists() and any(root.iterdir()) and not journal.exists():
         raise RuntimeError(
             "Destination is populated without a demo journal; choose an empty folder."
         )
+    if getattr(args, "reset", False):
+        if root.exists():
+            shutil.rmtree(root)
+        if runtime.exists():
+            shutil.rmtree(runtime)
+    runtime.mkdir(parents=True, exist_ok=True)
+    config = runtime / "config.json"
+    if not config.exists():
+        save_json(config, {"localWorkspacePath": str(root)})
     service = WorkspaceService.from_local_config(config)
     service.initialize()
     metadata = runtime / "seed-metadata.json"
@@ -1265,6 +1296,11 @@ def main():
         "--as-of", type=date.fromisoformat, help="Demo date; default: today in Pacific time"
     )
     parser.add_argument("--local-config", type=Path, default=HERE / "config.local.json")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Wipe an existing demo workspace and runtime directory before reseeding",
+    )
     args = parser.parse_args()
     service, config, journal, runtime, as_of = prepare(args)
     plan = json.loads((HERE / "dataset.json").read_text())
@@ -1282,14 +1318,20 @@ def main():
         for item in plan["issues"]:
             seed.issue(item)
         seed.communications(plan)
+        seed.owner_concerns(plan)
         seed.inspection()
         seed.rent_follow_up()
         save_json(runtime / "catalog.json", {"asOf": as_of.isoformat(), **seed.catalog})
     service.open(integrity_check=True)
     save_json(args.local_config, {"localWorkspacePath": str(service.paths.root)})
-    print(
-        f"Demo ready: {service.paths.root}\nConfig: {config}\nCatalog: {runtime / 'catalog.json'}"
-    )
+    if seed.reused_count:
+        status = (
+            f"Demo resumed ({seed.created_count} new, {seed.reused_count} reused "
+            "— pass --reset to overwrite)"
+        )
+    else:
+        status = f"Demo ready ({seed.created_count} created)"
+    print(f"{status}: {service.paths.root}\nConfig: {config}\nCatalog: {runtime / 'catalog.json'}")
 
 
 if __name__ == "__main__":

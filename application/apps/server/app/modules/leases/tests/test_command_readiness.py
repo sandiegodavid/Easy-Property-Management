@@ -116,6 +116,7 @@ def test_directory_continuation_rejects_changed_scope_time_and_date_edits(fixtur
     request = {"identity": identity, "limit": 1, "status": "draft", "cursor": page["nextCursor"]}
     for scope in (
         {"status": None},
+        {"space_id": page["items"][0]["spaceId"]},
         {"identity": ("other-workspace", identity[1])},
         {"identity": (identity[0], "restarted-runtime")},
         {"limit": 100},
@@ -156,6 +157,13 @@ def test_directory_http_conflicts_are_typed_and_runtime_restart_invalidates_curs
         continued = client.get("/api/leases/directory", params=query | {"cursor": cursor})
         assert continued.is_success, continued.text
         assert continued.json()["asOf"] == first.json()["asOf"]
+        selected = first.json()["items"][0]
+        rental = client.get(
+            "/api/leases/directory", params=query | {"spaceId": selected["spaceId"]}
+        )
+        assert rental.is_success, rental.text
+        assert rental.json()["matchingTotal"] == 1
+        assert rental.json()["items"] == [selected]
         changed = client.get("/api/leases/directory", params={"limit": 1, "cursor": cursor})
         conflict_status = 409
         assert changed.status_code == conflict_status

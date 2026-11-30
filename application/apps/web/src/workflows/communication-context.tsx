@@ -1,10 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { Facts, readResult } from "./reads";
-import { formatHomeTime } from "../shared/home-time";
+import { readResult } from "./reads";
 
 function ParticipantContact({
   participant,
@@ -43,13 +42,13 @@ function ParticipantContact({
           : ""}
       </p>
       <label>
-        Contact snapshot for participant {index + 1}
+        Contact for participant {index + 1}
         <select
           disabled={locked || !party.data || !!party.data.archivedAt}
           value={scalar(participant.partyContactMethodId, "")}
           onChange={(event) => onChange(event.target.value || undefined)}
         >
-          <option value="">No contact snapshot</option>
+          <option value="">No contact</option>
           {(party.data?.contactMethods ?? [])
             .filter((contact) => !contact.archivedAt)
             .map((contact) => (
@@ -59,10 +58,6 @@ function ParticipantContact({
             ))}
         </select>
       </label>
-      <p>
-        A contact is an immutable historical snapshot, not a delivery destination or sending
-        authorization.
-      </p>
     </div>
   );
 }
@@ -71,14 +66,13 @@ export function CommunicationContext({
   values,
   locked,
   onChange,
-  source,
 }: {
   values: Record<string, unknown>;
   locked: boolean;
   onChange: (values: Record<string, unknown>) => void;
-  source: Record<string, unknown>;
 }) {
   const { scope } = useWorkspace();
+  const searchHint = useId();
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
   const parties = useQuery({
@@ -92,92 +86,68 @@ export function CommunicationContext({
         }),
       ),
   });
-  const participants = Array.isArray(values.participants) ? values.participants.map(record) : [];
+  if (!Array.isArray(values.participants)) return null;
+  const participants = values.participants.map(record);
   return (
-    <section aria-label="Manual communication review">
-      <h3>Record an interaction, never send it</h3>
-      <p>
-        Body, participant contacts and correction reasons are sensitive contextual history. Do not
-        paste passwords, credentials or unrelated personal details; general activity does not
-        disclose this narrative.
-      </p>
-      <p>
-        Outbound means already sent or spoken outside this application. Inbound means received
-        manually; nothing is fetched from a mailbox. Drafts are not recorded history. Follow-up
-        creates a Task, not a message or automated reminder.
-      </p>
-      <p>
-        The server records the time automatically using the linked property’s time zone (UTC when no
-        property is linked). Editing or correcting a conversation keeps its original recorded time.
-        Source links reference retained evidence; they do not copy its contents or automatically
-        follow replacements.
-      </p>
-      {!!source.occurredAtUtc && <p>Recorded {formatHomeTime(scalar(source.occurredAtUtc))}</p>}
-      <Facts value={source} fields={["status", "occurredTimezone"]} />
-      {Array.isArray(values.participants) && (
-        <>
-          <label>
-            Find participant by name
-            <input
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              maxLength={200}
-              disabled={locked}
-            />
-          </label>
-          <button type="button" disabled={locked} onClick={() => setSearch(input.trim())}>
-            Search participants
-          </button>
-          {parties.error && (
-            <p role="alert">Participant selection unavailable: {parties.error.message}</p>
-          )}
-          <p>
-            At most 25 active identities are shown. Search to narrow the selection; no tenant role
-            is required.
-          </p>
-          {parties.data?.items.map((party) => (
-            <button
-              type="button"
-              key={party.id}
-              disabled={
-                locked ||
-                participants.length >= 100 ||
-                participants.some((item) => item.partyId === party.id)
-              }
-              onClick={() =>
-                onChange({
-                  ...values,
-                  participants: [...participants, { partyId: party.id, role: "recipient" }],
-                })
-              }
-            >
-              Add {party.displayName} participant
-            </button>
-          ))}
-          {participants.map((participant, index) => (
-            <ParticipantContact
-              key={`${index}:${scalar(participant.partyId)}`}
-              participant={participant}
-              index={index}
-              locked={locked}
-              onChange={(contact) =>
-                onChange({
-                  ...values,
-                  participants: participants.map((item, position) =>
-                    position === index ? { ...item, partyContactMethodId: contact } : item,
-                  ),
-                })
-              }
-            />
-          ))}
-        </>
+    <section aria-label="Participant search and contacts">
+      <h3>Participant search and contacts</h3>
+      <label>
+        Find participant by name
+        <input
+          aria-describedby={searchHint}
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+          maxLength={200}
+          disabled={locked}
+        />
+      </label>
+      <p id={searchHint}>Enter at least two characters.</p>
+      <button
+        type="button"
+        disabled={locked || input.trim().length < 2}
+        onClick={() => setSearch(input.trim())}
+      >
+        Search participants
+      </button>
+      {parties.error && (
+        <p role="alert">Participant selection unavailable: {parties.error.message}</p>
       )}
-      {source.status === "recorded" && (
-        <p>
-          Correction preserves the original entry and its follow-up Tasks. Explain what was wrong;
-          the replacement is a separate recorded interaction, not a silent edit.
-        </p>
-      )}
+      {parties.data?.items.length === 0 && <p role="status">No participants found.</p>}
+      {parties.data?.items.map((party) => (
+        <button
+          type="button"
+          key={party.id}
+          disabled={
+            locked ||
+            participants.length >= 100 ||
+            participants.some((item) => item.partyId === party.id)
+          }
+          onClick={() =>
+            onChange({
+              ...values,
+              participants: [...participants, { partyId: party.id, role: "recipient" }],
+            })
+          }
+        >
+          Add {party.displayName} participant
+        </button>
+      ))}
+      {participants.map((participant, index) => (
+        <ParticipantContact
+          key={`${index}:${scalar(participant.partyId)}`}
+          participant={participant}
+          index={index}
+          locked={locked}
+          onChange={(contact) =>
+            onChange({
+              ...values,
+              participants: participants.map((item, position) =>
+                position === index ? { ...item, partyContactMethodId: contact } : item,
+              ),
+            })
+          }
+        />
+      ))}
     </section>
   );
 }

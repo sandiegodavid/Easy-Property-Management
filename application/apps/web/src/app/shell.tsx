@@ -30,6 +30,7 @@ import {
 import { PreferencesProvider, PreferenceSettings, usePreferences } from "./preferences";
 import { RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
+import { CommandLinks } from "../workflows/command";
 import {
   PortfolioCommand,
   PortfolioEntry,
@@ -49,6 +50,7 @@ import { Home } from "../shared/home";
 import { HomeCollectionPage } from "../shared/home-collection-page";
 import { HomeInventoryPage } from "../shared/home-inventory-page";
 import { usePropertyRecord } from "../shared/use-property-record";
+import { MapsAddressLink } from "../shared/maps-address-link";
 import {
   DirectoryParentReturn,
   HomeReturn,
@@ -307,7 +309,24 @@ function OwnerDetails() {
   if (owner.error)
     return <p role="alert">Could not load contact details. Reload the page to try again.</p>;
   if (!owner.data) return <p role="status">Loading contact details…</p>;
-  return <ContactList party={owner.data} allowAdd allowEditName />;
+  return (
+    <>
+      <ContactList party={owner.data} allowAdd allowEditName linkContacts />
+      <div className="person-tenant-lifecycle">
+        <CommandLinks
+          target={owner.data.id}
+          keys={owner.data.archivedAt ? ["party.restore"] : ["party.archive"]}
+          labels={{
+            "party.archive": "Archive owner",
+            "party.restore": "Restore owner",
+          }}
+          title="Owner lifecycle"
+          asButtons
+          collapsible={false}
+        />
+      </div>
+    </>
+  );
 }
 function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
   const { id = "" } = useParams();
@@ -317,29 +336,40 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
   const location = useLocation();
   const sections = kind === "property" ? propertySections : ownerSections;
   const navigationState: unknown = location.state;
+  const address = property.data
+    ? [
+        property.data.addressLine1,
+        property.data.addressLine2,
+        property.data.city,
+        property.data.region,
+        property.data.postalCode,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
   if (contextPath({ kind, id }) === "/home") return <Unavailable />;
   return (
     <section className={kind === "property" ? "property-workspace" : undefined}>
       <div className={kind === "property" ? "property-workspace-header" : undefined}>
         <ContextNavigator key={`${kind}:${id}`} kind={kind} />
         <div className="directory-heading">
-          <div className="property-workspace-title">
+          <div className={kind === "property" ? "property-workspace-title" : "record-title-line"}>
             <h2>
               {kind === "property"
                 ? (property.data?.displayName ?? "Property")
                 : (owner.data?.displayName ?? "Owner")}
             </h2>
-            {kind === "property" && property.data && (
+            {kind === "owner" && owner.data && (
+              <div className="record-badges">
+                <span className="record-pill">
+                  {owner.data.partyKind === "individual" ? "Person" : "Organization"}
+                </span>
+                <span className="record-pill">{owner.data.archivedAt ? "Archived" : "Active"}</span>
+              </div>
+            )}
+            {kind === "property" && address && (
               <p className="property-workspace-address" aria-label="Property address">
-                {[
-                  property.data.addressLine1,
-                  property.data.addressLine2,
-                  property.data.city,
-                  property.data.region,
-                  property.data.postalCode,
-                ]
-                  .filter(Boolean)
-                  .join(", ")}
+                <MapsAddressLink address={address} />
               </p>
             )}
           </div>
@@ -395,7 +425,13 @@ function Layout() {
   useEffect(() => {
     if (drawer.current) drawer.current.open = false;
     content.current?.focus({ preventScroll: true });
-    document.title = `${destinations.find((item) => item.route === location.pathname)?.label ?? destination(location.pathname.split("/")[1] ?? "")?.label ?? "Workspace"} · Easy Property Management`;
+    document.title = `${
+      location.pathname === "/tasks"
+        ? "Tasks"
+        : (destinations.find((item) => item.route === location.pathname)?.label ??
+          destination(location.pathname.split("/")[1] ?? "")?.label ??
+          "Workspace")
+    } · Easy Property Management`;
   }, [location.pathname]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -598,7 +634,19 @@ export function ApplicationShell() {
           </Route>
           <Route element={<DestinationGuard id="leasing" />}>
             <Route path="leases/:id" element={<LeasingPage />} />
-            <Route path="leases/:id/:section" element={<LeasingPage />} />
+            {[
+              "overview",
+              "participants",
+              "terms",
+              "renewals",
+              "termination",
+              "money",
+              "inspections",
+              "documents",
+              "history",
+            ].map((section) => (
+              <Route key={section} path={`leases/:id/${section}`} element={<LeasingPage />} />
+            ))}
             <Route path="inspections/:id" element={<InspectionWorkspace />} />
           </Route>
           <Route path="tasks" element={<WorkWorkspace kind="task" />} />

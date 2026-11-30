@@ -22,6 +22,7 @@ from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocat
 
 def compose_metadata_search():
     locations, parties = SQLitePortfolioLocationRelations(), SQLitePartyIdentityRelations()
+    lease_locations = SQLiteLeaseLocationRelation(locations)
     definitions = (
         ("properties", "portfolio", "property", SQLiteLocationSearchReader("property")),
         ("spaces", "portfolio", "space", SQLiteLocationSearchReader("space")),
@@ -31,12 +32,12 @@ def compose_metadata_search():
             "owner",
             SQLiteOwnerSearchReader(SQLiteOwnerContextReader(parties)),
         ),
-        ("tenants", "tenants", "tenant", SQLiteTenantSearchReader(parties)),
+        ("tenants", "tenants", "tenant", SQLiteTenantSearchReader(parties, lease_locations)),
         (
             "leases",
             "leases",
             "lease",
-            SQLiteLeaseSearchReader(SQLiteLeaseLocationRelation(locations)),
+            SQLiteLeaseSearchReader(lease_locations),
         ),
         ("communications", "communications", "communication", SQLiteCommunicationSearchReader()),
         ("maintenance", "maintenance", "maintenance_issue", SQLiteIssueSearchReader(locations)),

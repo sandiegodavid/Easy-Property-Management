@@ -21,6 +21,7 @@ EXPECTED = {
     "lease_participants": 12,
     "expenses": 40,
     "communications": 6,
+    "owner_concerns": 2,
     "maintenance_issues": 9,
     "maintenance_quotes": 6,
     "maintenance_appointments": 3,
@@ -61,7 +62,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def database_checks(database):
+def database_checks(database, owners):
     with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
         require(
             connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "Integrity failure"
@@ -84,11 +85,16 @@ def database_checks(database):
             f"Maintenance issue location counts mismatch: {issue_locations}",
         )
         expense_counts = connection.execute(
-            "SELECT o.owner_kind, o.party_id, count(*) FROM expenses e "
+            "SELECT o.party_id, count(*) FROM expenses e "
             "JOIN property_ownerships o ON e.property_id=o.property_id "
-            "GROUP BY o.owner_kind, o.party_id"
+            "WHERE o.party_id IS NULL OR o.party_id IN (?, ?) "
+            "GROUP BY o.party_id",
+            (owners["owner_1"], owners["owner_2"]),
         ).fetchall()
-        require(sorted(row[2] for row in expense_counts) == [8, 12, 20], "Expense group mismatch")
+        require(
+            dict(expense_counts) == {None: 12, owners["owner_1"]: 8, owners["owner_2"]: 20},
+            "Expense group mismatch",
+        )
         linked = connection.execute(
             "SELECT count(DISTINCT provider_party_id) FROM expenses"
         ).fetchone()[0]
@@ -440,7 +446,7 @@ def main():
     service.open(integrity_check=True)
     runtime = service.paths.root.parent / f"{service.paths.root.name}-demo-runtime"
     catalog = json.loads((runtime / "catalog.json").read_text())
-    counts = database_checks(service.paths.database)
+    counts = database_checks(service.paths.database, catalog["owners"])
     with LocalApiClient(create_app(args.config)) as client:
         location_checks(client, catalog)
         identity_checks(client, catalog)

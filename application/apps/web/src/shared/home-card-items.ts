@@ -10,10 +10,12 @@ type Collection = components["schemas"]["AvailableCollection"];
 // stay bounded to 100 rows; a changed/expired capture must be refreshed explicitly.
 export function useHomeCardItems(
   collection: Collection | components["schemas"]["UnavailableCollection"] | undefined,
-  enabled: boolean,
+  visible: boolean,
+  captureCurrent: boolean,
 ) {
   const { scope } = useWorkspace();
   const section = collection?.status === "available" ? collection : undefined;
+  const canLoad = visible && captureCurrent;
   const query = useInfiniteQuery<
     Collection,
     Error,
@@ -28,7 +30,7 @@ export function useHomeCardItems(
       section?.capture.sourceRevision,
       section?.nextCursor,
     ),
-    enabled: (current) => enabled && !!section?.nextCursor && current.state.status !== "error",
+    enabled: (current) => canLoad && !!section?.nextCursor && current.state.status !== "error",
     initialPageParam: section?.nextCursor ?? "",
     retry: false,
     refetchOnWindowFocus: false,
@@ -68,8 +70,8 @@ export function useHomeCardItems(
   });
   const { hasNextPage, isFetching, isError, fetchNextPage } = query;
   useEffect(() => {
-    if (enabled && hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [enabled, hasNextPage, isFetching, isError, fetchNextPage]);
+    if (canLoad && hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [canLoad, hasNextPage, isFetching, isError, fetchNextPage]);
   const seen = new Set(section?.items.map((item) => item.key));
   const items = (query.data?.pages.flatMap((page) => page.items) ?? []).filter((item) => {
     if (seen.has(item.key)) return false;
@@ -77,8 +79,8 @@ export function useHomeCardItems(
     return true;
   });
   return {
-    items: enabled ? items : [],
-    loading: enabled && query.isFetching,
-    failed: enabled && query.isError,
+    items: visible ? items : [],
+    loading: canLoad && query.isFetching,
+    failed: canLoad && query.isError,
   };
 }

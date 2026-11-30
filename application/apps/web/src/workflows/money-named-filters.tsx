@@ -4,6 +4,39 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
+import { comparePropertyNames } from "./money-presentation";
+
+export function MoneyPropertySelect({ value }: { value: string }) {
+  const { scope } = useWorkspace();
+  const properties = useQuery({
+    queryKey: scope.key("money-filter-properties"),
+    staleTime: 30_000,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/operator/properties", {
+          signal,
+          params: { query: { status: "all", limit: 100 } },
+        }),
+      ),
+  });
+  const items = [...(properties.data?.items ?? [])].sort((a, b) =>
+    comparePropertyNames(a.displayName, b.displayName),
+  );
+  return (
+    <label>
+      Property
+      <select name="propertyId" defaultValue={value}>
+        <option value="">All properties</option>
+        {items.map((property) => (
+          <option key={property.id} value={property.id}>
+            {property.displayName}
+            {property.status === "archived" ? " · Archived" : ""}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 function MoneyNamedFilter({
   label,

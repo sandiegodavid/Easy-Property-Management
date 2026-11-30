@@ -785,6 +785,7 @@ test("issue command pages use grouped responsive forms and contextual return lin
     await expect(editor).toBeVisible();
     await expect(editor.locator(".tidy-form-sections")).toBeVisible();
     await expect(page.getByText(f.issue.summary, { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Back to/ }).first()).toHaveAttribute(
       "href",
       `/maintenance?record=issue&id=${f.issue.id}`,
@@ -869,15 +870,14 @@ test("Task creation uses original recovery identity and saved forms survive relo
   await page.goto("/tasks?workflow=task.create");
   await expect(
     page.getByRole("group", { name: "Form actions", exact: true }).getByRole("button"),
-  ).toHaveText(["Create task", "Save unfinished form", "Save and close", "Discard…"]);
-  await page
-    .getByLabel("Title (required)", { exact: true })
-    .fill(`Browser task ${crypto.randomUUID()}`);
+  ).toHaveText(["Create task", "Save and close", "Discard…"]);
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await page.getByRole("button", { name: "Save unfinished form", exact: true }).click();
+  await page
+    .getByLabel("Title (required)", { exact: true })
+    .fill(`Browser task ${crypto.randomUUID()}`);
   const recovery = (await (await saved).json()) as Schemas["RecoveryResponse"];
   await expect(
     page.getByRole("group", { name: "Form actions", exact: true }).getByRole("status"),
@@ -964,7 +964,7 @@ test("Waiting replacement and date removal retain deadline, reminder and unsched
     );
   await save(page, "Set waiting context");
   await page.goto(`/tasks?record=task&id=${original.id}`);
-  await page.getByRole("button", { name: "Set waiting context", exact: true }).click();
+  await page.getByRole("button", { name: "Update waiting", exact: true }).click();
   await page.getByLabel("Waiting for label").fill("Replacement contractor response");
   await save(page, "Set waiting context");
   await openAction(page, "task.waiting.reschedule", original.id);
@@ -1131,12 +1131,11 @@ test("Task quick add preserves optional input and explicitly clears a deadline",
   await quick.getByLabel("Due time zone", { exact: true }).selectOption("America/Los_Angeles");
   await quick.getByLabel("Notes", { exact: true }).fill("Keep optional input");
   await quick.getByRole("combobox", { name: "Priority", exact: true }).selectOption("high");
-  await quick.getByLabel("No due date", { exact: true }).check();
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await quick.getByRole("button", { name: "Save unfinished form", exact: true }).click();
+  await quick.getByLabel("No due date", { exact: true }).check();
   const recovery = (await (await saved).json()) as Schemas["RecoveryResponse"];
   await page.goto(`/tasks?workflow=task.create&resume=${recovery.id}`);
   await expect(page.getByLabel("No due date", { exact: true })).toBeChecked();
@@ -1191,10 +1190,12 @@ test("Task row completion requires confirmation and terminal history shows the r
 }) => {
   const original = await task(request);
   await page.goto("/tasks");
-  const deadlines = page.getByRole("region", { name: "Task deadlines and reminders", exact: true });
-  const row = deadlines.getByRole("button", { name: new RegExp(original.title) }).first();
-  await row.click();
-  await deadlines.getByLabel(`Complete Task: ${original.title}`, { exact: true }).click();
+  const card = page
+    .getByRole("region", { name: "Work directory" })
+    .getByRole("article")
+    .filter({ has: page.getByRole("link", { name: original.title, exact: true }) });
+  await card.getByText("Task details and completion", { exact: true }).click();
+  await card.getByLabel(`Complete Task: ${original.title}`, { exact: true }).click();
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
     "open",
   );
@@ -1281,6 +1282,8 @@ test("Task edit stale source preserves edits and explicit source review", async 
 }) => {
   const original = await task(request);
   await openAction(page, "task.edit", original.id);
+  await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
+  await expect(page.locator(".selected-command-context")).toHaveText(original.title);
   await page.getByLabel("Title", { exact: true }).fill("Retained edit");
   await post(request, `/api/tasks/${original.id}/start`, {
     expectedRevision: original.revision,
@@ -1384,6 +1387,11 @@ test("Party owner reporter correction preserves originating communication and re
   await expect(page.getByLabel(/Conversation time zone/)).toHaveCount(0);
   await page.getByLabel("Record", { exact: true }).check();
   await save(page, "Create conversation");
+  await page.goto(`/maintenance?record=issue&id=${issueId}`);
+  const linkedConversation = page
+    .getByRole("region", { name: "Linked conversations", exact: true })
+    .getByRole("link", { name: "Owner's original report", exact: true });
+  await expect(linkedConversation.locator("..").locator(".record-pill")).toHaveText("Recorded");
   await openAction(page, "maintenance.reporter.correct", issueId);
   const correction = page.getByRole("group", { name: "Reporter", exact: true });
   await expect(
@@ -1621,6 +1629,8 @@ test("Appointment completion does not resolve issue or establish completed work"
 }) => {
   const f = await issue(request);
   await openAction(page, "maintenance.appointment.create", f.issue.id);
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Leave the end time blank/)).toBeVisible();
   await page.getByLabel("Time zone", { exact: true }).selectOption("UTC");
   await page
     .getByLabel("Starts at (required)")
@@ -1653,6 +1663,8 @@ test("operational cost replacement and paid Expense association never copy or cr
 }) => {
   const f = await issue(request);
   await openAction(page, "maintenance.cost.create", f.issue.id);
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Record actual spending separately/)).toBeVisible();
   await page.getByLabel("Context kind (required)").selectOption("operator_estimate");
   await page.getByLabel("Label (required)").fill("Rough repair estimate");
   await page.getByLabel("Amount (USD) (required)").fill("150.00");
@@ -1689,6 +1701,8 @@ test("operational cost replacement and paid Expense association never copy or cr
     description: "Confirmed paid repair",
   });
   await openAction(page, "maintenance.expense.link", f.issue.id);
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Each expense can be linked to one issue/)).toBeVisible();
   await page.getByLabel("Paid expense (required)").selectOption(paid.id);
   await save(page, "Link paid expense");
   current = await get<Schemas["IssueResponse"]>(request, `/api/maintenance-issues/${f.issue.id}`);
@@ -1745,6 +1759,8 @@ test("appointment rescheduling and follow-up filtering preserve independent issu
     },
   );
   await openAction(page, "maintenance.appointment.update", f.issue.id, appointment.id);
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Enter a reschedule reason/)).toBeVisible();
   await page.getByLabel("Time zone", { exact: true }).selectOption("UTC");
   await page
     .getByLabel("Starts at (required)")
@@ -1867,9 +1883,9 @@ test("Reported partial work and operator verification remain distinct from resol
     "Quoted earliest work start on",
   );
   await page.goto(`/providers/${provider.party.id}/details`);
-  await expect(
-    page.getByRole("region", { name: "Issue-backed Provider work", exact: true }),
-  ).toContainText("Seal replaced; pipe still leaks");
+  await expect(page.getByRole("region", { name: "Maintenance jobs", exact: true })).toContainText(
+    "Seal replaced; pipe still leaks",
+  );
   expect(
     (await get<Schemas["ProviderResponse"]>(request, `/api/providers/${provider.party.id}`))
       .workHistory,
@@ -1949,6 +1965,8 @@ test("Journal correction retains evidence and reconciles a lost completion respo
   await page
     .getByRole("link", { name: "Correct work entry: Initial completion observation", exact: true })
     .click();
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/The original entry stays in the journal history/)).toBeVisible();
   await expect(page.getByLabel("Summary (required)")).toHaveValue("Initial completion observation");
   await expect(
     page.getByRole("button", { name: "Record work journal entry", exact: true }),
@@ -2035,6 +2053,7 @@ test("Journal pages are bounded and terminal history requires explicit confirmat
   await journal.getByRole("button", { name: "First work page", exact: true }).click();
   await expect(journal.getByRole("article")).toHaveCount(20);
   await openAction(page, "maintenance.journal.record", f.issue.id);
+  await expect(page.getByText(/Confirm that this entry records past work/)).toBeVisible();
   await page
     .getByLabel("Occurred at utc (required)")
     .fill(new Date(Date.now() - 1000).toISOString());
@@ -2104,6 +2123,11 @@ test("Conversation draft, optional follow-up and correction retain separate orig
     );
   }
   await page.getByRole("button", { name: "Edit conversation draft", exact: true }).click();
+  await expect(
+    page.getByText(/Choices are bounded|Record an interaction, never send it/),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
+  await expect(page.getByLabel("Find participant by name")).toBeVisible();
   await expect(page.getByLabel("Occurred at utc", { exact: true })).toHaveCount(0);
   await page
     .getByRole("textbox", { name: "Body", exact: true })
@@ -2111,6 +2135,8 @@ test("Conversation draft, optional follow-up and correction retain separate orig
   await save(page, "Edit conversation draft");
   await page.goto(href);
   await page.getByRole("button", { name: "Record conversation", exact: true }).click();
+  await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
+  await expect(page.getByText(/You can create a follow-up task at the same time/)).toBeVisible();
   await page.getByRole("button", { name: "Add follow up", exact: true }).click();
   await page.getByLabel("Title (required)").fill("Call plumber");
   await save(page, "Record conversation");
@@ -2124,6 +2150,8 @@ test("Conversation draft, optional follow-up and correction retain separate orig
     "Call plumber",
   );
   await page.getByRole("button", { name: "Correct recorded conversation", exact: true }).click();
+  await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
+  await expect(page.getByText(/The original conversation and its follow-up tasks/)).toBeVisible();
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await page.getByLabel("Subject (required)").fill("Owner asked for tomorrow");
   await page.getByLabel("Correction reason (required)").fill("Correct timing");
@@ -2172,6 +2200,7 @@ test("manual outbound contact selection and local-date timeline filters preserve
     `/conversations?workflow=communication.create&entityType=property&entityId=${f.property.id}`,
   );
   await page.getByLabel("Direction (required)").selectOption("outbound");
+  await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
   await page.getByLabel("Channel (required)").selectOption("email");
   await page.getByLabel("Subject (required)").fill("Already emailed owner");
   await page.getByLabel("Body (required)").fill("Manual history only; no delivery requested");
@@ -2183,7 +2212,7 @@ test("manual outbound contact selection and local-date timeline filters preserve
     .getByRole("button", { name: `Add ${owner.displayName} participant`, exact: true })
     .click();
   await page
-    .getByRole("combobox", { name: "Contact snapshot for participant 1", exact: true })
+    .getByRole("combobox", { name: "Contact for participant 1", exact: true })
     .selectOption(contact.id);
   await page.getByLabel("Record", { exact: true }).check();
   await save(page, "Create conversation");
@@ -2566,10 +2595,13 @@ test("Owner concern resolution preserves claim context and independent follow-up
     priority: "high",
   });
   await openAction(page, "owner_concern.follow_up", value.id);
+  await expect(page.locator(".selected-command-context")).toHaveText("Owner asks about repairs");
+  await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
   await page.getByLabel("Title (required)").fill("Reply to Owner");
   await save(page, "Create concern follow-up");
   await page.goto(`/maintenance?record=concern&id=${value.id}`);
   await page.getByRole("button", { name: "Resolve owner concern", exact: true }).click();
+  await expect(page.getByText(/Summarize how you addressed the concern/)).toBeVisible();
   await page.getByLabel("I confirm this lifecycle change").check();
   await page.getByLabel("Summary", { exact: true }).fill("Explained repair timing");
   await save(page, "Resolve owner concern");
@@ -2699,13 +2731,13 @@ test("Provider quotes, assignment and ending remain independent of paid expenses
   const comparison = page.getByRole("region", { name: "Quote comparison", exact: true });
   await expect(comparison.getByRole("table")).toBeVisible();
   await expect(comparison).toContainText("USD 100.00");
-  await comparison
-    .getByRole("link", { name: "Review assignment for Sink repair quote", exact: true })
-    .click();
+  await comparison.getByRole("link", { name: "Assign this quote", exact: true }).click();
   await expect(page.getByLabel("Provider (required)")).toHaveValue(provider.party.id);
   await expect(page.getByRole("combobox", { name: "Quote", exact: true })).toHaveValue(
     quoted.quotes[0].id,
   );
+  await expect(page.getByLabel("Assign without a quote", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
   await save(page, "Assign provider");
   const assigned = await get<Schemas["IssueResponse"]>(
     request,
@@ -2770,17 +2802,17 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
     officialIds: [{ documentType: "license", issuingCountry: "US", lastFour: "TEST" }],
   });
   await openAction(page, "maintenance.assignment.create", f.issue.id);
+  await expect(page.getByLabel("Assign without a quote", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Previous assignment", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Assign this provider anyway", { exact: true })).toHaveCount(0);
   await page.getByLabel("Provider (required)").selectOption(avoided.party.id);
-  await expect(
-    page.getByRole("region", { name: "Quote and Provider selection review" }),
-  ).toContainText("marked avoid");
-  await page.getByLabel("Direct assignment confirmed", { exact: true }).check();
+  await expect(page.getByRole("region", { name: "Assign a provider marked Avoid" })).toBeVisible();
   await page
-    .getByRole("textbox", { name: "Selection reason", exact: true })
+    .getByRole("textbox", { name: "Why did you choose this provider?", exact: true })
     .fill("Emergency work with known Provider");
-  await page.getByLabel("Avoid override confirmed", { exact: true }).check();
+  await page.getByLabel("Assign this provider anyway", { exact: true }).check();
   await page
-    .getByRole("textbox", { name: "Avoid override reason", exact: true })
+    .getByRole("textbox", { name: "Why are you making an exception?", exact: true })
     .fill("Explicit exception for this issue only");
   await save(page, "Assign provider");
   const assigned = await get<Schemas["IssueResponse"]>(
@@ -2791,13 +2823,13 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await page.getByRole("link", { name: "Review reassignment", exact: true }).click();
   await page.getByLabel("Provider (required)").selectOption(alternate.party.id);
-  await page.getByLabel("Direct assignment confirmed", { exact: true }).check();
+  await expect(page.getByLabel("Assign this provider anyway", { exact: true })).toHaveCount(0);
   await page
-    .getByRole("textbox", { name: "Selection reason", exact: true })
+    .getByRole("textbox", { name: "Why did you choose this provider?", exact: true })
     .fill("Confirmed alternate scope");
-  await page.getByLabel("Replacement confirmed", { exact: true }).check();
+  await page.getByLabel("End the current assignment", { exact: true }).check();
   await page
-    .getByRole("textbox", { name: "End reason", exact: true })
+    .getByRole("textbox", { name: "Why are you replacing this assignment?", exact: true })
     .fill("Engaged alternate Provider");
   let calls = 0;
   await page.route(`**/api/maintenance-issues/${f.issue.id}/assignments`, async (route) => {
@@ -2839,9 +2871,10 @@ test("Owner concern create and edit use effective relationship validation", asyn
   await expect(
     page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Owner concern review" })).toContainText(
-    "you cannot backdate it here",
-  );
+  await expect(page.getByText(/Choose the property’s current owner/)).toBeVisible();
+  await expect(
+    page.getByText(/record limits|server checks|up to 25 matching identities/i),
+  ).toHaveCount(0);
   await checkCreateLayout(page, testInfo, "concern-create");
   await save(page, "Record owner concern");
   const id = new URL(
@@ -2853,6 +2886,9 @@ test("Owner concern create and edit use effective relationship validation", asyn
     "http://local",
   ).searchParams.get("id")!;
   await openAction(page, "owner_concern.patch", id);
+  await expect(page.locator(".selected-command-context")).toHaveText("Owner requests an update");
+  await expect(page.getByRole("region", { name: "Owner concern review" })).toHaveCount(0);
+  await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
   await page.getByRole("textbox", { name: "Summary", exact: true }).fill("Updated owner request");
   await save(page, "Edit owner concern");
   expect(
@@ -2905,8 +2941,8 @@ test("Owner concern duplicate review requires an independent reason and never me
     page.getByRole("region", { name: "Possible duplicate concerns", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("link", { name: `Review existing concern ${original.id}`, exact: true }),
-  ).toBeVisible();
+    page.getByRole("link", { name: "Review existing concern", exact: true }),
+  ).toHaveAttribute("href", `/maintenance?record=concern&id=${original.id}`);
   await page.getByRole("link", { name: "Start independent concern review", exact: true }).click();
   await page.getByText("Follow-up and additional context", { exact: true }).click();
   await page.getByRole("checkbox", { name: "Duplicate confirmed", exact: true }).check();
@@ -2963,7 +2999,7 @@ test("Server-timed concerns cannot claim a former owner through backdated confir
   });
   await page.goto("/maintenance?workflow=owner_concern.create");
   await page.getByLabel("Property (required)").selectOption(property.id);
-  await page.getByText("Find a former or different owner", { exact: true }).click();
+  await page.getByText("Find another owner", { exact: true }).click();
   await page.getByLabel("Find owner by name", { exact: true }).fill(owner.displayName);
   await page
     .getByRole("button", { name: `Use ${owner.displayName} (archived)`, exact: true })
@@ -2977,7 +3013,7 @@ test("Server-timed concerns cannot claim a former owner through backdated confir
   ).toHaveCount(0);
   await expect(
     page.getByRole("region", { name: "Owner concern review", exact: true }),
-  ).toContainText("Archived — historical selection required");
+  ).toContainText("Choose a current owner to record this concern.");
   await page.getByText("Follow-up and additional context", { exact: true }).click();
   await page.getByRole("checkbox", { name: "Historical selection confirmed", exact: true }).check();
   await expect(
@@ -3054,6 +3090,7 @@ test("Dismissed Owner concern target correction preserves its predecessor and or
   await page.goto(`/maintenance?record=concern&id=${original.id}`);
   await page.getByRole("link", { name: "Correct dismissed concern context", exact: true }).click();
   await expect(page.getByLabel("Summary (required)")).toHaveValue("Wrong property selected");
+  await expect(page.getByText(/The dismissed concern stays in history/)).toBeVisible();
   await page.getByLabel("Property (required)").selectOption(correctedProperty.id);
   await page.getByLabel("Owner (required)").selectOption(correctedProperty.ownerships[0].partyId);
   await expect(
@@ -3125,10 +3162,11 @@ test("Lost concern follow-up recovers one Task while recorded conversation histo
   expect(current.revision).toBe(2);
   expect(current.followUpTasks).toHaveLength(1);
   await page.goto(`/maintenance?record=concern&id=${concern.id}`);
-  await page
+  const linkedConversation = page
     .getByRole("region", { name: "Recent concern conversations", exact: true })
-    .getByRole("link", { name: "Owner context call", exact: true })
-    .click();
+    .getByRole("link", { name: "Owner context call", exact: true });
+  await expect(linkedConversation.locator("..").locator(".record-pill")).toHaveText("Recorded");
+  await linkedConversation.click();
   await expect(page).toHaveURL(new RegExp(conversation.id));
 });
 
@@ -3139,6 +3177,8 @@ test("Task start, cancellation, reopening and deletion require explicit independ
   const original = await task(request);
   for (const action of ["start", "cancel", "reopen", "delete"]) {
     await openAction(page, `task.${action}`, original.id);
+    await expect(page.locator(".selected-command-context")).toHaveText(original.title);
+    await expect(page.getByText(/Choices are bounded|Review the displayed record/)).toHaveCount(0);
     if (action !== "start") await page.getByLabel("I confirm this lifecycle change").check();
     await save(page, `${action[0].toUpperCase()}${action.slice(1)} task`);
   }

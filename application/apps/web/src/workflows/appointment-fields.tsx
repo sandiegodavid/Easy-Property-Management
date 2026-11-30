@@ -45,8 +45,8 @@ export function AppointmentFields({
           />
         </div>
         <p className="record-detail-note">
-          Choose a date and time or type them directly. Leave the end blank if it is not yet known.
-          Changing the time zone displays the same appointment in that zone.
+          Leave the end time blank if it’s unknown. Changing the time zone shows the same
+          appointment time in the selected zone.
         </p>
       </section>
       <section className="tidy-form-section" aria-label="Appointment details">

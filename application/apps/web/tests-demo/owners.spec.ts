@@ -21,6 +21,7 @@ const OWNER_NAMES = [
   "Daniel Kim (Demo)",
   "Elena Torres (Demo)",
   "Grace Liu (Demo)",
+  "Harbor Property Holdings LLC (Demo)",
   "Isabel Santos (Demo)",
   "Morgan Chen (Demo)",
   "Noah Williams (Demo)",
@@ -39,17 +40,25 @@ function cardFor(page: Page, name: string) {
 test("owners directory lists the seeded client owners", async ({ page }) => {
   await page.goto("/owners");
   await expect(page.getByRole("heading", { name: "Owners", exact: true })).toBeVisible();
-  await expect(page.getByText("10 matching owners", { exact: true })).toBeVisible();
+  await expect(page.getByText("11 matching owners", { exact: true })).toBeVisible();
   const headings = await page.locator("ul.context-cards > li > h3").allInnerTexts();
   expect(headings.map((heading) => heading.trim())).toEqual(OWNER_NAMES);
+  const organization = cardFor(page, "Harbor Property Holdings LLC (Demo)");
+  await expect(organization.locator(".record-badges .record-pill")).toHaveText([
+    "Organization",
+    "1 property",
+  ]);
+  await expect(
+    organization.getByRole("link", { name: "Harbor Offices", exact: true }),
+  ).toBeVisible();
 });
 
 test("owner search filters by name", async ({ page }) => {
   await page.goto("/owners");
-  const search = page.getByRole("textbox", { name: "Search", exact: true });
+  const search = page.getByRole("textbox", { name: "Search owners", exact: true });
 
   await search.fill("Morgan");
-  await expect(page.getByText("1 matching owners", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 matching owner", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Morgan Chen (Demo)", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sam Rivera (Demo)", exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/q=Morgan/);
@@ -59,11 +68,10 @@ test("owner cards show related property counts and bounded previews", async ({ p
   await page.goto("/owners");
 
   const morgan = cardFor(page, "Morgan Chen (Demo)");
+  await expect(morgan.getByText("5 properties", { exact: true })).toBeVisible();
   await expect(
-    morgan.getByText("Person · Active · 5 related properties (Current)", { exact: true }),
-  ).toBeVisible();
-  await expect(morgan.getByText("Showing a bounded property preview.")).toBeVisible();
-  await expect(morgan.getByRole("link", { name: "View related properties" })).toBeVisible();
+    morgan.getByRole("link", { name: "+2 more properties", exact: true }),
+  ).toHaveAttribute("href", /\/owners\/[^/]+\/properties\?relationshipScope=current$/);
   for (const name of [
     "Alder House — Co-owned",
     "Birch Townhome — Rent Follow-up",
@@ -76,18 +84,19 @@ test("owner cards show related property counts and bounded previews", async ({ p
   ).toHaveCount(0);
 
   const daniel = cardFor(page, "Daniel Kim (Demo)");
-  await expect(
-    daniel.getByText("Person · Active · 1 related properties (Current)", { exact: true }),
-  ).toBeVisible();
+  await expect(daniel.getByText("1 property", { exact: true })).toBeVisible();
   await expect(
     daniel.getByRole("link", { name: "Sequoia House — Ten Owners", exact: true }),
   ).toBeVisible();
-  await expect(daniel.getByText("Showing a bounded property preview.")).toHaveCount(0);
+  await expect(daniel.getByRole("link", { name: /^\+\d+ more propert/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "View related properties", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("archived filter shows the empty directory state", async ({ page }) => {
   await page.goto("/owners");
-  await page.getByLabel("State", { exact: true }).selectOption("archived");
+  await page.getByLabel("Status", { exact: true }).selectOption("archived");
   await expect(page).toHaveURL(/state=archived/);
   await expect(page.getByText("0 matching owners", { exact: true })).toBeVisible();
   await expect(page.getByText("No matching records on this page.", { exact: true })).toBeVisible();
@@ -99,7 +108,7 @@ test("ownership status filter keeps current owners in All", async ({ page }) => 
   await expect(status.getByRole("option")).toHaveText(["Current", "Former", "All"]);
   await status.selectOption("all");
   await expect(page).toHaveURL(/relationshipScope=all/);
-  await expect(page.getByText("10 matching owners", { exact: true })).toBeVisible();
+  await expect(page.getByText("11 matching owners", { exact: true })).toBeVisible();
 });
 
 test("opening an owner and returning to the directory", async ({ page }) => {
@@ -114,5 +123,5 @@ test("opening an owner and returning to the directory", async ({ page }) => {
 
   await page.getByRole("link", { name: "← Back to Owners", exact: true }).click();
   await expect(page).toHaveURL(/\/owners$/);
-  await expect(page.getByText("10 matching owners", { exact: true })).toBeVisible();
+  await expect(page.getByText("11 matching owners", { exact: true })).toBeVisible();
 });

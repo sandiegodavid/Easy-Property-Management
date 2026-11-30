@@ -70,7 +70,7 @@ test("properties directory lists the seeded demo portfolio", async ({ page }) =>
     filters.getByRole("link", { name: "Available later: 2", exact: true }),
   ).toBeVisible();
   await expect(filters.getByRole("link", { name: "Needs review: 1", exact: true })).toBeVisible();
-  await expect(summary.getByText(/Next leasing opening date: \d{4}-\d{2}-\d{2}/)).toBeVisible();
+  await expect(summary.getByText("Next available date: May 1, 2027")).toBeVisible();
 
   await expect(page.getByText("14 matching properties", { exact: true })).toBeVisible();
   const headings = await page.locator("ul.context-cards > li > h3").allInnerTexts();
@@ -82,7 +82,7 @@ test("property search filters by name and address", async ({ page }) => {
   const search = page.getByRole("textbox", { name: "Property name or address", exact: true });
 
   await search.fill("Cedar");
-  await expect(page.getByText("1 matching properties", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 matching property", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Cedar Cottage — Vacant", exact: true }),
   ).toBeVisible();
@@ -134,45 +134,44 @@ test("review status filter isolates the property needing status review", async (
   await page.goto("/properties");
   await statusFilters(page).getByRole("link", { name: "Needs review: 1", exact: true }).click();
   await expect(page).toHaveURL(/needsAttention=true/);
-  await expect(page.getByText("1 matching properties", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 matching property", { exact: true })).toBeVisible();
 
   const card = cardFor(page, "Alder House — Co-owned");
   await expect(card).toContainText("Availability not set");
   const review = card
     .getByRole("list", { name: "Information review areas" })
-    .getByRole("link", { name: /Review Occupancy/ });
-  await expect(review).toHaveAttribute("href", /\/properties\/[^/]+\/units$/);
+    .getByRole("link", { name: /^Set availability/ });
+  await expect(review).toHaveAttribute("href", /workflow=portfolio\.availability\.change&target=/);
 
   await review.click();
-  await expect(page).toHaveURL(/\/properties\/[^/]+\/units$/);
-  await expect(page.getByRole("region", { name: "Property home", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/workflow=portfolio\.availability\.change&target=/);
 });
 
 test("property cards disclose ownership shares and rental units", async ({ page }) => {
   await page.goto("/properties");
 
   const sequoia = cardFor(page, "Sequoia House — Ten Owners");
-  await expect(sequoia.getByText("10 owners")).toBeVisible();
+  await expect(sequoia.getByRole("heading", { name: "10 Owners", exact: true })).toBeVisible();
   await expect(sequoia.getByRole("link", { name: "+5 more owners" })).toBeVisible();
   await expect(sequoia.getByText("10%").first()).toBeVisible();
 
   const harbor = cardFor(page, "Harbor Offices");
-  await expect(harbor.getByText("2 rental units")).toBeVisible();
-  await expect(harbor.getByText("1 owner")).toBeVisible();
+  await expect(harbor.getByRole("heading", { name: "2 Rental Units", exact: true })).toBeVisible();
+  await expect(harbor.getByRole("heading", { name: "2 Owners", exact: true })).toBeVisible();
 
   const maple = cardFor(page, "Maple House");
-  await expect(maple.getByText("1 owner")).toBeVisible();
-  await expect(maple.getByText("1 rental unit")).toBeVisible();
+  await expect(maple.getByRole("heading", { name: "1 Owner", exact: true })).toBeVisible();
+  await expect(maple.getByRole("heading", { name: "1 Rental Unit", exact: true })).toBeVisible();
 
   const alder = cardFor(page, "Alder House — Co-owned");
-  await expect(alder.getByText("3 owners")).toBeVisible();
+  await expect(alder.getByRole("heading", { name: "3 Owners", exact: true })).toBeVisible();
   await expect(alder.getByText("50%")).toBeVisible();
   await expect(alder.getByText("25%").first()).toBeVisible();
 });
 
 test("archived filter shows the empty directory state", async ({ page }) => {
   await page.goto("/properties");
-  await page.getByLabel("State", { exact: true }).selectOption("archived");
+  await page.getByLabel("Status", { exact: true }).selectOption("archived");
   await expect(page).toHaveURL(/state=archived/);
   await expect(page.getByText("0 matching properties", { exact: true })).toBeVisible();
   await expect(page.getByText("No matching records on this page.", { exact: true })).toBeVisible();
@@ -198,14 +197,10 @@ test("create property opens the portfolio create workflow", async ({ page }) => 
   await page.goto("/properties");
   await page.getByRole("button", { name: "Create property", exact: true }).click();
   await expect(page).toHaveURL(/\/properties\?workflow=portfolio\.property\.create$/);
+  const form = page.getByRole("region", { name: "Create property", exact: true });
+  await expect(form.getByLabel("Display name (required)", { exact: true })).toBeVisible();
+  await expect(form.getByLabel("Address line1 (required)", { exact: true })).toBeVisible();
   await expect(
-    page.getByText(
-      "Start with the property name and address, choose its rental layout, and confirm the owners. Occupancy, availability and lease records can be added afterward.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(page.getByRole("group", { name: "Property name", exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("combobox", { name: "Property type (required)", exact: true }),
+    form.getByRole("combobox", { name: "Property type (required)", exact: true }),
   ).toBeVisible();
 });

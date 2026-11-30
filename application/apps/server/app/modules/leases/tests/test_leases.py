@@ -1355,6 +1355,59 @@ class LeaseTerminationTests(unittest.TestCase):
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(rule.status_code, 400)
 
+    def test_correct_start_date_updates_executed_lease_and_blocks_after_rent_expectations(
+        self,
+    ) -> None:
+        earlier = (date.today() - timedelta(days=15)).isoformat()
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            current = client.get(f"/api/leases/{self.lease['id']}").json()
+            space_status = client.get(f"/api/spaces/{self.space_id}/status").json()
+            corrected = client.post(
+                f"/api/leases/{self.lease['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": earlier,
+                    "reason": "Signed lease actually started 15 days earlier",
+                    "expectedRevision": space_status["revision"],
+                    "expectedLeaseRevision": current["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(corrected.status_code, 200, corrected.text)
+            body = corrected.json()
+            self.assertEqual(body["contractStartsOn"], earlier)
+            self.assertEqual(body["occupancyStartsOn"], earlier)
+            self.assertEqual(body["terms"][0]["effectiveOn"], earlier)
+            self.assertEqual(body["participants"][0]["startsOn"], earlier)
+
+            # Once a rent expectation exists, start date correction is blocked.
+            due_day = body["terms"][0].get("dueDayOfMonth") or 1
+            anchor = f"{earlier[:8]}{due_day:02d}"
+            sync = client.post(
+                f"/api/leases/{self.lease['id']}/rent-expectations/synchronize",
+                json={
+                    "leaseTermId": body["terms"][0]["id"],
+                    "throughOn": (date.today() + timedelta(days=30)).isoformat(),
+                    "scheduleAnchorOn": anchor,
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(sync.status_code, 201, sync.text)
+            after_sync = client.get(f"/api/leases/{self.lease['id']}").json()
+            space_after = client.get(f"/api/spaces/{self.space_id}/status").json()
+            blocked = client.post(
+                f"/api/leases/{self.lease['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": (date.today() - timedelta(days=20)).isoformat(),
+                    "reason": "Too late after billing",
+                    "expectedRevision": space_after["revision"],
+                    "expectedLeaseRevision": after_sync["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(blocked.status_code, 409)
+            self.assertIn("rent expectations", blocked.text)
+
 
 if __name__ == "__main__":
     unittest.main()

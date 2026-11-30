@@ -117,7 +117,7 @@ test("share edits validate totals, survive draft recovery and reconcile one comm
       ),
     ).toEqual([]);
   }
-  await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
+  await expect(page.getByText(/Unfinished form saved/)).toBeVisible();
   const draft = (await (await saved).json()) as Schema["RecoveryResponse"];
   await expect
     .poll(async () => {

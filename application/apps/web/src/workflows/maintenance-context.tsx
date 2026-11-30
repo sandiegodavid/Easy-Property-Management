@@ -2,9 +2,9 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { useId } from "react";
 import { api } from "@epm/contracts";
-import { record, scalar } from "@epm/contracts/workflows";
+import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { Facts, readResult } from "./reads";
+import { readResult } from "./reads";
 import { InstantFilter } from "../shared/instant-filter";
 
 export function MaintenanceContext({
@@ -29,22 +29,9 @@ export function MaintenanceContext({
         }),
       ),
   });
-  if (formKey === "maintenance.issue.patch")
-    return (
-      <div className="record-detail-note" role="note">
-        {property.data && <p>{property.data.displayName}</p>}
-        <p>
-          Editing does not move or resolve the issue. Reporter corrections require a reason. Urgent
-          priority does not contact emergency services.
-        </p>
-        {property.error && (
-          <p role="alert">Property details are unavailable. The issue can still be reviewed.</p>
-        )}
-      </div>
-    );
   if (formKey === "maintenance.issue.create")
-    return (
-      <div className="maintenance-create-note" role="note" aria-label="Reporting guidance">
+    return property.data || property.error ? (
+      <div className="maintenance-create-note" role="note" aria-label="Property context">
         {property.data && (
           <p>
             {property.data.displayName} · {property.data.timeZone}
@@ -55,88 +42,9 @@ export function MaintenanceContext({
             Property details are unavailable. Check your property selection before saving.
           </p>
         )}
-        <p>
-          The time is recorded automatically when you save a new issue. Urgent priority records the
-          issue; it does not contact emergency services.
-        </p>
       </div>
-    );
-  return (
-    <section aria-label="Maintenance command review">
-      {property.data && (
-        <p>
-          <strong>{property.data.displayName}</strong> · {property.data.timeZone}
-        </p>
-      )}
-      <details>
-        <summary>About this action</summary>
-        {property.error && (
-          <p role="alert">
-            Property context unavailable. The server still validates source membership and time
-            zone.
-          </p>
-        )}
-        <p>
-          Appointment times use the selected time zone. Saved times are displayed in your browser’s
-          local time. The selected home, unit or suite must belong to the property; editing an issue
-          cannot move it to another property.
-        </p>
-        <Facts
-          value={source}
-          fields={["status", "revision", "reportedTimezone", "resolutionSummary"]}
-        />
-        <p>
-          Issue status, appointment completion, reported work and operator-verified repair are
-          separate facts. Resolving requires explicit confirmation and a summary; finish or cancel
-          scheduled appointments first. Urgent classification does not contact emergency services.
-        </p>
-        {formKey.includes("appointment") && (
-          <p>
-            Scheduling does not create a calendar event or a mirrored Task. Rescheduling preserves
-            the previous times and requires a reason; completing the appointment never resolves the
-            issue.
-          </p>
-        )}
-        {formKey.includes("cost.") && (
-          <>
-            <p>
-              Operator estimate and work-reported amounts are non-financial context, not money paid.
-              They are never added to Finance totals or summed here; confirm actual spending only in
-              Finance.
-            </p>
-            {values.replacesCostContextId && (
-              <Facts
-                value={record(
-                  (Array.isArray(source.costContexts) ? source.costContexts : []).find(
-                    (item) => record(item).id === values.replacesCostContextId,
-                  ),
-                )}
-                fields={["contextKind", "label", "amountMinor", "voidedAt"]}
-              />
-            )}
-          </>
-        )}
-        {formKey.includes("expense.") && (
-          <p>
-            Select an existing paid Finance Expense from this Property. Linking stores a
-            relationship only, not a copied amount; archiving it does not void, refund or rewrite
-            that Expense. One Expense can have only one active issue association.
-          </p>
-        )}
-        {formKey.includes("follow_up") && (
-          <p>
-            This creates one independently managed Task. Completing it does not verify a repair or
-            resolve this issue; issue changes do not complete it automatically.
-          </p>
-        )}
-        <p>
-          Descriptions, access instructions, outcomes and reasons are sensitive contextual history.
-          Evidence upload is separate: an attachment failure must leave the truthful issue or child
-          record saved.
-        </p>
-      </details>
-    </section>
-  );
+    ) : null;
+  return property.data ? <p className="record-detail-note">{property.data.displayName}</p> : null;
 }
 
 export function MaintenanceFilters() {
@@ -201,7 +109,7 @@ export function MaintenanceFilters() {
             </select>
           </label>
           <label>
-            Reporter subject
+            Reported by
             <select
               name="reporterSubjectKind"
               defaultValue={params.get("reporterSubjectKind") ?? ""}
@@ -212,9 +120,9 @@ export function MaintenanceFilters() {
             </select>
           </label>
           {[
-            ["hasEvidence", "Issue evidence"],
-            ["hasLinkedExpense", "Linked paid Expense"],
-            ["hasActiveTask", "Active follow-up Task"],
+            ["hasEvidence", "Has photos or documents"],
+            ["hasLinkedExpense", "Has linked expense"],
+            ["hasActiveTask", "Has active task"],
           ].map(([key, title]) => (
             <label key={key}>
               {title}
@@ -310,6 +218,64 @@ export function MaintenancePropertyFilter() {
         </button>
       )}
       {selected && property.isError && <span role="alert">Selected property is unavailable.</span>}
+    </div>
+  );
+}
+
+export const ALL_ISSUE_STATUSES = ["open", "in_progress", "resolved", "cancelled"] as const;
+export type IssueStatus = (typeof ALL_ISSUE_STATUSES)[number];
+
+const ISSUE_STATUS_LABELS: Record<IssueStatus, string> = {
+  open: "Open",
+  in_progress: "In progress",
+  resolved: "Resolved",
+  cancelled: "Cancelled",
+};
+
+export function parseIssueStatuses(raw: string | null | undefined): IssueStatus[] {
+  if (!raw) return [...ALL_ISSUE_STATUSES];
+  const parsed = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item): item is IssueStatus =>
+      (ALL_ISSUE_STATUSES as readonly string[]).includes(item),
+    );
+  return parsed.length ? [...new Set(parsed)] : [...ALL_ISSUE_STATUSES];
+}
+
+export function serializeIssueStatuses(selected: readonly IssueStatus[]): string {
+  if (selected.length === 0 || selected.length === ALL_ISSUE_STATUSES.length) return "";
+  return ALL_ISSUE_STATUSES.filter((status) => selected.includes(status)).join(",");
+}
+
+export function IssueStatusCheckboxes({
+  selected,
+  onChange,
+}: {
+  selected: readonly IssueStatus[];
+  onChange: (next: IssueStatus[]) => void;
+}) {
+  return (
+    <div className="relationship-filter" role="group" aria-label="Issue status">
+      {ALL_ISSUE_STATUSES.map((status) => {
+        const checked = selected.includes(status);
+        return (
+          <label key={status}>
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={checked && selected.length === 1}
+              onChange={(event) => {
+                const next = event.target.checked
+                  ? ALL_ISSUE_STATUSES.filter((item) => item === status || selected.includes(item))
+                  : selected.filter((item) => item !== status);
+                onChange(next.length ? next : [status]);
+              }}
+            />{" "}
+            {ISSUE_STATUS_LABELS[status]}
+          </label>
+        );
+      })}
     </div>
   );
 }

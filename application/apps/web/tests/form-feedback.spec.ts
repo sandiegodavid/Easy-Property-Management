@@ -70,7 +70,7 @@ test("issue validation summarizes missing fields in operator language and brings
   await expect(editor).not.toContainText("attempt identity");
   await expect(
     editor.getByRole("button", { name: /^(Save unfinished form|Saving unfinished form…|Saved)$/ }),
-  ).toHaveCount(1);
+  ).toHaveCount(0);
 });
 
 for (const scenario of [
@@ -92,7 +92,6 @@ for (const scenario of [
     const status = actions.getByRole("status");
     await expect(status).toContainText("Unfinished form saved ·");
     await expect(status.locator("time")).toHaveAttribute("datetime", /\d{4}-\d\d-\d\dT/);
-    await expect(actions.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
     await actions.scrollIntoViewIfNeeded();
     await expect(status).toBeInViewport();
     await expect(page.getByText("Form status and recovery details", { exact: true })).toHaveCount(
@@ -101,9 +100,7 @@ for (const scenario of [
   });
 }
 
-test("explicit unfinished save acknowledges saving and completion at the action row", async ({
-  page,
-}) => {
+test("unfinished save acknowledges saving and completion at the action row", async ({ page }) => {
   let finishSave: (() => void) | undefined;
   await page.route("**/api/operator/recovery/*", async (route) => {
     if (route.request().method() === "PUT")
@@ -113,12 +110,10 @@ test("explicit unfinished save acknowledges saving and completion at the action 
     await route.continue();
   });
   await page.goto("/maintenance?workflow=maintenance.issue.create");
-  await page.getByLabel("Summary (required)").fill("Acknowledged manual save");
+  await page.getByLabel("Summary (required)").fill("Acknowledged auto save");
   const actions = page.getByRole("group", { name: "Form actions", exact: true });
-  await actions.getByRole("button", { name: "Save unfinished form", exact: true }).click();
   await expect(actions.getByRole("status")).toHaveText("Saving unfinished form…");
   await expect.poll(() => !!finishSave).toBe(true);
   finishSave!();
   await expect(actions.getByRole("status")).toContainText("Unfinished form saved ·");
-  await expect(actions.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
 });

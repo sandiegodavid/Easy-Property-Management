@@ -1,19 +1,136 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { ParentBackLink } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { workflows } from "@epm/contracts/workflows";
+import { record, scalar, workflows, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader } from "./command";
+import { Fields, type Choices } from "./fields";
 import { useSaveCompletion } from "./saved-command";
 import { readResult } from "./reads";
 import { ContactList, IdentityDetail } from "./identity-detail";
 import { TenantDirectory } from "./tenant-directory";
 
+function TenantCreateFields({
+  schema,
+  values,
+  onChange,
+  disabled,
+  duplicateWarning,
+}: {
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  disabled: boolean;
+  duplicateWarning?: string;
+}) {
+  function fields(keys: string[]) {
+    return (
+      <Fields
+        schema={{
+          ...schema,
+          properties: Object.fromEntries(
+            keys
+              .filter((key) => schema.properties?.[key])
+              .map((key) => [key, schema.properties![key]]),
+          ),
+        }}
+        value={values}
+        onChange={(next) => onChange(record(next))}
+        disabled={disabled}
+        showChangeControls={false}
+        arrayLabels={{
+          contacts: {
+            item: "Contact",
+            add: "Add contact",
+            remove: "Remove",
+            addInHeading: true,
+            removeInHeading: true,
+          },
+        }}
+      />
+    );
+  }
+  const hasOfficialIds = Array.isArray(values.officialIds) && values.officialIds.length > 0;
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Tenant identity">
+        <h3>Identity</h3>
+        <div className="tidy-form-grid">{fields(["displayName", "partyKind"])}</div>
+      </section>
+      <section className="tidy-form-section" aria-label="Contact details">
+        {fields(["contacts"])}
+      </section>
+      <details className="tidy-form-section" open={hasOfficialIds}>
+        <summary>Official identification (optional)</summary>
+        {fields(["officialIds"])}
+      </details>
+      <section className="tidy-form-section" aria-label="Notes and preferences">
+        <h3>Notes &amp; preferences</h3>
+        {fields(["notes", "doNotContact"])}
+      </section>
+      {(duplicateWarning || values.confirmedNewParty === true) && (
+        <section className="tidy-form-section" role="alert" aria-label="Possible duplicate">
+          {duplicateWarning && <p>{duplicateWarning}</p>}
+          {fields(["confirmedNewParty"])}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function TenantProfileFields({
+  schema,
+  values,
+  onChange,
+  choices,
+  disabled,
+}: {
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  choices: Choices;
+  disabled: boolean;
+}) {
+  function fields(keys: string[]) {
+    return (
+      <Fields
+        schema={{
+          ...schema,
+          properties: Object.fromEntries(
+            keys
+              .filter((key) => schema.properties?.[key])
+              .map((key) => [key, schema.properties![key]]),
+          ),
+        }}
+        value={values}
+        onChange={(next) => onChange(record(next))}
+        choices={choices}
+        disabled={disabled}
+        showChangeControls={false}
+      />
+    );
+  }
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Official identification">
+        {fields(["officialIds"])}
+      </section>
+      <section className="tidy-form-section" aria-label="Tenant preferences">
+        <h3>Preferences &amp; notes</h3>
+        <div className="tidy-form-grid">{fields(["preferredContactMethodId", "doNotContact"])}</div>
+        {fields(["notes"])}
+      </section>
+    </div>
+  );
+}
+
 export function IdentityWorkspace() {
   const { completed, onSaved } = useSaveCompletion();
+  const routeLocation = useLocation();
   const [params] = useSearchParams();
+  const [duplicateWarning, setDuplicateWarning] = useState<string>();
   const id = params.get("identity"),
     definition = workflows.find((item) => item.formKey === params.get("workflow"));
   const target = params.get("target") ?? id ?? undefined,
@@ -115,38 +232,50 @@ export function IdentityWorkspace() {
     const editingContact = definition.formKey === "party.contact.update";
     const removingContact = definition.formKey === "party.contact.archive";
     const personEdit = editingName || addingContact || editingContact || removingContact;
+    const state = record(routeLocation.state);
+    const returnToState =
+      typeof state.returnTo === "string" &&
+      state.returnTo.startsWith("/") &&
+      !state.returnTo.startsWith("//")
+        ? state.returnTo
+        : undefined;
+    const backPath =
+      returnToState ??
+      (routeLocation.pathname === "/tenants" || party.data?.activeRoles?.includes("tenant")
+        ? `/tenants?identity=${party.data?.id ?? ""}`
+        : party.data?.activeRoles?.includes("client_owner")
+          ? `/owners/${party.data.id}/details`
+          : `/parties?identity=${party.data?.id ?? ""}`);
+    const choices: Choices = {
+      preferredContactMethodId:
+        party.data?.contactMethods
+          ?.filter((item) => item.status === "active")
+          .map((item) => ({
+            id: item.id,
+            label: `${item.methodKind}: ${item.displayValue}`,
+          })) ?? [],
+      replacementContactMethodId:
+        party.data?.contactMethods
+          ?.filter((item) => item.status === "active" && item.id !== child)
+          .map((item) => ({ id: item.id, label: item.displayValue })) ?? [],
+    };
     return (
       <div className={personEdit ? "person-edit-command" : undefined}>
-        {!completed &&
-          (personEdit && party.data ? (
-            <>
-              <ParentBackLink to={`/parties?identity=${party.data.id}`}>
-                ← Back to {party.data.displayName}
-              </ParentBackLink>
-              <p className="person-edit-context">
-                {addingContact
-                  ? "Adding contact details for "
-                  : editingContact
-                    ? "Editing contact details for "
-                    : removingContact
-                      ? "Removing contact details for "
-                      : "Changing the name for "}
-                <strong>{party.data.displayName}</strong>
-              </p>
-              {(editingContact || removingContact) && contact && <p>{contact.displayValue}</p>}
-            </>
-          ) : (
-            <p>
-              Name and contact changes are saved separately from tenant preferences. Before removing
-              a preferred contact, choose a replacement or confirm that no preference is needed.
+        {!completed && personEdit && party.data && (
+          <>
+            <ParentBackLink to={backPath}>← Back to {party.data.displayName}</ParentBackLink>
+            <p className="person-edit-context">
+              {addingContact
+                ? "Adding contact details for "
+                : editingContact
+                  ? "Editing contact details for "
+                  : removingContact
+                    ? "Removing contact details for "
+                    : "Changing the name for "}
+              <strong>{party.data.displayName}</strong>
             </p>
-          ))}
-        {!completed && definition.formKey === "tenant.profile.patch" && (
-          <p>
-            Official IDs are required before lease execution, not to save a tenant profile. Enter
-            only the last four letters or digits. Do not enter full document numbers or upload
-            scans.
-          </p>
+            {(editingContact || removingContact) && contact && <p>{contact.displayValue}</p>}
+          </>
         )}
         <CommandLoader
           onSaved={onSaved}
@@ -155,19 +284,56 @@ export function IdentityWorkspace() {
           childId={child}
           revision={revision}
           initial={initial}
-          choices={{
-            preferredContactMethodId:
-              party.data?.contactMethods
-                ?.filter((item) => item.status === "active")
-                .map((item) => ({
-                  id: item.id,
-                  label: `${item.methodKind}: ${item.displayValue}`,
-                })) ?? [],
-            replacementContactMethodId:
-              party.data?.contactMethods
-                ?.filter((item) => item.status === "active" && item.id !== child)
-                .map((item) => ({ id: item.id, label: item.displayValue })) ?? [],
-          }}
+          returnTo={returnToState ?? (party.data ? backPath : undefined)}
+          choices={choices}
+          renderFields={
+            definition.formKey === "tenant.create"
+              ? (values, locked, onChange) => (
+                  <TenantCreateFields
+                    schema={definition.schema}
+                    values={values}
+                    disabled={locked}
+                    onChange={onChange}
+                    duplicateWarning={duplicateWarning}
+                  />
+                )
+              : definition.formKey === "tenant.profile.patch"
+                ? (values, locked, onChange) => (
+                    <TenantProfileFields
+                      schema={definition.schema}
+                      values={values}
+                      choices={choices}
+                      disabled={locked}
+                      onChange={onChange}
+                    />
+                  )
+                : undefined
+          }
+          checkSource={
+            definition.formKey === "tenant.create"
+              ? async (values) => {
+                  const name = scalar(values.displayName, "").trim();
+                  if (!name || values.confirmedNewParty === true) {
+                    setDuplicateWarning(undefined);
+                    return;
+                  }
+                  const matches = readResult(
+                    await api.GET("/api/parties/selection", {
+                      params: { query: { search: name, limit: 5 } },
+                    }),
+                  );
+                  const exact = matches.items.find(
+                    (item) => item.displayName.trim().toLowerCase() === name.toLowerCase(),
+                  );
+                  if (exact) {
+                    const message = `An existing contact named "${exact.displayName}" already exists. Confirm below if you want to create a separate tenant.`;
+                    setDuplicateWarning(message);
+                    throw new Error(message);
+                  }
+                  setDuplicateWarning(undefined);
+                }
+              : undefined
+          }
         />
         {!completed && addingContact && party.data && (
           <>

@@ -110,7 +110,6 @@ test("manual source admission resumes a saved draft and reconciles a lost respon
   await page.getByRole("button", { name: "Add participants entry" }).click();
   await page.getByLabel("Role (required)").fill("reporter");
   await page.getByLabel("Address", { exact: true }).fill("private@example.test");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await expect(page.getByText("Private source testimony", { exact: true })).toHaveCount(0);
@@ -168,7 +167,6 @@ test("multipart import preserves ordered roles and rejects changed bytes after f
   await page.getByLabel("Source attachment files", { exact: true }).setInputFiles(files);
   await expect(page.getByLabel("Attachment 1 role")).toBeVisible();
   await page.getByLabel("Attachment 1 role").selectOption("raw_source");
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await page

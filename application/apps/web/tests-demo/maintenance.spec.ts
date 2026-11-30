@@ -125,7 +125,13 @@ test("category and priority filters narrow the issue list", async ({ page }) => 
 test("status filter shows the empty state when nothing matches", async ({ page }) => {
   await page.goto("/maintenance");
   const dir = directory(page);
-  await dir.getByRole("combobox", { name: "Status", exact: true }).selectOption("resolved");
+  const statuses = dir.getByRole("group", { name: "Issue status", exact: true });
+  for (const status of ["Open", "In progress", "Cancelled"]) {
+    const checkbox = statuses.getByRole("checkbox", { name: status, exact: true });
+    await checkbox.click();
+    await expect(checkbox).not.toBeChecked();
+  }
+  await expect(statuses.getByRole("checkbox", { name: "Resolved", exact: true })).toBeChecked();
   await expect(page).toHaveURL(/status=resolved/);
   await expect(
     dir.getByText("No maintenance issues match these filters.", { exact: true }),
@@ -147,7 +153,7 @@ test("opening an issue shows its quotes and returns to maintenance", async ({ pa
   await expect(
     detail
       .getByRole("region", { name: "Appointments", exact: true })
-      .getByRole("heading", { name: "Urgent under-sink leak", level: 3, exact: true }),
+      .getByRole("heading", { name: "Urgent under-sink leak", level: 4, exact: true }),
   ).toBeVisible();
   const quotes = detail.getByRole("region", {
     name: "Provider quote comparison table",
@@ -170,7 +176,7 @@ test("opening an issue shows its quotes and returns to maintenance", async ({ pa
   await expect(page.locator("a.maintenance-issue-card")).toHaveCount(ISSUE_SUMMARIES.length);
 });
 
-test("owner concerns tab shows the empty state", async ({ page }) => {
+test("owner concerns tab lists seeded concerns and filters to an empty state", async ({ page }) => {
   await page.goto("/maintenance");
   const ws = workspace(page);
   await ws
@@ -180,12 +186,15 @@ test("owner concerns tab shows the empty state", async ({ page }) => {
   await expect(page).toHaveURL(/tab=concerns/);
   await expect(ws.getByRole("heading", { name: "Owner concerns", exact: true })).toBeVisible();
   await expect(ws.getByRole("link", { name: "Record concern", exact: true })).toBeVisible();
+  const dir = directory(page);
   await expect(
-    directory(page).getByText(
-      "No matching recorded items on this page. This does not establish that no problems exist.",
-      { exact: true },
-    ),
+    dir.getByRole("link", { name: "Late rent follow-up and lease renewal outlook" }),
   ).toBeVisible();
+  await expect(
+    dir.getByRole("link", { name: "Heating repair timeline and quote approval" }),
+  ).toBeVisible();
+  await dir.getByRole("combobox", { name: "Status", exact: true }).selectOption("resolved");
+  await expect(dir.getByText("No matching items on this page.", { exact: true })).toBeVisible();
 });
 
 test("report issue opens the maintenance create workflow", async ({ page }) => {

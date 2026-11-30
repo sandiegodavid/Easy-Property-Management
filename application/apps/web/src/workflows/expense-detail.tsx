@@ -22,6 +22,23 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
         }),
       ),
   });
+  const expenseId = scalar(item.id);
+  const linkedIssues = useQuery({
+    queryKey: scope.key("expense-linked-issue", expenseId),
+    enabled: !!expenseId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/maintenance-issues", {
+          signal,
+          params: { query: { expenseId, pageSize: 5 } },
+        }),
+      ),
+  });
+  const linkedIssue = linkedIssues.data?.items[0];
+  const providerPartyId = scalar(item.providerPartyId);
+  const hasRefunds =
+    Boolean(item.activeRefundedAmount) && scalar(item.activeRefundedAmount) !== "0.00";
   return (
     <>
       <p className="record-detail-subtitle">
@@ -34,9 +51,28 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
         <h3>{scalar(item.description, "Recorded payment")}</h3>
         <MoneyFacts
           value={item}
-          fields={["amount", "activeRefundedAmount", "netAmount"]}
+          fields={hasRefunds ? ["amount", "activeRefundedAmount", "netAmount"] : ["amount"]}
           labels={{ amount: "Paid", activeRefundedAmount: "Refunded", netAmount: "Net expense" }}
         />
+        {providerPartyId && (
+          <p className="record-detail-note">
+            Paid to:{" "}
+            <Link to={`/providers/${providerPartyId}/details`}>
+              {scalar(item.payeeName, "View provider")}
+            </Link>
+          </p>
+        )}
+        {linkedIssue && (
+          <p className="record-detail-note">
+            Maintenance issue:{" "}
+            <Link to={`/maintenance?record=issue&id=${linkedIssue.id}`}>{linkedIssue.summary}</Link>{" "}
+            <span className="record-pill">
+              {linkedIssue.status
+                .replaceAll("_", " ")
+                .replace(/^./, (letter) => letter.toUpperCase())}
+            </span>
+          </p>
+        )}
         <MoneyFacts
           value={{
             ...item,
@@ -48,7 +84,7 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
                   (payer.error ? "Payer details unavailable" : "Loading payer…")),
           }}
           fields={[
-            "payeeName",
+            ...(!providerPartyId ? ["payeeName"] : []),
             "paidOn",
             "category",
             "paidBy",

@@ -36,7 +36,7 @@ test("home page shows the day heading, work queue tabs and summary scope", async
   const summary = homeRegion(page, "Home summary");
   await expect(summary.getByText("Scope: All properties.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
 });
 
 test("day heading summarizes items needing action", async ({ page }) => {

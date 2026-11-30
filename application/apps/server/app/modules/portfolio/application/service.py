@@ -1238,20 +1238,43 @@ class PortfolioService:
             today = as_of.astimezone(ZoneInfo(property.time_zone)).date().isoformat()
             if property.status != "active":
                 raise PortfolioError("Ownership can only be changed for an active property.")
-            if transaction.future_ownerships(property_id, effective):
-                raise PortfolioError(
-                    "Ownership changes cannot be scheduled before an existing future change."
+            future = transaction.future_ownerships(property_id, effective)
+            extending_initial = False
+            if future:
+                all_rows = transaction.all_ownerships(property_id)
+                has_scheduled_future = any(item.starts_on > today for item in future)
+                has_prior_history = any(
+                    item.ends_on is not None and item.ends_on > item.starts_on for item in all_rows
                 )
+                if has_scheduled_future:
+                    raise PortfolioError(
+                        "Ownership changes cannot be scheduled before an existing future change."
+                    )
+                if (
+                    effective > today
+                    or has_prior_history
+                    or transaction.ownerships_at(property_id, effective)
+                ):
+                    raise PortfolioError(
+                        "Ownership effective date cannot precede an active relationship."
+                    )
+                extending_initial = True
             resolved_inputs = self._resolve_ownership_inputs(
                 transaction, ownerships, correlation_id, now
             )
-            existing = transaction.ownerships_at(property_id, effective)
-            if effective > today and any(item.starts_on == effective for item in existing):
+            existing = (
+                future if extending_initial else transaction.ownerships_at(property_id, effective)
+            )
+            if (
+                not extending_initial
+                and effective > today
+                and any(item.starts_on == effective for item in existing)
+            ):
                 raise PortfolioError(
                     "Ownership changes cannot replace an existing change on the same date."
                 )
             prior_snapshot = [item.to_dict() for item in existing]
-            if sorted(
+            if not extending_initial and sorted(
                 (item.owner_kind, item.party_id or "", item.share_basis_points) for item in existing
             ) == sorted(
                 (item.owner_kind, item.party_id or "", item.share_basis_points)
@@ -1259,11 +1282,15 @@ class PortfolioService:
             ):
                 return existing
             for item in existing:
-                if effective < item.starts_on:
+                if not extending_initial and effective < item.starts_on:
                     raise PortfolioError(
                         "Ownership effective date cannot precede an active relationship."
                     )
-                ended = replace(item, ends_on=effective, ended_at=now)
+                ended = replace(
+                    item,
+                    ends_on=item.starts_on if extending_initial else effective,
+                    ended_at=now,
+                )
                 transaction.end_ownership(ended)
                 transaction.record_change(
                     entity_type="property_ownership",
@@ -2511,11 +2538,22 @@ class PortfolioService:
         as_of: datetime | None = None,
     ) -> dict[str, object]:
         instant = as_of or self._instant()
-        current = [
-            item
-            for item in ownerships
-            if active_on(item, instant.astimezone(ZoneInfo(property.time_zone)).date())
-        ]
+        current = sorted(
+            (
+                item
+                for item in ownerships
+                if active_on(item, instant.astimezone(ZoneInfo(property.time_zone)).date())
+            ),
+            key=lambda item: (
+                -(item.share_basis_points if item.share_basis_points is not None else -1),
+                0 if item.owner_kind == "local_operator" else 1,
+                parties[item.party_id].display_name.casefold()
+                if item.party_id and item.party_id in parties
+                else "",
+                item.starts_on,
+                item.id,
+            ),
+        )
         return {
             **property.to_dict(),
             "ownershipContext": ownership_context(current),

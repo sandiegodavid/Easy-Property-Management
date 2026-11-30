@@ -340,6 +340,12 @@ def require_complete_form(form_key, payload):
         "lease.end": ("actualMoveOutOn", "confirmed", "expectedSpaceRevision"),
         "lease.terminate": ("actualMoveOutOn", "endReason", "confirmed", "expectedSpaceRevision"),
         "lease.void": ("confirmed", "expectedSpaceRevision"),
+        "lease.correct_start_date": (
+            "contractStartsOn",
+            "occupancyStartsOn",
+            "reason",
+            "expectedSpaceRevision",
+        ),
         "lease.renewal.add": ("proposedStartsOn",),
         "lease.renewal.update": ("optionId",),
         "lease.renewal.decide": ("optionId", "status", "decidedOn"),
@@ -442,12 +448,10 @@ def require_complete_form(form_key, payload):
     }
     for field in required.get(form_key, ()):
         value = payload.get(field)
-        if (
-            value is None
-            or (field in {"confirmed", "operatorConfirmed"} and value is not True)
-            or (isinstance(value, str) and not value.strip())
-        ):
-            raise OperatorError("Complete and confirm the command before starting an attempt.")
+        if field in {"confirmed", "operatorConfirmed"} and value is not True:
+            raise OperatorError("Check the confirmation box before continuing.")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise OperatorError("Fill in all required fields before saving.")
     if form_key == "finance.rent_receipt.create":
         allocations = payload.get("allocations") or ()
         if not 1 <= len(allocations) <= MAX_FINANCE_RECEIPT_ALLOCATIONS or any(
@@ -616,6 +620,7 @@ def compose_command_forms(tasks, communications, issues, portfolio):
                 "lease.end": "ended",
                 "lease.terminate": "terminated",
                 "lease.void": "void",
+                "lease.correct_start_date": "correct_start_date",
                 "lease.renewal.add": "add_renewal_option",
                 "lease.renewal.update": "update_renewal_option",
                 "lease.renewal.decide": "decide_renewal_option",

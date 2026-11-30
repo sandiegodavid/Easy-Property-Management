@@ -22,6 +22,7 @@ import { MoneyLateFeesQueue } from "./late-fees";
 import { ExpenseEvidenceArchive, ExpenseFilters } from "./expense-context";
 import { DepositFilters, DepositEvidenceArchive } from "./deposit-context";
 import { CheckFilters } from "./check-context";
+import { MoneyPropertySelect } from "./money-named-filters";
 import { OwnerReportFilters } from "./owner-report-context";
 import { partyNames } from "../shared/party-names";
 import { formatDate, formatUsd } from "../shared/presentation";
@@ -563,12 +564,16 @@ function MoneyDirectory({
       )}
       {tab === "rent" && (
         <DynamicFilterForm
+          key={`rent-filters:${propertyId ?? ""}`}
           className="money-directory-filters"
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
             const next = new URLSearchParams(params);
-            for (const key of ["status", "timeliness", "dueFrom", "dueTo"]) {
+            const nextProperty = data.get("propertyId");
+            const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
+            if (nextPropertyId !== (propertyId ?? "")) next.delete("leaseId");
+            for (const key of ["propertyId", "status", "timeliness", "dueFrom", "dueTo"]) {
               const value = data.get(key);
               if (typeof value === "string" && value) next.set(key, value);
               else next.delete(key);
@@ -578,6 +583,7 @@ function MoneyDirectory({
             setParams(next, { replace: true, preventScrollReset: true });
           }}
         >
+          <MoneyPropertySelect value={propertyId ?? ""} />
           <label>
             Payment status
             <select name="status" defaultValue={params.get("status") ?? ""}>
@@ -635,7 +641,7 @@ function MoneyDirectory({
           <Link to={`/owners/${ownerId}/money`}>Owner money context</Link>
         </p>
       )}
-      {leaseId && <Link to={`/leases/${leaseId}/details`}>Lease and rent terms</Link>}
+      {leaseId && <Link to={`/leases/${leaseId}`}>Lease and rent terms</Link>}
       {(tab === "rent" || tab === "checks") && !leaseId && (
         <p>
           Open a Lease from <Link to="/leasing">Leasing</Link> to review its schedule and record

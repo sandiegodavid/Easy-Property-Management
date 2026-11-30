@@ -394,7 +394,17 @@ class LeaseService:
             today=_zone_today(zones.get(record[0].space_id)),
         )
 
-    def directory_page(self, *, identity, status=None, property_id=None, cursor=None, limit=25):
+    def directory_page(
+        self,
+        *,
+        identity,
+        status=None,
+        property_id=None,
+        tenant_party_id=None,
+        space_id=None,
+        cursor=None,
+        limit=25,
+    ):
         if type(limit) is not int or not 1 <= limit <= MAX_DIRECTORY_PAGE_SIZE:
             raise LeaseError("Lease page size must be between 1 and 100.")
         if status is not None and status not in LEASE_STATUSES:
@@ -406,7 +416,13 @@ class LeaseService:
             scope.update(
                 cursor_scope(
                     identity=identity,
-                    filters={"status": status, "propertyId": property_id, "limit": limit},
+                    filters={
+                        "status": status,
+                        "propertyId": property_id,
+                        "tenantPartyId": tenant_party_id,
+                        "spaceId": space_id,
+                        "limit": limit,
+                    },
                     marker=marker,
                     instant=instant,
                 )
@@ -423,6 +439,8 @@ class LeaseService:
         rows, total = self.unit_of_work.lease_directory_page(
             status=status,
             property_id=property_id,
+            tenant_party_id=tenant_party_id,
+            space_id=space_id,
             resolve_cursor=resolve,
             limit=limit,
         )
@@ -1418,6 +1436,173 @@ class LeaseService:
                 expected_lease_revision,
                 idempotency_key,
                 {"confirmed": confirmed, "expectedSpaceRevision": expected_revision},
+            ),
+            now=now,
+            correlation=correlation,
+            response_kind="timeline",
+        )
+
+    def correct_start_date(
+        self,
+        lease_id: str,
+        *,
+        contract_starts_on: str,
+        occupancy_starts_on: str | None = None,
+        reason: str,
+        expected_revision: int,
+        expected_lease_revision: int,
+        idempotency_key: str,
+    ) -> dict[str, object]:
+        _timeline_concurrency(expected_revision, idempotency_key)
+        new_start = _date(contract_starts_on, "Contract start date")
+        explicit_occ = (
+            _date(occupancy_starts_on, "Occupancy start date")
+            if occupancy_starts_on is not None
+            else None
+        )
+        reason_text = _text(reason, "Correction reason", 1000)
+        correlation, now = str(uuid4()), _now()
+
+        def write(tx: LeaseTransaction) -> tuple[str, dict[str, object] | None]:
+            lease = _required_lease(tx, lease_id)
+            if lease.status != "executed":
+                raise LeaseError("Only an executed lease can have its start date corrected.")
+            if tx.has_rent_expectations(lease.id):
+                raise LeaseConflictError(
+                    "Start date cannot be corrected after rent expectations have been generated."
+                )
+            if tx.has_active_financial_activity(lease.id):
+                raise LeaseConflictError(
+                    "Start date cannot be corrected after rent or deposit payments exist."
+                )
+            new_occ = (
+                explicit_occ
+                if explicit_occ is not None
+                else (
+                    new_start
+                    if lease.occupancy_starts_on == lease.contract_starts_on
+                    else lease.occupancy_starts_on
+                )
+            )
+            if lease.contract_ends_on is not None and new_start >= lease.contract_ends_on:
+                raise LeaseError("Contract start date must precede the contract end date.")
+            if new_occ < new_start or (
+                lease.contract_ends_on is not None and new_occ >= lease.contract_ends_on
+            ):
+                raise LeaseError("Occupancy start must fall within the contract range.")
+            terms = tx.terms(lease.id)
+            if not terms:
+                raise LeaseConflictError("The lease is missing its initial terms.")
+            if len(terms) > 1 and new_start >= terms[1].effective_on:
+                raise LeaseError("Contract start date must precede the next lease term.")
+            old_start = lease.contract_starts_on
+            old_occ = lease.occupancy_starts_on
+            if new_start == old_start and new_occ == old_occ:
+                return lease.id, None
+
+            operation: dict[str, object] | None = None
+            if new_occ != old_occ:
+                periods = tx.occupancy_periods(lease.space_id)
+                owned = next(
+                    (
+                        item
+                        for item in periods
+                        if item.source_kind == "lease"
+                        and item.source_id == lease.id
+                        and item.record_state == "valid"
+                        and item.occupancy_status == "occupied"
+                    ),
+                    None,
+                )
+                if owned is None:
+                    raise LeaseConflictError("The lease-owned occupancy period is missing.")
+                if owned.ends_on is not None and new_occ >= owned.ends_on:
+                    raise LeaseError("Occupancy start date must precede the occupancy end date.")
+                predecessor = next(
+                    (
+                        item
+                        for item in periods
+                        if item.id != owned.id
+                        and item.record_state == "valid"
+                        and item.ends_on == owned.starts_on
+                    ),
+                    None,
+                )
+                replacements: list[SpaceOccupancyPeriod] = [replace(owned, starts_on=new_occ)]
+                authorized: set[str] = set()
+                if predecessor is not None:
+                    if predecessor.source_kind != "manual" or new_occ <= predecessor.starts_on:
+                        raise LeaseConflictError(
+                            "Start date conflicts with an earlier occupancy period on this unit."
+                        )
+                    replacements.append(replace(predecessor, ends_on=new_occ))
+                    authorized.add(predecessor.id)
+                operation = self._apply_lease_timeline(
+                    tx,
+                    lease,
+                    "correct_start_date",
+                    now,
+                    correlation,
+                    replacements=tuple(replacements),
+                    inserts=(),
+                    expected_revision=expected_revision,
+                    idempotency_key=idempotency_key,
+                    request_context={
+                        "contractStartsOn": new_start,
+                        "occupancyStartsOn": new_occ,
+                        "reason": reason_text,
+                    },
+                    authorized_replacement_ids=frozenset(authorized),
+                )
+
+            updated_lease = replace(
+                lease,
+                contract_starts_on=new_start,
+                occupancy_starts_on=new_occ,
+                updated_at=now,
+            )
+            participants = tx.participants(lease.id)
+            updated_participants = []
+            for participant in participants:
+                participant_start = (
+                    new_start
+                    if participant.starts_on == old_start or participant.starts_on < new_start
+                    else participant.starts_on
+                )
+                _participant_range(updated_lease, participant_start, participant.ends_on)
+                if participant_start != participant.starts_on:
+                    updated_participants.append(replace(participant, starts_on=participant_start))
+
+            tx.replace_lease(updated_lease)
+            if terms[0].effective_on != new_start:
+                tx.replace_term(replace(terms[0], effective_on=new_start))
+            for participant in updated_participants:
+                tx.replace_participant(participant)
+            tx.record_change(
+                entity_type="lease",
+                entity_id=lease.id,
+                action="start_date_corrected",
+                before=lease.to_dict(),
+                after=updated_lease.to_dict(),
+                reason=reason_text,
+                correlation_id=correlation,
+            )
+            return lease.id, operation
+
+        return self._command_write(
+            write,
+            LeaseCommandIdentity(
+                "correct_start_date",
+                "lease",
+                lease_id,
+                expected_lease_revision,
+                idempotency_key,
+                {
+                    "contractStartsOn": new_start,
+                    "occupancyStartsOn": explicit_occ,
+                    "reason": reason_text,
+                    "expectedSpaceRevision": expected_revision,
+                },
             ),
             now=now,
             correlation=correlation,

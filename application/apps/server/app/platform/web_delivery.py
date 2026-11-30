@@ -62,7 +62,6 @@ SECTIONS = {
     },
     "leases": {
         "overview",
-        "details",
         "participants",
         "terms",
         "renewals",

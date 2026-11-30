@@ -140,7 +140,10 @@ class _Transaction:
         return [
             dict(row)
             for row in self.connection.execute(
-                query.order_by(SecurityDepositAccountModel.created_at.desc())
+                query.order_by(
+                    SecurityDepositAccountModel.created_at.desc(),
+                    SecurityDepositAccountModel.id.desc(),
+                )
             ).mappings()
         ]
 

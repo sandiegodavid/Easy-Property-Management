@@ -39,6 +39,6 @@ External-effect operations can have uncertain results. Follow original-key looku
 
 ## Dashboard scheduling
 
-Under **Settings → Home**, choose **Automatic refresh**: every 1, 5, 10, 15 or 30 minutes. The default is **5 minutes**. This browser preference saves automatically and survives reloads; it is not included in workspace backups. Home refreshes its cards while visible, and Needs action may update sooner when a deadline or follow-up becomes due. Use **Refresh** to check immediately.
+Under **Settings → Home**, choose **Automatic refresh**: every 1, 5, 10, 15 or 30 minutes. The default is **5 minutes**. This browser preference saves automatically and survives reloads; it is not included in workspace backups. Home refreshes its cards while visible, and Needs action may update sooner when a deadline or follow-up becomes due.
 
 Home uses live reads, not a snapshot cache or a Dashboard cron job. Background scheduling independent of an open browser remains deferred.

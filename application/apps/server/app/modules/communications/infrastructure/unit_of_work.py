@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.communications.application.ports import CommunicationContextOperations
@@ -69,7 +69,11 @@ class _Transaction:
         rows = self.connection.execute(
             select(CommunicationParticipantModel)
             .where(CommunicationParticipantModel.communication_id == communication_id)
-            .order_by(CommunicationParticipantModel.id)
+            .order_by(
+                CommunicationParticipantModel.role,
+                func.lower(CommunicationParticipantModel.party_display_name_snapshot),
+                CommunicationParticipantModel.id,
+            )
         ).mappings()
         return [CommunicationParticipant(**dict(row)) for row in rows]
 
@@ -77,7 +81,11 @@ class _Transaction:
         rows = self.connection.execute(
             select(CommunicationLinkModel)
             .where(CommunicationLinkModel.communication_id == communication_id)
-            .order_by(CommunicationLinkModel.id)
+            .order_by(
+                CommunicationLinkModel.entity_type,
+                CommunicationLinkModel.entity_id,
+                CommunicationLinkModel.id,
+            )
         ).mappings()
         return [CommunicationLink(**dict(row)) for row in rows]
 

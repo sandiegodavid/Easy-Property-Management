@@ -58,7 +58,12 @@ class SQLitePartyUnitOfWork:
             methods = (
                 session.query(PartyContactMethodModel)
                 .filter_by(party_id=party_id)
-                .order_by(PartyContactMethodModel.created_at)
+                .order_by(
+                    PartyContactMethodModel.created_at,
+                    PartyContactMethodModel.method_kind,
+                    func.lower(PartyContactMethodModel.display_value),
+                    PartyContactMethodModel.id,
+                )
                 .all()
             )
             return _party(party), [_method(item) for item in methods]
@@ -90,7 +95,9 @@ class SQLitePartyOperations(PartyTransactionOperations):
         return Party(**dict(row)) if row else None
 
     def list_parties(self, connection, *, include_archived: bool = False) -> list[Party]:
-        query = PartyModel.__table__.select().order_by(PartyModel.display_name)
+        query = PartyModel.__table__.select().order_by(
+            func.lower(PartyModel.display_name), PartyModel.id
+        )
         if not include_archived:
             query = query.where(PartyModel.archived_at.is_(None))
         return [Party(**dict(row)) for row in connection.execute(query).mappings()]
@@ -130,7 +137,12 @@ class SQLitePartyOperations(PartyTransactionOperations):
             connection.execute(
                 PartyContactMethodModel.__table__.select()
                 .where(PartyContactMethodModel.party_id == party_id)
-                .order_by(PartyContactMethodModel.created_at)
+                .order_by(
+                    PartyContactMethodModel.created_at,
+                    PartyContactMethodModel.method_kind,
+                    func.lower(PartyContactMethodModel.display_value),
+                    PartyContactMethodModel.id,
+                )
             )
             .mappings()
             .all()
@@ -186,7 +198,12 @@ class SQLitePartyOperations(PartyTransactionOperations):
             rows = session.execute(
                 select(PartyContactMethodModel)
                 .where(PartyContactMethodModel.party_id.in_(party_ids))
-                .order_by(PartyContactMethodModel.created_at)
+                .order_by(
+                    PartyContactMethodModel.created_at,
+                    PartyContactMethodModel.method_kind,
+                    func.lower(PartyContactMethodModel.display_value),
+                    PartyContactMethodModel.id,
+                )
             ).scalars()
             for row in rows:
                 result[row.party_id].append(_method(row))
@@ -298,7 +315,12 @@ class _Transaction:
             self.connection.execute(
                 PartyContactMethodModel.__table__.select()
                 .where(PartyContactMethodModel.party_id == party_id)
-                .order_by(PartyContactMethodModel.created_at)
+                .order_by(
+                    PartyContactMethodModel.created_at,
+                    PartyContactMethodModel.method_kind,
+                    func.lower(PartyContactMethodModel.display_value),
+                    PartyContactMethodModel.id,
+                )
             )
             .mappings()
             .all()

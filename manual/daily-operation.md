@@ -32,7 +32,7 @@ Use the **← Back to …** link at the top of a detail or form page to return t
 
 Home and Settings remain available. Hidden destinations are under **More**. Use **Search (Ctrl/⌘ K)** for supported record metadata; it does not search every attachment or raw source message. Include archived records when needed. If a continuation expires or recorded sources change, use the offered Restart while retaining filters.
 
-Tasks and Conversations are available through contextual links and work navigation. For direct access, replace `/home` in your local URL with `/tasks`, `/conversations`, `/maintenance?tab=concerns`, `/tenants` or `/settings/recovery` as appropriate.
+**Tasks** is available directly from the **Tasks** button in the **Home** header (`/tasks`) as well as contextual **Add task** links on Property Maintenance, Lease details, and Owner Overview. Conversations and Retained sources are available through contextual links or `/conversations`. For direct access, replace `/home` in your local URL with `/tasks`, `/conversations`, `/maintenance?tab=concerns`, `/tenants` or `/settings/recovery` as appropriate.
 
 ## Expand an item
 
@@ -54,19 +54,23 @@ Home compares scheduled times in your browser's time zone. When a property's sch
 
 Home includes unresolved obligations on archived properties. All-properties scope also includes Tasks without a property; a property filter excludes those unlinked Tasks. Home provides a **Property** dropdown alongside horizon and money date filters; contextual links also preserve the selected property. Home and directory filters apply automatically: choices update immediately, and typed values and dates update after a short pause. There is no Apply or Search button. Correct an invalid date range or incomplete record ID to apply those filters.
 
-The default money period is the full calendar month selected from server UTC time; it is not month-to-date. Property business dates use their stored time zones. Cross-zone appointments show their zone. Different sections may have different captured times.
+The default money period is the full calendar month in your browser's local time zone; it is not month-to-date. Property business dates use their stored time zones. Cross-zone appointments show their zone. Different sections may have different captured times.
 
-Home loads asynchronously. **Refresh Home** starts a read; use Retry for a failed section. Checks for items needing action run on entry, focus, changes, due transitions and periodically while visible. New work can display **New items need attention**; use the offered update action while preserving your current form. Older lists and unavailable sources must not be read as an all-clear. No Dashboard cron or closed-app alert service is installed.
+Home loads asynchronously; use Retry for a failed section. Checks for items needing action run on entry, focus, changes, due transitions and periodically while visible. New work can display **New items need attention**; use the offered update action while preserving your current form. Older lists and unavailable sources must not be read as an all-clear. No Dashboard cron or closed-app alert service is installed.
 
 ## Information review
 
 Information review checks whether the app has enough recorded information for an area and whether it needs your review. It is not insurance or maintenance-service coverage. **Needs review** is an information prompt, not necessarily a property problem.
 
-1. In the relevant Property/Owner workspace, choose an area card or link such as **Review maintenance** or **Review occupancy**. The page is titled **Maintenance information review** or **Occupancy information review**. Property Overview places these cards above the detailed sections; items needing review appear first, and **Not applicable** property cards cannot be opened.
+1. In the relevant Property/Owner workspace, choose an actionable area card or link such as **Review maintenance** or **Review occupancy**. The page is titled **Maintenance information review** or **Occupancy information review**. Property and Owner Overviews show only areas needing review or missing required information (and hide the section when nothing needs review).
 2. Read the area, source facts and why it needs attention.
 3. Correct missing records in their owning workflow, then refresh the area.
 4. If manual review is requested, enter the allowed reason/date and submit the explicit review action.
 5. Choose Not applicable only when the source rules offer it and the reason is true. Required gaps remain until the underlying records are corrected.
+
+For **Review maintenance**, open the property and go to **Overview**. The card is under **Information review**.
+
+In the **Properties** and **Owners** directories, a card shows review shortcuts only when information is missing or needs review. On owner cards, each shortcut identifies the property and rental unit. Choose a shortcut to open the relevant record or setup form. Open the property’s or owner’s **Overview** to see its full review section, including maintenance and recorded information.
 
 The **Next step** action follows the missing information: unclassified occupancy or leasing status opens classification, missing rent schedules open rent synchronization, and missing deposit tracking opens deposit-account setup. Conflicting occupancy or lease/term records open the relevant records for review instead of assuming a new record is needed. **Not applicable** explains that no setup is needed and offers no creation shortcut. Maintenance review opens the property's issue list. Opening a form does not save changes; complete its normal review and confirmation steps, then return and refresh the information review.
 
@@ -76,7 +80,7 @@ A later relevant source change may require renewed review. Maintenance acknowled
 
 A saved **unfinished form** is input, not an official record. An official Lease/Inspection/settlement draft is a separate stored draft and still does not mean execution/finalization/approval.
 
-Forms autosave incomplete input and show saving, saved, or failed feedback. Use **Save and close** to confirm the saved input before returning to **Unfinished forms**. **Save unfinished form** saves without leaving the editor. **Discard…** removes unfinished input after confirmation; it does not delete an existing property, payment, lease, or other official record. Files and credentials must be selected/entered again after restart.
+Forms autosave incomplete input automatically and show saving, saved, or failed feedback (with **Retry saving unfinished form** if a save fails). Use **Save and close** to confirm the saved input before returning to **Unfinished forms**. **Discard…** removes unfinished input after confirmation; it does not delete an existing property, payment, lease, or other official record. Files and credentials must be selected/entered again after restart.
 
 The list groups **Check submissions** before **Continue editing** and shows a recognizable property name or task title when available. **Continue editing** opens retained input and, in a hosted workspace, automatically acquires available editing access. If another editor owns it, the form explains the restriction and offers explicit **Take over editing**; it never takes over automatically.
 

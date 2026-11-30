@@ -1,5 +1,5 @@
 import { fieldSchema, record, type RequestSchema } from "@epm/contracts/workflows";
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { leasingStatusLabels } from "../shared/leasing-status";
 import { OfficialIdFields } from "./official-id-fields";
 import {
@@ -15,7 +15,7 @@ export type Choices = Record<string, Choice[]>;
 export function label(name: string) {
   const overrides: Record<string, string> = {
     displayName: "Display name",
-    confirmed: "I confirm this lifecycle change",
+    confirmed: "I confirm this action",
     confirmedNewParty: "I reviewed possible duplicates and confirm this is a new identity",
     doNotContact: "Do not contact",
     partyId: "Person or business",
@@ -39,6 +39,16 @@ export function label(name: string) {
     methodKind: "Contact type",
     isPrimary: "Make primary for this contact type",
     contractEndsOn: "Contract end boundary (exclusive)",
+    receivedByPartyId: "Received by",
+    timelinessReviews: "Payment timing reviews",
+    scheduleAnchorOn: "Billing cycle start date",
+    isProrated: "Prorated",
+    prorationNumeratorDays: "Prorated days billed",
+    prorationDenominatorDays: "Total days in period",
+    responsibilityEndsOn: "Rent responsibility ends",
+    responsibilityEndsOnOverride: "Custom rent end date",
+    responsibilityBoundaryOn: "Rent end date",
+    responsibilityOverrideReason: "Rent end date override reason",
   };
   return (
     overrides[name] ??
@@ -55,24 +65,47 @@ function seed(schema: RequestSchema): unknown {
   if (shape.type === "boolean") return false;
   return "";
 }
-export function clean(schema: RequestSchema, value: unknown): unknown {
+const DOLLAR_STRING_FIELDS = new Set(["amount", "calculatorPrincipal"]);
+const DOLLAR_INPUT_PATTERN = /^\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/;
+
+export function normalizeDollarString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !DOLLAR_INPUT_PATTERN.test(trimmed)) return raw;
+  const cleaned = trimmed.replace(/^\$/, "").replaceAll(",", "");
+  const [wholeRaw, fracRaw = ""] = cleaned.split(".");
+  const whole = BigInt(wholeRaw).toString();
+  const frac = fracRaw.padEnd(2, "0");
+  return `${whole}.${frac}`;
+}
+
+export function clean(schema: RequestSchema, value: unknown, key?: string): unknown {
   const shape = fieldSchema(schema);
   if (value === undefined || value === "") return undefined;
   if (value === null) return null;
+  if (shape.type === "string" && typeof value === "string" && key && DOLLAR_STRING_FIELDS.has(key))
+    return normalizeDollarString(value);
   if (shape.type === "object")
     return Object.fromEntries(
       Object.entries(record(value))
-        .filter(([key]) => !!shape.properties?.[key])
+        .filter(([childKey]) => !!shape.properties?.[childKey])
         .filter(
-          ([key]) => key !== "availableOn" || record(value).availabilityStatus === "available_on",
+          ([childKey]) =>
+            childKey !== "availableOn" || record(value).availabilityStatus === "available_on",
         )
-        .map(([key, child]) => [key, clean(shape.properties![key], child)])
+        .map(([childKey, child]) => [childKey, clean(shape.properties![childKey], child, childKey)])
         .filter(([, child]) => child !== undefined),
     );
   if (shape.type === "array" && Array.isArray(value))
     return value.map((child) => clean(shape.items ?? {}, child));
   return value;
 }
+
+type RenderField = (field: {
+  key: string;
+  value: unknown;
+  required: boolean;
+  onChange: (next: unknown) => void;
+}) => ReactNode | undefined;
 
 export function Fields({
   schema,
@@ -84,6 +117,8 @@ export function Fields({
   showChangeControls = true,
   compactChangeControls = false,
   fieldLabels = {},
+  arrayLabels = {},
+  renderField,
 }: {
   schema: RequestSchema;
   value: unknown;
@@ -94,7 +129,20 @@ export function Fields({
   showChangeControls?: boolean;
   compactChangeControls?: boolean;
   fieldLabels?: Record<string, string>;
+  arrayLabels?: Record<
+    string,
+    {
+      item: string;
+      add: string;
+      remove: string;
+      addInHeading?: boolean;
+      removeInHeading?: boolean;
+      itemClassName?: string;
+    }
+  >;
+  renderField?: RenderField;
 }) {
+  const arrayId = useId();
   const defaultZone = useDefaultTimeZone();
   const [displayZones, setDisplayZones] = useState<Record<string, string>>({});
   const shape = fieldSchema(schema);
@@ -210,7 +258,20 @@ export function Fields({
             }
             onChange(replacement);
           };
+          const custom = renderField?.({
+            key,
+            value: current,
+            required: !!shape.required?.includes(key),
+            onChange: update,
+          });
+          if (custom !== undefined)
+            return (
+              <div className="workflow-field" key={key}>
+                {custom}
+              </div>
+            );
           const nullable = child.anyOf?.some((item) => item.type === "null");
+          const clearedWithControl = showChangeControls && current === null;
           const options = choices[key];
           if ((key === "partyId" || key === "inlineParty") && values.ownerKind === "local_operator")
             return null;
@@ -246,6 +307,8 @@ export function Fields({
                       disabled={disabled}
                       showChangeControls={showChangeControls}
                       fieldLabels={fieldLabels}
+                      arrayLabels={arrayLabels}
+                      renderField={renderField}
                       compactChangeControls={compactChangeControls}
                     />
                     {!shape.required?.includes(key) && (
@@ -274,69 +337,110 @@ export function Fields({
                 />
               );
             const items: unknown[] = Array.isArray(current) ? current : [];
+            const labels = arrayLabels[key];
+            const itemName = labels?.item ?? name;
             const arrayRequired =
               Boolean(shape.required?.includes(key)) || (childShape.minItems ?? 0) > 0;
+            const arrayHeading = arrayRequired ? `${name} (required)` : name;
+            const arrayHeadingId = labels?.addInHeading ? `${arrayId}-${key}` : undefined;
+            const add = (
+              <button
+                type="button"
+                disabled={disabled || items.length >= Math.min(childShape.maxItems ?? 100, 100)}
+                onClick={() => update([...items, seed(childShape.items ?? {})])}
+              >
+                {labels?.add ?? `Add ${name.toLowerCase()} entry`}
+              </button>
+            );
             return (
-              <fieldset key={key}>
-                <legend>{arrayRequired ? `${name} (required)` : name}</legend>
-                {items.map((item, index) => (
-                  <fieldset key={index}>
-                    <legend>
-                      {name} {index + 1}
-                    </legend>
-                    {fieldSchema(childShape.items ?? {}).type === "object" ? (
-                      <Fields
-                        schema={childShape.items ?? {}}
-                        value={item}
-                        onChange={(next) =>
-                          update(items.map((old, position) => (position === index ? next : old)))
-                        }
-                        path={`${fieldPath}.${index}`}
-                        choices={choices}
-                        disabled={disabled}
-                        showChangeControls={showChangeControls}
-                        fieldLabels={fieldLabels}
-                        compactChangeControls={compactChangeControls}
-                      />
-                    ) : (
-                      <label>
-                        {name} {index + 1}
-                        <select
-                          value={typeof item === "string" ? item : ""}
-                          disabled={disabled}
-                          onChange={(event) =>
-                            update(
-                              items.map((old, position) =>
-                                position === index ? event.target.value : old,
-                              ),
-                            )
-                          }
-                        >
-                          <option value="">Choose…</option>
-                          {(options ?? []).map((option) => (
-                            <option key={option.id} value={option.id}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
+              <fieldset key={key} aria-labelledby={arrayHeadingId}>
+                {arrayHeadingId ? (
+                  <legend className="workflow-array-heading">
+                    <span id={arrayHeadingId}>{arrayHeading}</span>
+                    {add}
+                  </legend>
+                ) : (
+                  <legend>{arrayHeading}</legend>
+                )}
+                {items.map((item, index) => {
+                  const headingId = labels?.removeInHeading
+                    ? `${arrayId}-${key}-${index}`
+                    : undefined;
+                  const remove = (
                     <button
                       type="button"
                       disabled={disabled}
+                      aria-describedby={headingId}
+                      className={headingId ? "workflow-array-remove" : undefined}
                       onClick={() => update(items.filter((_, position) => position !== index))}
                     >
-                      Remove {name.toLowerCase()} {index + 1}
+                      {labels?.remove ?? `Remove ${name.toLowerCase()} ${index + 1}`}
                     </button>
-                  </fieldset>
-                ))}
-                <button
-                  type="button"
-                  disabled={disabled || items.length >= Math.min(childShape.maxItems ?? 100, 100)}
-                  onClick={() => update([...items, seed(childShape.items ?? {})])}
-                >
-                  Add {name.toLowerCase()} entry
-                </button>
+                  );
+                  return (
+                    <fieldset
+                      key={index}
+                      aria-labelledby={headingId}
+                      className={labels?.itemClassName}
+                    >
+                      {headingId ? (
+                        <legend className="workflow-array-heading">
+                          <span id={headingId}>
+                            {itemName} {index + 1}
+                          </span>
+                          {remove}
+                        </legend>
+                      ) : (
+                        <legend>
+                          {itemName} {index + 1}
+                        </legend>
+                      )}
+                      {fieldSchema(childShape.items ?? {}).type === "object" ? (
+                        <Fields
+                          schema={childShape.items ?? {}}
+                          value={item}
+                          onChange={(next) =>
+                            update(items.map((old, position) => (position === index ? next : old)))
+                          }
+                          path={`${fieldPath}.${index}`}
+                          choices={choices}
+                          disabled={disabled}
+                          showChangeControls={showChangeControls}
+                          fieldLabels={fieldLabels}
+                          arrayLabels={arrayLabels}
+                          renderField={renderField}
+                          compactChangeControls={compactChangeControls}
+                        />
+                      ) : (
+                        <label>
+                          {itemName} {index + 1}
+                          <select
+                            value={typeof item === "string" ? item : ""}
+                            disabled={disabled}
+                            onChange={(event) =>
+                              update(
+                                items.map((old, position) =>
+                                  position === index ? event.target.value : old,
+                                ),
+                              )
+                            }
+                          >
+                            <option value="">
+                              {key === "receivedByPartyId" ? "You (default)" : "Choose…"}
+                            </option>
+                            {(options ?? []).map((option) => (
+                              <option key={option.id} value={option.id}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {!headingId && remove}
+                    </fieldset>
+                  );
+                })}
+                {!arrayHeadingId && add}
               </fieldset>
             );
           }
@@ -367,11 +471,13 @@ export function Fields({
             dueTimezone: "Due time zone",
             remindTimezone: "Reminder time zone",
             followUpTimezone: "Follow up timezone",
+            occurredTimezone: "Time zone",
           };
           const instantFields: Record<string, [string, string]> = {
             dueAtUtc: ["Due at", "dueTimezone"],
             remindAtUtc: ["Remind at", "remindTimezone"],
             followUpAt: ["Follow up at", "followUpTimezone"],
+            occurredAtUtc: ["When it happened", "occurredTimezone"],
           };
           if (zoneFields[key])
             return (
@@ -430,14 +536,17 @@ export function Fields({
                   }
                 />
                 {!hasZoneField && (
-                  <TimeZoneSelect
-                    label={zoneFields[zoneKey]}
-                    value={timeZone}
-                    disabled={disabled}
-                    onChange={(next) =>
-                      setDisplayZones((zones) => ({ ...zones, [fieldPath]: next }))
-                    }
-                  />
+                  <details className="task-exact-time-details">
+                    <summary>Time zone ({timeZone})</summary>
+                    <TimeZoneSelect
+                      label={zoneFields[zoneKey]}
+                      value={timeZone}
+                      disabled={disabled}
+                      onChange={(next) =>
+                        setDisplayZones((zones) => ({ ...zones, [fieldPath]: next }))
+                      }
+                    />
+                  </details>
                 )}
                 {changeOptions}
               </div>
@@ -461,7 +570,7 @@ export function Fields({
                   {shape.required?.includes(key) && " (required)"}
                   {childShape.enum || options ? (
                     <select
-                      disabled={disabled || current === null}
+                      disabled={disabled || clearedWithControl}
                       value={typeof current === "string" ? current : ""}
                       onChange={(event) => {
                         const selected = event.target.value;
@@ -475,7 +584,9 @@ export function Fields({
                         } else update(selected);
                       }}
                     >
-                      <option value="">Choose…</option>
+                      <option value="">
+                        {key === "receivedByPartyId" ? "You (default)" : "Choose…"}
+                      </option>
                       {childShape.enum
                         ? childShape.enum.map((option) => (
                             <option key={option} value={option}>
@@ -499,14 +610,14 @@ export function Fields({
                     childShape.maxLength > 500 &&
                     (key !== "value" || values.methodKind === "mailing_address") ? (
                     <textarea
-                      disabled={disabled || current === null}
+                      disabled={disabled || clearedWithControl}
                       maxLength={childShape.maxLength}
                       value={typeof current === "string" ? current : ""}
                       onChange={(event) => update(event.target.value)}
                     />
                   ) : (
                     <input
-                      disabled={disabled || current === null}
+                      disabled={disabled || clearedWithControl}
                       type={
                         childShape.type === "integer"
                           ? "number"
@@ -514,12 +625,28 @@ export function Fields({
                             ? "date"
                             : "text"
                       }
+                      inputMode={
+                        childShape.type === "string" && DOLLAR_STRING_FIELDS.has(key)
+                          ? "decimal"
+                          : undefined
+                      }
                       min={childShape.minimum}
                       max={childShape.maximum}
                       maxLength={childShape.maxLength}
                       value={
                         typeof current === "string" || typeof current === "number" ? current : ""
                       }
+                      onBlur={() => {
+                        if (
+                          childShape.type === "string" &&
+                          DOLLAR_STRING_FIELDS.has(key) &&
+                          typeof current === "string" &&
+                          current.trim() !== ""
+                        ) {
+                          const normalized = normalizeDollarString(current);
+                          if (normalized !== current) update(normalized);
+                        }
+                      }}
                       onChange={(event) =>
                         update(
                           childShape.type === "integer" && event.target.value !== ""

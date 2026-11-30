@@ -168,6 +168,9 @@ test("money editing, category details, expenses and reporting use readable respo
     await page.goto(item.url);
     const region = page.getByRole("region", { name: item.region, exact: true });
     await expect(region).toBeVisible();
+    await expect(
+      region.getByText(/Review the displayed record and make an explicit change/),
+    ).toHaveCount(0);
     if (item.key === "reporting")
       await expect(
         region.getByRole("region", { name: "Rent and expenses", exact: true }),
@@ -687,9 +690,7 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   await page
     .getByRole("combobox", { name: "Select Property", exact: true })
     .selectOption(f.property.id);
-  await expect(page.getByRole("region", { name: "Expense context", exact: true })).toContainText(
-    "America/Los_Angeles",
-  );
+  await expect(page.getByText(/Record an expense you’ve already paid/)).toBeVisible();
   await page
     .getByRole("combobox", { name: "Space within selected Property", exact: true })
     .selectOption(f.property.spaces[0].id);
@@ -906,9 +907,10 @@ test("archived Expense categories require a visible historical entry confirmatio
     .getByLabel("Historical entry reason", { exact: true })
     .fill("Retained receipt used an archived category");
   await page.getByLabel("Category id (required)").selectOption(category.id);
-  await expect(page.getByRole("region", { name: "Expense context", exact: true })).toContainText(
-    "Historical entry is exceptional",
-  );
+  await expect(page.getByLabel("Category id (required)")).toHaveValue(category.id);
+  await expect(
+    page.getByRole("textbox", { name: "Historical entry reason", exact: true }),
+  ).toHaveValue("Retained receipt used an archived category");
   await save(page, "Record paid expense");
   expect(
     (
@@ -928,7 +930,7 @@ test("rent synchronization and a partial receipt keep allocations and remaining 
   await page.goto(`/money?workflow=finance.rent_expectation.synchronize&target=${f.lease.id}`);
   await page.getByLabel("Lease term id (required)").selectOption(f.lease.terms[0].id);
   await page.getByLabel("Through on (required)").fill(f.through);
-  await page.getByLabel("Schedule anchor on", { exact: true }).fill(f.start);
+  await page.getByLabel("Billing cycle start date", { exact: true }).fill(f.start);
   await page.getByRole("button", { name: "Preview rent schedule", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Rent schedule preview", exact: true }),
@@ -942,6 +944,14 @@ test("rent synchronization and a partial receipt keep allocations and remaining 
     `/api/rent-expectations?leaseId=${f.lease.id}`,
   );
   const expectation = expectations.items.find((item) => item.periodStartsOn === f.start)!;
+  await page.goto(`/leases/${f.lease.id}`);
+  await expect(page.getByRole("link", { name: "View rent", exact: true })).toHaveAttribute(
+    "href",
+    `/money?tab=rent&leaseId=${f.lease.id}`,
+  );
+  await expect(page.getByRole("link", { name: "Set up rent schedule", exact: true })).toHaveCount(
+    0,
+  );
   await page.goto(`/money?record=expectation&id=${expectation.id}`);
   await expect(page.getByText("USD 1,000.00", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Rent due", exact: true })).toBeVisible();
@@ -1013,9 +1023,7 @@ test("rent preview requires a separately confirmed responsibility override and r
   await page.getByLabel("Lease term id (required)").selectOption(f.lease.terms[0].id);
   await page.getByLabel("Through on (required)").fill(f.through);
   await page.getByRole("button", { name: "Use suggested anchor", exact: true }).click();
-  await page
-    .getByLabel("Responsibility ends on override", { exact: true })
-    .fill(`${f.start.slice(0, 8)}15`);
+  await page.getByLabel("Custom rent end date", { exact: true }).fill(`${f.start.slice(0, 8)}15`);
   await page
     .getByLabel("Override reason", { exact: true })
     .fill("Explicit responsibility agreement");
@@ -1025,7 +1033,7 @@ test("rent preview requires a separately confirmed responsibility override and r
   await page.getByRole("button", { name: "Preview rent schedule", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Rent schedule preview", exact: true }),
-  ).toContainText("Prorated: 15/");
+  ).toContainText(/Prorated for 15 of \d+ days/);
   await page
     .getByLabel("I confirm this anchor and every previewed period", { exact: true })
     .check();
@@ -1065,24 +1073,13 @@ for (const method of [
     await page.goto(
       `/money?workflow=finance.rent_receipt.create&target=${f.lease.id}&child=${synced.items[0].id}`,
     );
-    const review = page.getByRole("region", { name: "Actual payment method review", exact: true });
-    await expect(review).toContainText("does not collect, initiate, schedule or authorize");
-    await expect(review).toContainText("No prior method is suggested");
-    if (method === "cash") {
-      const guidance = review.locator("details");
-      const disclosure = guidance.locator("summary");
-      await expect(guidance.getByRole("list")).not.toBeVisible();
-      await disclosure.focus();
-      await disclosure.press("Enter");
-      await expect(guidance.getByRole("listitem")).toHaveCount(4);
-      await expect(guidance.getByText("Check •••• 9182", { exact: true })).toBeVisible();
-      await expect(guidance).toContainText("Keep sensitive details out:");
-      await disclosure.press("Space");
-      await expect(guidance.getByRole("list")).not.toBeVisible();
-    }
+    await expect(page.getByLabel("Payment method kind (required)")).toHaveValue("");
+    const guidance = page.getByText("Use a masked reference such as Check •••• 9182.");
+    await expect(guidance).not.toBeVisible();
     await page.getByLabel("Received on (required)").fill(f.today);
     await page.getByLabel("Payment method kind (required)").selectOption(method);
-    await page.getByText("Additional details", { exact: true }).click();
+    await page.getByText("Additional details", { exact: true }).press("Enter");
+    await expect(guidance).toBeVisible();
     await page.getByLabel("Payment method label", { exact: true }).fill(`Actual ${method}`);
     if (method !== "cash")
       await page.getByLabel("Masked reference", { exact: true }).fill("Check •••• 4321");
@@ -1145,9 +1142,6 @@ test("prior actual method remains editable and replacement keeps its own origina
     `/money?workflow=finance.rent_receipt.create&target=${f.lease.id}&child=${expectation.id}`,
   );
   await expect(page.getByLabel("Payment method kind (required)")).toHaveValue("other");
-  await expect(
-    page.getByRole("region", { name: "Actual payment method review", exact: true }),
-  ).toContainText("Editable suggestion from the latest non-voided receipt");
   await page.getByLabel("Received on (required)").fill(f.today);
   await page.getByLabel("Payment method kind (required)").selectOption("bank_transfer");
   await page.getByText("Additional details", { exact: true }).click();
@@ -1185,24 +1179,26 @@ test("prior actual method remains editable and replacement keeps its own origina
   await expect(page.getByLabel("Masked reference", { exact: true })).toHaveValue(
     "Transfer **** 9876",
   );
-  await expect(
-    page.getByRole("region", { name: "Actual payment method review", exact: true }),
-  ).toContainText("Replacement starts with the voided receipt's method");
   await page.getByLabel("Payment method kind (required)").selectOption("cash");
+  await expect(page.getByLabel("Masked reference", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Payment method label", { exact: true })).toHaveValue("");
   await save(page, "Record rent receipt");
   const original = await get<Schemas["app__modules__finance__api__router__ReceiptResponse"]>(
     request,
     `/api/rent-receipts/${changed.id}`,
   );
   expect(original.paymentMethodKind).toBe("bank_transfer");
+  expect(original.paymentMethodLabel).toBe("Current transfer");
   expect(original.maskedReference).toBe("Transfer **** 9876");
   const current = await get<Schemas["ReceiptPageResponse"]>(
     request,
     `/api/rent-receipts?leaseId=${f.lease.id}`,
   );
-  expect(
-    current.items.find((item) => item.replacesReceiptId === changed.id)?.paymentMethodKind,
-  ).toBe("cash");
+  expect(current.items.find((item) => item.replacesReceiptId === changed.id)).toMatchObject({
+    paymentMethodKind: "cash",
+    paymentMethodLabel: null,
+    maskedReference: null,
+  });
 });
 
 test("receipt totals prevent unmatched money and allocate one payment across two rent periods", async ({
@@ -1375,14 +1371,13 @@ test("receipt dollar edits remain saveable and recoverable before allocation com
     f.property.effectiveLocalDate,
   );
   await page.getByLabel("Payment method kind (required)").selectOption("cash");
-  await amount.fill(".");
   const draftResponse = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&
       response.url().includes("/api/operator/recovery/") &&
       response.ok(),
   );
-  await page.getByRole("button", { name: "Save unfinished form", exact: true }).click();
+  await amount.fill(".");
   const draft = (await (await draftResponse).json()) as Schemas["RecoveryResponse"];
   expect(draft.payload.amountMinor).toBe(".");
   await expect(allocation).toHaveValue("1,000.00");
@@ -1485,9 +1480,9 @@ test("rent timeliness requires an explicit missed decision and retains its clear
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await save(page, "Review rent timeliness");
   await page.goto(`/money?record=expectation&id=${expectation.id}`);
-  await expect(page.getByRole("region", { name: "Timeliness reviews", exact: true })).toContainText(
-    "Reviewed ended unpaid period",
-  );
+  await expect(
+    page.getByRole("region", { name: "Payment timing reviews", exact: true }),
+  ).toContainText("Reviewed ended unpaid period");
   await expect(page.getByRole("region", { name: "Money record", exact: true })).toContainText(
     "not a legal determination",
   );
@@ -1755,11 +1750,7 @@ for (const mode of ["existing", "create"] as const)
     ).toBeVisible();
     await page.getByRole("button", { name: "Verify owner rent report", exact: true }).click();
     await page
-      .getByLabel(
-        mode === "existing"
-          ? "Adopt an existing compatible receipt"
-          : "Create a receipt with explicit allocations",
-      )
+      .getByLabel(mode === "existing" ? "Link an existing receipt" : "Create a new receipt")
       .check();
     if (receipt)
       await page
@@ -1880,7 +1871,10 @@ test("Owner duplicate creation cannot add income; explicit adoption recovers its
     allocations: [{ expectationId: synced.items[0].id, amountMinor: 40000 }],
   });
   await page.goto(`/money?workflow=owner_rent_report.verify&target=${report.id}`);
-  await page.getByLabel("Create a receipt with explicit allocations").check();
+  await expect(
+    page.getByText(/operation's receipt key|server checks date-effective ownership/),
+  ).toHaveCount(0);
+  await page.getByLabel("Create a new receipt").check();
   await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
   await page.getByLabel("Amount minor (required)").fill("39999");
   await expect(
@@ -2062,7 +2056,7 @@ test("Archived historical client owner can report a past payment without creatin
   await page.getByLabel("Owner party id (required)").fill(ownerId);
   await expect(
     page.getByRole("region", { name: "Owner report review", exact: true }),
-  ).toContainText("Archived identity — historical selection only");
+  ).toContainText("· Archived");
   await page.getByLabel("Amount minor (required)").fill("12300");
   await page.getByLabel("Payment method kind (required)").selectOption("cash");
   await expect(page.getByLabel("Reported at utc (required)", { exact: true })).toHaveCount(0);
@@ -2085,12 +2079,12 @@ test("prepaid check scheduling, deposit and return distinguish scheduled money f
   await page.goto(
     `/money?workflow=finance.prepaid_check.create&target=${f.lease.id}&child=${expectation.id}`,
   );
-  await page.getByLabel("Payer party id (required)").selectOption(f.tenant.id);
+  await page.getByLabel("Payer (required)").selectOption(f.tenant.id);
   const received = new Date(Date.parse(`${f.today}T12:00:00Z`) - 86400000)
     .toISOString()
     .slice(0, 10);
   await page.getByLabel("Received on (required)").fill(received);
-  await page.getByLabel("Check dated on (required)").fill(f.today);
+  await page.getByLabel("Check date (required)").fill(f.today);
   await save(page, "Schedule prepaid check");
   const checks = await get<Schemas["PrepaidCheckPageResponse"]>(
     request,
@@ -2253,7 +2247,7 @@ test("deposit Party selection reviews duplicate receipts and retains void replac
     { account, receipt } = await depositFixture(request, f);
   await page.goto(`/money?workflow=finance.deposit_receipt.create&target=${account.id}`);
   await page.getByLabel("Find a person or business", { exact: true }).fill(f.tenant.displayName);
-  await page.getByRole("button", { name: "Search deposit Parties", exact: true }).click();
+  await page.getByRole("button", { name: "Search by name", exact: true }).click();
   await page.getByRole("button", { name: `Select ${f.tenant.displayName}`, exact: true }).click();
   await page.getByLabel("Received on (required)").fill(f.today);
   await page.getByLabel("Amount (required)").fill("400.00");
@@ -2658,11 +2652,11 @@ test("scheduled check replacement and void preserve lineage without creating inc
   await page.goto(
     `/money?workflow=finance.prepaid_check.replace&target=${f.lease.id}&child=${check.id}`,
   );
-  await expect(page.getByLabel("Expectation id (required)")).toHaveValue(check.expectationId);
-  await expect(page.getByLabel("Payer party id (required)")).toHaveValue(f.tenant.id);
+  await expect(page.getByLabel("Rent period (required)")).toHaveValue(check.expectationId);
+  await expect(page.getByLabel("Payer (required)")).toHaveValue(f.tenant.id);
   await expect(page.getByLabel("Received on (required)")).toHaveValue(f.today);
-  await expect(page.getByLabel("Check dated on (required)")).toHaveValue(checkOn);
-  await page.getByLabel("Masked reference", { exact: true }).fill("****1234");
+  await expect(page.getByLabel("Check date (required)")).toHaveValue(checkOn);
+  await page.getByLabel("Check reference (masked)", { exact: true }).fill("****1234");
   await page.getByLabel("Reason (required)").fill("Replacement paper check");
   await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
   await save(page, "Replace prepaid check");
@@ -2708,7 +2702,7 @@ test("future check queue filters preserve eligibility and reminder context witho
   expect(check.depositEligibility).toBe("not_yet_eligible");
   await page.goto(`/money?record=check&id=${check.id}`);
   const review = page.getByRole("region", { name: "Prepaid check review" });
-  await expect(review.getByText(/Not yet eligible:/)).toBeVisible();
+  await expect(review.getByText(/Wait until the date printed on the check/)).toBeVisible();
   await expect(review.getByText("America/Los_Angeles", { exact: true })).toBeVisible();
   await expect(review.getByRole("link", { name: "Deposit reminder Task" })).toHaveAttribute(
     "href",
@@ -2951,7 +2945,7 @@ test("owner verification refreshes both revisions after a stale ledger without l
     report = await ownerReport(request, f);
   await upload(request, "owner_rent_report", report.id);
   await page.goto(`/money?workflow=owner_rent_report.verify&target=${report.id}`);
-  await page.getByLabel("Create a receipt with explicit allocations").check();
+  await page.getByLabel("Create a new receipt").check();
   await page.getByLabel("Expectation id (required)").selectOption(synced.items[0].id);
   await page.getByLabel("Amount minor (required)").fill("40000");
   await page.getByLabel("Review note (required)").fill("Reviewed original report");
@@ -2995,14 +2989,13 @@ test("supporting evidence can be reselected after restart and metadata retains v
     mimeType: "text/plain",
     buffer: Buffer.from("Paid expense proof"),
   };
-  await page.getByLabel("Evidence file (required)").setInputFiles(bytes);
   const savedResponse = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&
       response.url().includes("/api/operator/recovery/") &&
       response.ok(),
   );
-  await page.getByRole("button", { name: "Save unfinished form" }).click();
+  await page.getByLabel("Evidence file (required)").setInputFiles(bytes);
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   const saved = (await (await savedResponse).json()) as Schemas["RecoveryResponse"];
   await page.goto("/settings/recovery");

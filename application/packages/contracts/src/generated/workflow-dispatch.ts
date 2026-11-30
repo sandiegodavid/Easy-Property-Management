@@ -113,6 +113,7 @@ export function dispatchWorkflow(key: string, target: string, child: string, bod
     case "lease.end": return api.POST("/api/leases/{lease_id}/end", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["EndRequest"] });
     case "lease.terminate": return api.POST("/api/leases/{lease_id}/terminate", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["TerminateRequest"] });
     case "lease.void": return api.POST("/api/leases/{lease_id}/void", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["TimelineConfirmationRequest"] });
+    case "lease.correct_start_date": return api.POST("/api/leases/{lease_id}/correct-start-date", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["CorrectStartDateRequest"] });
     case "lease.renewal.add": return api.POST("/api/leases/{lease_id}/renewal-options", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["RenewalRequest"] });
     case "lease.renewal.update": return api.PATCH("/api/leases/{lease_id}/renewal-options/{option_id}", { params: { path: { lease_id: target, option_id: child } }, headers, body: body as components["schemas"]["RenewalDecisionRequest"] });
     case "lease.renewal.decide": return api.PATCH("/api/leases/{lease_id}/renewal-options/{option_id}", { params: { path: { lease_id: target, option_id: child } }, headers, body: body as components["schemas"]["RenewalDecisionRequest"] });

@@ -98,7 +98,7 @@ test("sidebar destinations have no parent link; secondary pages have a single to
     ],
     [`/ai/review/${draft.id}`, "/settings/ai", "← Back to AI assistance"],
     [`/providers/${provider.party.id}/details`, "/providers", "← Back to Providers"],
-    [`/leases/${finance.lease.id}/details`, "/leasing", "← Back to Leasing"],
+    [`/leases/${finance.lease.id}`, "/leasing", "← Back to Leasing"],
     [
       `/inspections/${inspection.id}`,
       `/leases/${finance.lease.id}/inspections`,

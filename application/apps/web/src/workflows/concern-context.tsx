@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -13,6 +13,7 @@ export function ConcernOwnerSearch({
   onSelect: (id: string, name: string) => void;
 }) {
   const { scope } = useWorkspace();
+  const searchHint = useId();
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
   useEffect(() => {
@@ -32,25 +33,22 @@ export function ConcernOwnerSearch({
   });
   return (
     <details className="maintenance-create-section">
-      <summary>Find a former or different owner</summary>
-      <p>
-        Search for an existing person or organization. New concerns require a current owner;
-        ownership is checked when you save.
-      </p>
+      <summary>Find another owner</summary>
       <label>
         Find owner by name
         <input
+          aria-describedby={searchHint}
           value={input}
           maxLength={200}
           disabled={disabled}
           onChange={(event) => setInput(event.target.value)}
         />
       </label>
+      <p id={searchHint}>Enter at least two characters.</p>
       {owners.isFetching && <p role="status">Finding owners…</p>}
       {owners.error && <p role="alert">Owner search is unavailable. Try again.</p>}
       {search === input.trim() && owners.data && (
         <>
-          <p>Showing up to 25 matching identities. Refine the name to narrow the results.</p>
           <ul>
             {owners.data.items.map((owner) => (
               <li key={owner.id}>
@@ -65,7 +63,7 @@ export function ConcernOwnerSearch({
               </li>
             ))}
           </ul>
-          {!owners.data.items.length && <p>No matching identities.</p>}
+          {!owners.data.items.length && <p>No matching owners.</p>}
         </>
       )}
     </details>
@@ -78,42 +76,24 @@ export function concernProblem(values: Record<string, unknown>) {
   if (["lease", "tenant"].includes(scalar(values.concernType)) && !values.leaseId)
     return "Lease and tenant concerns require a lease for the selected rental.";
   if (values.concernType === "tenant" && !values.tenantPartyId)
-    return "Select a participant's existing Tenant identity for a Tenant concern.";
+    return "Choose the tenant named on the selected lease.";
   if (
     values.historicalSelectionConfirmed === true &&
     !scalar(values.historicalSelectionReason, "").trim()
   )
-    return "Give a reason for the historical selection. New concerns use the current time and cannot be backdated here.";
+    return "Give a reason for selecting a past relationship.";
   if (values.duplicateConfirmed === true && !scalar(values.duplicateReason, "").trim())
-    return "Give a reason for an independent concern; candidates are never merged automatically.";
+    return "Explain why this is a separate concern.";
   const follow = record(values.followUp);
   if (!!follow.dueAtUtc !== !!follow.dueTimezone)
-    return "Follow-up deadline and IANA time zone must be supplied together.";
+    return "Enter both a follow-up deadline and its time zone.";
   return undefined;
 }
 
-export function ConcernContext({
-  values,
-  source,
-}: {
-  values: Record<string, unknown>;
-  source: Record<string, unknown>;
-}) {
+export function ConcernContext({ values }: { values: Record<string, unknown> }) {
   const { scope } = useWorkspace();
-  const propertyId = scalar(values.propertyId ?? source.propertyId, "");
-  const ownerId = scalar(values.ownerPartyId ?? source.ownerPartyId, "");
-  const leaseId = scalar(values.leaseId ?? source.leaseId, "");
-  const property = useQuery({
-    queryKey: scope.key("concern-property-context", propertyId),
-    enabled: !!propertyId,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/properties/{property_id}", {
-          signal,
-          params: { path: { property_id: propertyId } },
-        }),
-      ),
-  });
+  const ownerId = scalar(values.ownerPartyId);
+  const leaseId = scalar(values.leaseId);
   const owner = useQuery({
     queryKey: scope.key("concern-owner-context", ownerId),
     enabled: !!ownerId,
@@ -136,46 +116,28 @@ export function ConcernContext({
         }),
       ),
   });
+  const problem = concernProblem(values);
+  if (!ownerId && !leaseId && !values.replacesConcernId && !problem) return null;
   return (
     <section aria-label="Owner concern review" className="maintenance-create-section">
       <h3>Check the selected context</h3>
-      <p>
-        Choose a current owner of the property. The time is recorded automatically when you save a
-        new concern; you cannot backdate it here. Editing keeps the original recorded time and
-        relationship context.
-      </p>
-      {property.data && (
-        <p>
-          {property.data.displayName} · {property.data.timeZone}
-        </p>
-      )}
       {owner.data && (
         <p>
-          Selected Owner: {owner.data.displayName} ·{" "}
-          {owner.data.archivedAt
-            ? "Archived — historical selection required"
-            : "Active identity; server checks date-effective ownership"}
+          Owner: {owner.data.displayName}
+          {owner.data.archivedAt && " (archived). Choose a current owner to record this concern."}
         </p>
       )}
       {lease.data && (
         <Facts value={lease.data} fields={["status", "occupancyStartsOn", "actualMoveOutOn"]} />
       )}
-      {[property.error, owner.error, lease.error].filter(Boolean).map((error, index) => (
-        <p role="alert" key={index}>
-          Source context unavailable: {error?.message}
-        </p>
-      ))}
-      <p>
-        General rental concerns can cover the whole property. For a vacancy, choose a rental; for a
-        lease or tenant concern, also choose its lease and, where relevant, its tenant.
-      </p>
+      {owner.error && <p role="alert">Owner details are unavailable.</p>}
+      {lease.error && <p role="alert">Lease details are unavailable.</p>}
       {!!values.replacesConcernId && (
         <p>
-          This creates a replacement of one dismissed concern. Its predecessor and audit history
-          remain retained; correct the target fields explicitly.
+          Check the owner and property for the replacement. The dismissed concern stays in history.
         </p>
       )}
-      {concernProblem(values) && <p role="alert">{concernProblem(values)}</p>}
+      {problem && <p role="alert">{problem}</p>}
     </section>
   );
 }

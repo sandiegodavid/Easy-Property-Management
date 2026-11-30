@@ -72,6 +72,11 @@ def lease_instant():
     return (datetime.now(UTC) + timedelta(days=BrowserLeaseDate.offset)).isoformat()
 
 
+def lease_zone_today(time_zone: str | None) -> str:
+    zone = ZoneInfo(time_zone) if time_zone else UTC
+    return datetime.fromisoformat(lease_instant()).astimezone(zone).date().isoformat()
+
+
 _lease_date = lease_service._date
 
 
@@ -146,11 +151,12 @@ def main() -> None:
         lease_service.date = BrowserLeaseDate
         lease_service._now = lease_instant
         lease_service._date = lease_date
+        lease_service._zone_today = lease_zone_today
 
         @app.post("/__test__/lease-clock", include_in_schema=False)
         def lease_clock(command: LeaseClock):
             BrowserLeaseDate.offset = command.days
-            return {"effectiveOn": BrowserLeaseDate.today().isoformat()}
+            return {"effectiveOn": lease_zone_today("America/Los_Angeles")}
 
         uvicorn.run(
             app,

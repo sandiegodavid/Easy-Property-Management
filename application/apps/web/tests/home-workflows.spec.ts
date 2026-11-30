@@ -328,8 +328,10 @@ test("Home lease review opens the source and records a renewal without implying 
   request,
 }) => {
   const f = await leaseFixture(request, true);
-  const panel = await expanded(page, f.home.id, `Lease ending ${f.endsOn}`);
-  await panel.getByRole("link", { name: "Review lease", exact: true }).click();
+  await page.goto(`/home/collections/needs_action?propertyId=${f.home.id}`);
+  await page
+    .getByRole("link", { name: new RegExp(`Lease ending ${f.endsOn}.*Review lease`) })
+    .click();
   const lastCoveredDay = new Date(`${f.endsOn}T12:00:00Z`);
   lastCoveredDay.setUTCDate(lastCoveredDay.getUTCDate() - 1);
   await expect(page.getByRole("region", { name: "Lease milestones", exact: true })).toContainText(
@@ -337,8 +339,9 @@ test("Home lease review opens the source and records a renewal without implying 
       lastCoveredDay,
     ),
   );
+  await page.getByText("Renewal options", { exact: true }).click();
   await page
-    .getByRole("navigation", { name: "Lease actions", exact: true })
+    .getByRole("navigation", { name: "Renewal actions", exact: true })
     .getByRole("link", { name: "Add renewal option", exact: true })
     .click();
   await page.getByLabel("Proposed starts on (required)").fill(f.endsOn);

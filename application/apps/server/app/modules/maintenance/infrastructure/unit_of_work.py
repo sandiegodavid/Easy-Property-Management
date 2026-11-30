@@ -562,6 +562,7 @@ class SQLiteMaintenanceTransaction:
         appointment_to=None,
         has_evidence=None,
         has_linked_expense=None,
+        expense_id=None,
         has_active_task=None,
         cursor=None,
         limit=101,
@@ -607,6 +608,16 @@ class SQLiteMaintenanceTransaction:
                 )
             )
             conditions.append(linked if has_linked_expense else ~linked)
+        if expense_id is not None:
+            conditions.append(
+                exists(
+                    select(MaintenanceIssueExpenseLinkModel.id).where(
+                        MaintenanceIssueExpenseLinkModel.issue_id == MaintenanceIssueModel.id,
+                        MaintenanceIssueExpenseLinkModel.expense_id == expense_id,
+                        MaintenanceIssueExpenseLinkModel.archived_at.is_(None),
+                    )
+                )
+            )
         if provider_party_id is not None:
             conditions.append(
                 exists(

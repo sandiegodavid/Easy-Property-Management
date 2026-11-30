@@ -60,12 +60,23 @@ def test_directory_previews_count_full_scope_and_match_standalone(context):
     PropertyDirectoryPage.model_validate(properties)
     OwnerDirectoryPage.model_validate(owners)
     preview = properties["items"][0]["coverage"]
-    assert preview == owners["items"][0]["coverage"] | {"viewAll": preview["viewAll"]}
-    assert preview["matchingTotal"] == 33
+    owner_preview = owners["items"][0]["coverage"]
+    assert owner_preview["items"] == preview["items"]
+    assert owner_preview["matchingTotal"] == 8
+    assert owner_preview["hasMore"]
+    assert preview["matchingTotal"] == 8
     assert len(preview["items"]) == 5 and preview["hasMore"]
     assert preview["asOf"] == properties["asOf"]
     for item in preview["items"]:
-        assert item == coverage.read(item["subjectKind"], item["subjectId"], item["area"])
+        assert item["area"] == "occupancy"
+        assert item["subjectName"]
+        assert item["propertyId"] == property_record.id
+        assert item["propertyName"] == "Office"
+        assert {
+            key: value
+            for key, value in item.items()
+            if key not in {"subjectName", "propertyId", "propertyName"}
+        } == coverage.read(item["subjectKind"], item["subjectId"], item["area"])
     review(coverage, "property", property_record.id, "maintenance")
     response = overviews.overview("owner", owner.id, section="coverage")
     OverviewResponse.model_validate(response)
@@ -130,9 +141,9 @@ def test_batch_paths_never_call_single_fact_or_review_readers(context):
 def test_coverage_failure_does_not_change_membership_or_other_sections(context):
     _, portfolio, directories, support, overviews, _, _ = context
     _, property_record = fixtures.owner_property(portfolio)
-    source = support.unit_of_work.sources.coverage.maintenance
+    sources = support.unit_of_work.sources.coverage
     with patch.object(
-        source,
+        sources.maintenance,
         "evidence_revisions",
         side_effect=DBAPIError("query", {}, sqlite3.OperationalError("unavailable")),
     ):
@@ -140,11 +151,19 @@ def test_coverage_failure_does_not_change_membership_or_other_sections(context):
         OverviewResponse.model_validate(response)
         assert response["sections"]["coverage"]["availability"] == "unavailable"
         assert response["sections"]["spaces"]["availability"] == "available"
+    with patch.object(
+        sources.portfolio,
+        "portfolio_facts",
+        side_effect=DBAPIError("query", {}, sqlite3.OperationalError("unavailable")),
+    ):
         page = directories.properties()
         PropertyDirectoryPage.model_validate(page)
         assert page["matchingTotal"] == 1
         assert page["items"][0]["coverage"]["items"] is None
-    with patch.object(source, "evidence_revisions", side_effect=TypeError("implementation bug")):
+        assert directories.owners()["items"][0]["coverage"]["availability"] == "unavailable"
+    with patch.object(
+        sources.portfolio, "portfolio_facts", side_effect=TypeError("implementation bug")
+    ):
         with pytest.raises(TypeError):
             directories.properties()
 
@@ -202,7 +221,8 @@ def test_former_owner_and_empty_current_scope_are_not_unavailable(context):
         relationship_scope="former", archive_state="archived", property_state="all"
     )
     OwnerDirectoryPage.model_validate(page)
-    assert page["items"][0]["coverage"]["matchingTotal"] == 5
+    assert page["items"][0]["coverage"]["matchingTotal"] == 1
+    assert page["items"][0]["coverage"]["items"][0]["propertyId"] == property_record.id
     empty = overviews.overview("owner", owner.id, section="coverage")["sections"]["coverage"]
     assert (
         empty["availability"] == "available"
@@ -306,8 +326,10 @@ def test_large_owner_scope_is_counted_before_bounded_hydration(context):
 
     with patch.object(sources.portfolio, "locations", side_effect=hydrate):
         page = directories.owners()
-        assert page["items"][0]["coverage"]["matchingTotal"] == 505
-        assert len(batches[-1]) <= 5
+        preview = page["items"][0]["coverage"]
+        assert preview["matchingTotal"] == 101
+        assert len(preview["items"]) == 5 and preview["hasMore"]
+        assert not batches
         assert len(statements) <= 30
         statements.clear()
         response = overviews.overview(

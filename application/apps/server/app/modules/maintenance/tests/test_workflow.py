@@ -114,8 +114,9 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         )
         database = self.workspace.paths.database
         recorder = AuditRecorder(SQLiteAuditRepository(database))
+        self.party_operations = SQLitePartyOperations(database)
         self.portfolio = PortfolioService(
-            SQLitePortfolioUnitOfWork(database, recorder),
+            SQLitePortfolioUnitOfWork(database, recorder, party_operations=self.party_operations),
             time_zone_resolver=BundledAddressTimeZoneResolver(),
         )
         property_record = inventory_command(
@@ -139,13 +140,12 @@ class MaintenanceWorkflowTests(unittest.TestCase):
                 recorder,
                 SQLitePortfolioContextReader(),
                 SQLiteProviderContextReader(),
-                SQLitePartyOperations(database),
+                self.party_operations,
                 SQLiteFileLinkReader(),
             ),
             now=lambda: datetime.now(UTC),
         )
         self.category_id = self.expenses.list_categories()[0]["id"]
-        self.party_operations = SQLitePartyOperations(database)
         self.service = MaintenanceService(
             SQLiteMaintenanceUnitOfWork(
                 database,

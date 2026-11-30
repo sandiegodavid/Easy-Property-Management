@@ -66,3 +66,12 @@ export function formatHomeTemporal(fact: TemporalFact) {
 export function formatHomeSchedule(fact: TemporalFact) {
   return formatTemporal(fact, true);
 }
+
+export function formatHomeCardSchedule(fact: TemporalFact) {
+  if (fact.on) return formatDate(fact.on);
+  if (!fact.at) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(fact.at));
+}

@@ -22,8 +22,10 @@ export function DisclosureList({
 export function DisclosureRow({
   title,
   summary,
+  badges,
   status,
   actionLabel,
+  urgent = false,
   open,
   onOpenChange,
   children,
@@ -31,8 +33,10 @@ export function DisclosureRow({
 }: {
   title: string;
   summary?: string;
+  badges?: readonly { label: string; attention?: boolean }[];
   status?: string;
   actionLabel?: string;
+  urgent?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   children: (visible: boolean) => ReactNode;
@@ -52,7 +56,10 @@ export function DisclosureRow({
   // Record the first opening without unmounting previously edited children.
   if (open && !mounted) setMounted(true);
   return (
-    <div className={`ui-disclosure${actionLabel ? " ui-disclosure--action" : ""}`}>
+    <div
+      className={`ui-disclosure${actionLabel ? " ui-disclosure--action" : ""}`}
+      data-urgent={urgent ? "true" : undefined}
+    >
       <div className="ui-summary-bar" data-tooltip-dismissed={tooltipDismissed}>
         <button
           ref={button}
@@ -70,8 +77,22 @@ export function DisclosureRow({
           onClick={() => onOpenChange(!open)}
         >
           <span>
+            {urgent && <span className="ui-urgent-badge">Urgent</span>}
             <strong>{title}</strong>
             {summary && <span className="ui-summary-text">{summary}</span>}
+            {badges && badges.length > 0 && (
+              <span className="ui-summary-badges">
+                {badges.map((badge, index) => (
+                  <span
+                    key={`${badge.label}:${index}`}
+                    className="record-pill"
+                    data-attention={badge.attention ? "true" : undefined}
+                  >
+                    {badge.label}
+                  </span>
+                ))}
+              </span>
+            )}
           </span>
           {status && <span>{status}</span>}
           {actionLabel && <span className="ui-summary-action">{actionLabel}</span>}

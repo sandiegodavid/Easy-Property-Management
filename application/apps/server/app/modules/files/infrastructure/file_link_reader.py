@@ -110,7 +110,7 @@ class SQLiteFileLinkReader:
                 .where(
                     FileLinkModel.entity_type == entity_type, FileLinkModel.entity_id == entity_id
                 )
-                .order_by(FileLinkModel.created_at)
+                .order_by(FileLinkModel.created_at, FileLinkModel.id)
             ).mappings()
         ]
 
@@ -177,7 +177,7 @@ class SQLiteFileLinkReader:
                 FileLinkModel.entity_id == entity_id,
                 FileLinkModel.archived_at.is_(None),
             )
-            .order_by(FileLinkModel.created_at)
+            .order_by(FileLinkModel.created_at, FileLinkModel.id)
         ).mappings()
         return [
             {

@@ -391,7 +391,7 @@ class SQLiteIntakeTransaction:
                 .where(
                     IntakeSourceOperationModel.source_id == source_id,
                 )
-                .order_by(IntakeSourceOperationModel.created_at)
+                .order_by(IntakeSourceOperationModel.created_at, IntakeSourceOperationModel.id)
             ).mappings()
         )
         if pending_operation is not None:

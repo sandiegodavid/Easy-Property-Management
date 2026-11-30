@@ -108,7 +108,9 @@ class SQLiteLeaseUnitOfWork:
                 return None
             return _view_record(session, lease, file_link_reader=self._file_link_reader)
 
-    def lease_directory_page(self, *, status, property_id, resolve_cursor, limit):
+    def lease_directory_page(
+        self, *, status, property_id, resolve_cursor, limit, tenant_party_id=None, space_id=None
+    ):
         model = LeaseModel
         filters = []
         if status is not None:
@@ -117,6 +119,16 @@ class SQLiteLeaseUnitOfWork:
             filters.append(
                 model.space_id.in_(self.portfolio_operations.space_ids_for_property(property_id))
             )
+        if tenant_party_id is not None:
+            filters.append(
+                model.id.in_(
+                    select(LeaseParticipantModel.lease_id).where(
+                        LeaseParticipantModel.tenant_party_id == tenant_party_id
+                    )
+                )
+            )
+        if space_id is not None:
+            filters.append(model.space_id == space_id)
         with self.engine.begin() as connection:
             marker = connection.execute(
                 select(
@@ -235,7 +247,7 @@ class SQLiteLeaseUnitOfWork:
             items = session.execute(
                 select(LeaseTerminationCaseModel)
                 .where(LeaseTerminationCaseModel.lease_id == lease_id)
-                .order_by(LeaseTerminationCaseModel.created_at)
+                .order_by(LeaseTerminationCaseModel.created_at, LeaseTerminationCaseModel.id)
             ).scalars()
             return [
                 _termination_record(session, item, file_link_reader=self._file_link_reader)
@@ -375,6 +387,11 @@ class _Transaction:
             return False
         return self.finance_activity_reader.has_active_financial_activity(self.connection, lease_id)
 
+    def has_rent_expectations(self, lease_id):
+        if self.finance_activity_reader is None:
+            return False
+        return self.finance_activity_reader.has_rent_expectations(self.connection, lease_id)
+
     def insert_lease(self, item):
         self.connection.execute(LeaseModel.__table__.insert().values(**item.__dict__))
 
@@ -385,6 +402,13 @@ class _Transaction:
 
     def insert_term(self, item):
         self.connection.execute(LeaseTermModel.__table__.insert().values(**item.__dict__))
+
+    def replace_term(self, item):
+        self.connection.execute(
+            LeaseTermModel.__table__.update()
+            .where(LeaseTermModel.id == item.id)
+            .values(**item.__dict__)
+        )
 
     def delete_terms(self, lease_id):
         self.connection.execute(

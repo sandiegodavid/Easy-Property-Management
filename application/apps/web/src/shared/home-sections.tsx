@@ -1,13 +1,17 @@
 import { useState, type ReactNode } from "react";
 import type { components } from "@epm/contracts/generated";
-import { AsyncRegion, DisclosureList, DisclosureRow, type AsyncState } from "@epm/ui";
+import { AsyncRegion, type AsyncState } from "@epm/ui";
 import type { Attention, HomeRead, HomeFilters } from "./home-transport";
 import { collectionUrl, HomeSourceLink } from "./home-navigation";
-import { HomeSourceActions, homeActionLabel } from "./home-source-actions";
+import { homeActionLabel, homeItemUrl } from "./home-source-actions";
 import { useHomeCardItems } from "./home-card-items";
-import { DisclosureHelp } from "./home-disclosure-help";
-import { formatHomeTime, formatHomeSchedule as temporal } from "./home-time";
+import {
+  formatHomeCardSchedule,
+  formatHomeSchedule as temporal,
+  formatHomeTime,
+} from "./home-time";
 import { formatDate, formatUsd } from "./presentation";
+import { cents } from "../workflows/money-presentation";
 
 type Schema = components["schemas"];
 type Collection = Schema["AvailableCollection"] | Schema["UnavailableCollection"];
@@ -17,6 +21,8 @@ type Read = Pick<
   "kind" | "message" | "updating" | "stale" | "elapsed" | "retry"
 >;
 const label = (value: string) => value.replaceAll("_", " ");
+const isUrgentItem = (item: Schema["HomeItem"]) =>
+  item.reasons.some((reason) => reason.priority === "urgent");
 
 function HomeRegion({
   title,
@@ -106,59 +112,69 @@ function HomeRegion({
   );
 }
 
-function HomeRow({
-  item,
-  onDisclosureChange,
-  calendar = false,
-}: {
-  item: Schema["HomeItem"];
-  onDisclosureChange?: (open: boolean) => void;
-  calendar?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const dates: [string, Schema["TemporalFact"] | null | undefined][] = [
-    ["Task deadline", item.taskDeadline],
-    ["Follow-up", item.followUp],
-    ["Source deadline", item.sourceDeadline],
-  ];
+function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calendar?: boolean }) {
   const when = item.followUp ?? item.taskDeadline ?? item.sourceDeadline;
+  const urgent = !calendar && isUrgentItem(item);
+  const url = homeItemUrl(item);
+  const title = item.title;
+  const actionLabel = calendar ? "View" : homeActionLabel(item);
+  const locationLabel =
+    item.source.kind === "coverage" && item.propertyName && item.title.includes(item.propertyName)
+      ? item.spaceName && !item.title.includes(item.spaceName)
+        ? item.spaceName
+        : null
+      : `${item.propertyName ?? "Workspace-level"}${item.spaceName ? ` / ${item.spaceName}` : ""}`;
+  const badges: { label: string; attention?: boolean; title?: string }[] = [
+    ...(item.source.kind === "coverage"
+      ? [{ label: label(item.source.area).replace(/^./, (character) => character.toUpperCase()) }]
+      : []),
+    ...(locationLabel ? [{ label: locationLabel }] : []),
+    ...(item.propertyArchived ? [{ label: "Archived" }] : []),
+    ...(when ? [{ label: formatHomeCardSchedule(when), title: temporal(when) }] : []),
+    ...(item.outstandingMinor != null
+      ? [{ label: `${formatUsd(cents(item.outstandingMinor))} due`, attention: true }]
+      : []),
+    ...(item.childCount > 0 ? [{ label: `${item.childCount} linked` }] : []),
+    ...(calendar
+      ? []
+      : item.reasons.map((reason) => ({
+          label: label(reason.code).replace(/^./, (character) => character.toUpperCase()),
+          attention: reason.priority === "urgent" || reason.priority === "overdue",
+        }))),
+  ];
+  const content = (
+    <>
+      <span className="home-item-main">
+        <span className="home-item-title">
+          {urgent && <span className="ui-urgent-badge">Urgent</span>}
+          <strong>{title}</strong>
+        </span>
+        <span className="ui-summary-badges">
+          {badges.map((badge, index) => (
+            <span
+              key={`${badge.label}:${index}`}
+              className="record-pill"
+              title={badge.title}
+              data-attention={badge.attention ? "true" : undefined}
+            >
+              {badge.label}
+            </span>
+          ))}
+        </span>
+      </span>
+      {url && <span className="home-item-action">{actionLabel} →</span>}
+    </>
+  );
   return (
-    <DisclosureRow
-      showCollapseButton={false}
-      title={
-        item.source.kind === "coverage"
-          ? `${item.title} — ${label(item.source.area)} information`
-          : item.title
-      }
-      actionLabel={calendar ? "View" : homeActionLabel(item)}
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        onDisclosureChange?.(next);
-      }}
-      summary={`${item.propertyName ?? "Workspace-level"}${item.spaceName ? ` / ${item.spaceName}` : ""}${item.propertyArchived ? " · Archived" : ""}${calendar ? "" : ` · ${item.reasons.map((reason) => label(reason.code)).join(", ")}`}${when ? ` · ${temporal(when)}` : ""}`}
-    >
-      {() => (
-        <>
-          <ul>
-            {item.reasons.map((reason, index) => (
-              <li key={index}>
-                {label(reason.code)}
-                {reason.at || reason.on ? ` · ${temporal(reason)}` : ""}
-              </li>
-            ))}
-          </ul>
-          {dates.map(([title, fact]) =>
-            fact ? (
-              <p key={title}>
-                {title}: {temporal(fact)}
-              </p>
-            ) : null,
-          )}
-          <HomeSourceActions item={item} />
-        </>
+    <li>
+      {url ? (
+        <HomeSourceLink className="home-item-card" to={url}>
+          {content}
+        </HomeSourceLink>
+      ) : (
+        <div className="home-item-card">{content}</div>
       )}
-    </DisclosureRow>
+    </li>
   );
 }
 
@@ -170,10 +186,7 @@ export function HomeCollection({
   urgent,
   stale = false,
   filters,
-  onDisclosureChange,
   allItems = false,
-  showDisclosureHint = true,
-  showDisclosureHelp = false,
   showHeading = true,
 }: {
   title: string;
@@ -183,19 +196,26 @@ export function HomeCollection({
   urgent?: number;
   stale?: boolean;
   filters?: HomeFilters;
-  onDisclosureChange?: (open: boolean) => void;
   allItems?: boolean;
-  showDisclosureHint?: boolean;
-  showDisclosureHelp?: boolean;
   showHeading?: boolean;
 }) {
-  const extra = useHomeCardItems(collection, allItems);
-  const items = collection?.status === "available" ? [...collection.items, ...extra.items] : [];
+  const captureCurrent =
+    read.kind === "available" &&
+    !read.updating &&
+    !read.stale &&
+    !stale &&
+    collection?.capture.freshness === "checked";
+  const extra = useHomeCardItems(collection, allItems, captureCurrent);
+  const rawItems = collection?.status === "available" ? [...collection.items, ...extra.items] : [];
+  const items = [
+    ...rawItems.filter(isUrgentItem),
+    ...rawItems.filter((item) => !isUrgentItem(item)),
+  ];
+  const urgentCount = Math.max(urgent ?? 0, rawItems.filter(isUrgentItem).length);
   return (
     <HomeRegion
       title={title}
       showHeading={showHeading}
-      headingAction={showDisclosureHelp ? <DisclosureHelp /> : undefined}
       capture={collection?.capture}
       read={read}
       stale={stale}
@@ -216,7 +236,14 @@ export function HomeCollection({
               {collection.matchingTotal} {collection.matchingTotal === 1 ? "item" : "items"}
             </p>
           )}
-          {urgent !== undefined && urgent > 0 && <p>{urgent} urgent items in this response.</p>}
+          {urgentCount > 0 && (
+            <p className="home-urgent-callout" role="status">
+              <strong>
+                {urgentCount} urgent {urgentCount === 1 ? "item" : "items"}
+              </strong>{" "}
+              — prioritized at the top.
+            </p>
+          )}
           {items.length === 0 ? (
             <p>
               {assurance
@@ -224,16 +251,15 @@ export function HomeCollection({
                 : "No matching items in this displayed response."}
             </p>
           ) : (
-            <DisclosureList showHint={showDisclosureHint}>
+            <ul className="home-item-list">
               {items.map((item) => (
                 <HomeRow
                   key={item.key}
                   item={item}
-                  onDisclosureChange={onDisclosureChange}
                   calendar={collection.collection === "appointments"}
                 />
               ))}
-            </DisclosureList>
+            </ul>
           )}
           {extra.loading && <p role="status">Loading remaining {title} items…</p>}
           {extra.failed && (
@@ -258,17 +284,14 @@ export function LiveAttention({
   fallback,
   filters,
   allItems = false,
-  showDisclosureHint = true,
 }: {
   read: HomeRead<Attention>;
   fallback?: Collection;
   filters?: HomeFilters;
   allItems?: boolean;
-  showDisclosureHint?: boolean;
 }) {
   const [shown, setShown] = useState(read.value);
   const [pending, setPending] = useState<Attention>();
-  const [openRows, setOpenRows] = useState(0);
   const next = read.value;
   if (next && shown !== next) {
     let hold = false;
@@ -277,19 +300,7 @@ export function LiveAttention({
       const current = next.needsAction;
       const previousKeys = new Set(previous.items.map((item) => item.key));
       const hasNewPreview = current.items.some((item) => !previousKeys.has(item.key));
-      const membershipChanged =
-        previous.matchingTotal !== current.matchingTotal ||
-        hasNewPreview ||
-        previous.items.some(
-          (item) => !current.items.some((currentItem) => currentItem.key === item.key),
-        );
-      // A refreshed collection is admitted as one response. Hold it only when
-      // it would replace an expanded disclosure, or when it contains newly
-      // qualifying work that should be announced before replacement.
-      hold =
-        hasNewPreview ||
-        current.matchingTotal > previous.matchingTotal ||
-        (membershipChanged && openRows > 0);
+      hold = hasNewPreview || current.matchingTotal > previous.matchingTotal;
     }
     if (hold) {
       if (pending !== next) setPending(next);
@@ -321,7 +332,6 @@ export function LiveAttention({
               : "Unavailable"}{" "}
             items in the latest response.
           </p>
-          {openRows > 0 && <p>Expanded details stay open until you show the updated list.</p>}
           <button
             onClick={() => {
               if (!pending) return;
@@ -336,13 +346,11 @@ export function LiveAttention({
       <HomeCollection
         showHeading={false}
         allItems={allItems}
-        showDisclosureHint={showDisclosureHint}
         title="Needs action"
         filters={filters}
         read={read}
         collection={collection}
         stale={added}
-        onDisclosureChange={(open) => setOpenRows((count) => Math.max(0, count + (open ? 1 : -1)))}
         assurance={
           checked &&
           next.needsAction.status === "available" &&
@@ -392,7 +400,7 @@ export function HomeSummaries({
                     to={`/money?${new URLSearchParams({ tab: "reporting", metric: metric.target.metric, fromOn: metric.target.fromOn, throughOn: metric.target.throughOn, propertyState: metric.target.propertyState, sourceRevision: money.capture.sourceRevision, ...(metric.target.scope.propertyId ? { propertyId: metric.target.scope.propertyId } : {}) })}`}
                   >
                     <span className="home-metric-value">{formatUsd(metric.amount)}</span>
-                    <span className="visually-hidden"> — </span>
+                    <span className="ui-sr-only"> — </span>
                     <span className="home-metric-action">
                       View {metrics[metric.target.metric]} sources
                     </span>
@@ -431,7 +439,7 @@ export function HomeSummaries({
                 <dd>
                   <HomeSourceLink to={inventoryUrl(inventory.vacant)}>
                     <span className="home-metric-value">{inventory.vacant.count}</span>
-                    <span className="visually-hidden"> — </span>
+                    <span className="ui-sr-only"> — </span>
                     <span className="home-metric-action">View vacant rental units</span>
                   </HomeSourceLink>
                 </dd>
@@ -441,7 +449,7 @@ export function HomeSummaries({
                 <dd>
                   <HomeSourceLink to={inventoryUrl(inventory.unknown)}>
                     <span className="home-metric-value">{inventory.unknown.count}</span>
-                    <span className="visually-hidden"> — </span>
+                    <span className="ui-sr-only"> — </span>
                     <span className="home-metric-action">View unknown occupancy</span>
                   </HomeSourceLink>
                 </dd>

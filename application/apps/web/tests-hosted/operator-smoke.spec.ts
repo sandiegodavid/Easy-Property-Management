@@ -24,9 +24,13 @@ function attachObservabilityGuard(page: Page): ObservabilityTracker {
     if (message.type() === "error") {
       const text = message.text();
       const url = message.location().url;
+      const expectedFallback =
+        allowExpected404 &&
+        (url === `${BASE_URL}/nonexistent-route` ||
+          url === `${BASE_URL}/properties/not-a-uuid/overview`);
       if (
-        text.includes("the server responded with a status of 404 (Not Found)") &&
-        (allowExpected404 ||
+        text.includes("the server responded with a status of 404") &&
+        (expectedFallback ||
           url.endsWith("/favicon.ico") ||
           (IS_LOCAL_CONTAINER && url.endsWith("/api/hosted/recovery/status")))
       ) {
@@ -111,6 +115,7 @@ interface PropertyListResponse {
 interface PropertyDetailResponse {
   id: string;
   displayName: string;
+  timeZone: string;
   spaces: Array<{ id: string; displayName: string; revision: number }>;
   ownerships: Array<{ partyId: string | null }>;
 }
@@ -145,8 +150,15 @@ function extractExpensesPaidMinor(report: FinancialReportingResponse): number {
   return Number(operating.expensesPaid.replace(".", ""));
 }
 
-function isoDateOffset(daysOffset: number): string {
-  const date = new Date();
+function isoDateOffset(daysOffset: number, timeZone = "UTC"): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts();
+  const local = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const date = new Date(`${local.year}-${local.month}-${local.day}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + daysOffset);
   return date.toISOString().slice(0, 10);
 }
@@ -220,7 +232,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     }
 
     // Unauthenticated API request must fail closed with 401.
-    const anonContext = await browser.newContext();
+    const anonContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
     try {
       const unauth = await anonContext.request.get(`${BASE_URL}/api/properties`);
       expect(unauth.status()).toBe(401);
@@ -297,7 +309,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       page.getByRole("button", { name: "Create lease draft", exact: true }),
     ).toBeVisible();
     await page.goto("/providers", { waitUntil: "networkidle" });
-    await expect(page.getByRole("button", { name: "Create provider", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add provider", exact: true })).toBeVisible();
 
     guard.assertClean();
   });
@@ -403,7 +415,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       const draftLease = (await leaseResp.json()) as { id: string; leaseRevision: number };
       createdLeaseId = draftLease.id;
 
-      await page.goto(`/leases/${createdLeaseId}/details`, { waitUntil: "networkidle" });
+      await page.goto(`/leases/${createdLeaseId}`, { waitUntil: "networkidle" });
       await expect(page.getByText("Draft").first()).toBeVisible();
 
       const voidLeaseResp = await page.request.post(
@@ -487,18 +499,16 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     const guard = attachObservabilityGuard(page);
     await ensureSignedIn(page);
 
-    const today = isoDateOffset(0);
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const reportPath = `/api/money/properties?fromOn=${monthStart}&throughOn=${today}&propertyState=all`;
-
-    const baselineReport = await fetchJson<FinancialReportingResponse>(page.request, reportPath);
-    const baselineExpensesMinor = extractExpensesPaidMinor(baselineReport);
-
     const properties = await fetchJson<PropertyListResponse>(page.request, "/api/properties");
     const firstProp = await fetchJson<PropertyDetailResponse>(
       page.request,
       `/api/properties/${properties.items[0].id}`,
     );
+    const today = isoDateOffset(0, firstProp.timeZone);
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const reportPath = `/api/money/properties?fromOn=${monthStart}&throughOn=${today}&propertyState=all`;
+    const baselineReport = await fetchJson<FinancialReportingResponse>(page.request, reportPath);
+    const baselineExpensesMinor = extractExpensesPaidMinor(baselineReport);
     const categories = await fetchJson<ExpenseCategoryItem[]>(
       page.request,
       "/api/expense-categories",
@@ -623,6 +633,8 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
   }) => {
     const guard = attachObservabilityGuard(page);
     await ensureSignedIn(page);
+    // Set up the issue before opening the Home capture that will be checked.
+    await page.goto("/maintenance", { waitUntil: "domcontentloaded" });
 
     const properties = await fetchJson<PropertyListResponse>(page.request, "/api/properties");
     const firstProp = await fetchJson<PropertyDetailResponse>(
@@ -630,7 +642,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       `/api/properties/${properties.items[0].id}`,
     );
     const headers = await hostedApiHeaders(page);
-    const tomorrow = isoDateOffset(1);
+    const tomorrow = isoDateOffset(1, firstProp.timeZone);
     const issueTitle = `${RUN_TAG} Smoke Valve Check`;
     const appointmentTitle = `${RUN_TAG} Valve Inspection`;
 
@@ -689,7 +701,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       await expect(
         page
           .getByRole("region", { name: "Calendar and appointments" })
-          .getByRole("button", { name: issueTitle }),
+          .getByRole("link", { name: issueTitle }),
       ).toBeVisible();
 
       // 5.4 Exercise UI maintenance.appointment.finish (regression guard for Slice 1.2 draft-lease headers).
@@ -698,7 +710,9 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
         { waitUntil: "networkidle" },
       );
       const finishForm = page.getByRole("region", { name: "Finish appointment" });
-      await finishForm.getByRole("checkbox", { name: "I confirm this lifecycle change" }).check();
+      await finishForm
+        .getByRole("checkbox", { name: "I confirm this action", exact: true })
+        .check();
       await finishForm.getByRole("checkbox", { name: "Cancelled", exact: true }).check();
       await finishForm
         .getByRole("textbox", { name: "Reason", exact: true })

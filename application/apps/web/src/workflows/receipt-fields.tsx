@@ -21,16 +21,18 @@ export function dollarCents(text: string): number | undefined {
   return amount <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(amount) : undefined;
 }
 
-function Dollars({
+export function Dollars({
   name,
   value,
   onChange,
   disabled,
+  retainInvalid = true,
 }: {
   name: string;
   value: unknown;
   onChange: (value: number | string) => void;
   disabled: boolean;
+  retainInvalid?: boolean;
 }) {
   const display = typeof value === "number" ? formatUsd(cents(value)).slice(4) : scalar(value);
   // Preserve the typing cursor and trailing decimal until blur. External edits
@@ -50,11 +52,14 @@ function Dollars({
         onChange={(event) => {
           const text = event.target.value;
           if (!/^[0-9,.\s-]*$/.test(text)) return;
-          const next = dollarCents(text) ?? text;
+          const amount = dollarCents(text);
+          const next = amount ?? (retainInvalid ? text : "");
           setEditing({ text, value: next });
           onChange(next);
         }}
-        onBlur={() => setEditing(undefined)}
+        onBlur={() => {
+          if (editing?.value !== "" || !editing.text) setEditing(undefined);
+        }}
       />
     </label>
   );
@@ -92,6 +97,7 @@ export function ReceiptFields({
   periods,
   selected,
   revision,
+  duplicateDetected = false,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
@@ -102,6 +108,7 @@ export function ReceiptFields({
   periods: ReceiptPeriods;
   selected?: Period;
   revision: number;
+  duplicateDetected?: boolean;
 }) {
   const { scope } = useWorkspace();
   const pages = useInfiniteQuery({
@@ -166,9 +173,17 @@ export function ReceiptFields({
           ),
         }}
         value={values}
-        onChange={(next) => onChange(record(next))}
+        onChange={(next) => {
+          const updated = { ...record(next) };
+          if (updated.paymentMethodKind !== values.paymentMethodKind) {
+            delete updated.maskedReference;
+            delete updated.paymentMethodLabel;
+          }
+          onChange(updated);
+        }}
         choices={choices}
         disabled={locked}
+        showChangeControls={false}
       />
     );
   }
@@ -189,9 +204,6 @@ export function ReceiptFields({
       </section>
       <section className="tidy-form-section" aria-label="Apply payment to rent">
         <h3>Apply payment to rent</h3>
-        <p>
-          Select the periods covered by this payment. Change an allocation for a partial payment.
-        </p>
         <div className="receipt-periods">
           {open.map((period) => {
             const row = allocations.find((row) => row.expectationId === period.id);
@@ -263,53 +275,81 @@ export function ReceiptFields({
             Load more rent periods
           </button>
         )}
-      </section>
-      <section
-        className="tidy-form-section"
-        aria-label="Receipt allocation totals"
-        aria-live="polite"
-      >
-        <h3>Receipt allocation totals</h3>
-        <p>
-          {remaining === undefined
-            ? "Enter the payment and allocation amounts in USD."
-            : remaining === 0n
-              ? "Fully allocated"
-              : remaining > 0n
-                ? `${formatUsd(cents(remaining))} not yet allocated`
-                : `Allocations exceed the payment by ${formatUsd(cents(-remaining))}`}
-        </p>
-        {next && (
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => {
-              const row = allocations.find((row) => row.expectationId === next.id);
-              allocate(
-                next.id,
-                Number(remaining) + (typeof row?.amountMinor === "number" ? row.amountMinor : 0),
-              );
-            }}
+        <div
+          className="receipt-allocation-status"
+          role="region"
+          aria-label="Receipt allocation totals"
+          aria-live="polite"
+        >
+          <span
+            className="record-pill"
+            data-attention={remaining !== undefined && remaining !== 0n ? "true" : undefined}
           >
-            Allocate remaining {formatUsd(cents(remaining!))} to {rentPeriodLabel(next)}
-          </button>
-        )}
+            {remaining === undefined
+              ? "Enter amounts in USD"
+              : remaining === 0n
+                ? "Fully allocated"
+                : remaining > 0n
+                  ? `${formatUsd(cents(remaining))} not yet allocated`
+                  : `Over-allocated by ${formatUsd(cents(-remaining))}`}
+          </span>
+          {next && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => {
+                const row = allocations.find((row) => row.expectationId === next.id);
+                allocate(
+                  next.id,
+                  Number(remaining) + (typeof row?.amountMinor === "number" ? row.amountMinor : 0),
+                );
+              }}
+            >
+              Allocate remaining {formatUsd(cents(remaining!))} to {rentPeriodLabel(next)}
+            </button>
+          )}
+        </div>
       </section>
-      <details className="tidy-form-section">
+      <details className="tidy-form-section receipt-additional-details">
         <summary>Additional details</summary>
-        {fields([
-          "paymentMethodLabel",
-          "maskedReference",
-          "receivedByPartyId",
-          "notes",
-          "duplicateConfirmed",
-          "duplicateReason",
-        ])}
-        <p>
-          Use only a masked reference, such as Check •••• 9182. Never enter full bank or card
-          details.
-        </p>
+        <div className="receipt-additional-body">
+          <div className="tidy-form-grid">
+            {fields(["paymentMethodLabel", "maskedReference", "receivedByPartyId"])}
+          </div>
+          <p className="field-hint">Use a masked reference such as Check •••• 9182.</p>
+          <div className="receipt-additional-notes">{fields(["notes"])}</div>
+        </div>
       </details>
+      {(duplicateDetected || values.duplicateConfirmed === true) && (
+        <section
+          className="tidy-form-section receipt-duplicate-callout"
+          aria-label="Duplicate payment review"
+        >
+          <h3>Possible duplicate payment</h3>
+          <p>
+            A rent payment for this date and amount already exists on this lease. Confirm below only
+            if this is a separate payment.
+          </p>
+          <div className="receipt-duplicate-override">
+            <label>
+              <input
+                type="checkbox"
+                checked={values.duplicateConfirmed === true}
+                disabled={locked}
+                onChange={(event) =>
+                  onChange({
+                    ...values,
+                    duplicateConfirmed: event.target.checked,
+                    ...(event.target.checked ? {} : { duplicateReason: undefined }),
+                  })
+                }
+              />{" "}
+              Confirm recording a separate rent payment
+            </label>
+            {values.duplicateConfirmed === true && fields(["duplicateReason"])}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

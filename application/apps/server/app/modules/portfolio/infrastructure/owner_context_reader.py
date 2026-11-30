@@ -96,13 +96,21 @@ class SQLiteOwnerContextReader:
         p = PropertyModel.__table__
         if kind == "property":
             return (
-                select(p.c.id.label("group_id"), p.c.id.label("property_id"))
+                select(
+                    p.c.id.label("group_id"),
+                    p.c.id.label("property_id"),
+                    p.c.display_name.label("property_name"),
+                )
                 .where(p.c.id.in_(ids))
                 .subquery("coverage_groups")
             )
         related = _related_properties(query, as_of)
         return (
-            select(related.c.party_id.label("group_id"), related.c.property_id)
+            select(
+                related.c.party_id.label("group_id"),
+                related.c.property_id,
+                related.c.display_name.label("property_name"),
+            )
             .where(related.c.party_id.in_(ids))
             .subquery("coverage_groups")
         )
@@ -187,6 +195,35 @@ class SQLiteOwnerContextReader:
         )
         if subject.relationship_property_id is not None:
             predicates.append(o.c.property_id == subject.relationship_property_id)
+        state = _relationship_state(o, p, window.as_of)
+        state_rank = case((state == "current", "0"), (state == "scheduled", "1"), else_="2")
+        owner_history = subject.kind == "owner" and subject.relationship_property_id is not None
+        if owner_history:
+            sort_key = o.c.starts_on
+        elif subject.kind == "property":
+            share_rank = case(
+                (o.c.share_basis_points.is_(None), "99999"),
+                else_=func.printf("%05d", 10000 - o.c.share_basis_points),
+            )
+            sort_key = (
+                state_rank
+                + "\x00"
+                + share_rank
+                + "\x00"
+                + case((o.c.owner_kind == "local_operator", "0"), else_="1")
+                + "\x00"
+                + func.coalesce(func.unicode_casefold(party.c.display_name), "")
+                + "\x00"
+                + o.c.starts_on
+            )
+        else:
+            sort_key = (
+                state_rank
+                + "\x00"
+                + func.unicode_casefold(p.c.display_name)
+                + "\x00"
+                + o.c.starts_on
+            )
         selection = (
             select(
                 o.c.id,
@@ -198,8 +235,8 @@ class SQLiteOwnerContextReader:
                 party.c.display_name.label("owner_name"),
                 o.c.starts_on,
                 o.c.ends_on,
-                _relationship_state(o, p, window.as_of).label("relationship_state"),
-                o.c.starts_on.label("sort_key"),
+                state.label("relationship_state"),
+                sort_key.label("sort_key"),
             )
             .select_from(
                 o.join(p, p.c.id == o.c.property_id).outerjoin(
@@ -208,7 +245,7 @@ class SQLiteOwnerContextReader:
             )
             .where(*predicates)
         )
-        page = bounded_page(connection, selection, window, descending=True)
+        page = bounded_page(connection, selection, window, descending=owner_history)
         return ReadPage(
             page.total,
             [

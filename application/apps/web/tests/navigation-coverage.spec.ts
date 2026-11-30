@@ -87,10 +87,20 @@ test("owner workspace tabs open every section and View transactions keeps the ow
   request,
 }) => {
   const token = crypto.randomUUID().slice(0, 8);
-  const ownerName = `Owner Tabs ${token}`;
+  const ownerName = `Cedar Grove owner tabs ${token}`;
   const { ownerId } = await propertyWithOwner(request, `Owner tabs ${token}`, ownerName);
   await page.goto(`/owners/${ownerId}/overview`);
-  await expect(page.getByText("Person · Active", { exact: true })).toBeVisible();
+  const title = page.locator(".directory-heading .record-title-line");
+  const name = title.getByRole("heading", { name: ownerName, exact: true });
+  const badges = title.locator(".record-badges");
+  await expect(badges.locator(".record-pill")).toHaveText(["Person", "Active"]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const wideName = (await name.boundingBox())!;
+  expect((await badges.boundingBox())!.x).toBeGreaterThanOrEqual(wideName.x + wideName.width);
+  await page.setViewportSize({ width: 320, height: 900 });
+  const narrowName = (await name.boundingBox())!;
+  expect((await badges.boundingBox())!.y).toBeGreaterThanOrEqual(narrowName.y + narrowName.height);
+  await page.setViewportSize({ width: 1280, height: 900 });
   await expect(page.locator("#workspace-content")).not.toContainText("Source:");
   await expect(page.locator(".directory-heading")).not.toContainText("View in Money");
   const tabs = page.getByRole("navigation", { name: "owner sections", exact: true });
@@ -126,6 +136,8 @@ test("owner workspace tabs open every section and View transactions keeps the ow
     await expect(page.locator("#workspace-content").getByRole("heading", { level: 2 })).toHaveText([
       ownerName,
     ]);
+    await expect(badges.locator(".record-pill")).toHaveText(["Person", "Active"]);
+    await expect(page.getByText("Person", { exact: true })).toHaveCount(1);
     const ownershipStatus = page.getByRole("combobox", { name: "Ownership status", exact: true });
     if (section === "properties") {
       await expect(ownershipStatus.getByRole("option")).toHaveText(["Current", "Former", "All"]);
@@ -156,6 +168,62 @@ test("owner workspace tabs open every section and View transactions keeps the ow
     `/money?tab=reports&ownerId=${ownerId}&receivedFrom=2026-02-01&receivedTo=2026-02-28`,
   );
   await expect(page.getByText(`Showing ${ownerName}’s records.`)).toBeVisible();
+});
+
+test("Owner Overview opens full work records and restores the list position and focus", async ({
+  page,
+  request,
+}) => {
+  const { property, ownerId, ownerName } = await propertyWithOwner(
+    request,
+    "Owner work navigation property",
+    "Owner work navigation fixture",
+  );
+  for (let index = 1; index <= 11; index++) {
+    await post(request, "/api/tasks", {
+      title: `Owner work task ${index}`,
+      relatedEntityType: "property",
+      relatedEntityId: property.id,
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  }
+  await post(request, "/api/owner-concerns", {
+    ownerPartyId: ownerId,
+    propertyId: property.id,
+    concernType: "general_rental",
+    summary: "Owner work concern",
+    description: "Discuss the property",
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await page.setViewportSize({ width: 390, height: 560 });
+  await page.goto(`/owners/${ownerId}/overview?relationshipScope=current`);
+  const tasks = page.getByRole("region", { name: "Tasks", exact: true });
+  const task = tasks.getByRole("link", { name: /^View task for Owner work task / });
+  await expect(task).toHaveCount(10);
+  await page.getByRole("button", { name: "Next tasks", exact: true }).click();
+  await expect(task).toHaveCount(1);
+  const overview = page.url();
+  const concern = page.getByRole("link", { name: "View owner concern for Owner work concern" });
+  const work = page.getByRole("region", { name: "Work record", exact: true });
+  const back = work.getByRole("link", { name: `← Back to ${ownerName}`, exact: true });
+  const scroll = () => page.evaluate(() => window.scrollY);
+  for (const [trigger, url, heading] of [
+    [task, /\/tasks\?record=task&id=/, /^Owner work task /],
+    [concern, /\/maintenance\?record=concern&id=/, "Owner work concern"],
+  ] as const) {
+    await trigger.scrollIntoViewIfNeeded();
+    const previousScroll = await scroll();
+    expect(previousScroll).toBeGreaterThan(0);
+    await trigger.press("Enter");
+    await expect(page).toHaveURL(url);
+    await expect(work.getByRole("heading", { name: heading })).toBeInViewport();
+    await back.click();
+    await expect(page).toHaveURL(overview);
+    await expect(trigger).toBeFocused();
+    await expect.poll(scroll).toBe(previousScroll);
+  }
 });
 
 test("owner contact actions return to Details with the saved changes", async ({
@@ -195,7 +263,28 @@ test("owner contact actions return to Details with the saved changes", async ({
   await page.getByRole("button", { name: "Save contact details", exact: true }).click();
   await page.getByRole("link", { name: "Back to owner details", exact: true }).click();
   await expect(page).toHaveURL(details);
-  await expect(contacts.getByText("updated@example.com", { exact: true })).toBeVisible();
+  await expect(
+    contacts.getByRole("link", { name: "updated@example.com", exact: true }),
+  ).toHaveAttribute("href", "mailto:updated@example.com");
+  await contacts.getByRole("button", { name: "Add contact details" }).click();
+  await page.getByLabel("Contact type (required)").selectOption("phone");
+  await page.getByLabel("Phone number (required)").fill("+1 (503) 555-0101 x42");
+  await page.getByRole("button", { name: "Add contact details", exact: true }).click();
+  await page.getByRole("link", { name: "Back to owner details", exact: true }).click();
+  await expect(
+    contacts.getByRole("link", { name: "+1 (503) 555-0101 ext. 42", exact: true }),
+  ).toHaveAttribute("href", "tel:+15035550101;ext=42");
+  await contacts.getByRole("button", { name: "Add contact details" }).click();
+  await page.getByLabel("Contact type (required)").selectOption("mailing_address");
+  await page.getByLabel("Mailing address (required)").fill("10 Maple Street\nPortland, OR 97201");
+  await page.getByRole("button", { name: "Add contact details", exact: true }).click();
+  await page.getByRole("link", { name: "Back to owner details", exact: true }).click();
+  await expect(
+    contacts.getByRole("link", { name: /10 Maple Street.*opens Google Maps/ }),
+  ).toHaveAttribute(
+    "href",
+    "https://www.google.com/maps/search/?api=1&query=10+Maple+Street%2C+Portland%2C+OR+97201",
+  );
 });
 
 test("property documents tab opens the documents section", async ({ page, request }) => {

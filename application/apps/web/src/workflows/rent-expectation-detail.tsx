@@ -78,7 +78,7 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
         <ExpectationLateFeesPanel expectationId={expectationId} leaseId={leaseId} />
       )}
       <details className="record-detail-section">
-        <summary>Calculation and record details</summary>
+        <summary>Rent calculation details</summary>
         <MoneyFacts
           value={displayed}
           fields={[
@@ -92,10 +92,6 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
             "updatedAt",
           ].filter((key) => displayed[key] != null)}
         />
-        <p className="record-detail-note">
-          Payment status reflects recorded allocations. Payment timing uses the property’s local
-          date. Late or missed is a record for your review, not a legal determination.
-        </p>
       </details>
     </>
   );
