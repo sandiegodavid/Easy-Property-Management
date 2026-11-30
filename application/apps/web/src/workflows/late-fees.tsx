@@ -11,7 +11,7 @@ import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { MutationFailure } from "../shared/mutations";
 import { recoveryApi } from "../shared/recovery";
-import { cents, comparePropertyNames } from "./money-presentation";
+import { cents, comparePropertyNames, rentPeriodLabel } from "./money-presentation";
 import {
   MONEY_DIRECTORY_PAGE_SIZE,
   MoneyPropertyPages,
@@ -19,7 +19,7 @@ import {
   MoneyResultsPager,
 } from "./money-property-pages";
 
-import { dollarCents, receiptPeriodName } from "./receipt-fields";
+import { dollarCents } from "./receipt-fields";
 import { readResult } from "./reads";
 
 type Policy = components["schemas"]["LateFeePolicyListItemResponse"];
@@ -33,10 +33,10 @@ type CalculationBasis = Policy["calculationBasis"];
 type RoundingMode = Policy["roundingMode"];
 type PaymentMethodKind = components["schemas"]["RecordLateFeeReceiptInput"]["paymentMethodKind"];
 
-const SETTLEMENT_LABELS: Record<AssessmentSummary["settlementStatus"], string> = {
-  unpaid: "Unpaid",
-  partially_paid: "Partially paid",
+const PAYMENT_STATUS_LABELS: Record<AssessmentSummary["settlementStatus"], string> = {
   paid: "Paid",
+  partially_paid: "Partially paid",
+  unpaid: "Unpaid",
   waived: "Waived",
   voided: "Voided",
 };
@@ -2136,11 +2136,13 @@ function AssessedLateFeeRow({
       <summary ref={summaryRef}>
         <span className="late-fee-assessment-summary">
           <span>
-            <span className="record-badges">
-              <strong>Rent period {receiptPeriodName(item)}</strong>
-              <span className="record-pill">{SETTLEMENT_LABELS[assessment.settlementStatus]}</span>
-              {item.sourceDriftWarning && <span className="record-pill">Source drift warning</span>}
+            <span className="late-fee-assessment-heading">
+              <strong>Rent period {rentPeriodLabel(item)}</strong>
+              <span className="record-pill">
+                {PAYMENT_STATUS_LABELS[assessment.settlementStatus]}
+              </span>
             </span>
+            {item.sourceDriftWarning && <span className="record-pill">Source drift warning</span>}
             <span className="late-fee-assessment-accrual">
               As of {formatDate(item.asOfDate)} · Accrual started {formatDate(item.accrualStartsOn)}
             </span>
@@ -3411,7 +3413,6 @@ export function MoneyLateFeesQueue() {
   const selectedPolicy = policies.data?.items.find((policy) => policy.id === policyVersionId);
   const settlementStatus = (params.get("settlementStatus") ?? undefined) as
     AssessmentSummary["settlementStatus"] | undefined;
-  const includeVoided = params.get("includeVoided") === "true";
   const filterKey = params.toString();
   const [savedAssessment, setSavedAssessment] = useState<{
     filterKey: string;
@@ -3437,7 +3438,6 @@ export function MoneyLateFeesQueue() {
       leaseId,
       policyVersionId,
       settlementStatus,
-      includeVoided,
       cursor,
     ),
     retry: false,
@@ -3451,7 +3451,6 @@ export function MoneyLateFeesQueue() {
               leaseId,
               policyVersionId,
               settlementStatus,
-              includeVoided,
               cursor,
               pageSize: MONEY_DIRECTORY_PAGE_SIZE,
             },
@@ -3528,26 +3527,18 @@ export function MoneyLateFeesQueue() {
       )}
       <div className="money-directory-filters">
         <label>
-          Settlement status
+          Payment status
           <select
             value={settlementStatus ?? ""}
             onChange={(e) => updateFilter("settlementStatus", e.target.value || null)}
           >
-            <option value="">All active statuses</option>
-            <option value="unpaid">Unpaid</option>
-            <option value="partially_paid">Partially paid</option>
-            <option value="paid">Paid</option>
-            <option value="waived">Waived</option>
-            <option value="voided">Voided</option>
+            <option value="">Any</option>
+            {Object.entries(PAYMENT_STATUS_LABELS).map(([status, label]) => (
+              <option key={status} value={status}>
+                {label}
+              </option>
+            ))}
           </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={includeVoided}
-            onChange={(e) => updateFilter("includeVoided", e.target.checked ? "true" : null)}
-          />{" "}
-          Include voided history
         </label>
       </div>
       {queue.isPending && <p role="status">Loading assessed late fees…</p>}

@@ -4,9 +4,9 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { formatDate, formatUsd } from "../shared/presentation";
+import { formatUsd } from "../shared/presentation";
 import { Fields, type Choices } from "./fields";
-import { cents } from "./money-presentation";
+import { cents, rentPeriodLabel } from "./money-presentation";
 import { readResult } from "./reads";
 import { receiptBalance } from "./rent-context";
 
@@ -58,10 +58,6 @@ function Dollars({
       />
     </label>
   );
-}
-
-export function receiptPeriodName(period: { periodStartsOn: string; periodEndsOn: string }) {
-  return `${formatDate(period.periodStartsOn)} – ${formatDate(period.periodEndsOn)}`;
 }
 
 export function receiptProblem(values: Record<string, unknown>) {
@@ -217,12 +213,11 @@ export function ReceiptFields({
                         });
                     }}
                   />
-                  {receiptPeriodName(period)} — {formatUsd(cents(period.outstandingAmountMinor))}{" "}
-                  due
+                  {rentPeriodLabel(period)} — {formatUsd(cents(period.outstandingAmountMinor))} due
                 </label>
                 {row && (
                   <Dollars
-                    name={`Allocation (USD) for ${receiptPeriodName(period)}`}
+                    name={`Allocation (USD) for ${rentPeriodLabel(period)}`}
                     value={row.amountMinor}
                     disabled={locked}
                     onChange={(amount) => allocate(period.id, amount)}
@@ -296,7 +291,7 @@ export function ReceiptFields({
               );
             }}
           >
-            Allocate remaining {formatUsd(cents(remaining!))} to {receiptPeriodName(next)}
+            Allocate remaining {formatUsd(cents(remaining!))} to {rentPeriodLabel(next)}
           </button>
         )}
       </section>

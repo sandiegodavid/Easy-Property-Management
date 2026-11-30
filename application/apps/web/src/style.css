@@ -1496,6 +1496,48 @@ summary {
 .money-property-context h3 {
   margin-block: 0.375rem;
 }
+.money-directory-filters,
+.money-filter-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+}
+.money-directory-filters {
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(12rem, calc((100% - 3rem) / 4))), 1fr)
+  );
+  padding: 1rem 1.25rem;
+  margin-block: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.money-directory-filters label {
+  display: grid;
+  align-content: start;
+  gap: 0.375rem;
+  min-inline-size: 0;
+}
+.money-directory-filters :is(input, select) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  margin: 0;
+}
+.money-directory-filters > :is(details, p) {
+  grid-column: 1 / -1;
+}
+.money-more-filters {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.75rem;
+}
+.money-more-filters summary {
+  color: var(--accent);
+}
+.money-filter-details {
+  margin-block-start: 0.75rem;
+}
 .money-record-list,
 .money-reporting-properties,
 .money-reporting-totals {
@@ -1515,7 +1557,10 @@ summary {
   margin-block: 0;
   overflow-wrap: anywhere;
 }
-.money-record-list:has(> .late-fee-assessment-card) {
+.money-record-list:has(> .late-fee-assessment-card):not(:has(> .late-fee-assessment-card[open])) {
+  grid-auto-rows: 1fr;
+}
+.money-record-list:has(> .late-fee-assessment-card[open]) {
   align-items: start;
 }
 .money-record-card {
@@ -1565,8 +1610,7 @@ summary {
   background: var(--row);
   color: var(--muted);
 }
-.money-record-date,
-.money-record-period {
+.money-record-date {
   color: var(--muted);
   font-size: var(--type-small);
 }
@@ -2540,17 +2584,19 @@ a.directory-coverage-card:focus-visible {
   scroll-margin-block-start: 1rem;
 }
 .late-fee-assessment-summary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
+  display: inline-grid;
+  gap: 0.5rem;
   inline-size: 100%;
   vertical-align: middle;
 }
-.late-fee-assessment-summary .record-badges,
-.late-fee-assessment-balances {
-  align-items: center;
+.late-fee-assessment-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  align-items: start;
+  gap: 0.5rem;
+}
+.late-fee-assessment-heading + .record-pill {
+  margin-block-start: 0.25rem;
 }
 .late-fee-assessment-accrual {
   display: block;
@@ -2560,7 +2606,7 @@ a.directory-coverage-card:focus-visible {
 }
 .late-fee-assessment-balances {
   display: flex;
-  flex: auto;
+  align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem 1rem;
   min-inline-size: 0;
@@ -4288,8 +4334,7 @@ form[aria-label="Home filters"] select {
 .tidy-form-section h3 {
   margin: 0 0 0.75rem;
 }
-.tidy-form-grid,
-.money-reporting-filters {
+.tidy-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: 1rem 1.5rem;
@@ -4375,17 +4420,6 @@ form[aria-label="Home filters"] select {
 }
 .money-reporting {
   max-width: 80rem;
-}
-.money-reporting-filters {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 1.25rem;
-}
-.money-reporting-filters input,
-.money-reporting-filters select {
-  width: 100%;
-  min-width: 0;
 }
 .money-reporting-totals,
 .money-reporting-properties {

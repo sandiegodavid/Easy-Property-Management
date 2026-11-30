@@ -111,12 +111,20 @@ test("failed Money directory read remains unavailable until an explicit successf
   await expect(page.getByRole("alert")).toContainText("Money information is unavailable");
   await expect(page.getByText("No records match these filters.", { exact: true })).toHaveCount(0);
   const records = page.getByRole("region", { name: "Rent records", exact: true });
-  await expect(records.getByRole("link", { name: "Rent due", exact: true })).toHaveCount(0);
+  await expect(
+    records.getByRole("link", {
+      name: /^[A-Za-z]{3} \d{1,2}, \d{4} – [A-Za-z]{3} \d{1,2}, \d{4}$/,
+    }),
+  ).toHaveCount(0);
   await expect(records.getByText("USD 0.00", { exact: true })).toHaveCount(0);
   unavailable = false;
   await page.getByRole("button", { name: "Restart with these filters", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Rent due", exact: true }).first()).toBeVisible();
+  await expect(
+    records
+      .getByRole("link", { name: /^[A-Za-z]{3} \d{1,2}, \d{4} – [A-Za-z]{3} \d{1,2}, \d{4}$/ })
+      .first(),
+  ).toBeVisible();
   await expect(page.getByText("USD 1,000.00", { exact: true }).first()).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`leaseId=${f.lease.id}`));
 });
@@ -443,23 +451,70 @@ test("Money lists present rent and expenses as readable cards", async ({ page, r
     .getByRole("region", { name: "Rent records", exact: true })
     .getByRole("article")
     .first();
-  await expect(rent.getByRole("heading", { name: "Rent due" })).toBeVisible();
+  await expect(
+    rent.getByRole("heading", {
+      name: /^[A-Za-z]{3} \d{1,2}, \d{4} – [A-Za-z]{3} \d{1,2}, \d{4}$/,
+    }),
+  ).toBeVisible();
   await expect(rent.getByText("Expected", { exact: true })).toBeVisible();
   await expect(rent.getByText("Payment timing", { exact: true })).toBeVisible();
   await expect(rent.getByText("USD 1,000.00", { exact: true }).first()).toBeVisible();
-  await expect(
-    rent.getByRole("link", { name: "Review amounts and receipt allocations" }),
-  ).toBeVisible();
+  await expect(rent.getByRole("link")).toHaveCount(1);
+  await expect(rent.locator("time")).toBeVisible();
   await page.goto(`/money?tab=expenses&propertyId=${f.property.id}`);
-  const card = page
+  const propertyGroup = page
     .getByRole("region", { name: "Expenses records", exact: true })
-    .getByRole("article");
-  await expect(card.getByRole("heading", { name: "Plumber" })).toBeVisible();
-  await expect(card).toContainText(f.property.displayName);
+    .getByRole("region", { name: f.property.displayName, exact: true });
+  await expect(propertyGroup.getByRole("heading", { name: f.property.displayName })).toBeVisible();
+  const card = propertyGroup.getByRole("article");
+  const expenseTitle = card.getByRole("heading").getByRole("link", {
+    name: `Plumber · ${formatDate(paidExpense.paidOn)}`,
+    exact: true,
+  });
+  await expect(card.getByText("Property", { exact: true })).toHaveCount(0);
   await expect(card.getByText("USD 120.01", { exact: true }).first()).toBeVisible();
-  await expect(card.getByRole("link", { name: "Plumber", exact: true })).toHaveAttribute(
-    "href",
-    `/money?record=expense&id=${paidExpense.id}`,
+  await expect(expenseTitle).toHaveAttribute("href", `/money?record=expense&id=${paidExpense.id}`);
+  await expect(expenseTitle.locator("time")).toHaveAttribute("datetime", paidExpense.paidOn);
+  await expect(card.getByText("Paid to", { exact: true })).toHaveCount(0);
+  await expect(card.getByText(formatDate(paidExpense.paidOn), { exact: true })).toHaveCount(1);
+  const expenseBadge = card.locator("header .money-record-status");
+  await expect(expenseBadge).toHaveText("Active");
+  await expect(card.getByText("Lifecycle status", { exact: true })).toHaveCount(0);
+  await post(request, `/api/expenses/${paidExpense.id}/void`, {
+    expectedRevision: paidExpense.expenseRevision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    reason: "Incorrect expense entry",
+  });
+  await expense(request, f, "Electrician");
+  await page.reload();
+  const recordStatus = page.getByRole("combobox", { name: "Record status", exact: true });
+  await expect(recordStatus.locator("option")).toHaveText(["Active", "Voided"]);
+  await expect(page.getByRole("checkbox", { name: "Include voided history" })).toHaveCount(0);
+  await expect(card.getByRole("heading")).toContainText("Electrician");
+  await expect(expenseBadge).toHaveText("Active");
+  await recordStatus.selectOption({ label: "Voided" });
+  await expect(card).toHaveCount(1);
+  await expect(expenseTitle).toHaveAttribute("href", `/money?record=expense&id=${paidExpense.id}`);
+  await expect(expenseBadge).toHaveText("Voided");
+  await expect(card.getByText("Lifecycle status", { exact: true })).toHaveCount(0);
+  await recordStatus.selectOption({ label: "Active" });
+  await expect(card.getByRole("heading")).toContainText("Electrician");
+  await expect(expenseBadge).toHaveText("Active");
+});
+
+test("Received rent keeps payment status and dates visible on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto("/money?tab=receipts");
+  const records = page.getByRole("region", { name: "Received rent records", exact: true });
+  await expect(
+    records.getByRole("combobox", { name: "Payment status", exact: true }),
+  ).toBeVisible();
+  await expect(records.getByLabel("Received from", { exact: true })).toBeVisible();
+  await expect(records.getByLabel("Received to", { exact: true })).toBeVisible();
+  await expect(records.getByText("More filters", { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
   );
 });
 
@@ -560,19 +615,22 @@ test("Money pages expenses independently by property, three at a time", async ({
   const otherCards = page
     .getByRole("region", { name: second.property.displayName })
     .locator("article h4");
-  await expect(cards).toHaveText(["Alpha", "Bravo", "Charlie"]);
-  await expect(otherCards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  const firstPagePayees = ["Alpha", "Bravo", "Charlie"];
+  const firstPageTitles = firstPagePayees.map((payee) => `${payee} · ${formatDate(f.today)}`);
+  const otherPageTitles = firstPagePayees.map((payee) => `${payee} · ${formatDate(second.today)}`);
+  await expect(cards).toHaveText(firstPageTitles);
+  await expect(otherCards).toHaveText(otherPageTitles);
   const columnCount = () =>
     grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
   expect(await columnCount()).toBe(3);
   const cardWidth = (await grid.locator("article").first().boundingBox())?.width;
   await group.getByRole("button", { name: "Next page" }).click();
-  await expect(cards).toHaveText(["Zulu"]);
+  await expect(cards).toHaveText([`Zulu · ${formatDate(f.today)}`]);
   expect((await grid.locator("article").first().boundingBox())?.width).toBe(cardWidth);
-  await expect(otherCards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  await expect(otherCards).toHaveText(otherPageTitles);
   await expect(group.getByRole("button", { name: "Next page" })).toBeDisabled();
   await group.getByRole("button", { name: "Previous page" }).click();
-  await expect(cards).toHaveText(["Alpha", "Bravo", "Charlie"]);
+  await expect(cards).toHaveText(firstPageTitles);
   await page.setViewportSize({ width: 1024, height: 900 });
   expect(await columnCount()).toBe(2);
   await page.setViewportSize({ width: 390, height: 900 });
@@ -656,16 +714,62 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   expect(items[0].providerPartyId).toBe(provider.party.id);
   expect(items[0].paidByPartyId).toBe(f.owner);
   expect(items[0].spaceId).toBe(f.property.spaces[0].id);
+  await expense(request, f, "Unlinked merchant");
+  await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`/money?tab=expenses&propertyId=${f.property.id}`);
-  await page.getByLabel("Provider", { exact: true }).fill(provider.party.id);
-  await page.getByLabel("Payer", { exact: true }).fill(f.owner);
-  await page.getByRole("combobox", { name: "Paid by", exact: true }).selectOption("party");
+  const moreFilters = page.getByText(/^More filters/, { exact: false });
+  const providerFilter = page.getByRole("combobox", { name: "Provider", exact: true });
+  const categoryFilter = page.getByRole("combobox", { name: "Category", exact: true });
+  const spaceFilter = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
+  const payerFilter = page.getByRole("combobox", { name: "Payer", exact: true });
+  const paidBy = page.getByRole("combobox", { name: "Paid by", exact: true });
+  const directory = page.getByRole("region", { name: "Expenses records", exact: true });
+  await expect(providerFilter).toBeHidden();
+  await moreFilters.focus();
+  await moreFilters.press("Enter");
+  await expect(providerFilter).toBeVisible();
+  await expect(directory.getByRole("article")).toHaveCount(2);
+  await spaceFilter.selectOption({ label: f.property.spaces[0].displayName });
+  await expect(directory.getByRole("article")).toHaveCount(1);
+  await expect(directory).toContainText("USD 101.03");
+  const owner = await get<Schemas["app__modules__parties__api__router__PartyResponse"]>(
+    request,
+    `/api/parties/${f.owner}`,
+  );
+  await payerFilter.selectOption({ label: owner.displayName });
+  await expect(page).toHaveURL(new RegExp(`paidByPartyId=${f.owner}`));
+  await paidBy.selectOption("local_operator");
+  await expect(page).not.toHaveURL(/paidByPartyId=/);
+  await expect(payerFilter).toBeDisabled();
+  await paidBy.selectOption("party");
+  await payerFilter.selectOption({ label: owner.displayName });
+  await providerFilter.selectOption({ label: provider.party.displayName });
+  await expect(directory.getByRole("article")).toHaveCount(1);
+  await expect(directory).toContainText("USD 101.03");
+  await categoryFilter.selectOption({ label: categories[1].displayName });
+  await expect(directory.getByText("No records match these filters.")).toBeVisible();
+  await categoryFilter.selectOption({ label: categories[0].displayName });
+  await expect(directory).toContainText("USD 101.03");
   await page.getByLabel("Date paid from", { exact: true }).fill(f.today);
   await page.getByLabel("Date paid to", { exact: true }).fill(f.today);
   await page.getByRole("combobox", { name: "Evidence", exact: true }).selectOption("false");
-  const directory = page.getByRole("region", { name: "Expenses records", exact: true });
+  await expect(moreFilters).toHaveText("More filters · 5 active");
+  await moreFilters.click();
+  await expect(providerFilter).toBeHidden();
+  await expect(page).toHaveURL(/hasEvidence=false/);
+  await expect(page).toHaveURL(new RegExp(`providerPartyId=${provider.party.id}`));
+  await expect(page).toHaveURL(new RegExp(`categoryId=${categories[0].id}`));
+  await expect(page).toHaveURL(new RegExp(`spaceId=${f.property.spaces[0].id}`));
   await expect(directory).toContainText("USD 101.03");
   await expect(directory).toContainText(f.property.displayName);
+  await page.reload();
+  await expect(moreFilters).toHaveText("More filters · 5 active");
+  if (!(await spaceFilter.isVisible())) await moreFilters.click();
+  await expect(spaceFilter.locator("option:checked")).toHaveText(f.property.spaces[0].displayName);
+  await expect(payerFilter.locator("option:checked")).toHaveText(owner.displayName);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
 });
 
 test("likely duplicate Expenses require explicit separate-payment review", async ({
@@ -1107,7 +1211,18 @@ test("receipt totals prevent unmatched money and allocate one payment across two
 }) => {
   const f = await fixture(request, true),
     synced = await schedule(request, f);
-  const [first, second] = synced.items;
+  const [first, second, third] = synced.items;
+  const rentDirectory = `/money?tab=rent&leaseId=${f.lease.id}`;
+  const rentRecords = page.getByRole("region", { name: "Rent records", exact: true });
+  const badges = rentRecords.locator(".money-record-status");
+  await page.goto(rentDirectory);
+  await expect(badges.filter({ hasText: /^Unpaid$/ })).toHaveCount(synced.items.length);
+  await post(request, `/api/rent-expectations/${third.id}/void`, {
+    expectedRevision: synced.rentLedgerRevision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    voidReason: "Remove the extra rent charge",
+  });
   await page.goto(
     `/money?workflow=finance.rent_receipt.create&target=${f.lease.id}&child=${first.id}`,
   );
@@ -1143,15 +1258,70 @@ test("receipt totals prevent unmatched money and allocate one payment across two
   expect(receipts.items).toHaveLength(1);
   expect(receipts.items[0].allocations).toHaveLength(2);
   expect(receipts.items[0].allocations.some((row) => row.expectationId === second.id)).toBe(true);
-  await page.goto(`/money?tab=rent&leaseId=${f.lease.id}`);
-  await page.getByRole("combobox", { name: "Settlement", exact: true }).selectOption("partial");
+  await page.goto(rentDirectory);
+  await expect(rentRecords.getByRole("checkbox", { name: "Include voided history" })).toHaveCount(
+    0,
+  );
+  await expect(badges.filter({ hasText: /^Partially paid$/ })).toHaveCount(1);
+  await expect(badges.filter({ hasText: /^Paid$/ })).toHaveCount(1);
+  await expect(badges.filter({ hasText: /^Voided$/ })).toHaveCount(0);
+  await expect(
+    rentRecords.getByRole("article").getByText("Settlement", { exact: true }),
+  ).toHaveCount(0);
+  const paymentTiming = rentRecords.getByRole("combobox", { name: "Payment timing", exact: true });
+  await expect(paymentTiming.locator("option")).toHaveText([
+    "Any",
+    "Upcoming",
+    "Due",
+    "Late",
+    "Missed",
+    "Paid on time",
+    "Paid late",
+  ]);
+  await paymentTiming.selectOption({ label: "Paid late" });
+  await expect(page).toHaveURL(/timeliness=paid_late/);
+  await expect(badges).toHaveText(["Paid"]);
+  await expect(
+    rentRecords.getByRole("article").getByText("Paid late", { exact: true }),
+  ).toBeVisible();
+  const paymentStatus = rentRecords.getByRole("combobox", {
+    name: "Payment status",
+    exact: true,
+  });
+  await expect(paymentStatus.locator("option")).toHaveText([
+    "Any",
+    "Paid",
+    "Partially paid",
+    "Unpaid",
+    "Voided",
+  ]);
+  await paymentStatus.selectOption({ label: "Voided" });
+  await expect(page).toHaveURL(/status=voided/);
+  await expect(page).not.toHaveURL(/timeliness=/);
+  await expect(paymentTiming).toBeDisabled();
+  await expect(badges).toHaveText(["Voided"]);
+  await expect(
+    rentRecords.getByRole("link", {
+      name: `${formatDate(third.periodStartsOn)} – ${formatDate(third.periodEndsOn)}`,
+      exact: true,
+    }),
+  ).toHaveAttribute("href", `/money?record=expectation&id=${third.id}`);
+  await paymentStatus.selectOption({ label: "Any" });
+  await expect(paymentTiming).toBeEnabled();
+  await expect(badges).toHaveText(["Partially paid", "Paid"]);
+  await paymentStatus.selectOption({ label: "Partially paid" });
+  await expect(page).toHaveURL(/status=partial/);
+  await expect(badges).toHaveText(["Partially paid"]);
   await expect(
     page
       .getByRole("region", { name: "Rent records", exact: true })
       .getByText("Still due", { exact: true }),
   ).toHaveCount(1);
-  await page
-    .getByRole("link", { name: "Review amounts and receipt allocations", exact: true })
+  await rentRecords
+    .getByRole("link", {
+      name: `${formatDate(second.periodStartsOn)} – ${formatDate(second.periodEndsOn)}`,
+      exact: true,
+    })
     .click();
   await page
     .getByRole("link", { name: "Recorded receipt for this allocation", exact: true })
@@ -1800,16 +1970,27 @@ test("Owner report evidence archival retains history but cannot remove the last 
   expect(after.evidenceCount).toBe(1);
   expect(after.financiallyEffective).toBe(true);
   await page.goto(`/money?tab=reports&leaseId=${f.lease.id}`);
-  await page.getByRole("combobox", { name: "Report status", exact: true }).selectOption("verified");
-  await page.getByRole("combobox", { name: "Report evidence", exact: true }).selectOption("false");
-  await page
-    .getByRole("combobox", { name: "Linked receipt lifecycle", exact: true })
-    .selectOption("active");
+  await expect(page.getByText(/^More filters/)).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Report evidence", exact: true })).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "Linked receipt lifecycle", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Report status", exact: true }).selectOption("rejected");
   await expect(page.getByText("No records match these filters.", { exact: true })).toBeVisible();
-  await page.getByRole("combobox", { name: "Report evidence", exact: true }).selectOption("true");
+  await page.getByRole("combobox", { name: "Report status", exact: true }).selectOption("verified");
   await expect(
     page.getByText("No records match these filters.", { exact: true }),
   ).not.toBeVisible();
+  const reportCard = page
+    .getByRole("region", { name: "Owner reports records", exact: true })
+    .getByRole("article");
+  const reportTitle = reportCard.getByRole("heading").getByRole("link", {
+    name: `${after.ownerDisplayNameSnapshot} · ${formatDate(after.receivedOn)}`,
+    exact: true,
+  });
+  await expect(reportTitle).toHaveAttribute("href", `/money?record=report&id=${report.id}`);
+  await expect(reportTitle.locator("time")).toHaveAttribute("datetime", after.receivedOn);
+  await expect(reportCard.locator("time")).toHaveCount(1);
 });
 
 test("Archived historical client owner can report a past payment without creating income", async ({
@@ -2186,9 +2367,23 @@ test("deposit duplicate refunds require separate-payment review and preserve rep
   await page
     .getByRole("combobox", { name: "Unresolved deposit balance", exact: true })
     .selectOption("true");
-  await expect(page.getByRole("region", { name: "Deposits records", exact: true })).toContainText(
-    "USD 400.00",
-  );
+  const depositRecords = page.getByRole("region", { name: "Deposits records", exact: true });
+  await expect(depositRecords).toContainText("USD 400.00");
+  await expect(
+    depositRecords.getByRole("link", { name: "USD 1,000.00 agreed deposit", exact: true }),
+  ).toHaveAttribute("href", `/money?record=deposit&id=${account.id}`);
+  const moreFilters = depositRecords.getByText("More filters", { exact: true });
+  const rental = depositRecords.getByRole("combobox", { name: "Home, unit or suite", exact: true });
+  await expect(rental).toBeHidden();
+  await moreFilters.press("Enter");
+  await rental.selectOption({ label: f.property.spaces[0].displayName });
+  await expect(page).toHaveURL(new RegExp(`spaceId=${f.property.spaces[0].id}`));
+  await expect(depositRecords.getByText("More filters · 1 active", { exact: true })).toBeVisible();
+  await expect(
+    depositRecords.getByRole("link", { name: "USD 1,000.00 agreed deposit", exact: true }),
+  ).toHaveAttribute("href", `/money?record=deposit&id=${account.id}`);
+  await rental.selectOption({ label: "Any" });
+  await expect(page).not.toHaveURL(/spaceId=/);
 });
 
 test("draft deposit evidence can be archived without losing its file or deduction history", async ({
@@ -2522,14 +2717,43 @@ test("future check queue filters preserve eligibility and reminder context witho
   await expect(page.getByRole("link", { name: "Deposit prepaid check", exact: true })).toHaveCount(
     0,
   );
-  await page.goto(`/money?tab=checks&leaseId=${f.lease.id}`);
+  await page.goto(`/money?tab=checks&leaseId=${f.lease.id}&propertyId=${f.property.id}`);
   await page
     .getByRole("combobox", { name: "Check lifecycle", exact: true })
     .selectOption("scheduled");
   await page
     .getByRole("combobox", { name: "Deposit eligibility", exact: true })
     .selectOption("not_yet_eligible");
-  await expect(page.locator(`a[href*="id=${check.id}"]`)).toBeVisible();
+  const card = page
+    .getByRole("region", { name: "Scheduled checks records", exact: true })
+    .getByRole("article");
+  const dateTitle = card.getByRole("heading").getByRole("link", {
+    name: formatDate(checkOn),
+    exact: true,
+  });
+  await expect(dateTitle).toHaveAttribute("href", `/money?record=check&id=${check.id}`);
+  await expect(dateTitle.locator("time")).toHaveAttribute("datetime", checkOn);
+  await expect(card.getByText(formatDate(checkOn), { exact: true })).toHaveCount(1);
+  await page.getByText("More filters", { exact: true }).press("Enter");
+  const rental = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
+  const payer = page.getByRole("combobox", { name: "Payer", exact: true });
+  await rental.selectOption({ label: f.property.spaces[0].displayName });
+  await payer.selectOption({ label: f.tenant.displayName });
+  await expect(page).toHaveURL(new RegExp(`spaceId=${f.property.spaces[0].id}`));
+  await expect(page).toHaveURL(new RegExp(`payerPartyId=${f.tenant.id}`));
+  await expect(page.getByText("More filters · 2 active", { exact: true })).toBeVisible();
+  await expect(dateTitle).toBeVisible();
+  await payer.selectOption(f.owner);
+  await expect(card).toHaveCount(0);
+  await payer.selectOption({ label: f.tenant.displayName });
+  await expect(dateTitle).toBeVisible();
+  const period = page.getByRole("combobox", { name: "Rent period", exact: true });
+  await period.selectOption({
+    label: `${formatDate(check.expectation.periodStartsOn)} – ${formatDate(check.expectation.periodEndsOn)}`,
+  });
+  await expect(page).toHaveURL(new RegExp(`expectationId=${check.expectationId}`));
+  await expect(page.getByText("More filters · 3 active", { exact: true })).toBeVisible();
+  await expect(dateTitle).toBeVisible();
   await page
     .getByRole("combobox", { name: "Deposit eligibility", exact: true })
     .selectOption("eligible");
@@ -2538,6 +2762,53 @@ test("future check queue filters preserve eligibility and reminder context witho
     (await get<Schemas["ReceiptPageResponse"]>(request, `/api/rent-receipts?leaseId=${f.lease.id}`))
       .items,
   ).toHaveLength(0);
+});
+
+test("Scheduled check rent period choices follow the selected rental", async ({
+  page,
+  request,
+}) => {
+  const first = await fixture(request);
+  const second = await fixture(request);
+  const expectationIds = [];
+  for (const f of [first, second]) {
+    const synced = await schedule(request, f);
+    const expectationId = synced.items[0].id;
+    expectationIds.push(expectationId);
+    const checkDatedOn = new Date(Date.parse(`${f.today}T12:00:00Z`) + 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    await post(request, "/api/prepaid-checks", {
+      expectedRevision: synced.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      expectationId,
+      payerPartyId: f.tenant.id,
+      receivedOn: f.today,
+      checkDatedOn,
+    });
+  }
+  const [firstPeriod, secondPeriod] = expectationIds;
+  await page.goto(`/money?tab=checks&expectationId=${firstPeriod}`);
+  await page.getByText("More filters · 1 active", { exact: true }).press("Enter");
+  const periods = page.getByRole("combobox", { name: "Rent period", exact: true });
+  const rentals = page.getByRole("combobox", { name: "Home, unit or suite", exact: true });
+  await expect(periods).toHaveValue(firstPeriod);
+  await expect(periods.locator(`option[value="${firstPeriod}"]`)).toContainText(
+    first.property.displayName,
+  );
+  await expect(periods.locator(`option[value="${secondPeriod}"]`)).toContainText(
+    second.property.displayName,
+  );
+  await rentals.selectOption({
+    label: `${second.property.displayName} · ${second.property.spaces[0].displayName}`,
+  });
+  await expect(page).not.toHaveURL(/expectationId=/);
+  await expect(periods).toHaveValue("");
+  await expect(periods.locator("option")).toHaveCount(2);
+  await expect(periods.locator(`option[value="${firstPeriod}"]`)).toHaveCount(0);
+  await periods.selectOption(secondPeriod);
+  await expect(page).toHaveURL(new RegExp(`expectationId=${secondPeriod}`));
+  await expect(page.getByText("More filters · 2 active", { exact: true })).toBeVisible();
 });
 
 test("lost check deposit response recovers the original correlated receipt without another dispatch", async ({
@@ -2610,6 +2881,7 @@ test("rent receipt correction voids the predecessor and preserves one current re
     leaseId: f.lease.id,
     receivedOn: f.today,
     amountMinor: 10000,
+    receivedByPartyId: f.tenant.id,
     currencyCode: "USD",
     paymentMethodKind: "cash",
     allocations: [{ expectationId: expectation.id, amountMinor: 10000 }],
@@ -2639,6 +2911,35 @@ test("rent receipt correction voids the predecessor and preserves one current re
     `/api/rent-receipts/${receipt.id}`,
   );
   expect(prior.voidedAt).toBeTruthy();
+
+  await page.goto(`/money?tab=receipts&leaseId=${f.lease.id}`);
+  const records = page.getByRole("region", { name: "Received rent records", exact: true });
+  const paymentStatus = records.getByRole("combobox", { name: "Payment status", exact: true });
+  const badges = records.locator(".money-record-status");
+  await expect(records.getByRole("checkbox", { name: "Include voided history" })).toHaveCount(0);
+  await expect(paymentStatus.locator("option")).toHaveText(["Recorded", "Voided"]);
+  await expect(badges).toHaveText(["Recorded"]);
+  const receiptDate = records.getByRole("link", { name: formatDate(f.today), exact: true });
+  await expect(records.getByRole("article").locator("time")).toHaveCount(1);
+  await expect(receiptDate.locator("time")).toHaveAttribute("datetime", f.today);
+  await expect(receiptDate).toHaveAttribute(
+    "href",
+    `/money?record=receipt&id=${current.items[0].id}`,
+  );
+  await paymentStatus.selectOption({ label: "Voided" });
+  await expect(page).toHaveURL(/status=voided/);
+  await expect(badges).toHaveText(["Voided"]);
+  await expect(receiptDate).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
+  await paymentStatus.selectOption({ label: "Recorded" });
+  await expect(badges).toHaveText(["Recorded"]);
+  await records.getByLabel("Received from", { exact: true }).fill(f.through);
+  await expect(records.getByText("No records match these filters.")).toBeVisible();
+  await records.getByLabel("Received from", { exact: true }).fill(f.today);
+  await expect(badges).toHaveText(["Recorded"]);
+  await receiptDate.click();
+  await expect(
+    page.getByRole("link", { name: "View the original voided payment" }),
+  ).toHaveAttribute("href", `/money?record=receipt&id=${receipt.id}`);
 });
 
 test("owner verification refreshes both revisions after a stale ledger without losing the review note", async ({

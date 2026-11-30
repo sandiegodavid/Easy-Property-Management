@@ -25218,6 +25218,7 @@ export interface operations {
                 paidTo?: string | null;
                 hasEvidence?: boolean | null;
                 includeVoided?: boolean;
+                voidedOnly?: boolean;
                 newestFirst?: boolean;
                 cursor?: string | null;
                 pageSize?: number;
@@ -36921,7 +36922,7 @@ export interface operations {
             query?: {
                 leaseId?: string | null;
                 propertyId?: string | null;
-                status?: ("unpaid" | "partial" | "paid") | null;
+                status?: ("unpaid" | "partial" | "paid" | "voided") | null;
                 dueFrom?: string | null;
                 dueTo?: string | null;
                 timelinessStatus?: ("upcoming" | "due" | "late" | "missed" | "paid_on_time" | "paid_late") | null;
@@ -37138,6 +37139,7 @@ export interface operations {
                 receivedByPartyId?: string | null;
                 replacesReceiptId?: string | null;
                 includeVoided?: boolean;
+                voidedOnly?: boolean;
                 newestFirst?: boolean;
                 cursor?: string | null;
                 pageSize?: number;

@@ -268,7 +268,16 @@ class _Tx:
         ]
 
     def expectation_page(
-        self, *, lease_id, due_from, due_to, include_voided, cursor, limit, newest_first=False
+        self,
+        *,
+        lease_id,
+        due_from,
+        due_to,
+        include_voided,
+        voided_only,
+        cursor,
+        limit,
+        newest_first=False,
     ):
         query = RentExpectationModel.__table__.select()
         if lease_id is not None:
@@ -277,7 +286,9 @@ class _Tx:
             query = query.where(RentExpectationModel.due_on >= due_from)
         if due_to is not None:
             query = query.where(RentExpectationModel.due_on <= due_to)
-        if not include_voided:
+        if voided_only:
+            query = query.where(RentExpectationModel.voided_at.is_not(None))
+        elif not include_voided:
             query = query.where(RentExpectationModel.voided_at.is_(None))
         if cursor is not None:
             query = query.where(
@@ -366,7 +377,7 @@ class _Tx:
         received_from,
         received_to,
         received_by_party_id,
-        include_voided,
+        voided,
         newest_first=False,
         cursor,
         limit,
@@ -380,7 +391,9 @@ class _Tx:
             query = query.where(RentReceiptModel.received_on <= received_to)
         if received_by_party_id is not None:
             query = query.where(RentReceiptModel.received_by_party_id == received_by_party_id)
-        if not include_voided:
+        if voided is True:
+            query = query.where(RentReceiptModel.voided_at.is_not(None))
+        elif voided is False:
             query = query.where(RentReceiptModel.voided_at.is_(None))
         if cursor is not None:
             query = query.where(
@@ -409,7 +422,7 @@ class _Tx:
         received_from,
         received_to,
         received_by_party_id,
-        include_voided,
+        voided,
         newest_first=False,
         cursor,
         limit,
@@ -441,7 +454,9 @@ class _Tx:
         if received_by_party_id is not None:
             clauses.append("r.received_by_party_id = :received_by_party_id")
             params["received_by_party_id"] = received_by_party_id
-        if not include_voided:
+        if voided is True:
+            clauses.append("r.voided_at IS NOT NULL")
+        elif voided is False:
             clauses.append("r.voided_at IS NULL")
         direction = "DESC" if newest_first else "ASC"
         comparison = "<" if newest_first else ">"

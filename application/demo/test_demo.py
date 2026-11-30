@@ -235,11 +235,20 @@ class DemoLocationTests(TestCase):
         self.assertEqual(len(scenarios), EXPECTED["late_fee_policy_versions"])
         self.assertEqual(len(scenarios), EXPECTED["late_fee_assessments"])
         self.assertEqual(
-            sum(1 for item in scenarios if item.get("priorMonthWaiverMinor")),
+            sum(
+                1
+                for item in scenarios
+                if item.get("priorMonthWaiverMinor") or item.get("priorMonthFullWaiver")
+            ),
             EXPECTED["late_fee_waivers"],
         )
         self.assertEqual(
-            sum(1 for item in scenarios if item.get("priorMonthCombinedPayment")),
+            sum(
+                1
+                for item in scenarios
+                if item.get("priorMonthCombinedPayment")
+                or item.get("priorMonthPartialFeePaymentMinor")
+            ),
             EXPECTED["late_fee_receipts"],
         )
         self.assertEqual(month_before(date(2026, 1, 1)), date(2025, 12, 1))

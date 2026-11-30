@@ -1,6 +1,8 @@
+import { MoneyMoreFilters } from "./money-more-filters";
+import { MoneyPartyFilter, MoneySpaceFilter } from "./money-named-filters";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { scalar, workflows } from "@epm/contracts/workflows";
@@ -305,44 +307,94 @@ export function ExpenseEvidenceArchive() {
 }
 
 export function ExpenseFilters() {
+  const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
-  const keys = [
-    "spaceId",
-    "categoryId",
-    "providerPartyId",
-    "paidByKind",
-    "paidByPartyId",
-    "paidFrom",
-    "paidTo",
-    "hasEvidence",
-  ];
+  const [moreOpened, setMoreOpened] = useState(false);
+  const selectedCategory = params.get("categoryId") ?? "";
+  const selectedProvider = params.get("providerPartyId") ?? "";
+  const localOperatorOnly = params.get("paidByKind") === "local_operator";
+  const categories = useQuery({
+    queryKey: scope.key("expense-filter-categories"),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/expense-categories", {
+          signal,
+          params: { query: { includeArchived: true } },
+        }),
+      ),
+  });
+  const providers = useInfiniteQuery({
+    queryKey: scope.key("expense-filter-providers"),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
+      readResult(
+        await api.GET("/api/providers", {
+          signal,
+          params: { query: { archiveState: "all", limit: 50, cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const providerOptions = (providers.data?.pages ?? []).flatMap((page) =>
+    page.items.map(({ party, profile }) => ({
+      id: party.id,
+      name: party.displayName,
+      archived: Boolean(profile.archivedAt),
+    })),
+  );
+  const providerOutsideList =
+    selectedProvider && !providerOptions.some(({ id }) => id === selectedProvider);
+  const provider = useQuery({
+    queryKey: scope.key("expense-filter-provider", selectedProvider),
+    enabled: Boolean(providerOutsideList),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/providers/{party_id}", {
+          signal,
+          params: { path: { party_id: selectedProvider }, query: { includeArchived: true } },
+        }),
+      ),
+  });
+  if (providerOutsideList) {
+    providerOptions.unshift({
+      id: selectedProvider,
+      name: provider.data?.party.displayName ?? "Selected provider",
+      archived: Boolean(provider.data?.profile.archivedAt),
+    });
+  }
+  const categoryOptions = (categories.data ?? []).map((category) => ({
+    id: category.id,
+    name: category.displayName,
+    archived: Boolean(category.archivedAt),
+  }));
+  if (selectedCategory && !categoryOptions.some(({ id }) => id === selectedCategory)) {
+    categoryOptions.unshift({ id: selectedCategory, name: "Selected category", archived: false });
+  }
+  const moreKeys = ["categoryId", "providerPartyId", "spaceId", "paidByPartyId", "hasEvidence"];
   return (
     <DynamicFilterForm
-      className="directory-filters"
+      className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const next = new URLSearchParams(params);
-        for (const key of keys) {
+        for (const key of ["status", "paidByKind", "paidFrom", "paidTo", ...moreKeys]) {
           const value = data.get(key);
           if (typeof value === "string" && value) next.set(key, value);
           else next.delete(key);
         }
+        if (data.get("paidByKind") === "local_operator") next.delete("paidByPartyId");
         next.delete("cursor");
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
-      {[
-        ["spaceId", "Space ID"],
-        ["categoryId", "Category ID"],
-        ["providerPartyId", "Provider"],
-        ["paidByPartyId", "Payer"],
-      ].map(([key, label]) => (
-        <label key={key}>
-          {label}
-          <input name={key} maxLength={36} defaultValue={params.get(key) ?? ""} />
-        </label>
-      ))}
+      <label>
+        Record status
+        <select name="status" defaultValue={params.get("status") === "voided" ? "voided" : ""}>
+          <option value="">Active</option>
+          <option value="voided">Voided</option>
+        </select>
+      </label>
       <label>
         Paid by
         <select name="paidByKind" defaultValue={params.get("paidByKind") ?? ""}>
@@ -359,14 +411,73 @@ export function ExpenseFilters() {
         Date paid to
         <input type="date" name="paidTo" defaultValue={params.get("paidTo") ?? ""} />
       </label>
-      <label>
-        Evidence
-        <select name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
-          <option value="">Any</option>
-          <option value="true">Has active evidence</option>
-          <option value="false">No active evidence</option>
-        </select>
-      </label>
+      <MoneyMoreFilters fields={moreKeys} onOpen={() => setMoreOpened(true)}>
+        <div>
+          <label>
+            Category
+            <select
+              name="categoryId"
+              defaultValue={selectedCategory}
+              aria-busy={categories.isFetching}
+            >
+              <option value="">All categories</option>
+              {categoryOptions.map(({ id, name, archived }) => (
+                <option key={id} value={id}>
+                  {name}
+                  {archived ? " · Archived" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          {categories.isError && (
+            <button type="button" onClick={() => void categories.refetch()}>
+              Retry loading categories
+            </button>
+          )}
+        </div>
+        <div>
+          <label>
+            Provider
+            <select
+              name="providerPartyId"
+              defaultValue={selectedProvider}
+              aria-busy={providers.isFetching}
+            >
+              <option value="">All providers</option>
+              {providerOptions.map(({ id, name, archived }) => (
+                <option key={id} value={id}>
+                  {name}
+                  {archived ? " · Archived" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          {providers.hasNextPage && (
+            <button
+              type="button"
+              disabled={providers.isFetching}
+              onClick={() => void providers.fetchNextPage()}
+            >
+              Load more providers
+            </button>
+          )}
+          {providers.isError && !providers.data && (
+            <button type="button" onClick={() => void providers.refetch()}>
+              Retry loading providers
+            </button>
+          )}
+        </div>
+        <MoneySpaceFilter enabled={moreOpened} />
+        <MoneyPartyFilter name="paidByPartyId" enabled={moreOpened} disabled={localOperatorOnly} />
+        <label>
+          Evidence
+          <select name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
+            <option value="">Any</option>
+            <option value="true">Has active evidence</option>
+            <option value="false">No active evidence</option>
+          </select>
+        </label>
+      </MoneyMoreFilters>
     </DynamicFilterForm>
   );
 }

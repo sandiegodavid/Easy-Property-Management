@@ -195,18 +195,12 @@ export function OwnerReportFilters() {
   const [params, setParams] = useSearchParams();
   return (
     <DynamicFilterForm
-      className="directory-filters"
+      className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
           next = new URLSearchParams(params);
-        for (const key of [
-          "status",
-          "hasEvidence",
-          "receiptLifecycleStatus",
-          "receivedFrom",
-          "receivedTo",
-        ]) {
+        for (const key of ["status", "receivedFrom", "receivedTo"]) {
           const value = data.get(key);
           if (typeof value === "string" && value) next.set(key, value);
           else next.delete(key);
@@ -222,25 +216,6 @@ export function OwnerReportFilters() {
           {["pending", "verified", "rejected"].map((value) => (
             <option key={value}>{value}</option>
           ))}
-        </select>
-      </label>
-      <label>
-        Report evidence
-        <select name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
-          <option value="">Any</option>
-          <option value="true">Has active evidence</option>
-          <option value="false">No active evidence</option>
-        </select>
-      </label>
-      <label>
-        Linked receipt lifecycle
-        <select
-          name="receiptLifecycleStatus"
-          defaultValue={params.get("receiptLifecycleStatus") ?? ""}
-        >
-          <option value="">Any</option>
-          <option value="active">Active</option>
-          <option value="voided">Voided</option>
         </select>
       </label>
       <label>

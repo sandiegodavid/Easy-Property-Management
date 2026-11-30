@@ -1,3 +1,5 @@
+import { MoneyMoreFilters } from "./money-more-filters";
+import { MoneySpaceFilter } from "./money-named-filters";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -451,9 +453,10 @@ export function DepositEvidenceArchive() {
 
 export function DepositFilters() {
   const [params, setParams] = useSearchParams();
+  const [moreOpened, setMoreOpened] = useState(false);
   return (
     <DynamicFilterForm
-      className="directory-filters"
+      className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
@@ -467,10 +470,6 @@ export function DepositFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
-      <label>
-        Deposit Space ID
-        <input name="spaceId" maxLength={36} defaultValue={params.get("spaceId") ?? ""} />
-      </label>
       {[
         ["settlementStatus", "Settlement state", ["draft", "approved", "completed"]],
         ["deadlineState", "Recorded deadline state", ["due", "due_today", "overdue", "complete"]],
@@ -488,6 +487,9 @@ export function DepositFilters() {
           </select>
         </label>
       ))}
+      <MoneyMoreFilters fields={["spaceId"]} onOpen={() => setMoreOpened(true)}>
+        <MoneySpaceFilter enabled={moreOpened} />
+      </MoneyMoreFilters>
     </DynamicFilterForm>
   );
 }

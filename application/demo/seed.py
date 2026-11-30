@@ -116,6 +116,36 @@ class Seeder:
         save_json(self.path, self.journal)
         return result
 
+    def upload_file(self, *, target, attachment, label):
+        entity_type, entity_id, purpose = target
+        filename, content = attachment
+        key = str(uuid5(NAMESPACE_URL, f"epm-synthetic-demo-v1/{label}"))
+        previous = self.journal.get(label)
+        if previous and "result" in previous:
+            return previous["result"]
+        form = {
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "purpose": purpose,
+            "idempotency_key": key,
+        }
+        self.journal[label] = {"path": "/api/files", "method": "post", "request": form}
+        save_json(self.path, self.journal)
+        response = self.client.post(
+            "/api/files",
+            data=form,
+            files={"file": (filename, content, "text/plain")},
+        )
+        if not HTTPStatus.OK <= response.status_code < HTTPStatus.MULTIPLE_CHOICES:
+            if response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
+                del self.journal[label]
+                save_json(self.path, self.journal)
+            raise RuntimeError(f"{label}: {response.status_code} {response.text}")
+        result = response.json()
+        self.journal[label]["result"] = result
+        save_json(self.path, self.journal)
+        return result
+
     def owners(self, plan):
         for owner in plan["owners"]:
             result = self.write(
@@ -294,7 +324,9 @@ class Seeder:
                     "agreedSecurityDepositMinor": record["rentMinor"],
                     "currencyCode": "USD",
                     "paymentFrequency": "monthly",
-                    "paymentDueDay": 1,
+                    "paymentDueDay": (
+                        date.fromisoformat(property_today).day if record.get("dueToday") else 1
+                    ),
                 },
                 "participants": [
                     {
@@ -373,14 +405,22 @@ class Seeder:
             ) from error
 
     def money(self, record):
-        schedule_start = self.prev_month if record.get("lateFeeScenario") else self.start
+        if record.get("dueToday"):
+            schedule_start = self._property_local_today(record)
+            through_on = month_after(month_after(self.next_month)) - timedelta(days=1)
+        elif record.get("lateFeeScenario"):
+            schedule_start = self.prev_month
+            through_on = month_after(self.next_month) - timedelta(days=1)
+        else:
+            schedule_start = self.start
+            through_on = month_after(self.next_month) - timedelta(days=1)
         self.write(
             f"/api/leases/{record['leaseId']}/rent-expectations/synchronize",
             {
                 "expectedRevision": 0,
                 "leaseTermId": record["termId"],
                 "scheduleAnchorOn": schedule_start.isoformat(),
-                "throughOn": (month_after(self.next_month) - timedelta(days=1)).isoformat(),
+                "throughOn": through_on.isoformat(),
             },
             label=f"{record['key']}-schedule",
         )
@@ -393,16 +433,29 @@ class Seeder:
         ]
         if record.get("lateFeeScenario"):
             self.late_fees(record, prior)
-        if not record.get("late"):
+        if (
+            not record.get("late")
+            and not record.get("dueToday")
+            and not record.get("ownerReportedCurrentRent")
+        ):
             self.rent_receipt(record, current, "rent")
         if record.get("prepaid"):
             future = [row for row in expectations if row["dueOn"] >= self.next_month.isoformat()]
             self.rent_receipt(record, future, "prepaid")
+        if record.get("partialNextMonth"):
+            future = [row for row in expectations if row["dueOn"] >= self.next_month.isoformat()]
+            self.rent_receipt(
+                record,
+                future[:1],
+                "partial-next",
+                amount_minor=future[0]["expectedAmountMinor"] // 2,
+            )
         account = self.write(
             f"/api/leases/{record['leaseId']}/security-deposit",
             {"expectedRevision": 0, "leaseTermId": record["termId"]},
             label=f"{record['key']}-deposit",
         )
+        record["depositAccountId"] = account["id"]
         self.write(
             f"/api/security-deposits/{account['id']}/receipts",
             {
@@ -486,7 +539,22 @@ class Seeder:
                 label=assess_label,
             )
         remaining_fee_minor = assessment["remainingBalanceMinor"]
-        if scenario.get("priorMonthWaiverMinor"):
+        if scenario.get("priorMonthFullWaiver"):
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            waived = self.write(
+                f"/api/late-fee-assessments/{assessment['id']}/waive",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "waivedAmountMinor": remaining_fee_minor,
+                    "waivedOn": (assess_on + timedelta(days=1)).isoformat(),
+                    "reason": scenario["priorMonthWaiverReason"],
+                    "internalNotes": "Synthetic courtesy full waiver.",
+                    "confirmed": True,
+                },
+                label=f"{record['key']}-late-fee-full-waive",
+            )
+            remaining_fee_minor = waived["remainingBalanceMinor"]
+        elif scenario.get("priorMonthWaiverMinor"):
             ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
             waived = self.write(
                 f"/api/late-fee-assessments/{assessment['id']}/waive",
@@ -501,6 +569,37 @@ class Seeder:
                 label=f"{record['key']}-late-fee-waive",
             )
             remaining_fee_minor = waived["remainingBalanceMinor"]
+        if scenario.get("priorMonthPartialFeePaymentMinor"):
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            partial_minor = scenario["priorMonthPartialFeePaymentMinor"]
+            self.write(
+                f"/api/leases/{record['leaseId']}/late-fee-receipts",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "receivedOn": (assess_on + timedelta(days=2)).isoformat(),
+                    "amountMinor": partial_minor,
+                    "currencyCode": "USD",
+                    "allocations": [
+                        {"assessmentId": assessment["id"], "amountMinor": partial_minor}
+                    ],
+                    "paymentMethodKind": "bank_transfer",
+                    "paymentMethodLabel": "Demo bank transfer",
+                    "notes": "Synthetic partial late-fee payment.",
+                },
+                label=f"{record['key']}-late-fee-partial-payment",
+            )
+        if scenario.get("priorMonthMissed"):
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            self.write(
+                f"/api/rent-expectations/{prior_expectation['id']}/timeliness-reviews",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "decision": "mark_missed",
+                    "reason": "Prior-month rent remained unpaid past follow-up window.",
+                    "confirmed": True,
+                },
+                label=f"{record['key']}-prior-missed-review",
+            )
         if scenario.get("priorMonthCombinedPayment"):
             ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
             self.write(
@@ -536,8 +635,17 @@ class Seeder:
                 received_on=(self.prev_month + timedelta(days=10)).isoformat(),
             )
 
-    def rent_receipt(self, record, expectations, suffix, *, received_on=None):
+    def rent_receipt(self, record, expectations, suffix, *, received_on=None, amount_minor=None):
         ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+        allocations = (
+            [{"expectationId": expectations[0]["id"], "amountMinor": amount_minor}]
+            if amount_minor is not None
+            else [
+                {"expectationId": row["id"], "amountMinor": row["expectedAmountMinor"]}
+                for row in expectations
+            ]
+        )
+        total_minor = sum(item["amountMinor"] for item in allocations)
         return self.write(
             "/api/rent-receipts",
             {
@@ -545,7 +653,7 @@ class Seeder:
                 "leaseId": record["leaseId"],
                 "receivedOn": received_on or self.today.isoformat(),
                 "currencyCode": "USD",
-                "amountMinor": sum(row["expectedAmountMinor"] for row in expectations),
+                "amountMinor": total_minor,
                 "paymentMethodKind": "bank_transfer",
                 "paymentMethodLabel": "Demo bank transfer",
                 "duplicateConfirmed": suffix == "prepaid",
@@ -554,12 +662,11 @@ class Seeder:
                     if suffix == "prepaid"
                     else None
                 ),
-                "allocations": [
-                    {"expectationId": row["id"], "amountMinor": row["expectedAmountMinor"]}
-                    for row in expectations
-                ],
+                "allocations": allocations,
                 "notes": "Next month's rent paid early."
                 if suffix == "prepaid"
+                else "Synthetic partial prepayment toward next month's rent."
+                if suffix == "partial-next"
                 else "Synthetic late prior-month rent payment."
                 if suffix == "prior-rent"
                 else "Synthetic rent payment.",
@@ -575,26 +682,46 @@ class Seeder:
                 row = properties[index % len(properties)]
                 provider = self.catalog["providers"][index % len(self.catalog["providers"])]
                 category = categories[index % len(categories)]
-                self.write(
+                owner_paid = group == "owner_1" and index == 0
+                expense_payload = {
+                    "expectedRevision": 0,
+                    "propertyId": row["id"],
+                    "spaceId": row["spaceId"],
+                    "categoryId": category["id"],
+                    "paidByKind": "party" if owner_paid else "local_operator",
+                    "paidOn": self.today.isoformat(),
+                    "amount": f"{85 + index * 37}.00",
+                    "currencyCode": "USD",
+                    "providerPartyId": provider,
+                    "description": (
+                        f"{category['displayName']} — {row['name']} — demo {index + 1}"
+                    ),
+                    "reference": f"DEMO-{group}-{index + 1:02}",
+                    "notes": (
+                        "Fictional paid expense; client owner paid directly."
+                        if owner_paid
+                        else "Fictional paid expense; operator paid on behalf of portfolio."
+                    ),
+                }
+                if owner_paid:
+                    expense_payload["paidByPartyId"] = self.catalog["owners"]["owner_1"]
+                created = self.write(
                     "/api/expenses",
-                    {
-                        "expectedRevision": 0,
-                        "propertyId": row["id"],
-                        "spaceId": row["spaceId"],
-                        "categoryId": category["id"],
-                        "paidByKind": "local_operator",
-                        "paidOn": self.today.isoformat(),
-                        "amount": f"{85 + index * 37}.00",
-                        "currencyCode": "USD",
-                        "providerPartyId": provider,
-                        "description": (
-                            f"{category['displayName']} — {row['name']} — demo {index + 1}"
-                        ),
-                        "reference": f"DEMO-{group}-{index + 1:02}",
-                        "notes": "Fictional paid expense; operator paid on behalf of portfolio.",
-                    },
+                    expense_payload,
                     label=f"expense-{group}-{index}",
                 )
+                if group == "operator" and index == 0:
+                    self.upload_file(
+                        target=("expense", created["id"], "receipt"),
+                        attachment=(
+                            "demo-expense-receipt.txt",
+                            (
+                                f"Synthetic demo expense receipt for {row['name']} "
+                                f"({created['amount']} USD).\n"
+                            ).encode("utf-8"),
+                        ),
+                        label="expense-operator-0-receipt",
+                    )
 
     def issue(self, item):
         row = next(p for p in self.catalog["properties"] if p["key"] == item["property"])
@@ -726,6 +853,384 @@ class Seeder:
             label="owner-1-rent-follow-up",
         )
 
+    def _property_local_today(self, row):
+        return date.fromisoformat(
+            self.get(f"/api/spaces/{row['spaceId']}/status")["effectiveLocalDate"]
+        )
+
+    def _next_month_expectation(self, row):
+        expectations = self.get("/api/rent-expectations", leaseId=row["leaseId"])["items"]
+        return next(item for item in expectations if item["dueOn"] >= self.next_month.isoformat())
+
+    def deposit_settlements(self):
+        by_key = {p["key"]: p for p in self.catalog["properties"]}
+
+        # 1. Draft settlement, deadline due in future (unresolvedBalance=true)
+        maple = by_key["op-home"]
+        maple_today = self._property_local_today(maple)
+        maple_account = self.get(f"/api/security-deposits/{maple['depositAccountId']}")
+        self.write(
+            f"/api/security-deposits/{maple['depositAccountId']}/settlements",
+            {
+                "expectedRevision": maple_account["depositAccountRevision"],
+                "settlementDueOn": (maple_today + timedelta(days=14)).isoformat(),
+                "legalRuleReference": "OR ORS 90.300 (demo)",
+                "reviewNotes": "Synthetic draft deposit settlement with upcoming deadline.",
+                "eligibilityOverrideConfirmed": True,
+                "eligibilityOverrideReason": "Synthetic demo early settlement review.",
+            },
+            label="op-home-deposit-settlement",
+        )
+
+        # 2. Approved settlement, deadline due today (unresolvedBalance=true)
+        office = by_key["op-office"]
+        office_today = self._property_local_today(office)
+        office_account = self.get(f"/api/security-deposits/{office['depositAccountId']}")
+        office_settlement = self.write(
+            f"/api/security-deposits/{office['depositAccountId']}/settlements",
+            {
+                "expectedRevision": office_account["depositAccountRevision"],
+                "settlementDueOn": office_today.isoformat(),
+                "legalRuleReference": "TX Prop Code 92.103 (demo)",
+                "reviewNotes": "Synthetic approved settlement due today.",
+                "eligibilityOverrideConfirmed": True,
+                "eligibilityOverrideReason": "Synthetic demo early settlement review.",
+            },
+            label="op-office-deposit-settlement",
+        )
+        self.write(
+            f"/api/security-deposit-settlements/{office_settlement['id']}/approve",
+            {
+                "expectedRevision": office_settlement["depositAccountRevision"],
+                "confirmed": True,
+            },
+            label="op-office-deposit-settlement-approve",
+        )
+
+        # 3. Draft settlement, deadline overdue (unresolvedBalance=true)
+        condo1 = by_key["o2-condo-101"]
+        condo1_today = self._property_local_today(condo1)
+        condo1_account = self.get(f"/api/security-deposits/{condo1['depositAccountId']}")
+        self.write(
+            f"/api/security-deposits/{condo1['depositAccountId']}/settlements",
+            {
+                "expectedRevision": condo1_account["depositAccountRevision"],
+                "settlementDueOn": (condo1_today - timedelta(days=3)).isoformat(),
+                "legalRuleReference": "NY GOL 7-108 (demo)",
+                "reviewNotes": "Synthetic draft settlement past recorded deadline.",
+                "eligibilityOverrideConfirmed": True,
+                "eligibilityOverrideReason": "Synthetic demo early settlement review.",
+                "deadlineOverrideConfirmed": True,
+                "deadlineOverrideReason": "Synthetic overdue deadline for Money filter demo.",
+            },
+            label="o2-condo-101-deposit-settlement",
+        )
+
+        # 4. Completed settlement, deadline complete (unresolvedBalance=false)
+        condo2 = by_key["o2-condo-102"]
+        condo2_today = self._property_local_today(condo2)
+        condo2_account = self.get(f"/api/security-deposits/{condo2['depositAccountId']}")
+        condo2_settlement = self.write(
+            f"/api/security-deposits/{condo2['depositAccountId']}/settlements",
+            {
+                "expectedRevision": condo2_account["depositAccountRevision"],
+                "settlementDueOn": (condo2_today + timedelta(days=14)).isoformat(),
+                "legalRuleReference": "NY GOL 7-108 (demo)",
+                "reviewNotes": "Synthetic completed deposit settlement with full refund.",
+                "eligibilityOverrideConfirmed": True,
+                "eligibilityOverrideReason": "Synthetic demo completed settlement.",
+            },
+            label="o2-condo-102-deposit-settlement",
+        )
+        approved = self.write(
+            f"/api/security-deposit-settlements/{condo2_settlement['id']}/approve",
+            {
+                "expectedRevision": condo2_settlement["depositAccountRevision"],
+                "confirmed": True,
+            },
+            label="o2-condo-102-deposit-settlement-approve",
+        )
+        refunded = self.write(
+            f"/api/security-deposit-settlements/{condo2_settlement['id']}/refunds",
+            {
+                "expectedRevision": approved["depositAccountRevision"],
+                "recipientPartyId": condo2["tenantId"],
+                "paidOn": condo2_today.isoformat(),
+                "amount": f"{condo2['rentMinor'] / 100:.2f}",
+                "currencyCode": "USD",
+                "reference": "DEMO-REFUND-CONDO102",
+                "notes": "Synthetic full security deposit refund.",
+            },
+            label="o2-condo-102-deposit-refund",
+        )
+        self.write(
+            f"/api/security-deposit-settlements/{condo2_settlement['id']}/complete",
+            {
+                "expectedRevision": refunded["depositAccountRevision"],
+                "confirmed": True,
+            },
+            label="o2-condo-102-deposit-settlement-complete",
+        )
+
+    def prepaid_checks(self):
+        by_key = {p["key"]: p for p in self.catalog["properties"]}
+
+        # 1. Scheduled + eligible (checkDatedOn == property_today)
+        condo1 = by_key["o2-condo-101"]
+        condo1_today = self._property_local_today(condo1)
+        condo1_exp = self._next_month_expectation(condo1)
+        ledger = self.get(f"/api/leases/{condo1['leaseId']}/rent-ledger")
+        self.write(
+            "/api/prepaid-checks",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "expectationId": condo1_exp["id"],
+                "payerPartyId": condo1["tenantId"],
+                "receivedOn": (condo1_today - timedelta(days=2)).isoformat(),
+                "checkDatedOn": condo1_today.isoformat(),
+                "maskedReference": "Check •••• 7101",
+            },
+            label="check-scheduled-eligible",
+        )
+
+        # 2. Scheduled + not_yet_eligible (checkDatedOn > property_today)
+        maple = by_key["op-home"]
+        maple_today = self._property_local_today(maple)
+        maple_exp = self._next_month_expectation(maple)
+        future_check_date = max(self.next_month, maple_today + timedelta(days=5))
+        ledger = self.get(f"/api/leases/{maple['leaseId']}/rent-ledger")
+        self.write(
+            "/api/prepaid-checks",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "expectationId": maple_exp["id"],
+                "payerPartyId": maple["tenantId"],
+                "receivedOn": maple_today.isoformat(),
+                "checkDatedOn": future_check_date.isoformat(),
+                "maskedReference": "Check •••• 7102",
+            },
+            label="check-scheduled-not-yet-eligible",
+        )
+
+        # 3. Deposited (not_applicable)
+        office = by_key["op-office"]
+        office_today = self._property_local_today(office)
+        office_exp = self._next_month_expectation(office)
+        ledger = self.get(f"/api/leases/{office['leaseId']}/rent-ledger")
+        dep_check = self.write(
+            "/api/prepaid-checks",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "expectationId": office_exp["id"],
+                "payerPartyId": office["tenantId"],
+                "receivedOn": (office_today - timedelta(days=3)).isoformat(),
+                "checkDatedOn": (office_today - timedelta(days=1)).isoformat(),
+                "maskedReference": "Check •••• 7103",
+            },
+            label="check-deposited-create",
+        )
+        self.write(
+            f"/api/prepaid-checks/{dep_check['id']}/deposit",
+            {
+                "expectedRevision": dep_check["rentLedgerRevision"],
+                "confirmed": True,
+                "occurredOn": (office_today - timedelta(days=1)).isoformat(),
+            },
+            label="check-deposited-deposit",
+        )
+
+        # 4. Returned (not_applicable)
+        condo3 = by_key["o2-condo-103"]
+        condo3_today = self._property_local_today(condo3)
+        condo3_exp = self._next_month_expectation(condo3)
+        ledger = self.get(f"/api/leases/{condo3['leaseId']}/rent-ledger")
+        ret_check = self.write(
+            "/api/prepaid-checks",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "expectationId": condo3_exp["id"],
+                "payerPartyId": condo3["tenantId"],
+                "receivedOn": (condo3_today - timedelta(days=2)).isoformat(),
+                "checkDatedOn": condo3_today.isoformat(),
+                "maskedReference": "Check •••• 7104",
+            },
+            label="check-returned-create",
+        )
+        ret_deposited = self.write(
+            f"/api/prepaid-checks/{ret_check['id']}/deposit",
+            {
+                "expectedRevision": ret_check["rentLedgerRevision"],
+                "confirmed": True,
+                "occurredOn": condo3_today.isoformat(),
+            },
+            label="check-returned-deposit",
+        )
+        self.write(
+            f"/api/prepaid-checks/{ret_check['id']}/return",
+            {
+                "expectedRevision": ret_deposited["rentLedgerRevision"],
+                "confirmed": True,
+                "reason": "Synthetic NSF bank return notice.",
+                "returnedOn": condo3_today.isoformat(),
+            },
+            label="check-returned-return",
+        )
+
+        # 5. Replaced (not_applicable) — deposit, return, then replace with a fresh scheduled check
+        o2_office = by_key["o2-office"]
+        o2_today = self._property_local_today(o2_office)
+        o2_exp = self._next_month_expectation(o2_office)
+        o2_check_date = max(self.next_month, o2_today + timedelta(days=5))
+        ledger = self.get(f"/api/leases/{o2_office['leaseId']}/rent-ledger")
+        rep_check = self.write(
+            "/api/prepaid-checks",
+            {
+                "expectedRevision": ledger["rentLedgerRevision"],
+                "expectationId": o2_exp["id"],
+                "payerPartyId": o2_office["tenantId"],
+                "receivedOn": (o2_today - timedelta(days=3)).isoformat(),
+                "checkDatedOn": (o2_today - timedelta(days=1)).isoformat(),
+                "maskedReference": "Check •••• 7105",
+            },
+            label="check-replaced-create",
+        )
+        rep_deposited = self.write(
+            f"/api/prepaid-checks/{rep_check['id']}/deposit",
+            {
+                "expectedRevision": rep_check["rentLedgerRevision"],
+                "confirmed": True,
+                "occurredOn": (o2_today - timedelta(days=1)).isoformat(),
+            },
+            label="check-replaced-deposit",
+        )
+        rep_returned = self.write(
+            f"/api/prepaid-checks/{rep_check['id']}/return",
+            {
+                "expectedRevision": rep_deposited["rentLedgerRevision"],
+                "confirmed": True,
+                "reason": "Synthetic returned check awaiting tenant replacement.",
+                "returnedOn": o2_today.isoformat(),
+            },
+            label="check-replaced-return",
+        )
+        self.write(
+            f"/api/prepaid-checks/{rep_check['id']}/replace",
+            {
+                "expectedRevision": rep_returned["rentLedgerRevision"],
+                "expectationId": o2_exp["id"],
+                "payerPartyId": o2_office["tenantId"],
+                "receivedOn": o2_today.isoformat(),
+                "checkDatedOn": (o2_check_date + timedelta(days=1)).isoformat(),
+                "maskedReference": "Check •••• 7106",
+                "confirmed": True,
+                "reason": "Tenant issued a replacement check with updated date.",
+            },
+            label="check-replaced-replace",
+        )
+
+    def owner_reports(self):
+        by_key = {p["key"]: p for p in self.catalog["properties"]}
+        owner2_id = self.catalog["owners"]["owner_2"]
+
+        # 1. Verified owner report (creates linked active receipt for o2-condo-101 current month)
+        condo1 = by_key["o2-condo-101"]
+        condo1_today = self._property_local_today(condo1)
+        condo1_exps = self.get("/api/rent-expectations", leaseId=condo1["leaseId"])["items"]
+        condo1_current = next(
+            row
+            for row in condo1_exps
+            if self.start.isoformat() <= row["dueOn"] < self.next_month.isoformat()
+        )
+        verified_report = self.write(
+            "/api/owner-rent-reports",
+            {
+                "expectedRevision": 0,
+                "leaseId": condo1["leaseId"],
+                "ownerPartyId": owner2_id,
+                "receivedOn": condo1_today.isoformat(),
+                "amountMinor": condo1_current["expectedAmountMinor"],
+                "paymentMethodKind": "bank_transfer",
+                "paymentMethodLabel": "Owner direct transfer",
+                "maskedReference": "Wire •••• 8801",
+                "sourceNote": "Synthetic owner-reported direct rent payment.",
+            },
+            label="owner-report-verified-create",
+        )
+        self.upload_file(
+            target=("owner_rent_report", verified_report["id"], "payment_confirmation"),
+            attachment=(
+                "demo-owner-payment-confirmation.txt",
+                b"Synthetic owner deposit confirmation for Riverbend Condo 101.\n",
+            ),
+            label="owner-report-verified-evidence",
+        )
+        refreshed_report = self.get(f"/api/owner-rent-reports/{verified_report['id']}")
+        ledger = self.get(f"/api/leases/{condo1['leaseId']}/rent-ledger")
+        self.write(
+            f"/api/owner-rent-reports/{verified_report['id']}/verify",
+            {
+                "expectedRevision": refreshed_report["reportRevision"],
+                "expectedRentLedgerRevision": ledger["rentLedgerRevision"],
+                "confirmed": True,
+                "reviewNote": "Confirmed against owner deposit confirmation.",
+                "receiptIdempotencyKey": str(
+                    uuid5(NAMESPACE_URL, "epm-synthetic-demo-v1/owner-report-verified-receipt")
+                ),
+                "allocations": [
+                    {
+                        "expectationId": condo1_current["id"],
+                        "amountMinor": condo1_current["expectedAmountMinor"],
+                    }
+                ],
+            },
+            label="owner-report-verified-verify",
+        )
+
+        # 2. Pending owner report
+        spruce = by_key["o2-home"]
+        spruce_today = self._property_local_today(spruce)
+        self.write(
+            "/api/owner-rent-reports",
+            {
+                "expectedRevision": 0,
+                "leaseId": spruce["leaseId"],
+                "ownerPartyId": owner2_id,
+                "receivedOn": spruce_today.isoformat(),
+                "amountMinor": spruce["rentMinor"],
+                "paymentMethodKind": "check",
+                "paymentMethodLabel": "Owner-collected check",
+                "maskedReference": "Check •••• 8802",
+                "sourceNote": "Synthetic pending owner report awaiting deposit proof.",
+            },
+            label="owner-report-pending-create",
+        )
+
+        # 3. Rejected owner report
+        condo3 = by_key["o2-condo-103"]
+        condo3_today = self._property_local_today(condo3)
+        rejected_report = self.write(
+            "/api/owner-rent-reports",
+            {
+                "expectedRevision": 0,
+                "leaseId": condo3["leaseId"],
+                "ownerPartyId": owner2_id,
+                "receivedOn": condo3_today.isoformat(),
+                "amountMinor": condo3["rentMinor"],
+                "paymentMethodKind": "cash",
+                "sourceNote": "Synthetic duplicate owner report submitted in error.",
+            },
+            label="owner-report-rejected-create",
+        )
+        self.write(
+            f"/api/owner-rent-reports/{rejected_report['id']}/reject",
+            {
+                "expectedRevision": rejected_report["reportRevision"],
+                "confirmed": True,
+                "reason": "No matching payment received; reported in error.",
+            },
+            label="owner-report-rejected-reject",
+        )
+
 
 def prepare(args):
     root = args.workspace.expanduser().resolve()
@@ -771,6 +1276,9 @@ def main():
         for item in plan["properties"]:
             seed.property(item)
         seed.expenses()
+        seed.deposit_settlements()
+        seed.prepaid_checks()
+        seed.owner_reports()
         for item in plan["issues"]:
             seed.issue(item)
         seed.communications(plan)

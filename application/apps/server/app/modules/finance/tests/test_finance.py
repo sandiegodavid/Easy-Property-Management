@@ -2234,6 +2234,20 @@ class FinanceWorkflowTests(unittest.TestCase):
         )
         self.assertEqual([item["id"] for item in next_page["items"]], [first["id"]])
 
+        voided_only = self.finance.list_receipts(
+            replaces_receipt_id=third["id"], voided_only=True, newest_first=True, page_size=1
+        )
+        self.assertEqual([item["id"] for item in voided_only["items"]], [second["id"]])
+        older_voided = self.finance.list_receipts(
+            replaces_receipt_id=third["id"],
+            voided_only=True,
+            newest_first=True,
+            page_size=1,
+            cursor=voided_only["nextCursor"],
+        )
+        self.assertEqual([item["id"] for item in older_voided["items"]], [first["id"]])
+        self.assertIsNone(older_voided["nextCursor"])
+
     def test_schedule_uses_horizon_only_for_complete_periods_and_correct_stub_denominator(self):
         snapshot = LeaseTermFinanceSnapshot(
             "term",

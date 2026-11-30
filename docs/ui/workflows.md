@@ -109,7 +109,7 @@ assessment from an eligible preview. Editing the request or changing the ledger
 invalidates its confirmation. Failed reads show an unavailable state with retry.
 
 **Rent due** and **Money → Late fees** display expandable assessment rows with
-settlement status, remaining balance, frozen breakdown and contextual records.
+payment status, remaining balance, frozen breakdown and contextual records.
 The lease's activity link preserves the filter. The combined receipt form
 separates rent, fee allocations and total received. Policy, assessment, waiver,
 void and receipt actions use the shared submission recovery workflow.

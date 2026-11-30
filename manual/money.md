@@ -6,6 +6,8 @@
 
 Each Money property group shows up to three records at a time and has its own page controls. Dated records start with the newest date. When records share a date, named records sort A–Z by their displayed names. Property groups appear alphabetically.
 
+Common filters stay visible. Where **More filters** is available, its count shows how many of those filters are applied, even when the section is closed.
+
 ## Set up rent expectations
 
 1. Execute/review the Lease and select its applicable term.
@@ -13,6 +15,8 @@ Each Money property group shows up to three records at a time and has its own pa
 3. Preview the schedule. Check the anchor, due dates, covered periods, prorated first/final amounts and property time zone.
 4. Confirm the exact reviewed schedule. Changed inputs require another preview; responsibility overrides require their own reason/confirmation.
 5. Save synchronization, then inspect Expected, Money received and Still due.
+
+The **Money → Rent** list excludes voided charges by default. To review them, choose **Voided** under **Payment status**.
 
 Future lease changes do not rewrite old expectations. Review changed terms and synchronize explicitly. Use **Void rent expectation** only when appropriate; inspect payment allocations before correcting obligations. **Review rent timeliness** records mark-missed/clear-missed decisions with dates/reasons and does not make a legal determination.
 
@@ -29,6 +33,8 @@ Future lease changes do not rewrite old expectations. Review changed terms and s
 An early payment actually received and allocated to a future expectation is received money. A scheduled undeposited check is not.
 
 ### Correct a receipt
+
+**Money → Received rent** shows recorded receipts by default. Choose **Voided** under **Payment status** to see voided receipts. Use the received date range to narrow the list. Open a receipt to check who received it or follow its link to the original voided payment when it replaces one.
 
 Open the actual receipt and review date, allocations, method and replacement history. Use the offered void/correction flow, provide the reason and confirm. Record a replacement only through the supported predecessor/context flow. Preserve the original and check the resulting ledger. If another window changed the ledger, review latest facts while retaining input. Do not re-enter a receipt after an unknown response; recover its original result first.
 
@@ -87,7 +93,9 @@ number of accrual days, or both.
   request waiver of all currently unpaid fees in the same operation. A processing
   reservation can block that bulk waiver. **Resume auto-assessment** requires a
   reason and resumes future assessment without charging waived days.
-- **Money → Late fees** lets you filter by property, lease and settlement status.
+- **Money → Late fees** lets you filter by property, lease and **Payment status**.
+  The default list excludes voided assessments. Select **Voided** under
+  **Payment status** to see them.
   Use **View late-fee activity** from a lease or policy to open the relevant
   filtered list.
 
@@ -108,6 +116,9 @@ health separately.
 
 ## Scheduled prepaid checks
 
+In **Money → Scheduled checks**, open **More filters** to choose a home, unit, or suite and a payer by name.
+The **Rent period** dropdown lists periods with recorded checks. Choosing a home, unit, or suite narrows the periods to that rental.
+
 1. Schedule one check for exactly one full eligible rent-expectation period and payer.
 2. Verify its future deposit date and reminder. Scheduling is not receipt of rent.
 3. When eligible and actually deposited, **Deposit prepaid check** and explicitly create/adopt the compatible receipt.
@@ -117,6 +128,9 @@ health separately.
 Depositing here records your external action; the app does not deposit funds at a bank.
 
 ## Paid expenses, refunds and categories
+
+**Money → Expenses** shows active expenses by default. Choose **Voided** under **Record status** to see voided expenses.
+Open **More filters** to select a home, unit, suite, category, provider, or payer by name, or to filter by evidence. To see expenses you paid yourself, use **Paid by → Local operator**.
 
 1. Open **Expenses → Record paid expense**.
 2. Select property and optional rental unit, paid date, amount, category, payee and who paid; link the provider when applicable.
@@ -129,6 +143,8 @@ Record a received expense refund separately with its received date/amount. Void 
 Use **Expense categories** to create/edit/archive/restore the catalog. Category changes do not rewrite historical expenses. This catalog is separate from provider and issue categories.
 
 ## Security deposits and settlement
+
+In **Money → Deposits**, open **More filters** to choose a home, unit, or suite by name.
 
 The lease's agreed deposit is not proof money was received.
 

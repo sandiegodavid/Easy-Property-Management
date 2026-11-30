@@ -444,7 +444,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     def expectations(
         leaseId: str | None = None,
         propertyId: str | None = None,
-        status: Literal["unpaid", "partial", "paid"] | None = None,
+        status: Literal["unpaid", "partial", "paid", "voided"] | None = None,
         dueFrom: date | None = None,
         dueTo: date | None = None,
         timelinessStatus: Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"]
@@ -569,6 +569,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         receivedByPartyId: str | None = None,
         replacesReceiptId: str | None = None,
         includeVoided: bool = False,
+        voidedOnly: bool = False,
         newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
@@ -582,6 +583,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                 received_by_party_id=receivedByPartyId,
                 replaces_receipt_id=replacesReceiptId,
                 include_voided=includeVoided,
+                voided_only=voidedOnly,
                 cursor=cursor,
                 newest_first=newestFirst,
                 page_size=pageSize,

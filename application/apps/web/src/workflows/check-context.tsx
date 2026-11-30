@@ -1,11 +1,15 @@
+import { MoneyMoreFilters } from "./money-more-filters";
+import { MoneyPartyFilter, MoneySpaceFilter } from "./money-named-filters";
+import { useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { record, scalar } from "@epm/contracts/workflows";
-import { MoneyFacts } from "./money-presentation";
+import { MoneyFacts, rentPeriodLabel } from "./money-presentation";
+import { readMoneyPropertyContexts } from "./money-property-pages";
 
 export function CheckContext({
   check,
@@ -101,11 +105,111 @@ export function CheckContext({
   );
 }
 
+function CheckRentPeriodFilter({ enabled }: { enabled: boolean }) {
+  const { scope } = useWorkspace();
+  const [params] = useSearchParams();
+  const leaseId = params.get("leaseId") ?? undefined;
+  const propertyId = params.get("propertyId") ?? undefined;
+  const spaceId = params.get("spaceId") ?? undefined;
+  const selected = params.get("expectationId") ?? "";
+  const checks = useInfiniteQuery({
+    queryKey: scope.key("check-filter-rent-periods", leaseId, propertyId, spaceId),
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
+      readResult(
+        await api.GET("/api/prepaid-checks", {
+          signal,
+          params: { query: { leaseId, propertyId, spaceId, cursor: pageParam, pageSize: 50 } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const periods = new Map<
+    string,
+    { propertyId: string; periodStartsOn: string; periodEndsOn: string }
+  >();
+  for (const page of checks.data?.pages ?? []) {
+    for (const check of page.items)
+      periods.set(check.expectationId, {
+        ...check.expectation,
+        propertyId: check.propertyId,
+      });
+  }
+  const selectedPeriod = useQuery({
+    queryKey: scope.key("check-filter-selected-rent-period", selected),
+    enabled: enabled && Boolean(selected) && !periods.has(selected),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/rent-expectations/{expectation_id}", {
+          signal,
+          params: { path: { expectation_id: selected } },
+        }),
+      ),
+  });
+  const saved = selectedPeriod.data;
+  if (
+    saved &&
+    (!spaceId || saved.spaceId === spaceId) &&
+    (!leaseId || saved.leaseId === leaseId) &&
+    (!propertyId || saved.propertyId === propertyId) &&
+    !periods.has(selected)
+  ) {
+    periods.set(selected, saved);
+  }
+  const propertyIds = [...new Set([...periods.values()].map((period) => period.propertyId))].sort();
+  const showPropertyName = !propertyId && !spaceId && !leaseId;
+  const contexts = useQuery({
+    queryKey: scope.key("money-property-contexts", propertyIds, []),
+    enabled: enabled && showPropertyName && propertyIds.length > 0,
+    queryFn: ({ signal }) => readMoneyPropertyContexts(propertyIds, [], signal),
+  });
+  const options = [...periods]
+    .sort(([, left], [, right]) => right.periodStartsOn.localeCompare(left.periodStartsOn))
+    .map(([id, period]) => {
+      const name = showPropertyName ? contexts.data?.propertyNames[period.propertyId] : undefined;
+      const label = rentPeriodLabel(period);
+      return { id, label: name ? `${label} · ${name}` : label };
+    });
+  if (selected && !periods.has(selected))
+    options.unshift({ id: selected, label: "Selected rent period" });
+  return (
+    <div>
+      <label>
+        Rent period
+        <select name="expectationId" defaultValue={selected} aria-busy={checks.isFetching}>
+          <option value="">Any rent period</option>
+          {options.map(({ id, label }) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {checks.hasNextPage && (
+        <button
+          type="button"
+          disabled={checks.isFetching}
+          onClick={() => void checks.fetchNextPage()}
+        >
+          Load more rent periods
+        </button>
+      )}
+      {checks.isError && !checks.data && (
+        <button type="button" onClick={() => void checks.refetch()}>
+          Retry loading rent periods
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function CheckFilters() {
   const [params, setParams] = useSearchParams();
+  const [moreOpened, setMoreOpened] = useState(false);
   return (
     <DynamicFilterForm
-      className="directory-filters"
+      className="money-directory-filters"
       aria-label="Prepaid check filters"
       onSubmit={(event) => {
         event.preventDefault();
@@ -117,6 +221,8 @@ export function CheckFilters() {
           if (value) next.set(key, value);
           else next.delete(key);
         }
+        const nextSpace = next.get("spaceId");
+        if (nextSpace && nextSpace !== params.get("spaceId")) next.delete("expectationId");
         next.delete("cursor");
         setParams(next, { replace: true, preventScrollReset: true });
       }}
@@ -145,16 +251,14 @@ export function CheckFilters() {
           ))}
         </select>
       </label>
-      {[
-        ["spaceId", "Space ID"],
-        ["payerPartyId", "Payer"],
-        ["expectationId", "Expectation ID"],
-      ].map(([key, label]) => (
-        <label key={key}>
-          {label}
-          <input name={key} maxLength={36} defaultValue={params.get(key) ?? ""} />
-        </label>
-      ))}
+      <MoneyMoreFilters
+        fields={["spaceId", "payerPartyId", "expectationId"]}
+        onOpen={() => setMoreOpened(true)}
+      >
+        <MoneySpaceFilter enabled={moreOpened} />
+        <MoneyPartyFilter name="payerPartyId" enabled={moreOpened} />
+        <CheckRentPeriodFilter key={params.get("spaceId")} enabled={moreOpened} />
+      </MoneyMoreFilters>
     </DynamicFilterForm>
   );
 }

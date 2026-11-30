@@ -56,8 +56,12 @@ test("money workspace shows its views and rent filters", async ({ page }) => {
     "page",
   );
   const records = page.getByRole("region", { name: "Rent records", exact: true });
-  await expect(records.getByRole("combobox", { name: "Settlement", exact: true })).toBeVisible();
-  await expect(records.getByRole("combobox", { name: "Timeliness", exact: true })).toBeVisible();
+  await expect(
+    records.getByRole("combobox", { name: "Payment status", exact: true }),
+  ).toBeVisible();
+  await expect(
+    records.getByRole("combobox", { name: "Payment timing", exact: true }),
+  ).toBeVisible();
   await expect(records.getByLabel("Due from", { exact: true })).toBeVisible();
   await expect(records.getByLabel("Due to", { exact: true })).toBeVisible();
 });
@@ -65,25 +69,30 @@ test("money workspace shows its views and rent filters", async ({ page }) => {
 test("rent tab lists the seeded expectations", async ({ page }) => {
   await page.goto("/money");
   const records = page.getByRole("region", { name: "Rent records", exact: true });
-  await expect(records.getByRole("article")).toHaveCount(20);
+  await expect(records.getByRole("article")).toHaveCount(23);
   const first = records.getByRole("article").first();
-  await expect(first.getByRole("heading", { name: "Rent due", exact: true })).toBeVisible();
-  await expect(first.getByText("Expected", { exact: true })).toBeVisible();
   await expect(
-    first.getByRole("link", { name: "Review amounts and receipt allocations", exact: true }),
+    first.getByRole("heading", {
+      name: /^[A-Za-z]{3} \d{1,2}, \d{4} – [A-Za-z]{3} \d{1,2}, \d{4}$/,
+    }),
   ).toBeVisible();
+  await expect(first.getByText("Expected", { exact: true })).toBeVisible();
+  await expect(first.getByRole("link")).toHaveCount(1);
 });
 
-test("settlement filter separates paid and unpaid rent", async ({ page }) => {
+test("payment status filter separates paid, partial, and unpaid rent", async ({ page }) => {
   await page.goto("/money");
   const records = page.getByRole("region", { name: "Rent records", exact: true });
-  const settlement = records.getByRole("combobox", { name: "Settlement", exact: true });
-  await settlement.selectOption("paid");
+  const paymentStatus = records.getByRole("combobox", { name: "Payment status", exact: true });
+  await paymentStatus.selectOption({ label: "Paid" });
   await expect(page).toHaveURL(/status=paid/);
-  await expect(records.getByRole("article")).toHaveCount(11);
-  await settlement.selectOption("unpaid");
+  await expect(records.getByRole("article")).toHaveCount(12);
+  await paymentStatus.selectOption({ label: "Partially paid" });
+  await expect(page).toHaveURL(/status=partial/);
+  await expect(records.getByRole("article")).toHaveCount(1);
+  await paymentStatus.selectOption({ label: "Unpaid" });
   await expect(page).toHaveURL(/status=unpaid/);
-  await expect(records.getByRole("article")).toHaveCount(9);
+  await expect(records.getByRole("article")).toHaveCount(10);
 });
 
 test("birch townhome shows its rent expectations including unpaid current month", async ({
@@ -101,7 +110,7 @@ test("birch townhome shows its rent expectations including unpaid current month"
   const records = page.getByRole("region", { name: "Rent records", exact: true });
   const cards = records.getByRole("article");
   await expect(cards).toHaveCount(3);
-  await expect(records.getByText("Unpaid", { exact: true }).first()).toBeVisible();
+  await expect(cards.getByText("Unpaid", { exact: true }).first()).toBeVisible();
   await expect(records.getByText("USD 1,950.00", { exact: true }).first()).toBeVisible();
 });
 
@@ -117,7 +126,7 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
   await expect(page.getByText(/Showing this lease.s records./)).toBeVisible();
   const rent = page.getByRole("region", { name: "Rent records", exact: true });
   await expect(rent.getByRole("article")).toHaveCount(2);
-  await rent.getByRole("combobox", { name: "Settlement", exact: true }).selectOption("paid");
+  await rent.getByRole("combobox", { name: "Payment status", exact: true }).selectOption("paid");
   await expect(rent.getByRole("article")).toHaveCount(2);
   await expect(rent.getByText("USD 2,350.00", { exact: true }).first()).toBeVisible();
 
@@ -125,9 +134,8 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
   await expect(page).toHaveURL(/tab=receipts/);
   const receipts = page.getByRole("region", { name: "Received rent records", exact: true });
   await expect(receipts.getByRole("article")).toHaveCount(2);
-  await expect(receipts.getByRole("heading", { name: "Rent received", exact: true })).toHaveCount(
-    2,
-  );
+  await expect(receipts.locator("article h4 a time")).toHaveCount(2);
+  await expect(receipts.locator("article time")).toHaveCount(2);
 });
 
 test("expenses tab lists the seeded paid expenses", async ({ page }) => {
@@ -141,25 +149,36 @@ test("expenses tab lists the seeded paid expenses", async ({ page }) => {
 
   await records.getByRole("combobox", { name: "Paid by", exact: true }).selectOption("party");
   await expect(page).toHaveURL(/paidByKind=party/);
-  await expect(page.getByText("No records match these filters.", { exact: true })).toBeVisible();
+  await expect(records.getByRole("article")).toHaveCount(1);
 });
 
 test("deposits tab lists the funded security deposits", async ({ page }) => {
   await page.goto("/money?tab=deposits");
   const records = page.getByRole("region", { name: "Deposits records", exact: true });
-  await expect(records.getByRole("heading", { name: "Security deposit", exact: true })).toHaveCount(
-    9,
-  );
+  await expect(
+    records.getByRole("heading", { name: /^USD [\d,]+\.\d{2} agreed deposit$/ }),
+  ).toHaveCount(9);
   await expect(records.getByText("USD 2,150.00", { exact: true }).first()).toBeVisible();
 });
 
-test("scheduled checks tab is empty in the demo", async ({ page }) => {
+test("scheduled checks tab lists seeded checks across lifecycle states", async ({ page }) => {
   await page.goto("/money?tab=checks");
   const records = page.getByRole("region", { name: "Scheduled checks records", exact: true });
-  await expect(records.getByText("No records match these filters.", { exact: true })).toBeVisible();
+  await expect(records.getByRole("article")).toHaveCount(6);
 });
 
-test("late fees tab lists paid and unpaid assessments and filters by settlement status", async ({
+test("owner reports tab lists pending, verified, and rejected reports", async ({ page }) => {
+  await page.goto("/money?tab=reports");
+  const records = page.getByRole("region", { name: "Owner reports records", exact: true });
+  await expect(records.getByRole("article")).toHaveCount(3);
+  const status = records.getByRole("combobox", { name: "Report status", exact: true });
+  for (const option of ["pending", "verified", "rejected"]) {
+    await status.selectOption(option);
+    await expect(records.getByRole("article")).toHaveCount(1);
+  }
+});
+
+test("late fees tab lists paid and unpaid assessments and filters by payment status", async ({
   page,
 }) => {
   await page.goto("/money?tab=late_fees");
@@ -171,19 +190,19 @@ test("late fees tab lists paid and unpaid assessments and filters by settlement 
   await expect(queue).toContainText("min(USD 130.00, USD 100.00 cap) = USD 100.00");
   await expect(queue).toContainText("USD 3,200.00 × 5.00% = USD 160.00");
 
-  await queue.getByLabel("Settlement status").selectOption("unpaid");
+  await queue.getByLabel("Payment status").selectOption({ label: "Unpaid" });
   await expect(queue).toContainText("Assessed USD 160.00");
   await expect(queue).not.toContainText("Assessed USD 100.00");
 
-  await queue.getByLabel("Settlement status").selectOption("paid");
+  await queue.getByLabel("Payment status").selectOption({ label: "Paid" });
   await expect(queue).toContainText("Assessed USD 100.00");
   await expect(queue).not.toContainText("Assessed USD 160.00");
 });
 
-test("reporting tab shows late fees received from the combined payment", async ({ page }) => {
+test("reporting tab shows late fees received from seeded payments", async ({ page }) => {
   await page.goto("/money?tab=reporting");
   const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
   await expect(reporting).toBeVisible();
   await expect(reporting).toContainText("Late fees received");
-  await expect(reporting).toContainText("USD 80.00");
+  await expect(reporting).toContainText("USD 105.00");
 });

@@ -275,7 +275,20 @@
       "type": "single_family_home",
       "rentMinor": 215000,
       "tenants": ["Alex Morgan (Demo)", "Sam Patel (Demo)"],
-      "notes": "Fictional demonstration property; all people and transactions are synthetic."
+      "notes": "Fictional demonstration property; all people and transactions are synthetic.",
+      "lateFeeScenario": {
+        "policy": {
+          "ruleBasis": "Lease Section 5(a) — Flat Late Fee (USD 50.00)",
+          "gracePeriodDays": 5,
+          "calculationBasis": "unpaid_rent_at_grace_end",
+          "formulaKind": "fixed_flat",
+          "flatAmountMinor": 5000,
+          "notes": "Synthetic residential flat late-fee clause; 5-day grace period."
+        },
+        "priorMonthFullWaiver": true,
+        "priorMonthWaiverReason": "Courtesy full waiver after confirmed bank delay",
+        "priorMonthLeaveFeeUnpaid": true
+      }
     },
     {
       "key": "op-office",
@@ -352,7 +365,8 @@
       "rentMinor": 180000,
       "tenants": ["Jordan Ellis (Demo)"],
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
-      "unit": "Unit 101"
+      "unit": "Unit 101",
+      "ownerReportedCurrentRent": true
     },
     {
       "key": "o2-condo-102",
@@ -366,7 +380,8 @@
       "rentMinor": 185000,
       "tenants": ["Casey Quinn (Demo)"],
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
-      "unit": "Unit 102"
+      "unit": "Unit 102",
+      "partialNextMonth": true
     },
     {
       "key": "o2-condo-103",
@@ -380,7 +395,8 @@
       "rentMinor": 190000,
       "tenants": ["Riley Parker (Demo)"],
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
-      "unit": "Unit 103"
+      "unit": "Unit 103",
+      "dueToday": true
     },
     {
       "key": "o2-home",
@@ -393,7 +409,22 @@
       "type": "single_family_home",
       "rentMinor": 260000,
       "tenants": ["Avery Lane (Demo)", "Maya Chen (Demo)", "Leo Bennett (Demo)"],
-      "notes": "Fictional demonstration property; all people and transactions are synthetic. Three college students share one residential lease."
+      "notes": "Fictional demonstration property; all people and transactions are synthetic. Three college students share one residential lease.",
+      "lateFeeScenario": {
+        "policy": {
+          "ruleBasis": "Lease Section 7(a) — Daily Late Charge (USD 10.00/day, capped at USD 60.00)",
+          "gracePeriodDays": 5,
+          "calculationBasis": "unpaid_rent_at_grace_end",
+          "formulaKind": "daily_flat",
+          "dailyAmountMinor": 1000,
+          "maxAccrualDays": 10,
+          "perPeriodCapMinor": 6000,
+          "notes": "Synthetic residential daily late-fee clause; 5-day grace period, USD 60.00 cap."
+        },
+        "assessAfterDays": 12,
+        "priorMonthMissed": true,
+        "priorMonthPartialFeePaymentMinor": 2500
+      }
     },
     {
       "key": "o2-office",

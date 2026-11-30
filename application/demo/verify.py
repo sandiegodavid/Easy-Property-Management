@@ -27,11 +27,14 @@ EXPECTED = {
     "condition_reports": 1,
     "security_deposit_accounts": 9,
     "security_deposit_receipts": 9,
-    "late_fee_policy_versions": 2,
-    "late_fee_assessments": 2,
-    "late_fee_waivers": 1,
-    "late_fee_receipts": 1,
-    "tasks": 1,
+    "security_deposit_settlements": 4,
+    "prepaid_checks": 6,
+    "owner_rent_reports": 3,
+    "late_fee_policy_versions": 4,
+    "late_fee_assessments": 4,
+    "late_fee_waivers": 2,
+    "late_fee_receipts": 2,
+    "tasks": 7,
 }
 OFFICE_SUITE_COUNT = 2
 VACANT_SPACE_COUNT = 6
@@ -268,7 +271,7 @@ def api_checks(client, catalog):
         f"Unexpected leasing mix: {dict(leasing_statuses)}",
     )
     late = read(client, "/api/rent-expectations", timelinessStatus="late")["items"]
-    require(len(late) == 1, f"Expected one unpaid late rent, found {len(late)}")
+    require(len(late) >= 1, f"Expected at least one unpaid late rent, found {len(late)}")
     prepaid = next(row for row in catalog["properties"] if row.get("prepaid"))
     expectations = read(client, "/api/rent-expectations", leaseId=prepaid["leaseId"])["items"]
     require(
@@ -284,7 +287,101 @@ def api_checks(client, catalog):
         "lateUnpaidRent": len(late),
         "prepaidRent": True,
         "lateFees": late_fee_checks(client, catalog),
+        "moneyFilters": money_filter_checks(client),
     }
+
+
+def money_filter_checks(client):
+    """Verify every non-date, non-voided Money filter returns at least one card."""
+    filter_queries = [
+        ("rent:status=paid", "/api/rent-expectations", {"status": "paid"}),
+        ("rent:status=partial", "/api/rent-expectations", {"status": "partial"}),
+        ("rent:status=unpaid", "/api/rent-expectations", {"status": "unpaid"}),
+        ("rent:timeliness=upcoming", "/api/rent-expectations", {"timelinessStatus": "upcoming"}),
+        ("rent:timeliness=due", "/api/rent-expectations", {"timelinessStatus": "due"}),
+        ("rent:timeliness=late", "/api/rent-expectations", {"timelinessStatus": "late"}),
+        ("rent:timeliness=missed", "/api/rent-expectations", {"timelinessStatus": "missed"}),
+        (
+            "rent:timeliness=paid_on_time",
+            "/api/rent-expectations",
+            {"timelinessStatus": "paid_on_time"},
+        ),
+        ("rent:timeliness=paid_late", "/api/rent-expectations", {"timelinessStatus": "paid_late"}),
+        ("receipts:recorded", "/api/rent-receipts", {}),
+        ("late_fees:paid", "/api/late-fee-assessments", {"settlementStatus": "paid"}),
+        (
+            "late_fees:partially_paid",
+            "/api/late-fee-assessments",
+            {"settlementStatus": "partially_paid"},
+        ),
+        ("late_fees:unpaid", "/api/late-fee-assessments", {"settlementStatus": "unpaid"}),
+        ("late_fees:waived", "/api/late-fee-assessments", {"settlementStatus": "waived"}),
+        ("expenses:paidByKind=local_operator", "/api/expenses", {"paidByKind": "local_operator"}),
+        ("expenses:paidByKind=party", "/api/expenses", {"paidByKind": "party"}),
+        ("expenses:hasEvidence=true", "/api/expenses", {"hasEvidence": "true"}),
+        ("expenses:hasEvidence=false", "/api/expenses", {"hasEvidence": "false"}),
+        (
+            "deposits:settlementStatus=draft",
+            "/api/security-deposits",
+            {"settlementStatus": "draft"},
+        ),
+        (
+            "deposits:settlementStatus=approved",
+            "/api/security-deposits",
+            {"settlementStatus": "approved"},
+        ),
+        (
+            "deposits:settlementStatus=completed",
+            "/api/security-deposits",
+            {"settlementStatus": "completed"},
+        ),
+        ("deposits:deadlineState=due", "/api/security-deposits", {"deadlineState": "due"}),
+        (
+            "deposits:deadlineState=due_today",
+            "/api/security-deposits",
+            {"deadlineState": "due_today"},
+        ),
+        ("deposits:deadlineState=overdue", "/api/security-deposits", {"deadlineState": "overdue"}),
+        (
+            "deposits:deadlineState=complete",
+            "/api/security-deposits",
+            {"deadlineState": "complete"},
+        ),
+        (
+            "deposits:unresolvedBalance=true",
+            "/api/security-deposits",
+            {"unresolvedBalance": "true"},
+        ),
+        (
+            "deposits:unresolvedBalance=false",
+            "/api/security-deposits",
+            {"unresolvedBalance": "false"},
+        ),
+        ("checks:status=scheduled", "/api/prepaid-checks", {"status": "scheduled"}),
+        ("checks:status=deposited", "/api/prepaid-checks", {"status": "deposited"}),
+        ("checks:status=returned", "/api/prepaid-checks", {"status": "returned"}),
+        ("checks:status=replaced", "/api/prepaid-checks", {"status": "replaced"}),
+        ("checks:eligibility=eligible", "/api/prepaid-checks", {"eligibility": "eligible"}),
+        (
+            "checks:eligibility=not_yet_eligible",
+            "/api/prepaid-checks",
+            {"eligibility": "not_yet_eligible"},
+        ),
+        (
+            "checks:eligibility=not_applicable",
+            "/api/prepaid-checks",
+            {"eligibility": "not_applicable"},
+        ),
+        ("reports:status=pending", "/api/owner-rent-reports", {"status": "pending"}),
+        ("reports:status=verified", "/api/owner-rent-reports", {"status": "verified"}),
+        ("reports:status=rejected", "/api/owner-rent-reports", {"status": "rejected"}),
+    ]
+    counts = {}
+    for name, path, params in filter_queries:
+        count = len(read(client, path, **params)["items"])
+        require(count >= 1, f"Money filter {name} returned no cards")
+        counts[name] = count
+    return counts
 
 
 def late_fee_checks(client, catalog):

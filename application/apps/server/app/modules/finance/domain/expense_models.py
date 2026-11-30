@@ -368,6 +368,7 @@ class ExpenseQueryCommand:
     newest_first: bool = False
     cursor: str | None = None
     page_size: int = 100
+    voided_only: bool = False
 
     def __post_init__(self) -> None:
         for field, label in (
@@ -395,6 +396,8 @@ class ExpenseQueryCommand:
             raise FinanceError("Evidence filter must be boolean.")
         if type(self.include_voided) is not bool:
             raise FinanceError("Include-voided filter must be boolean.")
+        if type(self.voided_only) is not bool:
+            raise FinanceError("Voided-only filter must be boolean.")
         if type(self.page_size) is not int or not 1 <= self.page_size <= 500:
             raise FinanceError("Page size must be from 1 through 500.")
         if (key := self.cursor_value) is not None:
@@ -423,6 +426,7 @@ class ExpenseQueryCommand:
             "paid_to": self.paid_to,
             "has_evidence": self.has_evidence,
             "include_voided": self.include_voided,
+            "voided_only": self.voided_only,
             "newest_first": self.newest_first,
             "cursor": self.cursor_value,
             "limit": self.page_size + 1,

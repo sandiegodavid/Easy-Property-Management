@@ -182,7 +182,9 @@ class _Transaction:
             query = query.where(ExpenseModel.paid_on >= filters["paid_from"])
         if filters.get("paid_to") is not None:
             query = query.where(ExpenseModel.paid_on <= filters["paid_to"])
-        if not filters.get("include_voided", False):
+        if filters.get("voided_only", False):
+            query = query.where(ExpenseModel.voided_at.is_not(None))
+        elif not filters.get("include_voided", False):
             query = query.where(ExpenseModel.voided_at.is_(None))
         has_evidence = filters.get("has_evidence")
         if has_evidence is not None:

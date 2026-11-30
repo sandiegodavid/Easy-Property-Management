@@ -53563,6 +53563,16 @@
           },
           {
             "in": "query",
+            "name": "voidedOnly",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Voidedonly",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "newestFirst",
             "required": false,
             "schema": {
@@ -72268,7 +72278,8 @@
                   "enum": [
                     "unpaid",
                     "partial",
-                    "paid"
+                    "paid",
+                    "voided"
                   ],
                   "type": "string"
                 },
@@ -72736,6 +72747,16 @@
             "schema": {
               "default": false,
               "title": "Includevoided",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "voidedOnly",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Voidedonly",
               "type": "boolean"
             }
           },

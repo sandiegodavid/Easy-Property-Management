@@ -146,6 +146,7 @@ class FinanceService:
             _cursor_key(cursor, "expectation", newest_first) if cursor is not None else None
         )
         _validate_page_size(page_size)
+        voided_only = status == "voided"
 
         def operation(tx):
             # Settlement, timeliness, and property ownership are derived from
@@ -160,6 +161,7 @@ class FinanceService:
                     due_from=due_from,
                     due_to=due_to,
                     include_voided=include_voided,
+                    voided_only=voided_only,
                     cursor=scan_cursor,
                     newest_first=newest_first,
                     limit=page_size + 1,
@@ -184,7 +186,7 @@ class FinanceService:
                         projection[item.id],
                         context_cache,
                     )
-                    if (status is None or view["settlementStatus"] == status) and (
+                    if (status is None or voided_only or view["settlementStatus"] == status) and (
                         timeliness is None or view["timelinessStatus"] == timeliness
                     ):
                         matched.append(view)
@@ -291,12 +293,14 @@ class FinanceService:
         received_by_party_id=None,
         replaces_receipt_id=None,
         include_voided=False,
+        voided_only=False,
         newest_first: bool = False,
         cursor=None,
         page_size=100,
     ):
         cursor_key = _cursor_key(cursor, "receipt", newest_first) if cursor is not None else None
         _validate_page_size(page_size)
+        voided = True if voided_only else (None if include_voided else False)
 
         def operation(tx):
             if replaces_receipt_id is not None:
@@ -307,7 +311,7 @@ class FinanceService:
                         received_from=received_from,
                         received_to=received_to,
                         received_by_party_id=received_by_party_id,
-                        include_voided=include_voided,
+                        voided=voided,
                         cursor=cursor_key,
                         newest_first=newest_first,
                         limit=page_size + 1,
@@ -322,7 +326,7 @@ class FinanceService:
                     received_from=received_from,
                     received_to=received_to,
                     received_by_party_id=received_by_party_id,
-                    include_voided=include_voided,
+                    voided=voided,
                     cursor=cursor_key,
                     newest_first=newest_first,
                     limit=page_size + 1,

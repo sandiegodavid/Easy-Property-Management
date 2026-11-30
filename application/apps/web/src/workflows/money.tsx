@@ -10,7 +10,7 @@ import { CommandLinks } from "./command";
 import { readResult } from "./reads";
 import { MoneyCommand } from "./money-command";
 import { MoneyRecord, MoneyFacts, moneyRecordUrl, type MoneyKind } from "./money-records";
-import { comparePropertyNames } from "./money-presentation";
+import { comparePropertyNames, rentPeriodLabel } from "./money-presentation";
 import {
   MONEY_DIRECTORY_PAGE_SIZE,
   MoneyPropertyPages,
@@ -24,7 +24,8 @@ import { DepositFilters, DepositEvidenceArchive } from "./deposit-context";
 import { CheckFilters } from "./check-context";
 import { OwnerReportFilters } from "./owner-report-context";
 import { partyNames } from "../shared/party-names";
-import { formatDate } from "../shared/presentation";
+import { formatDate, formatUsd } from "../shared/presentation";
+import { label } from "./fields";
 
 const tabs = [
   "rent",
@@ -48,6 +49,21 @@ const tabLabels: Record<(typeof tabs)[number], string> = {
   categories: "Expense categories",
   reporting: "Reporting",
 };
+const rentPaymentStatuses = [
+  { value: "paid", label: "Paid" },
+  { value: "partial", label: "Partially paid" },
+  { value: "unpaid", label: "Unpaid" },
+  { value: "voided", label: "Voided" },
+] as const;
+const rentPaymentTimings = [
+  "upcoming",
+  "due",
+  "late",
+  "missed",
+  "paid_on_time",
+  "paid_late",
+] as const;
+
 export function MoneyWorkspace() {
   const [params] = useSearchParams();
   const location = useLocation();
@@ -262,6 +278,10 @@ function MoneyDirectory({
     propertyId = params.get("propertyId") ?? undefined;
   const ownerId = params.get("ownerId") ?? undefined;
   const cursor = params.get("cursor") ?? undefined;
+  const rentPaymentStatus = rentPaymentStatuses.find(
+    ({ value }) => value === params.get("status"),
+  )?.value;
+  const showingVoidedRent = rentPaymentStatus === "voided";
   const result = useQuery({
     queryKey: scope.key("money-directory", tab, params.toString()),
     retry: false,
@@ -278,21 +298,10 @@ function MoneyDirectory({
                 query: {
                   newestFirst: true,
                   ...query,
-                  includeVoided: params.get("history") === "true",
-                  status: ["unpaid", "partial", "paid"].includes(params.get("status") ?? "")
-                    ? (params.get("status") as "unpaid" | "partial" | "paid")
-                    : undefined,
-                  timelinessStatus: [
-                    "upcoming",
-                    "due",
-                    "late",
-                    "missed",
-                    "paid_on_time",
-                    "paid_late",
-                  ].includes(params.get("timeliness") ?? "")
-                    ? (params.get("timeliness") as
-                        "upcoming" | "due" | "late" | "missed" | "paid_on_time" | "paid_late")
-                    : undefined,
+                  status: rentPaymentStatus,
+                  timelinessStatus: showingVoidedRent
+                    ? undefined
+                    : rentPaymentTimings.find((status) => status === params.get("timeliness")),
                   dueFrom: params.get("dueFrom") ?? undefined,
                   dueTo: params.get("dueTo") ?? undefined,
                 },
@@ -307,11 +316,9 @@ function MoneyDirectory({
                 query: {
                   newestFirst: true,
                   ...query,
-                  includeVoided: params.get("history") === "true",
+                  voidedOnly: params.get("status") === "voided" || undefined,
                   receivedFrom: params.get("receivedFrom") ?? undefined,
                   receivedTo: params.get("receivedTo") ?? undefined,
-                  receivedByPartyId: params.get("receivedByPartyId") ?? undefined,
-                  replacesReceiptId: params.get("replacesReceiptId") ?? undefined,
                 },
               },
             }),
@@ -344,7 +351,7 @@ function MoneyDirectory({
                         : undefined,
                   cursor,
                   pageSize: MONEY_DIRECTORY_PAGE_SIZE,
-                  includeVoided: params.get("history") === "true",
+                  voidedOnly: params.get("status") === "voided" || undefined,
                 },
               },
             }),
@@ -390,14 +397,6 @@ function MoneyDirectory({
                     : undefined,
                   receivedFrom: params.get("receivedFrom") ?? undefined,
                   receivedTo: params.get("receivedTo") ?? undefined,
-                  hasEvidence: params.has("hasEvidence")
-                    ? params.get("hasEvidence") === "true"
-                    : undefined,
-                  receiptLifecycle: ["active", "voided"].includes(
-                    params.get("receiptLifecycleStatus") ?? "",
-                  )
-                    ? (params.get("receiptLifecycleStatus") as "active" | "voided")
-                    : undefined,
                 },
               },
             }),
@@ -527,17 +526,12 @@ function MoneyDirectory({
       {tab === "reports" && <OwnerReportFilters />}
       {tab === "receipts" && (
         <DynamicFilterForm
-          className="directory-filters"
+          className="money-directory-filters"
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
             const next = new URLSearchParams(params);
-            for (const key of [
-              "receivedFrom",
-              "receivedTo",
-              "receivedByPartyId",
-              "replacesReceiptId",
-            ]) {
+            for (const key of ["status", "receivedFrom", "receivedTo"]) {
               const value = data.get(key);
               if (typeof value === "string" && value) next.set(key, value);
               else next.delete(key);
@@ -546,6 +540,13 @@ function MoneyDirectory({
             setParams(next, { replace: true, preventScrollReset: true });
           }}
         >
+          <label>
+            Payment status
+            <select name="status" defaultValue={params.get("status") === "voided" ? "voided" : ""}>
+              <option value="">Recorded</option>
+              <option value="voided">Voided</option>
+            </select>
+          </label>
           <label>
             Received from
             <input
@@ -558,27 +559,11 @@ function MoneyDirectory({
             Received to
             <input type="date" name="receivedTo" defaultValue={params.get("receivedTo") ?? ""} />
           </label>
-          <label>
-            Recipient Party ID
-            <input
-              name="receivedByPartyId"
-              maxLength={36}
-              defaultValue={params.get("receivedByPartyId") ?? ""}
-            />
-          </label>
-          <label>
-            Replaces receipt ID
-            <input
-              name="replacesReceiptId"
-              maxLength={36}
-              defaultValue={params.get("replacesReceiptId") ?? ""}
-            />
-          </label>
         </DynamicFilterForm>
       )}
       {tab === "rent" && (
         <DynamicFilterForm
-          className="directory-filters"
+          className="money-directory-filters"
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
@@ -588,28 +573,34 @@ function MoneyDirectory({
               if (typeof value === "string" && value) next.set(key, value);
               else next.delete(key);
             }
+            if (data.get("status") === "voided") next.delete("timeliness");
             next.delete("cursor");
             setParams(next, { replace: true, preventScrollReset: true });
           }}
         >
           <label>
-            Settlement
+            Payment status
             <select name="status" defaultValue={params.get("status") ?? ""}>
               <option value="">Any</option>
-              {["unpaid", "partial", "paid"].map((status) => (
-                <option key={status} value={status}>
-                  {status}
+              {rentPaymentStatuses.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
           </label>
           <label>
-            Timeliness
-            <select name="timeliness" defaultValue={params.get("timeliness") ?? ""}>
+            Payment timing
+            <select
+              key={String(showingVoidedRent)}
+              name="timeliness"
+              defaultValue={showingVoidedRent ? "" : (params.get("timeliness") ?? "")}
+              disabled={showingVoidedRent}
+            >
               <option value="">Any</option>
-              {["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"].map((status) => (
+              {rentPaymentTimings.map((status) => (
                 <option key={status} value={status}>
-                  {status.replaceAll("_", " ")}
+                  {label(status.replaceAll("_", " "))}
                 </option>
               ))}
             </select>
@@ -658,21 +649,6 @@ function MoneyDirectory({
         asButtons
         collapsible={false}
       />
-      {(tab === "expenses" || tab === "rent" || tab === "receipts") && (
-        <label>
-          <input
-            type="checkbox"
-            checked={params.get("history") === "true"}
-            onChange={(event) => {
-              const next = new URLSearchParams(params);
-              next.set("history", String(event.target.checked));
-              next.delete("cursor");
-              setParams(next);
-            }}
-          />
-          Include voided history
-        </label>
-      )}
       {result.isFetching && <p role="status">Loading money records…</p>}
       {result.error && (
         <div role="alert">
@@ -744,49 +720,85 @@ function MoneyDirectory({
             {(visibleRecords) => (
               <div className="money-record-list">
                 {visibleRecords.map((item) => {
+                  const titleDate = scalar(
+                    tab === "checks"
+                      ? item.checkDatedOn
+                      : tab === "expenses"
+                        ? item.paidOn
+                        : tab === "receipts" || tab === "reports"
+                          ? item.receivedOn
+                          : null,
+                  );
+                  const depositTitle =
+                    tab === "deposits" && typeof item.agreedAmount === "string"
+                      ? `${formatUsd(item.agreedAmount)} agreed deposit`
+                      : undefined;
+                  const rentPeriodTitle =
+                    tab === "rent" &&
+                    typeof item.periodStartsOn === "string" &&
+                    typeof item.periodEndsOn === "string"
+                      ? rentPeriodLabel({
+                          periodStartsOn: item.periodStartsOn,
+                          periodEndsOn: item.periodEndsOn,
+                        })
+                      : undefined;
                   const id = scalar(item.id),
                     status = scalar(
-                      item.status ?? item.lifecycleStatus ?? item.settlementStatus,
+                      tab === "rent"
+                        ? item.lifecycleStatus === "voided"
+                          ? "voided"
+                          : item.settlementStatus
+                        : (item.status ??
+                            item.lifecycleStatus ??
+                            item.settlementStatus ??
+                            (tab === "receipts" && item.voidedAt ? "voided" : undefined)),
                       tab === "categories" ? (item.archivedAt ? "archived" : "active") : "recorded",
                     ),
-                    date = scalar(
-                      item.dueOn ?? item.paidOn ?? item.receivedOn ?? item.checkDatedOn,
-                      "",
-                    );
+                    date = scalar(item.dueOn ?? item.paidOn ?? item.receivedOn, "");
                   return (
                     <article key={id} className="money-record-card">
                       <header className="money-record-header">
                         <h4>
                           <Link to={moneyRecordUrl(kinds[tab], id)}>
-                            {scalar(
-                              item.displayName ?? item.payeeName ?? item.ownerDisplayNameSnapshot,
-                              {
-                                rent: "Rent due",
-                                receipts: "Rent received",
-                                expenses: "Expense",
-                                checks: "Scheduled check",
-                                reports: "Owner rent report",
-                                deposits: "Security deposit",
-                                categories: "Expense category",
-                              }[tab],
+                            {titleDate ? (
+                              <>
+                                {tab === "reports" &&
+                                  `${scalar(item.ownerDisplayNameSnapshot) || "Owner rent report"} · `}
+                                {tab === "expenses" && `${scalar(item.payeeName) || "Expense"} · `}
+                                <time dateTime={titleDate}>{formatDate(titleDate)}</time>
+                              </>
+                            ) : (
+                              scalar(
+                                rentPeriodTitle ??
+                                  depositTitle ??
+                                  item.displayName ??
+                                  item.payeeName ??
+                                  item.ownerDisplayNameSnapshot,
+                                {
+                                  rent: "Rent due",
+                                  receipts: "Rent received",
+                                  expenses: "Expense",
+                                  checks: "Scheduled check",
+                                  reports: "Owner rent report",
+                                  deposits: "Security deposit",
+                                  categories: "Expense category",
+                                }[tab],
+                              )
                             )}
                           </Link>
                         </h4>
                         <span className="money-record-status" data-status={status}>
-                          {status
-                            .replaceAll("_", " ")
-                            .replace(/^./, (character) => character.toUpperCase())}
+                          {(tab === "rent"
+                            ? rentPaymentStatuses.find(({ value }) => value === status)?.label
+                            : undefined) ??
+                            status
+                              .replaceAll("_", " ")
+                              .replace(/^./, (character) => character.toUpperCase())}
                         </span>
                       </header>
-                      {date && (
+                      {date && !titleDate && (
                         <p className="money-record-date">
-                          {tab === "rent"
-                            ? "Due"
-                            : tab === "expenses"
-                              ? "Paid"
-                              : tab === "checks"
-                                ? "Check dated"
-                                : "Received"}{" "}
+                          {tab === "rent" ? "Due" : tab === "expenses" ? "Paid" : "Received"}{" "}
                           <time dateTime={date}>{formatDate(date)}</time>
                         </p>
                       )}
@@ -795,11 +807,8 @@ function MoneyDirectory({
                           tab === "expenses"
                             ? {
                                 ...item,
-                                datePaid: item.paidOn,
-                                property: record(item.property).displayName,
                                 space: record(item.space).displayName ?? "Whole Property",
                                 category: record(item.category).displayName,
-                                paidTo: item.payeeName,
                                 paidBy:
                                   item.paidByKind === "party"
                                     ? (payers.data?.get(scalar(item.paidByPartyId)) ??
@@ -818,22 +827,12 @@ function MoneyDirectory({
                                 receivedAmountMinor: "Money received",
                                 outstandingAmountMinor: "Still due",
                                 timelinessStatus: "Payment timing",
-                                settlementStatus: "Settlement",
                               }
                             : undefined
                         }
                         fields={[
                           ...(tab === "expenses"
-                            ? [
-                                "datePaid",
-                                "property",
-                                "space",
-                                "category",
-                                "paidTo",
-                                "paidBy",
-                                "evidence",
-                                "lifecycleStatus",
-                              ]
+                            ? ["space", "category", "paidBy", "evidence"]
                             : []),
                           "expectedAmountMinor",
                           "receivedAmountMinor",
@@ -842,26 +841,14 @@ function MoneyDirectory({
                           "amount",
                           "activeReceivedAmount",
                           "activeRefundedAmount",
-                          "settlementStatus",
+                          ...(tab === "rent" ? [] : ["settlementStatus"]),
                           "timelinessStatus",
                           "receiptLifecycleStatus",
                           "financiallyEffective",
-                          ...(tab === "checks"
-                            ? ["depositEligibility", "reminderStatus", "checkDatedOn"]
-                            : []),
+                          ...(tab === "checks" ? ["depositEligibility", "reminderStatus"] : []),
                           ...(tab === "expenses" ? ["activeRefundedAmount", "netAmount"] : []),
                         ]}
                       />
-                      {tab === "rent" && (
-                        <p className="money-record-period">
-                          Due date: {formatDate(scalar(item.dueOn))} · Covered period:{" "}
-                          {formatDate(scalar(item.periodStartsOn))} –{" "}
-                          {formatDate(scalar(item.periodEndsOn))}.{" "}
-                          <Link to={moneyRecordUrl("expectation", id)}>
-                            Review amounts and receipt allocations
-                          </Link>
-                        </p>
-                      )}
                     </article>
                   );
                 })}

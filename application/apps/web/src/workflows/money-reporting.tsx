@@ -113,7 +113,7 @@ export function MoneyReporting() {
         </p>
       )}
       <DynamicFilterForm
-        className="money-reporting-filters"
+        className="money-directory-filters"
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);

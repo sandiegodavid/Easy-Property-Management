@@ -5,6 +5,10 @@ import { formatDate, formatUsd } from "../shared/presentation";
 
 export const MONEY_PAGE_SIZE = 3;
 
+export function rentPeriodLabel(period: { periodStartsOn: string; periodEndsOn: string }) {
+  return `${formatDate(period.periodStartsOn)} – ${formatDate(period.periodEndsOn)}`;
+}
+
 const propertyNameOrder = new Intl.Collator(undefined, { sensitivity: "base" });
 
 export function comparePropertyNames(left?: string, right?: string): number {

@@ -269,10 +269,22 @@ test("late fees end-to-end: policy, preview invalidation, assess, partial waive,
   await expect(page).toHaveURL(`/money?tab=late_fees&leaseId=${f.lease.id}`);
   const queueSection = page.getByRole("region", { name: "Late fees queue", exact: true });
   await expect(queueSection).toBeVisible();
-  await expect(queueSection).toContainText("Paid");
+  const badges = queueSection.locator(".late-fee-assessment-heading .record-pill");
+  await expect(badges.filter({ hasText: /^Paid$/ })).toBeVisible();
   await expect(queueSection).toContainText("Assessed USD 50.00");
 
-  await queueSection.getByLabel("Settlement status").selectOption("paid");
+  const paymentStatus = queueSection.getByRole("combobox", { name: "Payment status", exact: true });
+  await expect(paymentStatus.locator("option")).toHaveText([
+    "Any",
+    "Paid",
+    "Partially paid",
+    "Unpaid",
+    "Waived",
+    "Voided",
+  ]);
+  await paymentStatus.selectOption({ label: "Paid" });
+  await expect(page).toHaveURL(/settlementStatus=paid/);
+  await expect(badges).toHaveText(["Paid"]);
   await expect(queueSection).toContainText("Assessed USD 50.00");
   await expect(queueSection.getByRole("link", { name: /Back to lease/ })).toHaveAttribute(
     "href",
@@ -467,26 +479,28 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
     operatorConfirmed: true,
   });
 
-  const preview = await post<Schemas["LateFeePreviewResponse"]>(
-    request,
-    `/api/leases/${f.lease.id}/late-fees/preview`,
-    { asOfDate: f.today, rentExpectationId: null },
-  );
-  const eligible = preview.items.find((item) => item.eligibilityStatus === "eligible");
-  expect(eligible).toBeDefined();
+  for (let assessedPeriods = 0; assessedPeriods < 2; assessedPeriods++) {
+    const preview = await post<Schemas["LateFeePreviewResponse"]>(
+      request,
+      `/api/leases/${f.lease.id}/late-fees/preview`,
+      { asOfDate: f.today, rentExpectationId: null },
+    );
+    const eligible = preview.items.find((item) => item.eligibilityStatus === "eligible");
+    expect(eligible).toBeDefined();
 
-  await post(request, `/api/leases/${f.lease.id}/late-fee-assessments`, {
-    expectedRevision: preview.rentLedgerRevision,
-    idempotencyKey: crypto.randomUUID(),
-    rentExpectationId: eligible!.rentExpectationId,
-    asOfDate: preview.asOfDate,
-    previewFingerprint: eligible!.previewFingerprint!,
-    operatorConfirmed: true,
-    acknowledgeProcessingPayments: false,
-    processingAcknowledgmentReason: null,
-    internalNotes: null,
-    replacesAssessmentId: null,
-  });
+    await post(request, `/api/leases/${f.lease.id}/late-fee-assessments`, {
+      expectedRevision: preview.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      rentExpectationId: eligible!.rentExpectationId,
+      asOfDate: preview.asOfDate,
+      previewFingerprint: eligible!.previewFingerprint!,
+      operatorConfirmed: true,
+      acknowledgeProcessingPayments: false,
+      processingAcknowledgmentReason: null,
+      internalNotes: null,
+      replacesAssessmentId: null,
+    });
+  }
 
   await page.goto(`/leases/${f.lease.id}/details`);
   const lateFeesSection = page.getByRole("region", { name: "Manage late fees", exact: true });
@@ -580,9 +594,22 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
     .filter({ hasText: "Remaining balance" });
   for (const width of [1600, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    const cardBoxes = await assessmentCards.evaluateAll((cards) =>
+      cards.map((card) => card.getBoundingClientRect().height),
+    );
+    expect(cardBoxes).toHaveLength(2);
+    expect(cardBoxes[0]).toBeCloseTo(cardBoxes[1]);
+    const heading = firstSummary.locator(".late-fee-assessment-heading");
+    const headingBox = (await heading.boundingBox())!;
+    const periodBox = (await heading.locator("strong").boundingBox())!;
+    const statusBox = (await heading.getByText("Unpaid", { exact: true }).boundingBox())!;
+    expect(statusBox.y).toBe(periodBox.y);
+    expect(statusBox.x).toBeGreaterThan(periodBox.x + periodBox.width);
+    expect(statusBox.x + statusBox.width).toBeCloseTo(headingBox.x + headingBox.width);
     const assessedBox = (await assessed.boundingBox())!;
     const remainingBox = (await remaining.boundingBox())!;
     if (width === 320) {
+      expect(periodBox.height).toBeGreaterThan(statusBox.height);
       expect(remainingBox.y).toBeGreaterThanOrEqual(assessedBox.y + assessedBox.height);
     } else {
       expect(remainingBox.x).toBeGreaterThan(assessedBox.x + assessedBox.width);
@@ -685,7 +712,17 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
   await expect(
     firstCard.getByRole("status").filter({ hasText: "Late-fee assessment voided." }),
   ).toBeInViewport({ ratio: 1 });
-  await expect(queue.getByLabel("Include voided history")).not.toBeChecked();
+  await expect(queue.getByRole("checkbox", { name: "Include voided history" })).toHaveCount(0);
+  const paymentStatus = queue.getByRole("combobox", { name: "Payment status", exact: true });
+  const voidedCards = assessmentCards.filter({
+    has: page.locator("summary .record-pill").filter({ hasText: /^Voided$/ }),
+  });
+  await paymentStatus.selectOption({ label: "Voided" });
+  await expect(assessmentCards).toHaveCount(1);
+  await expect(voidedCards).toHaveCount(1);
+  await paymentStatus.selectOption({ label: "Any" });
+  await expect(assessmentCards).toHaveCount(activeCount - 1);
+  await expect(voidedCards).toHaveCount(0);
 
   await backToLease.click();
   await terms.getByText(/^Policy actions · Version /).click();
