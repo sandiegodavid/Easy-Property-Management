@@ -168,7 +168,12 @@ class SQLiteOwnerContextReader:
             p.c.time_zone,
             func.unicode_casefold(p.c.display_name).label("sort_key"),
         ).where(p.c.id.in_(select(scope.c.property_id)))
-        return bounded_page(connection, selection, window)
+        page = bounded_page(connection, selection, window)
+        ownerships = _ownership_previews(
+            connection, subject, window, [row["id"] for row in page.items]
+        )
+        items = [{**row, **ownerships.get(row["id"], {})} for row in page.items]
+        return ReadPage(page.total, items, page.next_key)
 
     def relationships(self, connection, subject, window):
         self._prepare(connection)
@@ -180,6 +185,8 @@ class SQLiteOwnerContextReader:
             if subject.kind == "property"
             else and_(o.c.owner_kind == "client_owner", o.c.party_id == subject.id)
         )
+        if subject.relationship_property_id is not None:
+            predicates.append(o.c.property_id == subject.relationship_property_id)
         selection = (
             select(
                 o.c.id,
@@ -241,6 +248,69 @@ def _period(ownership, property, scope, instant):
 def _relationship_state(o, p, instant):
     day = func.portfolio_local_day(p.c.time_zone, instant.astimezone(UTC).isoformat())
     return case((o.c.starts_on > day, "scheduled"), (o.c.ends_on <= day, "former"), else_="current")
+
+
+def _ownership_previews(connection, subject, window, property_ids):
+    if subject.kind != "owner" or not property_ids:
+        return {}
+    o, p = PropertyOwnershipModel.__table__, PropertyModel.__table__
+    state = _relationship_state(o, p, window.as_of)
+    group = (o.c.property_id, state)
+    ranked = (
+        select(
+            o.c.id,
+            o.c.property_id,
+            o.c.share_basis_points,
+            o.c.starts_on,
+            o.c.ends_on,
+            state.label("relationship_state"),
+            func.count().over(partition_by=group).label("total"),
+            func.row_number()
+            .over(
+                partition_by=group,
+                order_by=(
+                    case((state == "scheduled", o.c.starts_on)).asc(),
+                    o.c.starts_on.desc(),
+                    o.c.id.desc(),
+                ),
+            )
+            .label("position"),
+        )
+        .join(p, p.c.id == o.c.property_id)
+        .where(
+            o.c.owner_kind == "client_owner",
+            o.c.party_id == subject.id,
+            o.c.property_id.in_(property_ids),
+        )
+        .subquery()
+    )
+    periods = {}
+    for row in connection.execute(select(ranked).where(ranked.c.position == 1)).mappings():
+        periods.setdefault(row["property_id"], {})[row["relationship_state"]] = {
+            "id": row["id"],
+            "share_percent": ownership_share_percent(row["share_basis_points"]),
+            "starts_on": row["starts_on"],
+            "ends_on": row["ends_on"],
+            "relationship_state": row["relationship_state"],
+            "total": row["total"],
+        }
+    order = {
+        "current": ("current",),
+        "former": ("former",),
+        "all": ("current", "scheduled", "former"),
+    }[subject.relationship_scope]
+    return {
+        property_id: {
+            "ownership": next((items[state] for state in order if state in items), None),
+            "scheduled_ownership": (
+                items.get("scheduled")
+                if subject.relationship_scope != "former" and "current" in items
+                else None
+            ),
+            "former_ownership_count": items.get("former", {}).get("total", 0),
+        }
+        for property_id, items in periods.items()
+    }
 
 
 def _property_state(p, state):

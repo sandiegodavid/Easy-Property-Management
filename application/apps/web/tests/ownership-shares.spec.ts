@@ -144,7 +144,7 @@ test("share edits validate totals, survive draft recovery and reconcile one comm
   expect(result.propertyRevision).toBe(property.propertyRevision + 1);
   expect(result.ownerships.map((item) => item.sharePercent)).toEqual(["50.00", "50.00"]);
   const ownerId = property.ownerships.find((item) => item.partyId)!.partyId!;
-  for (const path of [`/properties/${property.id}/overview`, `/owners/${ownerId}/overview`]) {
+  for (const path of [`/properties/${property.id}/overview`, `/owners/${ownerId}/properties`]) {
     await page.goto(path);
     await expect(
       page

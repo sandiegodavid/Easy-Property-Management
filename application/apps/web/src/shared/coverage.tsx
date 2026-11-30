@@ -11,7 +11,7 @@ import { useRecoverableForm, RecoveryNavigation } from "./use-recoverable-form";
 import { mutation } from "./mutations";
 import type { Recovery } from "./recovery";
 import { formatHomeTime } from "./home-time";
-import { propertyUnitsLabel, rentableUnitLabel } from "./property-labels";
+import { rentableUnitLabel } from "./property-labels";
 import { DraftSaveStatus, draftSaveLabel } from "./draft-save-status";
 import { FormFeedback } from "../workflows/form-feedback";
 
@@ -33,7 +33,7 @@ const projectReview = (values: ReviewValues) => ({
 });
 const explain: Record<Area, string> = {
   occupancy:
-    "Review occupancy and leasing status. If either is unclassified or incorrect, follow the link below to update the property’s records.",
+    "Review occupancy and availability. If either is unset or incorrect, follow the link below to update the property’s records.",
   lease:
     "Occupied rentals need an applicable lease and term. Review the lease source to resolve missing context.",
   rent: "Rent tracking needs a confirmed schedule for an executed lease. Relevant term changes require review or synchronization.",
@@ -42,10 +42,126 @@ const explain: Record<Area, string> = {
     "Review recorded issues explicitly. An empty issue list does not establish the absence of problems.",
 };
 const words = (value: string) => value.replaceAll("_", " ");
-const occupancyReasons: Partial<Record<Coverage["causes"][number], string>> = {
-  availability_unknown: "Leasing status hasn’t been classified.",
-  occupancy_unknown_or_conflicting: "Occupancy is unclassified or has conflicting records.",
+const causeLabels: Partial<Record<Coverage["causes"][number], string>> = {
+  availability_unknown: "Availability hasn’t been set.",
+  occupancy_unknown_or_conflicting: "Occupancy is unset or has conflicting records.",
+  manual_review_required: "No maintenance review has been recorded yet.",
+  source_changed: "Maintenance records changed since the last review.",
+  review_date_reached: "Scheduled next review date has arrived.",
+  lease_context_missing: "No applicable lease is linked to this rental unit.",
+  lease_context_ambiguous_or_missing_term: "Lease term is missing or ambiguous.",
+  rent_expectations_missing: "Rent schedule has not been set up.",
+  rent_synchronization_required: "Rent schedule needs to be updated to match the lease.",
+  deposit_account_missing: "Deposit tracking has not been set up.",
+  deposit_terms_changed: "Lease deposit terms changed and need review.",
 };
+const triggerLabels: Record<NonNullable<Coverage["trigger"]>, string> = {
+  manual_review_required: "No review has been recorded yet.",
+  source_changed: "Records changed since the last review.",
+  review_date_reached: "Scheduled next review date has arrived.",
+};
+
+function addDaysToIsoDate(baseDate: string, days: number): string {
+  const [year, month, day] = baseDate.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day + days));
+  return date.toISOString().slice(0, 10);
+}
+
+function MaintenanceIssuesPreview({ propertyId }: { propertyId: string }) {
+  const { scope } = useWorkspace();
+  const result = useQuery({
+    queryKey: scope.key("coverage-maintenance-issues", propertyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/maintenance-issues", {
+          signal,
+          params: { query: { propertyId, pageSize: 10 } },
+        }),
+      ),
+  });
+  const items = result.data?.items ?? [];
+  const counts = items.reduce<Record<string, number>>((acc, item) => {
+    acc[item.status] = (acc[item.status] ?? 0) + 1;
+    return acc;
+  }, {});
+  return (
+    <section
+      className="information-review-card information-review-issues"
+      aria-label="Recorded maintenance issues"
+    >
+      <div className="information-review-issues-header">
+        <h4>Recorded maintenance issues</h4>
+        <div className="information-review-issues-actions">
+          <Link to={`/maintenance?workflow=maintenance.issue.create&propertyId=${propertyId}`}>
+            Record new issue
+          </Link>
+          <Link to={`/maintenance?propertyId=${propertyId}`}>Open all in Maintenance</Link>
+        </div>
+      </div>
+      {result.isPending ? (
+        <p role="status">Loading maintenance issues…</p>
+      ) : result.error ? (
+        <p role="alert">Could not load maintenance issues: {result.error.message}</p>
+      ) : items.length === 0 ? (
+        <p className="information-review-intro">
+          No maintenance issues are recorded for this property. Confirm that no unreported issues
+          exist before recording your review.
+        </p>
+      ) : (
+        <>
+          <div className="information-review-badges">
+            {(["open", "in_progress", "resolved", "cancelled"] as const)
+              .filter((status) => (counts[status] ?? 0) > 0)
+              .map((status) => (
+                <span
+                  key={status}
+                  className="record-pill"
+                  data-attention={
+                    status === "open" || status === "in_progress" ? "true" : undefined
+                  }
+                >
+                  {counts[status]} {words(status)}
+                </span>
+              ))}
+          </div>
+          <ul className="information-review-issue-list">
+            {items.map((issue) => (
+              <li key={issue.id} className="information-review-issue-row">
+                <div className="information-review-issue-main">
+                  <Link to={`/maintenance/issues/${issue.id}`}>{issue.summary}</Link>
+                  {issue.space?.displayName && (
+                    <span className="information-review-issue-meta">{issue.space.displayName}</span>
+                  )}
+                </div>
+                <div className="information-review-issue-pills">
+                  <span
+                    className="record-pill"
+                    data-attention={
+                      issue.status === "open" || issue.status === "in_progress" ? "true" : undefined
+                    }
+                  >
+                    {words(issue.status)}
+                  </span>
+                  {(issue.priority === "high" || issue.priority === "urgent") && (
+                    <span className="record-pill" data-attention="true">
+                      {words(issue.priority)}
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {result.data?.nextCursor && (
+            <p className="information-review-intro">
+              Showing the first {items.length} issues.{" "}
+              <Link to={`/maintenance?propertyId=${propertyId}`}>View all issues</Link>.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
 
 function OccupancyResolution({
   current,
@@ -63,32 +179,36 @@ function OccupancyResolution({
     space.currentOccupancy.occupancyStatus === "unknown" &&
     space.currentOccupancy.sourceKind === "manual";
   const conflict = space.attentionReasons.some((reason) => reason.code === "source_conflict");
-  const classify =
+  const onlyLeasingMissing =
     !conflict &&
-    (unknownOccupancy ||
-      (missingLeasing && !current.causes.includes("occupancy_unknown_or_conflicting")));
-  let label = "Review occupancy and leasing status";
-  if (classify)
-    label = unknownOccupancy
-      ? missingLeasing
-        ? "Set occupancy and leasing status"
-        : "Set occupancy"
-      : "Set leasing status";
+    missingLeasing &&
+    !unknownOccupancy &&
+    !current.causes.includes("occupancy_unknown_or_conflicting");
+  const onlyOccupancyMissing = !conflict && unknownOccupancy && !missingLeasing;
+  const classifyBoth = !conflict && unknownOccupancy && missingLeasing;
+
+  let label = "Review occupancy and availability";
+  let targetUrl = `/properties/${space.propertyId}/units`;
+  let guidance = `Review the current records in the property’s ${unitsLabel} tab. Lease-owned occupancy must be changed through its lease; conflicting records need review before changes.`;
+
+  if (onlyLeasingMissing) {
+    label = "Set availability";
+    targetUrl = `/properties?workflow=portfolio.availability.change&target=${space.id}`;
+    guidance = `Choose whether this ${unitName} is not available, available now, or available from a future date.`;
+  } else if (onlyOccupancyMissing) {
+    label = "Set occupancy";
+    targetUrl = `/properties?workflow=portfolio.occupancy.change&target=${space.id}`;
+    guidance = `Record whether this ${unitName} is occupied or vacant.`;
+  } else if (classifyBoth) {
+    label = "Set occupancy and availability";
+    targetUrl = `/properties?workflow=portfolio.space.classify&target=${space.id}`;
+    guidance = `Record whether this ${unitName} is occupied or vacant and choose its availability.`;
+  }
+
   return (
     <>
-      <p>
-        {classify
-          ? `${unknownOccupancy ? `Record whether this ${unitName} is occupied or vacant.` : `Choose whether this ${unitName} is not open for leasing, open now, or open from a future date.`} Save the classification form, then return here and refresh.`
-          : `Review the current records in the property’s ${unitsLabel} tab. Lease-owned occupancy must be changed through its lease; conflicting records need review before changes.`}
-      </p>
-      <Link
-        className="information-review-primary"
-        to={
-          classify
-            ? `/properties?workflow=portfolio.space.classify&target=${space.id}`
-            : `/properties/${space.propertyId}/units`
-        }
-      >
+      <p>{guidance}</p>
+      <Link className="information-review-primary" to={targetUrl}>
         {label}
       </Link>
     </>
@@ -230,6 +350,27 @@ function ReviewEditor({
   });
   const displayed = form.watch("expectedEvidenceRevision");
   const changed = displayed !== current.evidenceRevision;
+  const maintenanceIssues = useQuery({
+    queryKey: scope.key("coverage-maintenance-issues", current.subjectId),
+    enabled: current.area === "maintenance",
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/maintenance-issues", {
+          signal,
+          params: { query: { propertyId: current.subjectId, pageSize: 10 } },
+        }),
+      ),
+  });
+  const noMaintenanceIssues =
+    current.area === "maintenance" &&
+    maintenanceIssues.isSuccess &&
+    maintenanceIssues.data.items.length === 0;
+  const suggestedReason =
+    current.area === "maintenance"
+      ? noMaintenanceIssues
+        ? "Verified no open or unreported maintenance issues"
+        : "Checked open issues and confirmed no unreported repairs"
+      : undefined;
   const original = useQuery({
     queryKey: scope.key("coverage-original", state.record?.attemptKey),
     enabled: state.command === "committed" && !!state.record?.attemptKey,
@@ -333,29 +474,34 @@ function ReviewEditor({
       )}
 
       <p className="information-review-intro">
-        Record your review of the information shown above. This does not change the underlying
-        records.
+        {current.area === "maintenance"
+          ? noMaintenanceIssues
+            ? "Confirm that there are no unrecorded maintenance issues for this property."
+            : "Confirm that the recorded maintenance issues above are complete and up to date. This does not modify individual issues."
+          : "Record your review of the information shown above. This does not change the underlying records."}
       </p>
-      <details className="information-review-revision">
-        <summary>Source reference</summary>
-        <p>Evidence revision: {displayed}</p>
-      </details>
       {changed && (
-        <p role="alert">
-          Source information changed. Your review edits are retained. Review the latest facts before
-          accepting their evidence revision.
-        </p>
-      )}
-      {changed && !locked && current.evidenceRevision && (
-        <button
-          onClick={() =>
-            form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
-              shouldDirty: true,
-            })
-          }
-        >
-          Use displayed evidence revision
-        </button>
+        <>
+          <p role="alert">
+            Source information changed. Your review edits are retained. Review the latest facts
+            before accepting their evidence revision.
+          </p>
+          <details className="information-review-revision">
+            <summary>Source reference</summary>
+            <p>Evidence revision: {displayed}</p>
+          </details>
+          {!locked && current.evidenceRevision && (
+            <button
+              onClick={() =>
+                form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
+                  shouldDirty: true,
+                })
+              }
+            >
+              Use displayed evidence revision
+            </button>
+          )}
+        </>
       )}
       <form
         hidden={state.command === "outcome_unknown" && !showSubmitted}
@@ -364,31 +510,84 @@ function ReviewEditor({
         }}
       >
         <fieldset disabled={locked || !scope.canWrite}>
-          <label>
-            Review basis
-            <select {...form.register("basis")}>
-              <option value="acknowledged">Acknowledged</option>
-              {current.applicability === "not_applicable" && (
+          {current.applicability === "not_applicable" && (
+            <label>
+              Review basis
+              <select {...form.register("basis")}>
+                <option value="acknowledged">Acknowledged</option>
                 <option value="not_applicable">Not applicable</option>
-              )}
-            </select>
-          </label>
+              </select>
+            </label>
+          )}
           <label>
             Review reason
             <textarea
               required
               maxLength={1000}
+              placeholder={
+                suggestedReason
+                  ? `${suggestedReason} (Tab to fill)`
+                  : "Add a brief note about what you reviewed"
+              }
+              onKeyDown={(event) => {
+                if (
+                  suggestedReason &&
+                  event.key === "Tab" &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.currentTarget.value.trim()
+                ) {
+                  event.preventDefault();
+                  form.setValue("reason", suggestedReason, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  });
+                }
+              }}
               {...form.register("reason", { required: true, validate: (value) => !!value.trim() })}
             />
           </label>
-          <label>
-            Next review date
-            <input
-              type="date"
-              min={current.effectiveLocalDate ?? undefined}
-              {...form.register("nextReviewOn")}
-            />
-          </label>
+          <div className="information-review-date-field">
+            <label>
+              Next review date (optional)
+              <input
+                type="date"
+                min={current.effectiveLocalDate ?? undefined}
+                {...form.register("nextReviewOn")}
+              />
+            </label>
+            <div className="information-review-date-presets" role="group" aria-label="Date presets">
+              {[
+                { label: "+30 days", days: 30 },
+                { label: "+90 days", days: 90 },
+                { label: "+6 months", days: 180 },
+              ].map((preset) => (
+                <button
+                  key={preset.days}
+                  type="button"
+                  onClick={() => {
+                    const base =
+                      current.effectiveLocalDate ?? new Date().toISOString().slice(0, 10);
+                    form.setValue("nextReviewOn", addDaysToIsoDate(base, preset.days), {
+                      shouldDirty: true,
+                    });
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {form.watch("nextReviewOn") && (
+                <button
+                  type="button"
+                  onClick={() => form.setValue("nextReviewOn", "", { shouldDirty: true })}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
         </fieldset>
         <div className="command-form-actions" role="group" aria-label="Form actions">
           <button
@@ -487,6 +686,14 @@ function CoveragePanel({
     },
   });
   const current = result.data;
+  if (
+    area === "maintenance" &&
+    current?.availability === "available" &&
+    current.state === "needs_review" &&
+    !editing
+  ) {
+    setEditing(true);
+  }
   return (
     <section className="information-review-panel" aria-label={`${words(area)} information review`}>
       <header className="information-review-heading">
@@ -496,7 +703,9 @@ function CoveragePanel({
           </h2>
           <p>{explain[area]}</p>
         </div>
-        <button onClick={() => void result.refetch()}>Refresh {words(area)} information</button>
+        <button className="secondary-action" onClick={() => void result.refetch()}>
+          Refresh {words(area)} information
+        </button>
       </header>
       {propertyName && <p className="information-review-property">{propertyName}</p>}
       {result.error ? (
@@ -506,73 +715,84 @@ function CoveragePanel({
       ) : current.availability === "unavailable" ? (
         <p role="alert">Information review source unavailable; no state can be inferred.</p>
       ) : (
-        <div className="information-review-grid">
-          <section className="information-review-card" aria-label="Current information">
-            <h4>Current information</h4>
-            <div className="information-review-badges">
-              <span
-                className="information-review-badge"
-                data-state={current.state ?? "unavailable"}
-              >
-                {words(current.state ?? "unavailable")}
-              </span>
-            </div>
-            {current.causes.length > 0 && (
-              <ul className="information-review-reasons">
-                {current.causes.map((cause) => (
-                  <li key={cause}>
-                    {area === "occupancy"
-                      ? (occupancyReasons[cause] ?? words(cause))
-                      : words(cause)}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {current.trigger && (
-              <p className="information-review-prompt" role="status">
-                Review prompt: {words(current.trigger)}
-              </p>
-            )}
-            <div className="information-review-sources">
-              <h4>
-                {current.applicability === "not_applicable" ? "No setup needed" : "Next step"}
-              </h4>
-              <CoverageResolution current={current} unitName={unitName} unitsLabel={unitsLabel} />
-            </div>
-          </section>
-          <PageAsOf asOf={current.asOf} />
-          <section className="information-review-card" aria-label="Review details">
-            <h4>{area === "occupancy" ? "Review history" : "Review details"}</h4>
-            <dl className="information-review-facts">
-              <div>
-                <dt>Property-local date</dt>
-                <dd>{current.effectiveLocalDate ?? "Unavailable"}</dd>
-              </div>
-              <div>
-                <dt>Last manual review</dt>
-                <dd>
-                  {current.lastManualReviewAt ? (
-                    <time dateTime={current.lastManualReviewAt}>
-                      {formatHomeTime(current.lastManualReviewAt)}
-                    </time>
-                  ) : (
-                    "Not recorded"
+        <>
+          <div className="information-review-grid">
+            <section className="information-review-card" aria-label="Current information">
+              <h4>Current information</h4>
+              <div className="information-review-badges">
+                <span
+                  className="information-review-badge"
+                  data-state={current.state ?? "unavailable"}
+                >
+                  {words(current.state ?? "unavailable").replace(/^./, (character) =>
+                    character.toUpperCase(),
                   )}
-                </dd>
+                </span>
               </div>
-            </dl>
-            <p className="information-review-intro">
-              {area === "occupancy"
-                ? "Optional: record that you checked this information. A review note does not change occupancy or leasing status, or resolve missing information."
-                : "Fix missing information in the source records first. Acknowledging a review does not fill required gaps."}
-            </p>
-            {!editing && !resume && (
-              <button disabled={!scope.canWrite} onClick={() => setEditing(true)}>
-                {area === "occupancy" ? "Add review note" : `Review ${words(area)} information`}
-              </button>
-            )}
-          </section>
-        </div>
+              {current.causes.length > 0 && (
+                <ul className="information-review-reasons">
+                  {current.causes.map((cause) => (
+                    <li key={cause}>{causeLabels[cause] ?? words(cause)}</li>
+                  ))}
+                </ul>
+              )}
+              {current.trigger && current.causes.length === 0 && (
+                <p className="information-review-prompt" role="status">
+                  {triggerLabels[current.trigger] ?? words(current.trigger)}
+                </p>
+              )}
+              {area !== "maintenance" && (
+                <div className="information-review-sources">
+                  <h4>
+                    {current.applicability === "not_applicable" ? "No setup needed" : "Next step"}
+                  </h4>
+                  <CoverageResolution
+                    current={current}
+                    unitName={unitName}
+                    unitsLabel={unitsLabel}
+                  />
+                </div>
+              )}
+            </section>
+            <PageAsOf asOf={current.asOf} />
+            <section className="information-review-card" aria-label="Review details">
+              <h4>{area === "occupancy" ? "Review history" : "Review details"}</h4>
+              <dl className="information-review-facts">
+                {area !== "maintenance" && (
+                  <div>
+                    <dt>Property-local date</dt>
+                    <dd>{current.effectiveLocalDate ?? "Unavailable"}</dd>
+                  </div>
+                )}
+                <div>
+                  <dt>{area === "maintenance" ? "Last reviewed" : "Last manual review"}</dt>
+                  <dd>
+                    {current.lastManualReviewAt ? (
+                      <time dateTime={current.lastManualReviewAt}>
+                        {formatHomeTime(current.lastManualReviewAt)}
+                      </time>
+                    ) : (
+                      "Not recorded"
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              <p className="information-review-intro">
+                {area === "occupancy"
+                  ? "Optional: record that you checked this information. A review note does not change occupancy or availability, or resolve missing information."
+                  : area === "maintenance"
+                    ? "Check the recorded issues below, then record your review to confirm maintenance records are up to date."
+                    : "Fix missing information in the source records first. Acknowledging a review does not fill required gaps."}
+              </p>
+              {!editing && !resume && (
+                <button disabled={!scope.canWrite} onClick={() => setEditing(true)}>
+                  {area === "occupancy" ? "Add review note" : `Review ${words(area)} information`}
+                </button>
+              )}
+            </section>
+          </div>
+          {area === "maintenance" && <MaintenanceIssuesPreview propertyId={id} />}
+        </>
       )}
       {current && (!resume || recovery.data) && (editing || resume) && (
         <ReviewEditor
@@ -660,17 +880,9 @@ function ReviewPropertyPage({ kind, id, area }: { kind: Kind; id: string; area: 
         id={id}
         area={area}
         propertyName={property.data?.displayName}
-        unitsLabel={property.data ? propertyUnitsLabel(property.data.inventoryLayout) : undefined}
+        unitsLabel="Occupancy & availability"
         unitName={space.data ? rentableUnitLabel(space.data.spaceKind) : undefined}
       />
-      <footer>
-        <p className="information-review-intro">
-          Check whether the app has enough recorded information and whether it needs your review.
-          This is not insurance or service coverage, continuous monitoring, or certification of
-          legal compliance. Needs review is an information prompt, not necessarily a property
-          problem.
-        </p>
-      </footer>
     </div>
   );
 }

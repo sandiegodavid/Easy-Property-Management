@@ -1126,53 +1126,39 @@ test("property layout uses Home, Office, or Suites labels without developer word
     ).toHaveCount(0);
     await expect(card.getByRole("link", { name: "Start lease draft", exact: true })).toHaveCount(0);
     await expect(card.getByText("More actions", { exact: true })).toHaveCount(0);
-    const archiveAction = card.getByRole("button", {
-      name: `Archive ${unitTitle}`,
-      exact: true,
-    });
-    await expect(archiveAction).toHaveCount(item.label === "Suites" ? 1 : 0);
-    if (item.label === "Suites") {
-      const titleRow = card.locator(".property-space-title-row");
-      await expect(titleRow.getByRole("button", { name: "Start lease draft" })).toHaveCount(0);
-      await expect(archiveAction).toBeVisible();
-      const titleActions = await titleRow.locator("button").allTextContents();
-      expect(titleActions).toEqual([`Edit ${unitTitle}`, "Archive Suite"]);
-      await expect(archiveAction).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    }
+    await expect(
+      card.getByRole("button", { name: `Archive ${unitTitle}`, exact: true }),
+    ).toHaveCount(0);
+    await expect(card.getByRole("button", { name: `Edit ${unitTitle}`, exact: true })).toHaveCount(
+      0,
+    );
     await expect(
       card.getByRole("button", { name: `Restore ${item.unit}`, exact: true }),
     ).toHaveCount(0);
-    await expect(
-      card
-        .locator(".property-space-title-row")
-        .getByRole("button", { name: `Edit ${unitTitle}`, exact: true }),
-    ).toBeVisible();
-    await card.getByRole("button", { name: `Edit ${unitTitle}`, exact: true }).click();
-    await expect(
-      page.getByRole("heading", { name: `Edit ${item.unit}`, exact: true }),
-    ).toBeVisible();
-    await page
-      .getByRole("link", { name: `← Back to ${property.displayName}`, exact: true })
-      .click();
-    await expect(
-      card.getByRole("button", { name: `Edit ${unitTitle}`, exact: true }),
-    ).toBeVisible();
     if (item.label === "Suites") {
-      await rentals
-        .locator("summary")
-        .filter({ hasText: /^Add suite$/ })
-        .click();
-      await expect(rentals.getByRole("link", { name: "Add suite", exact: true })).toBeVisible();
-    }
-    await card
-      .getByRole("button", {
-        name: `Review status for ${property.spaces[0].displayName}`,
+      await page.goto(`/properties/${property.id}/setup`);
+      const suitesSection = page.getByRole("region", { name: "Suites", exact: true });
+      const suiteCard = suitesSection.getByRole("article", {
+        name: property.spaces[0].displayName,
         exact: true,
-      })
-      .click();
-    await expect(
-      page.getByRole("heading", { name: `Classify ${item.unit}`, exact: true }),
-    ).toBeVisible();
+      });
+      const titleRow = suiteCard.locator(".property-space-title-row");
+      const titleActions = await titleRow.locator("button").allTextContents();
+      expect(titleActions).toEqual(["Edit Suite", "Archive Suite"]);
+      await suiteCard.getByRole("button", { name: "Edit Suite", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Edit suite", exact: true })).toBeVisible();
+      await page
+        .getByRole("link", { name: `← Back to ${property.displayName}`, exact: true })
+        .click();
+      await expect(
+        suitesSection
+          .getByRole("article", { name: property.spaces[0].displayName, exact: true })
+          .getByRole("button", { name: "Edit Suite", exact: true }),
+      ).toBeVisible();
+      await page.goto(`/properties/${property.id}/units`);
+    }
+    await card.getByRole("button", { name: "Set occupancy", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Set occupancy", exact: true })).toBeVisible();
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/properties/${property.id}/units`);
@@ -1195,17 +1181,17 @@ test("unknown Space review classifies independent occupancy and future availabil
   const space = property.spaces[0];
   await page.goto(`/properties/${property.id}/units`);
   await expect(page.getByRole("region", { name: "Property home", exact: true })).toContainText(
-    "Needs classification",
+    "Not set",
   );
   const initialCard = page.getByRole("article", { name: space.displayName, exact: true });
-  await expect(initialCard.locator(".property-space-attention")).toContainText(
-    "Leasing status hasn’t been classified.",
-  );
-  await expect(initialCard.locator(".property-space-attention").getByRole("button")).toBeVisible();
-  await page
-    .getByRole("button", { name: `Review status for ${space.displayName}`, exact: true })
-    .click();
-  await expect(page).toHaveURL(`/properties?workflow=portfolio.space.classify&target=${space.id}`);
+  await expect(initialCard).toContainText("Availability hasn’t been set.");
+  await expect(
+    initialCard.getByRole("button", { name: "Set occupancy", exact: true }),
+  ).toBeVisible();
+  await expect(
+    initialCard.getByRole("button", { name: "Set availability", exact: true }),
+  ).toBeVisible();
+  await page.goto(`/properties?workflow=portfolio.space.classify&target=${space.id}`);
   const selectedSpace = page.getByRole("region", {
     name: "Selected property and rental",
     exact: true,
@@ -1225,12 +1211,12 @@ test("unknown Space review classifies independent occupancy and future availabil
   await page
     .getByLabel("Effective date (required)", { exact: true })
     .fill(property.effectiveLocalDate);
-  await page.getByRole("button", { name: "Add leasing status", exact: true }).click();
+  await page.getByRole("button", { name: "Add availability", exact: true }).click();
   const leasingChoice = page.getByRole("combobox", {
-    name: "Leasing status (required)",
+    name: "Availability (required)",
     exact: true,
   });
-  const leasingDate = page.getByLabel("Open for leasing on", { exact: true });
+  const leasingDate = page.getByLabel("Available on", { exact: true });
   await leasingChoice.selectOption("available_now");
   await expect(leasingDate).toHaveCount(0);
   await leasingChoice.selectOption("available_on");
@@ -1240,7 +1226,7 @@ test("unknown Space review classifies independent occupancy and future availabil
   await leasingChoice.selectOption("available_on");
   await expect(leasingDate).toHaveValue("");
   await page
-    .getByRole("combobox", { name: "Leasing status (required)", exact: true })
+    .getByRole("combobox", { name: "Availability (required)", exact: true })
     .selectOption("available_on");
   await page.setViewportSize({ width: 1280, height: 900 });
   const formPanels = page.locator(".space-status-command form > fieldset > fieldset");
@@ -1265,7 +1251,7 @@ test("unknown Space review classifies independent occupancy and future availabil
   await expect(page.getByRole("alert")).toBeVisible();
   expect((await status(request, space.id)).revision).toBe(space.revision);
   const date = later(property.effectiveLocalDate, 3);
-  await page.getByLabel("Open for leasing on", { exact: true }).fill(date);
+  await page.getByLabel("Available on", { exact: true }).fill(date);
   await save(page, "Classify home");
   const current = await status(request, space.id);
   expect(current.currentOccupancy.occupancyStatus).toBe("vacant");
@@ -1273,13 +1259,13 @@ test("unknown Space review classifies independent occupancy and future availabil
   await page.goto(`/properties/${property.id}/units`);
   const setup = page.getByRole("region", { name: "Property home", exact: true });
   const card = setup.getByRole("article", { name: space.displayName, exact: true });
-  await expect(card.locator(".property-space-status")).toContainText("Open for leasing later");
+  await expect(card.locator(".property-space-status")).toContainText("Available later");
   await expect(card.locator(".property-space-status time")).toHaveText(date);
   await expect(card.locator(".property-space-attention")).toHaveCount(0);
   await expect(
-    card.locator("dt").getByRole("button", { name: "Change leasing status", exact: true }),
+    card.getByRole("button", { name: "Change availability", exact: true }),
   ).toBeVisible();
-  await expect(card.getByRole("button", { name: "Edit Home", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Edit Home", exact: true })).toHaveCount(0);
   await expect(card.getByText("Home settings", { exact: true })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Archive home", exact: true })).toHaveCount(0);
   await expect(card.locator("summary")).toHaveText(["History"]);
@@ -1287,7 +1273,7 @@ test("unknown Space review classifies independent occupancy and future availabil
     0,
   );
   await expect(card.getByText("Details and sources", { exact: true })).toHaveCount(0);
-  await expect(card.getByText("Recorded leasing intention:", { exact: false })).toHaveCount(0);
+  await expect(card.getByText("Recorded availability intention:", { exact: false })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Correct an error", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("space-card-desktop.png"), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1295,21 +1281,21 @@ test("unknown Space review classifies independent occupancy and future availabil
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
     .toBe(true);
   await expect(
-    card.getByRole("button", { name: "Change leasing status", exact: true }),
+    card.getByRole("button", { name: "Change availability", exact: true }),
   ).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("space-card-mobile.png"), fullPage: true });
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(setup.getByRole("article")).toHaveCount(1);
   await expect(page.getByRole("region", { name: "spaces", exact: true })).toHaveCount(0);
-  await expect(setup).toContainText(date);
+  await expect(setup.locator(`time[datetime="${date}"]`)).toBeVisible();
   await expect(
     setup.getByRole("button", { name: `Review status for ${space.displayName}`, exact: true }),
   ).toHaveCount(0);
   await action(page, "portfolio.availability.change", space.id);
   await page
-    .getByRole("combobox", { name: "Leasing status (required)", exact: true })
+    .getByRole("combobox", { name: "Availability (required)", exact: true })
     .selectOption("not_available");
-  await save(page, "Change leasing status");
+  await save(page, "Change availability");
   expect((await status(request, space.id)).currentOccupancy.occupancyStatus).toBe("vacant");
 });
 
@@ -1396,8 +1382,8 @@ test("Portfolio summary drill-down and combined status filters use source facts"
   await expect(page.getByText("Create a minimal property", { exact: false })).toHaveCount(0);
   const tabs = page.getByRole("navigation", { name: "Property status filters" });
   await expect(tabs.getByRole("link")).toHaveCount(6);
-  const summary = page.getByRole("region", { name: "Portfolio occupancy and leasing status" });
-  await page.getByRole("button", { name: "About leasing status" }).focus();
+  const summary = page.getByRole("region", { name: "Portfolio occupancy and availability" });
+  await page.getByRole("button", { name: "About availability" }).focus();
   await expect(page.getByRole("tooltip")).toContainText("independent of current occupancy");
   const response = await request.get("/api/portfolio/status-summary");
   const totals = (await response.json()) as Schemas["PortfolioStatusSummaryResponse"];
@@ -1406,31 +1392,29 @@ test("Portfolio summary drill-down and combined status filters use source facts"
   );
   await expect(
     summary.getByRole("link", {
-      name: `Open for leasing now: ${totals.availableNowCount}`,
+      name: `Available now: ${totals.availableNowCount}`,
       exact: true,
     }),
   ).toBeVisible();
-  await page
-    .getByRole("combobox", { name: "Ownership context", exact: true })
-    .selectOption("self_owned");
+  await page.getByRole("combobox", { name: "Ownership", exact: true }).selectOption("self_owned");
   await page.getByRole("combobox", { name: "Occupancy", exact: true }).selectOption("vacant");
   await page
-    .getByRole("combobox", { name: "Leasing status", exact: true })
+    .getByRole("combobox", { name: "Availability", exact: true })
     .selectOption("available_now");
-  await page.getByRole("combobox", { name: "Needs attention", exact: true }).selectOption("false");
+  await page.getByRole("combobox", { name: "Needs review", exact: true }).selectOption("false");
   await expect(page.getByRole("button", { name: "Apply filters", exact: true })).toHaveCount(0);
   await expect(page.getByText("1 matching properties", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: vacant.displayName, exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: occupied.displayName, exact: true })).toHaveCount(0);
   await summary
     .getByRole("link", {
-      name: `Open for leasing later: ${totals.availableLaterCount}`,
+      name: `Available later: ${totals.availableLaterCount}`,
       exact: true,
     })
     .click();
   await expect(page).toHaveURL(/availability=available_on/);
   await expect(page).toHaveURL(/q=PORT003\+filter/);
-  await expect(tabs.getByRole("link", { name: /^Open for leasing later:/ })).toHaveAttribute(
+  await expect(tabs.getByRole("link", { name: /^Available later:/ })).toHaveAttribute(
     "aria-current",
     "page",
   );
@@ -1442,7 +1426,7 @@ test("Portfolio summary drill-down and combined status filters use source facts"
   await page.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(page).toHaveURL(/\/properties$/);
   await expect(search).toHaveValue("");
-  await expect(page.getByRole("combobox", { name: "Leasing status", exact: true })).toHaveValue("");
+  await expect(page.getByRole("combobox", { name: "Availability", exact: true })).toHaveValue("");
   await page.route("**/api/portfolio/status-summary", (route) =>
     route.fulfill({
       status: 503,
@@ -1472,7 +1456,7 @@ test("leasing status form shows property context and fits both themes", async ({
       page.getByRole("region", { name: "Selected property and rental", exact: true }),
     ).toContainText(property.displayName);
     await expect(
-      page.getByRole("heading", { name: "Change leasing status", exact: true }),
+      page.getByRole("heading", { name: "Change availability", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByText(/Changing it does not change occupancy or an existing lease/),
@@ -1481,14 +1465,12 @@ test("leasing status form shows property context and fits both themes", async ({
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/properties/${property.id}/units`);
     const form = page.locator(".space-leasing-command form");
-    await expect(form.locator(".workflow-field").first()).toContainText(
-      "Leasing status (required)",
-    );
+    await expect(form.locator(".workflow-field").first()).toContainText("Availability (required)");
     await form
-      .getByRole("combobox", { name: "Leasing status (required)", exact: true })
+      .getByRole("combobox", { name: "Availability (required)", exact: true })
       .selectOption("available_on");
     await page
-      .getByLabel("Open for leasing on", { exact: true })
+      .getByLabel("Available on", { exact: true })
       .fill(later(property.effectiveLocalDate, theme === "light" ? 5 : 6));
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.screenshot({
@@ -1508,7 +1490,7 @@ test("leasing status form shows property context and fits both themes", async ({
       ).violations.map((item) => item.id),
     );
     expect(violations).toEqual([]);
-    await save(page, "Change leasing status");
+    await save(page, "Change availability");
     expect((await status(request, space.id)).currentOccupancy.occupancyStatus).toBe("unknown");
   }
 });
@@ -1534,7 +1516,7 @@ test("occupancy form shows property context and schedules changes in both themes
       context.getByRole("heading", { name: space.displayName, exact: true }),
     ).toBeVisible();
     await expect(context).toContainText(
-      "Changing it does not change leasing status or an existing lease",
+      "Changing it does not change availability or an existing lease",
     );
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
@@ -1585,7 +1567,7 @@ test("stale availability retains edits and an interrupted write reconciles its o
   const space = property.spaces[0];
   await action(page, "portfolio.availability.change", space.id);
   await page
-    .getByRole("combobox", { name: "Leasing status (required)", exact: true })
+    .getByRole("combobox", { name: "Availability (required)", exact: true })
     .selectOption("available_now");
   const concurrent = await request.put(`/api/spaces/${space.id}/availability`, {
     data: {
@@ -1595,10 +1577,10 @@ test("stale availability retains edits and an interrupted write reconciles its o
     },
   });
   expect(concurrent.ok(), await concurrent.text()).toBe(true);
-  await page.getByRole("button", { name: "Save change leasing status", exact: true }).click();
+  await page.getByRole("button", { name: "Save change availability", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(
-    page.getByRole("combobox", { name: "Leasing status (required)", exact: true }),
+    page.getByRole("combobox", { name: "Availability (required)", exact: true }),
   ).toHaveValue("available_now");
   await page.getByRole("button", { name: "Review current source", exact: true }).click();
   await page.getByRole("button", { name: "Keep my edits with this reviewed revision" }).click();
@@ -1610,7 +1592,7 @@ test("stale availability retains edits and an interrupted write reconciles its o
       await route.abort("failed");
     } else await route.continue();
   });
-  await page.getByRole("button", { name: "Save change leasing status", exact: true }).click();
+  await page.getByRole("button", { name: "Save change availability", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission", exact: true })).toBeVisible();
   const committed = await status(request, space.id);
   await page.getByRole("button", { name: "Check submission", exact: true }).click();

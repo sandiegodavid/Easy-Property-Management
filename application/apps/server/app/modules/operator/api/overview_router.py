@@ -20,6 +20,8 @@ class OverviewInput(Contract):
     throughOn: date | None = None
     sectionLimit: int = Field(10, ge=1, le=50)
     section: SectionKind | None = None
+    relationshipPropertyId: UUID | None = None
+    currentPropertyActivity: bool = False
     cursor: str | None = Field(None, max_length=4096)
 
 
@@ -34,6 +36,10 @@ def register_overviews(router, service, invoke):
                 through_on=query.throughOn.isoformat() if query.throughOn else None,
                 limit=query.sectionLimit,
                 section=query.section,
+                relationship_property_id=(
+                    str(query.relationshipPropertyId) if query.relationshipPropertyId else None
+                ),
+                current_property_activity=query.currentPropertyActivity,
                 cursor=query.cursor,
             )
         )

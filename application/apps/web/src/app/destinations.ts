@@ -92,7 +92,7 @@ export const ownerSections = [
 ] as const;
 export const contextSectionLabels = {
   overview: "Overview",
-  units: "Units",
+  units: "Occupancy & availability",
   properties: "Properties",
   leases: "Leases",
   money: "Money",

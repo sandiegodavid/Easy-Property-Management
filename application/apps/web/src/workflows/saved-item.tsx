@@ -35,7 +35,7 @@ function fieldLabel(key: string) {
     sharePercent: "Ownership share",
     ownerKind: "Owner",
     technicalStatus: "Evidence status",
-    availableOn: "Open for leasing from",
+    availableOn: "Available from",
     reportedAtUtc: "Recorded",
     raisedAtUtc: "Recorded",
     occurredAtUtc: "Recorded",
@@ -81,9 +81,9 @@ function text(
     single_space: "Whole home",
     whole_office: "Whole office",
     office_suites: "Suites",
-    available_now: "Open for leasing now",
-    available_on: "Open for leasing later",
-    unavailable: "Not open for leasing",
+    available_now: "Available now",
+    available_on: "Available later",
+    unavailable: "Not available",
   };
   return words[String(value)] ?? String(value).replaceAll("_", " ");
 }

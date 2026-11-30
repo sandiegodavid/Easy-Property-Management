@@ -251,11 +251,9 @@ test("maintenance review commits a source-bound receipt and dirty forms resume",
   await expect(
     page.getByRole("heading", { name: "Maintenance information review", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/This is not insurance or service coverage/)).toBeVisible();
   await expect(page.getByRole("region", { name: "maintenance information review" })).toContainText(
-    "needs review",
+    "Needs review",
   );
-  await page.getByRole("button", { name: "Review maintenance information" }).click();
   await expect(
     page
       .getByRole("region", { name: "Information review form", exact: true })
@@ -382,27 +380,24 @@ test("unclassified leasing status offers one clear next step", async ({ page, re
   await page.goto(`/coverage/space/${space.id}/occupancy`);
   const information = page.getByRole("region", { name: "Current information", exact: true });
   await expect(
-    information.getByText("Leasing status hasn’t been classified.", { exact: true }),
+    information.getByText("Availability hasn’t been set.", { exact: true }),
   ).toBeVisible();
   await expect(information.getByRole("heading", { name: "Next step", exact: true })).toBeVisible();
-  await expect(
-    information.getByText(/Choose whether this home is not open for leasing/),
-  ).toBeVisible();
-  const action = information.getByRole("link", { name: "Set leasing status", exact: true });
+  await expect(information.getByText(/Choose whether this home is not available/)).toBeVisible();
+  const action = information.getByRole("link", { name: "Set availability", exact: true });
   await expect(action).toHaveAttribute(
     "href",
-    `/properties?workflow=portfolio.space.classify&target=${space.id}`,
-  );
-  await expect(information).toContainText(
-    "Save the classification form, then return here and refresh.",
+    `/properties?workflow=portfolio.availability.change&target=${space.id}`,
   );
   const history = page.getByRole("region", { name: "Review details", exact: true });
   await expect(history.getByRole("heading", { name: "Review history", exact: true })).toBeVisible();
-  await expect(history).toContainText("A review note does not change occupancy or leasing status");
+  await expect(history).toContainText("A review note does not change occupancy or availability");
   await expect(history.getByRole("button", { name: "Add review note", exact: true })).toBeVisible();
   await action.click();
-  await expect(page).toHaveURL(`/properties?workflow=portfolio.space.classify&target=${space.id}`);
-  await expect(page.getByRole("heading", { name: "Classify home", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(
+    `/properties?workflow=portfolio.availability.change&target=${space.id}`,
+  );
+  await expect(page.getByRole("heading", { name: "Set availability", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Requested change", exact: true })).toBeVisible();
 });
 
@@ -414,14 +409,11 @@ test("required gaps survive acknowledgment and non-applicability comes from sour
   const space = item.spaces[0];
   await page.goto(`/coverage/space/${space.id}/occupancy`);
   await expect(page.getByRole("region", { name: "occupancy information review" })).toContainText(
-    "missing required information",
+    /missing required information/i,
   );
+  await expect(page.getByText("Availability hasn’t been set.", { exact: true })).toBeVisible();
   await expect(
-    page.getByText("Leasing status hasn’t been classified.", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByText(/Save the classification form/)).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Set occupancy and leasing status", exact: true }),
+    page.getByRole("link", { name: "Set occupancy and availability", exact: true }),
   ).toHaveAttribute("href", `/properties?workflow=portfolio.space.classify&target=${space.id}`);
   await page.getByRole("button", { name: "Add review note" }).click();
   await expect(page.getByRole("option", { name: "Not applicable", exact: true })).toHaveCount(0);
@@ -430,7 +422,7 @@ test("required gaps survive acknowledgment and non-applicability comes from sour
   await expect(page.getByText(/Recorded review: missing required information/)).toBeVisible();
   await page.goto(`/coverage/space/${space.id}/lease`);
   await expect(page.getByRole("region", { name: "lease information review" })).toContainText(
-    "not applicable",
+    /not applicable/i,
   );
   await page.getByRole("button", { name: "Review lease information" }).click();
   await expect(page.getByRole("option", { name: "Not applicable", exact: true })).toHaveCount(1);
@@ -453,7 +445,7 @@ test("conflicting occupancy routes to record review rather than classification",
   await page.goto(`/coverage/space/${space.id}/occupancy`);
   const information = page.getByRole("region", { name: "Current information", exact: true });
   await expect(
-    information.getByRole("link", { name: "Review occupancy and leasing status", exact: true }),
+    information.getByRole("link", { name: "Review occupancy and availability", exact: true }),
   ).toHaveAttribute("href", `/properties/${item.id}/units`);
   await expect(information).toContainText("conflicting records need review before changes");
   await expect(information.locator('a[href*="workflow=portfolio.space.classify"]')).toHaveCount(0);
@@ -613,7 +605,6 @@ test("source changes retain review text and require explicit revision review", a
 }) => {
   const item = await property(request, "Coverage54 stale");
   await page.goto(`/coverage/property/${item.id}/maintenance`);
-  await page.getByRole("button", { name: "Review maintenance information" }).click();
   await page.getByLabel("Review reason").fill("Keep my review text");
   await issue(request, item.id);
   await page.getByRole("button", { name: "Refresh maintenance information" }).click();
@@ -631,7 +622,6 @@ test("lost review response reconciles the original attempt after reload", async 
 }) => {
   const item = await property(request, "Coverage54 interruption");
   await page.goto(`/coverage/property/${item.id}/maintenance`);
-  await page.getByRole("button", { name: "Review maintenance information" }).click();
   await page.getByLabel("Review reason").fill("Original interrupted review");
   let recoveryId = "";
   page.on("response", async (response) => {
@@ -717,7 +707,6 @@ test("stale review admission preserves edits and blocks a new attempt", async ({
 }) => {
   const item = await property(request, "Coverage54 race");
   await page.goto(`/coverage/property/${item.id}/maintenance`);
-  await page.getByRole("button", { name: "Review maintenance information" }).click();
   await page.getByLabel("Review reason").fill("Retain my stale review");
   await page.route("**/coverage/property/*/maintenance/reviews", async (route) => {
     await issue(request, item.id);
@@ -736,7 +725,6 @@ test("stale review admission preserves edits and blocks a new attempt", async ({
 test("a coverage outage preserves an open review form", async ({ page, request }) => {
   const item = await property(request, "Coverage54 dirty outage");
   await page.goto(`/coverage/property/${item.id}/maintenance`);
-  await page.getByRole("button", { name: "Review maintenance information" }).click();
   await page.getByLabel("Review reason").fill("Retain this during an outage");
   await page.route(`**/api/operator/coverage/property/${item.id}/maintenance`, (route) =>
     route.fulfill({

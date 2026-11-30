@@ -269,11 +269,13 @@ class SQLiteOperatorTransaction:
             raise OperatorUnavailable("Portfolio context source is unavailable.")
         return self.overview.portfolio.identity(self.connection, subject)
 
-    def context_collection(self, section, subject, window):
+    def context_collection(self, section, subject, window, *, property_links_only=False):
         if self.overview is None:
             raise OperatorSectionUnavailable("Context sources are not configured.")
         try:
-            return self.overview.page(self.connection, section, subject, window)
+            return self.overview.page(
+                self.connection, section, subject, window, property_links_only=property_links_only
+            )
         except DBAPIError as error:
             raise OperatorSectionUnavailable("Context source could not be read safely.") from error
 

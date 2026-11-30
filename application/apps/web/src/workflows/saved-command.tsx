@@ -118,10 +118,13 @@ function destination(
       to: `/properties/${scalar(item.propertyId, id)}/${/space\./.test(form) ? "units" : ["portfolio.property.create", "portfolio.ownerships.replace"].includes(form) ? "overview" : "setup"}`,
       label: "Back to property",
     };
-  if (form.startsWith("party."))
+  if (form.startsWith("party.")) {
+    if (back.split(/[?#]/, 1)[0] === `/owners/${parent}/details`)
+      return { to: back, label: "Back to owner details" };
     return back.startsWith("/tenants")
       ? { to: back, label: "Back to tenant" }
       : { to: `/parties?identity=${parent}`, label: "Back to contact details" };
+  }
   if (form.startsWith("tenant."))
     return { to: `/tenants?identity=${parent}`, label: "Back to tenant" };
   if (form.startsWith("provider.category."))

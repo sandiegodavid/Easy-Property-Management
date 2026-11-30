@@ -25,6 +25,7 @@ type Schema = components["schemas"];
 type Kind = "property" | "owner";
 type Section = Schema["OverviewResponse"]["sections"][string];
 type SectionKind = Section["kind"];
+const ownerOverviewSections = new Set<SectionKind>(["tasks", "concerns", "coverage"]);
 type Scope = "current" | "former" | "all";
 type RentalUnit = { id: string; displayName: string; status: string };
 const label = (value: string) =>
@@ -42,6 +43,34 @@ const propertyLabels: Record<string, string> = {
   mixed: "Co-owned",
 };
 const propertyLabel = (value: string) => propertyLabels[value] ?? label(value);
+function rentalUnitStatusBadges(space: {
+  occupancy: string;
+  availability: string;
+  availableOn?: string | null;
+  needsAttention: boolean;
+}): { label: string; attention?: boolean }[] {
+  const unknownOccupancy = space.occupancy === "unknown";
+  const unknownAvailability = space.availability === "unknown";
+  if (unknownOccupancy && unknownAvailability) {
+    return [{ label: "Occupancy and availability not set", attention: true }];
+  }
+  const leasingLabel = unknownAvailability
+    ? "Availability not set"
+    : space.availability === "available_on" && space.availableOn
+      ? `${statusLabel(space.availability)} · ${space.availableOn}`
+      : statusLabel(space.availability);
+  const badges: { label: string; attention?: boolean }[] = [
+    {
+      label: unknownOccupancy ? "Occupancy not set" : statusLabel(space.occupancy),
+      attention: unknownOccupancy,
+    },
+    { label: leasingLabel, attention: unknownAvailability },
+  ];
+  if (space.needsAttention && !unknownOccupancy && !unknownAvailability) {
+    badges.push({ label: "Needs review", attention: true });
+  }
+  return badges;
+}
 class ReadFailure extends Error {
   constructor(
     readonly status: number,
@@ -52,6 +81,22 @@ class ReadFailure extends Error {
 }
 function choice<T extends string>(value: string | null, choices: readonly T[], fallback: T): T {
   return choices.find((item) => item === value) ?? fallback;
+}
+const filterLabels: Record<string, string> = {
+  state: "Status",
+  ownershipContext: "Ownership",
+  availability: "Availability",
+  needsAttention: "Needs review",
+  relationshipScope: "Ownership status",
+  propertyState: "Property status",
+};
+function filterOptionLabel(name: string, option: string) {
+  if (!option) return "Any";
+  if (name === "ownershipContext") return propertyLabel(option);
+  if (name === "occupancy") return option === "unknown" ? "Not set" : label(option);
+  if (name === "availability") return option === "unknown" ? "Not set" : statusLabel(option);
+  if (name === "needsAttention") return option === "true" ? "Yes" : "No";
+  return label(option);
 }
 function Select({
   name,
@@ -66,24 +111,18 @@ function Select({
   return (
     <div>
       <div className="filter-label">
-        <label htmlFor={id}>
-          {name === "availability"
-            ? "Leasing status"
-            : name === "relationshipScope"
-              ? "Show relationships"
-              : label(name)}
-        </label>
+        <label htmlFor={id}>{filterLabels[name] ?? label(name)}</label>
         {name === "availability" && (
           <DisclosureHelp
-            label="About leasing status"
-            text="Leasing status describes whether a property is open to a new tenancy, independent of current occupancy."
+            label="About availability"
+            text="Availability describes whether a property is open to a new tenancy, independent of current occupancy."
           />
         )}
       </div>
       <select key={value} id={id} name={name} defaultValue={value}>
         {options.map((option) => (
           <option key={option} value={option}>
-            {(name === "availability" ? statusLabel(option) : label(option)) || "Any"}
+            {filterOptionLabel(name, option)}
           </option>
         ))}
       </select>
@@ -102,14 +141,48 @@ function ReadError({ error, restart }: { error: Error; restart: () => void }) {
     </div>
   );
 }
+function coverageTargetUrl(item: Schema["CoverageResult"], propertyId?: string) {
+  if (item.area === "maintenance") {
+    return `/coverage/${item.subjectKind}/${item.subjectId}/maintenance`;
+  }
+  const owningPropertyId =
+    propertyId ?? (item.subjectKind === "property" ? item.subjectId : undefined);
+  switch (item.area) {
+    case "occupancy":
+      return owningPropertyId
+        ? `/properties/${owningPropertyId}/units`
+        : `/coverage/${item.subjectKind}/${item.subjectId}/occupancy`;
+    case "lease":
+      return item.leaseId
+        ? `/leases/${item.leaseId}/details`
+        : owningPropertyId
+          ? `/properties/${owningPropertyId}/leases`
+          : `/coverage/${item.subjectKind}/${item.subjectId}/lease`;
+    case "rent":
+      return item.leaseId
+        ? `/money?tab=rent&leaseId=${item.leaseId}`
+        : owningPropertyId
+          ? `/money?tab=rent&propertyId=${owningPropertyId}`
+          : `/coverage/${item.subjectKind}/${item.subjectId}/rent`;
+    case "deposit":
+      return item.leaseId
+        ? `/money?tab=deposits&leaseId=${item.leaseId}`
+        : owningPropertyId
+          ? `/money?tab=deposits&propertyId=${owningPropertyId}`
+          : `/coverage/${item.subjectKind}/${item.subjectId}/deposit`;
+  }
+}
+
 function ReviewCards({
   items,
   unitNames = {},
   disableNotApplicable = false,
+  propertyId,
 }: {
   items: Schema["CoverageResult"][];
   unitNames?: Record<string, string>;
   disableNotApplicable?: boolean;
+  propertyId?: string;
 }) {
   const priority = (item: Schema["CoverageResult"]) =>
     item.state === "missing_required_information" ? 0 : item.state === "needs_review" ? 1 : 2;
@@ -132,11 +205,14 @@ function ReviewCards({
           return (
             <li key={`${item.subjectId}:${item.area}`}>
               {disableNotApplicable && item.state === "not_applicable" ? (
-                <div className="directory-coverage-card">{content}</div>
+                <div className="directory-coverage-card" data-state={item.state ?? "unavailable"}>
+                  {content}
+                </div>
               ) : (
                 <Link
                   className="directory-coverage-card"
-                  to={`/coverage/${item.subjectKind}/${item.subjectId}/${item.area}`}
+                  data-state={item.state ?? "unavailable"}
+                  to={coverageTargetUrl(item, propertyId)}
                 >
                   {content}
                 </Link>
@@ -148,21 +224,23 @@ function ReviewCards({
   );
 }
 function CoveragePreview({ preview }: { preview: Schema["CoveragePreview"] }) {
+  const isProperty = preview.viewAll.subjectKind === "property";
+  const propertyId = isProperty ? preview.viewAll.subjectId : undefined;
+  const items = isProperty
+    ? (preview.items ?? []).filter((item) => item.state !== "not_applicable")
+    : (preview.items ?? []);
   return (
     <div className="directory-coverage">
-      {preview.viewAll.subjectKind !== "property" && <h4>Information review</h4>}
+      {!isProperty && <h4>Information review</h4>}
       {preview.availability === "unavailable" ? (
         <p>Information review unavailable.</p>
       ) : (
         <>
-          <ReviewCards
-            items={preview.items ?? []}
-            disableNotApplicable={preview.viewAll.subjectKind === "property"}
-          />
+          <ReviewCards items={items} disableNotApplicable={isProperty} propertyId={propertyId} />
           {preview.hasMore && <p>Showing an information review preview.</p>}
         </>
       )}
-      {preview.viewAll.subjectKind !== "property" && (
+      {!isProperty && (
         <Link
           to={`/owners/${preview.viewAll.subjectId}/overview?relationshipScope=${preview.viewAll.relationshipScope}#coverage`}
         >
@@ -423,18 +501,12 @@ export function Directory({
                       .filter(Boolean)
                       .join(", ")}
                   </p>
-                  <p>
-                    {label(item.status)} · {propertyLabel(item.propertyType)} ·{" "}
-                    {propertyLabel(item.inventoryLayout)} · {propertyLabel(item.ownershipContext)}
-                  </p>
-                  {item.needsAttention && (
-                    <p>
-                      <span>Occupancy or leasing status needs review</span>{" "}
-                      <Link to={`/properties/${item.id}/units`}>
-                        Review status for {item.displayName}
-                      </Link>
-                    </p>
-                  )}
+                  <div className="record-badges" aria-label="Property attributes">
+                    <span className="record-pill">{label(item.status)}</span>
+                    <span className="record-pill">{propertyLabel(item.propertyType)}</span>
+                    <span className="record-pill">{propertyLabel(item.inventoryLayout)}</span>
+                    <span className="record-pill">{propertyLabel(item.ownershipContext)}</span>
+                  </div>
                   <p>
                     {item.ownerCount} {item.ownerCount === 1 ? "owner" : "owners"}
                     {item.ownershipContext === "self_owned" && " · You"} · {item.spaceCount}{" "}
@@ -474,15 +546,21 @@ export function Directory({
                     </section>
                     <section aria-label="Rental units">
                       <h4>Rental units</h4>
-                      <ul>
+                      <ul className="property-card-unit-list">
                         {item.spaces.map((space) => (
-                          <li key={space.id}>
-                            {space.displayName} · {statusLabel(space.occupancy)} ·{" "}
-                            {statusLabel(space.availability)}
-                            {space.availability === "available_on" && space.availableOn && (
-                              <> · {space.availableOn}</>
-                            )}
-                            {space.needsAttention && " · Status needs review"}
+                          <li key={space.id} className="property-card-unit-item">
+                            <strong>{space.displayName}</strong>
+                            <span className="record-badges">
+                              {rentalUnitStatusBadges(space).map((badge) => (
+                                <span
+                                  key={badge.label}
+                                  className="record-pill"
+                                  data-attention={badge.attention ? "true" : undefined}
+                                >
+                                  {badge.label}
+                                </span>
+                              ))}
+                            </span>
                           </li>
                         ))}
                       </ul>
@@ -513,6 +591,7 @@ export function Directory({
 
 type ContextQuery = {
   relationshipScope: Scope;
+  currentPropertyActivity?: boolean;
   fromOn?: string;
   throughOn?: string;
   sectionLimit: number;
@@ -540,7 +619,7 @@ export function ContextNavigator({ kind }: { kind: Kind }) {
 async function readOverview(
   kind: Kind,
   id: string,
-  query: ContextQuery & { section?: SectionKind; cursor?: string },
+  query: ContextQuery & { section?: SectionKind; cursor?: string; relationshipPropertyId?: string },
   signal: AbortSignal,
 ) {
   const response = await api.GET(
@@ -616,10 +695,12 @@ function PropertyLeases({
   section,
   units,
   canStart,
+  leaseScope,
 }: {
   section: Schema["LeaseSection"];
   units: RentalUnit[];
   canStart: boolean;
+  leaseScope: Scope;
 }) {
   const { scope } = useWorkspace();
   const navigate = useNavigate();
@@ -638,12 +719,14 @@ function PropertyLeases({
   }
   return (
     <>
-      <p>Manage leases, tenants and lease history for this property.</p>
-      <p>
-        {section.matchingTotal} matching {section.matchingTotal === 1 ? "lease" : "leases"}.
-        {section.nextCursor &&
-          " More leases may appear under the same rental unit on the next page."}
-      </p>
+      <div className="property-leases-toolbar">
+        <p>
+          {section.matchingTotal} matching {section.matchingTotal === 1 ? "lease" : "leases"}.
+          {section.nextCursor &&
+            " More leases may appear under the same rental unit on the next page."}
+        </p>
+        <LeaseScopeFilter value={leaseScope} />
+      </div>
       <div className="property-lease-groups">
         {[...groups.values()].map(({ unit, leases }) => (
           <section
@@ -671,10 +754,10 @@ function PropertyLeases({
             <ul className="context-item-cards">
               {leases.map((lease) => (
                 <li key={lease.id}>
-                  <strong>
-                    {label(lease.status).replace(/^./, (character) => character.toUpperCase())} ·{" "}
-                    {label(lease.leaseKind)}
-                  </strong>
+                  <div className="property-lease-badges">
+                    <span className="record-pill">{label(lease.status)}</span>
+                    <span className="record-pill">{label(lease.leaseKind)}</span>
+                  </div>
                   <p>
                     Contract: {formatDate(lease.contractStartsOn)} through{" "}
                     {lease.contractEndsOn
@@ -692,28 +775,186 @@ function PropertyLeases({
     </>
   );
 }
+function OwnershipPeriodFacts({ period }: { period: Schema["OwnershipPeriod"] }) {
+  return (
+    <dl className="context-row-facts">
+      <div>
+        <dt>Ownership share</dt>
+        <dd>{ownershipShareLabel(period.sharePercent)}</dd>
+      </div>
+      <div>
+        <dt>From</dt>
+        <dd>{formatDate(period.startsOn)}</dd>
+      </div>
+      <div>
+        <dt>Ends</dt>
+        <dd>{period.endsOn ? formatDate(period.endsOn) : "Ongoing"}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function OwnerPropertyHistory({
+  ownerId,
+  propertyId,
+  displayedPeriod,
+}: {
+  ownerId: string;
+  propertyId: string;
+  displayedPeriod?: string;
+}) {
+  const { scope } = useWorkspace();
+  const [open, setOpen] = useState(false);
+  const [cursor, setCursor] = useState<string>();
+  const history = useQuery({
+    queryKey: scope.key("owner-property-history", ownerId, propertyId, cursor),
+    enabled: open,
+    queryFn: ({ signal }) =>
+      readOverview(
+        "owner",
+        ownerId,
+        {
+          section: "relationships",
+          relationshipScope: "former",
+          relationshipPropertyId: propertyId,
+          sectionLimit: 10,
+          cursor,
+        },
+        signal,
+      ),
+  });
+  const section = history.data?.sections.relationships;
+  const periods =
+    section?.kind === "relationships"
+      ? (section.items ?? []).filter((item) => item.id !== displayedPeriod)
+      : [];
+  return (
+    <details
+      className="owner-property-history"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>Ownership history</summary>
+      {open &&
+        (history.error ? (
+          <ReadError
+            error={history.error}
+            restart={() => (cursor ? setCursor(undefined) : void history.refetch())}
+          />
+        ) : history.isPending ? (
+          <p role="status">Loading ownership history…</p>
+        ) : section?.availability !== "available" ? (
+          <p role="alert">Ownership history is unavailable.</p>
+        ) : (
+          <>
+            {periods.length > 0 ? (
+              <ul>
+                {periods.map((period) => (
+                  <li key={period.id}>
+                    <OwnershipPeriodFacts period={period} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>No other past ownership periods.</p>
+            )}
+            {cursor && <button onClick={() => setCursor(undefined)}>First periods</button>}
+            {"nextCursor" in section && section.nextCursor && (
+              <button onClick={() => setCursor(section.nextCursor ?? undefined)}>
+                Next periods
+              </button>
+            )}
+          </>
+        ))}
+    </details>
+  );
+}
+
+function OwnerProperties({ section }: { section: Schema["PropertySection"] }) {
+  const items = section.items ?? [];
+  if (!items.length) return <p>No matching properties.</p>;
+  return (
+    <>
+      <p>
+        {section.matchingTotal} {section.matchingTotal === 1 ? "property" : "properties"}
+      </p>
+      <ul className="context-item-cards">
+        {items.map((item) => {
+          const former = item.ownership?.relationshipState === "former";
+          return (
+            <li key={item.id}>
+              <header className="context-row-heading">
+                <h4>
+                  <Link
+                    to={`/properties/${item.id}/overview${former ? "?relationshipScope=all" : ""}`}
+                  >
+                    {item.displayName}
+                  </Link>
+                </h4>
+                <div className="record-badges">
+                  {item.ownership && (
+                    <span className="record-pill">{label(item.ownership.relationshipState)}</span>
+                  )}
+                  {item.status === "archived" && <span className="record-pill">Archived</span>}
+                </div>
+              </header>
+              {item.ownership && <OwnershipPeriodFacts period={item.ownership} />}
+              {item.scheduledOwnership && (
+                <div className="owner-property-scheduled">
+                  <strong>Scheduled ownership</strong>
+                  <OwnershipPeriodFacts period={item.scheduledOwnership} />
+                </div>
+              )}
+              {(item.formerOwnershipCount ?? 0) > Number(former) && (
+                <OwnerPropertyHistory
+                  ownerId={section.viewAll.subjectId}
+                  propertyId={item.id}
+                  displayedPeriod={former ? item.ownership?.id : undefined}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 function SectionContents({
   section,
+  showOwnerOwnership,
   currentPropertyOwners = false,
   propertyContext = false,
   unitNames,
   rentalUnits = [],
   canStartLeases = false,
+  leaseScope = "all",
   timeZone,
 }: {
   section: Section;
+  showOwnerOwnership: boolean;
   currentPropertyOwners?: boolean;
   propertyContext?: boolean;
   unitNames?: Record<string, string>;
   rentalUnits?: RentalUnit[];
   canStartLeases?: boolean;
+  leaseScope?: Scope;
   timeZone?: string;
 }) {
+  if (section.kind === "properties" && showOwnerOwnership) {
+    return <OwnerProperties section={section} />;
+  }
   if (section.kind === "leases" && propertyContext) {
-    return <PropertyLeases section={section} units={rentalUnits} canStart={canStartLeases} />;
+    return (
+      <PropertyLeases
+        section={section}
+        units={rentalUnits}
+        canStart={canStartLeases}
+        leaseScope={leaseScope}
+      />
+    );
   }
   if (section.kind === "coverage" && propertyContext) {
-    const items = section.items ?? [];
+    const items = (section.items ?? []).filter((item) => item.state !== "not_applicable");
     const needsReview = items.filter(
       (item) => item.state === "needs_review" || item.state === "missing_required_information",
     ).length;
@@ -723,43 +964,60 @@ function SectionContents({
           {needsReview} {needsReview === 1 ? "item needs" : "items need"} review
           {(section.matchingTotal ?? 0) > items.length ? " on this page" : ""}
         </p>
-        <ReviewCards items={items} unitNames={unitNames} disableNotApplicable />
+        <ReviewCards
+          items={items}
+          unitNames={unitNames}
+          disableNotApplicable
+          propertyId={section.viewAll.subjectId}
+        />
         {!items.length && <p>No information review areas on this page.</p>}
       </>
     );
   }
-  if (section.kind === "money")
+  if (section.kind === "money") {
+    const { summary, viewAll } = section;
+    if (!summary) return null;
+    const { from_on: fromOn, through_on: throughOn } = summary.filters;
+    const transactionFilters = new URLSearchParams(
+      propertyContext
+        ? { propertyId: viewAll.subjectId, dueFrom: fromOn, dueTo: throughOn }
+        : {
+            tab: "reports",
+            ownerId: viewAll.subjectId,
+            receivedFrom: fromOn,
+            receivedTo: throughOn,
+          },
+    );
     return (
-      section.summary && (
-        <div className="property-money-summary">
+      <div className="property-money-summary">
+        <div className="property-money-summary-heading">
           <p className="property-money-period">
-            {section.summary.filters.from_on} through {section.summary.filters.through_on}
-            <span>{section.summary.currency_code} · Property-local business dates</span>
+            {fromOn} through {throughOn}
+            <span>{summary.currency_code} · Property-local business dates</span>
           </p>
-          <dl className="property-money-metrics">
-            {section.summary.metrics.map((metric) => (
-              <div key={metric.metric}>
-                <dt>{label(metric.metric)}</dt>
-                <dd>
-                  {metric.amount} {section.summary?.currency_code}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <p className="property-money-note">
-            Whole-property activity, not owner entitlement. Recorded ownership shares do not
-            allocate payments or distributions. Scheduled checks and pending owner reports are not
-            received income. Figures reflect current corrected records. Deposit obligations are
-            current balances across all recorded dates, separate from period activity.
-          </p>
-          <Link
-            to={`/money?${new URLSearchParams({ [section.viewAll.subjectKind === "property" ? "propertyId" : "ownerId"]: section.viewAll.subjectId, fromOn: section.viewAll.fromOn ?? "", throughOn: section.viewAll.throughOn ?? "" })}`}
-          >
-            View money sources
+          <Link className="property-money-action" to={`/money?${transactionFilters}`}>
+            View transactions
           </Link>
         </div>
-      )
+        <dl className="property-money-metrics">
+          {summary.metrics.map((metric) => (
+            <div key={metric.metric}>
+              <dt>{label(metric.metric)}</dt>
+              <dd>
+                {metric.amount} {summary.currency_code}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <p className="property-money-note">
+          Whole-property activity, not owner entitlement. Recorded ownership shares do not allocate
+          payments or distributions. Scheduled checks and pending owner reports are not received
+          income. Figures reflect current corrected records. Deposit obligations are current
+          balances across all recorded dates, separate from period activity.
+        </p>
+      </div>
     );
+  }
   return (
     <>
       <p>
@@ -787,20 +1045,14 @@ function SectionContents({
                 {"area" in item && label(item.area)}
                 {"ownerKind" in item && (
                   <>
-                    {propertyContext ? (
-                      item.ownerKind === "local_operator" ? (
-                        "You"
-                      ) : item.partyId ? (
-                        <Link to={`/owners/${item.partyId}/overview`}>
-                          {item.ownerName ?? "Owner"}
-                        </Link>
-                      ) : (
-                        (item.ownerName ?? "Owner")
-                      )
-                    ) : (
-                      <Link to={`/properties/${item.propertyId}/overview`}>
-                        {item.propertyName}
+                    {item.ownerKind === "local_operator" ? (
+                      "You"
+                    ) : item.partyId ? (
+                      <Link to={`/owners/${item.partyId}/overview`}>
+                        {item.ownerName ?? "Owner"}
                       </Link>
+                    ) : (
+                      (item.ownerName ?? "Owner")
                     )}
                   </>
                 )}
@@ -839,7 +1091,7 @@ function SectionContents({
             {"occupancy" in item && (
               <dl className="context-row-facts">
                 <div>
-                  <dt>Leasing status</dt>
+                  <dt>Availability</dt>
                   <dd>{statusLabel(item.availability)}</dd>
                 </div>
                 {item.needsAttention && (
@@ -958,9 +1210,7 @@ function SectionContents({
                     ))}
                   </ul>
                 )}
-                <Link to={`/coverage/${item.subjectKind}/${item.subjectId}/${item.area}`}>
-                  Review {label(item.area)} information
-                </Link>
+                <Link to={coverageTargetUrl(item)}>Review {label(item.area)} information</Link>
               </div>
             )}
           </li>
@@ -979,6 +1229,7 @@ function OverviewSection({
   canManageProperty = false,
   rentalUnits,
   timeZone,
+  showOwnerOwnership = false,
 }: {
   initial: Section;
   kind: Kind;
@@ -989,6 +1240,7 @@ function OverviewSection({
   canManageProperty?: boolean;
   rentalUnits?: RentalUnit[];
   timeZone?: string;
+  showOwnerOwnership?: boolean;
 }) {
   const { scope } = useWorkspace();
   const [page, setPage] = useState<{ cursor?: string } | null>(null);
@@ -1009,7 +1261,11 @@ function OverviewSection({
       readOverview(kind, id, { ...query, section: initial.kind, cursor: page?.cursor }, signal),
   });
   const section = page === null ? initial : result.data?.sections[initial.kind];
-  const showHeading = !(kind === "property" && initial.kind === "coverage");
+  const showHeading = !(
+    (kind === "property" &&
+      ["coverage", "leases", "money", "maintenance", "communications"].includes(initial.kind)) ||
+    (kind === "owner" && ["money", "maintenance", "communications"].includes(initial.kind))
+  );
   return (
     <section id={initial.kind} aria-label={`${heading} section`} className="context-section">
       {result.error ? (
@@ -1046,8 +1302,6 @@ function OverviewSection({
                     />
                   )}
                 </div>
-              ) : kind === "property" && section.kind === "leases" ? (
-                <LeaseScopeFilter value={query.relationshipScope} />
               ) : kind === "owner" && section.kind === "concerns" ? (
                 <div className="owners-heading-actions">
                   <Link
@@ -1095,11 +1349,13 @@ function OverviewSection({
             {section.kind === "money" && <MoneyPeriodFilter query={query} />}
             <SectionContents
               section={section}
+              showOwnerOwnership={showOwnerOwnership}
               currentPropertyOwners={kind === "property" && query.relationshipScope === "current"}
               propertyContext={kind === "property"}
               unitNames={unitNames}
               rentalUnits={rentalUnits}
               canStartLeases={canManageProperty}
+              leaseScope={query.relationshipScope}
               timeZone={timeZone}
             />
           </AsyncRegion>
@@ -1123,15 +1379,15 @@ function LeaseScopeFilter({ value }: { value: Scope }) {
     <label className="relationship-filter lease-scope-filter">
       <input
         type="checkbox"
-        checked={value !== "current"}
+        checked={value === "current"}
         onChange={(event) => {
           const next = new URLSearchParams(params);
-          next.set("leaseScope", event.target.checked ? "all" : "current");
+          next.set("leaseScope", event.target.checked ? "current" : "all");
           next.delete("cursor");
           setParams(next, { state, preventScrollReset: true, replace: true });
         }}
       />{" "}
-      Include past, future and draft leases
+      Current leases only
     </label>
   );
 }
@@ -1204,24 +1460,33 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
   const { id = "" } = useParams();
   const { scope } = useWorkspace();
   const property = usePropertyRecord(id, kind === "property");
+  const firstSpace = property.data?.spaces[0];
+  const suiteCounts = property.data?.statusSummary;
   const unitNames = Object.fromEntries(
     (property.data?.spaces ?? []).map((unit) => [unit.id, unit.displayName]),
   );
   const [params, setParams] = useSearchParams();
-  const relationshipScope = choice(
-    params.get(kind === "property" && tab === "leases" ? "leaseScope" : "relationshipScope"),
-    ["current", "former", "all"] as const,
-    kind === "property" && tab === "leases" ? "all" : "current",
-  );
+  const ownerOverview = kind === "owner" && tab === "overview";
+  const ownerProperties = kind === "owner" && tab === "properties";
+  const propertyLeases = kind === "property" && tab === "leases";
+  const relationshipScope =
+    kind === "owner" && !ownerProperties
+      ? "current"
+      : choice(
+          params.get(propertyLeases ? "leaseScope" : "relationshipScope"),
+          ["current", "former", "all"] as const,
+          propertyLeases ? "all" : "current",
+        );
   const query: ContextQuery = {
     relationshipScope,
+    currentPropertyActivity:
+      kind === "owner" && !ownerOverview && !ownerProperties ? true : undefined,
     fromOn: params.get("fromOn") || undefined,
     throughOn: params.get("throughOn") || undefined,
     sectionLimit: 10,
   };
   const tabSections: Record<string, SectionKind> = {
     units: "spaces",
-    details: "relationships",
     conversations: "communications",
     leases: "leases",
     money: "money",
@@ -1238,7 +1503,7 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
   return (
     <>
       <SourceDetail />
-      {kind === "owner" && (
+      {ownerProperties && (
         <DynamicFilterForm
           className="read-filters"
           onSubmit={(event) => {
@@ -1286,30 +1551,62 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
               role="region"
               aria-label="Property status summary"
             >
-              {property.data ? (
+              {property.data && suiteCounts ? (
                 <>
-                  {property.data.inventoryLayout !== "office_suites" && property.data.spaces[0] ? (
-                    <p>
-                      Occupancy:{" "}
-                      {statusLabel(property.data.spaces[0].currentOccupancy.occupancyStatus)}
-                      {" · "}Leasing status:{" "}
-                      {statusLabel(property.data.spaces[0].availability.effectiveStatus)}
-                      {property.data.spaces[0].availability.effectiveStatus === "available_on" &&
-                        ` · ${property.data.spaces[0].availability.availableOn}`}
-                    </p>
+                  {property.data.inventoryLayout !== "office_suites" && firstSpace ? (
+                    <div className="record-badges">
+                      {rentalUnitStatusBadges({
+                        occupancy: firstSpace.currentOccupancy.occupancyStatus,
+                        availability: firstSpace.availability.effectiveStatus,
+                        availableOn: firstSpace.availability.availableOn
+                          ? formatDate(firstSpace.availability.availableOn)
+                          : null,
+                        needsAttention: firstSpace.attentionReasons.length > 0,
+                      }).map((badge) => (
+                        <span
+                          key={badge.label}
+                          className="record-pill"
+                          data-attention={badge.attention ? "true" : undefined}
+                        >
+                          {badge.label}
+                        </span>
+                      ))}
+                    </div>
                   ) : (
-                    <p>
-                      {property.data.statusSummary.activeSpaceCount} active suites ·{" "}
-                      {property.data.statusSummary.occupiedCount} occupied ·{" "}
-                      {property.data.statusSummary.vacantCount} vacant ·{" "}
-                      {property.data.statusSummary.unknownOccupancyCount} need occupancy
-                      classification · {property.data.statusSummary.availableNowCount} open for
-                      leasing now · {property.data.statusSummary.availableLaterCount} open for
-                      leasing later
-                    </p>
-                  )}
-                  {property.data.statusSummary.needsAttentionCount > 0 && (
-                    <p className="ui-muted">Occupancy or leasing status needs review.</p>
+                    <>
+                      <div className="property-overview-suite-status">
+                        <p>
+                          <strong>{suiteCounts.activeSpaceCount}</strong>{" "}
+                          {suiteCounts.activeSpaceCount === 1 ? "active suite" : "active suites"}
+                        </p>
+                        <dl className="property-overview-status-facts">
+                          <div>
+                            <dt>Occupancy</dt>
+                            <dd>
+                              <ul>
+                                <li>{suiteCounts.occupiedCount} occupied</li>
+                                <li>{suiteCounts.vacantCount} vacant</li>
+                                <li>{suiteCounts.unknownOccupancyCount} need classification</li>
+                              </ul>
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Availability</dt>
+                            <dd>
+                              <ul>
+                                <li>{suiteCounts.availableNowCount} available now</li>
+                                <li>{suiteCounts.availableLaterCount} available later</li>
+                              </ul>
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                      {suiteCounts.needsAttentionCount > 0 && (
+                        <span className="record-pill" data-attention="true">
+                          Needs review
+                        </span>
+                      )}
+                    </>
                   )}
                 </>
               ) : (
@@ -1320,14 +1617,14 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
             </div>
           )}
           {Object.values(result.data.sections)
-            .filter(
-              (item) =>
-                !(
-                  kind === "property" &&
-                  tab === "overview" &&
-                  ["spaces", "leases", "money", "maintenance", "communications"].includes(item.kind)
-                ),
-            )
+            .filter((item) => {
+              if (kind === "owner")
+                return ownerOverview ? ownerOverviewSections.has(item.kind) : item.kind === section;
+              return (
+                tab !== "overview" ||
+                !["spaces", "leases", "money", "maintenance", "communications"].includes(item.kind)
+              );
+            })
             .sort((a, b) =>
               kind === "property"
                 ? Number(b.kind === "coverage") - Number(a.kind === "coverage")
@@ -1340,6 +1637,7 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
                 kind={kind}
                 id={id}
                 query={query}
+                showOwnerOwnership={ownerProperties}
                 unitNames={unitNames}
                 rentalUnits={property.data?.spaces}
                 timeZone={property.data?.timeZone}

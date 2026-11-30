@@ -117,7 +117,12 @@ class OperatorTransaction(Protocol):
     ) -> ReadPage: ...
     def context_identity(self, subject: PortfolioSubject) -> Mapping | None: ...
     def context_collection(
-        self, section: str, subject: PortfolioSubject, window: ReadWindow
+        self,
+        section: str,
+        subject: PortfolioSubject,
+        window: ReadWindow,
+        *,
+        property_links_only: bool = False,
     ) -> ReadPage: ...
     def context_money(
         self,

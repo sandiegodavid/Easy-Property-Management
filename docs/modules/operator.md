@@ -16,6 +16,10 @@ One deferred snapshot and one captured instant govern source selection, counts a
 
 Owners are retained client-owner relationships, with current defaults and explicit former/archived history. Never invent a local-operator owner Party. Money requires explicit dates and describes selected Properties' whole-property activity, including mixed ownership. It never prorates shares or labels that activity as owner entitlement.
 
+The owner Properties section batches ownership previews and former-period counts for the page's properties. The cards show the matching period and the next scheduled change when available. Opening **Ownership history** reads bounded former periods through the owner's relationships section with `relationshipPropertyId`. The property filter is part of the continuation identity.
+
+The owner Leases, Money, Maintenance, and Conversations tabs request `currentPropertyActivity` with current ownership. This keeps record history for matching properties. Conversations require a link to activity on a matching property, including links through leases and tasks. Former property cards open the property with history in scope.
+
 Cursors bind endpoint, workspace/runtime, filters, captured instant and read marker, with 15-minute lifetime. Changed views require a new first page. Server availability is available/unavailable; stale is a browser's retained older result with original timestamp.
 
 ## Information review and search

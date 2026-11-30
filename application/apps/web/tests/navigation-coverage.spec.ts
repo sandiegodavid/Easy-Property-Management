@@ -82,7 +82,7 @@ test("skip link moves focus to the workspace content", async ({ page }) => {
   await expect(page.locator("#workspace-content")).toBeFocused();
 });
 
-test("owner workspace tabs open every section and View in Money keeps the owner", async ({
+test("owner workspace tabs open every section and View transactions keeps the owner and period", async ({
   page,
   request,
 }) => {
@@ -92,11 +92,7 @@ test("owner workspace tabs open every section and View in Money keeps the owner"
   await page.goto(`/owners/${ownerId}/overview`);
   await expect(page.getByText("Person · Active", { exact: true })).toBeVisible();
   await expect(page.locator("#workspace-content")).not.toContainText("Source:");
-  const money = page.getByRole("button", { name: "View in Money", exact: true });
-  await expect(
-    page.locator(".directory-heading").getByRole("button", { name: "View in Money" }),
-  ).toBeVisible();
-  await expect(page.getByRole("link", { name: "View in Money", exact: true })).toHaveCount(0);
+  await expect(page.locator(".directory-heading")).not.toContainText("View in Money");
   const tabs = page.getByRole("navigation", { name: "owner sections", exact: true });
   await expect(tabs.getByRole("link")).toHaveText([
     "Overview",
@@ -107,6 +103,10 @@ test("owner workspace tabs open every section and View in Money keeps the owner"
     "Conversations",
     "Details",
   ]);
+  for (const name of ["Tasks section", "Owner concerns section", "Information review section"]) {
+    await expect(page.getByRole("region", { name, exact: true })).toBeVisible();
+  }
+  await expect(page.locator(".context-section")).toHaveCount(3);
   for (const [section, label] of [
     ["properties", "Properties"],
     ["leases", "Leases"],
@@ -126,9 +126,76 @@ test("owner workspace tabs open every section and View in Money keeps the owner"
     await expect(page.locator("#workspace-content").getByRole("heading", { level: 2 })).toHaveText([
       ownerName,
     ]);
+    const ownershipStatus = page.getByRole("combobox", { name: "Ownership status", exact: true });
+    if (section === "properties") {
+      await expect(ownershipStatus.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+    } else {
+      await expect(ownershipStatus).toHaveCount(0);
+    }
   }
-  await money.click();
-  await expect(page).toHaveURL(`/money?ownerId=${ownerId}`);
+  await expect(page.locator(".context-section")).toHaveCount(3);
+  await page.goto(`/owners/${ownerId}/money`);
+  const period = page.getByRole("form", { name: "Money period", exact: true });
+  await period.getByLabel("Money from").fill("2026-02-01");
+  await period.getByLabel("Money through").fill("2026-02-28");
+  const transactions = page.getByRole("link", { name: "View transactions", exact: true });
+  await expect(transactions).toBeVisible();
+  await Promise.all([
+    page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === "/api/owner-rent-reports" &&
+        url.searchParams.get("ownerPartyId") === ownerId &&
+        url.searchParams.get("receivedFrom") === "2026-02-01" &&
+        url.searchParams.get("receivedTo") === "2026-02-28"
+      );
+    }),
+    transactions.click(),
+  ]);
+  await expect(page).toHaveURL(
+    `/money?tab=reports&ownerId=${ownerId}&receivedFrom=2026-02-01&receivedTo=2026-02-28`,
+  );
+  await expect(page.getByText(`Showing ${ownerName}’s records.`)).toBeVisible();
+});
+
+test("owner contact actions return to Details with the saved changes", async ({
+  page,
+  request,
+}) => {
+  const ownerName = `Contact owner ${crypto.randomUUID().slice(0, 8)}`;
+  const { ownerId } = await propertyWithOwner(request, "Owner contact property", ownerName);
+  const details = `/owners/${ownerId}/details?relationshipScope=current`;
+  await page.goto(`/owners/${ownerId}/overview?relationshipScope=current`);
+  await expect(page.getByRole("link", { name: "Manage contact details" })).toHaveCount(0);
+  const contacts = page.getByRole("region", { name: "Contact details", exact: true });
+  await expect(contacts).toHaveCount(0);
+  await page
+    .getByRole("navigation", { name: "owner sections" })
+    .getByRole("link", { name: "Details", exact: true })
+    .click();
+  await expect(page).toHaveURL(details);
+  await expect(page.getByRole("region", { name: "Relationships", exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Ownership status")).toHaveCount(0);
+  await expect(contacts.getByRole("button", { name: "Edit name and identity" })).toBeVisible();
+  await expect(contacts.getByText("No active contact details recorded.")).toBeVisible();
+  await contacts.getByRole("button", { name: "Add contact details" }).click();
+  await expect(page.getByRole("link", { name: `← Back to ${ownerName}` })).toHaveAttribute(
+    "href",
+    details,
+  );
+  await page.getByLabel("Email (required)", { exact: true }).fill("contact@example.com");
+  await page.getByRole("button", { name: "Add contact details", exact: true }).click();
+  await page.getByRole("link", { name: "Back to owner details", exact: true }).click();
+  await expect(page).toHaveURL(details);
+  const email = contacts.getByRole("listitem").filter({ hasText: "contact@example.com" });
+  await expect(email.getByText("Primary", { exact: true })).toBeVisible();
+  await expect(email.getByRole("button", { name: "Remove", exact: true })).toBeVisible();
+  await email.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Email (required)", { exact: true }).fill("updated@example.com");
+  await page.getByRole("button", { name: "Save contact details", exact: true }).click();
+  await page.getByRole("link", { name: "Back to owner details", exact: true }).click();
+  await expect(page).toHaveURL(details);
+  await expect(contacts.getByText("updated@example.com", { exact: true })).toBeVisible();
 });
 
 test("property documents tab opens the documents section", async ({ page, request }) => {

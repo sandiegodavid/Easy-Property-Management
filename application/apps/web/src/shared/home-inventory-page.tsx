@@ -72,7 +72,7 @@ function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
                     </div>
                   </dl>
                   <HomeSourceLink to={`/properties/${item.propertyId}/units`}>
-                    Review occupancy and leasing status
+                    Review occupancy and availability
                   </HomeSourceLink>
                 </li>
               ))}

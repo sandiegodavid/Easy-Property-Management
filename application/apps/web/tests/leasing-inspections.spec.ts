@@ -453,7 +453,7 @@ test("commercial Lease execution and milestones support narrow keyboard review i
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
   }
-  await page.getByRole("link", { name: "View occupancy and leasing status", exact: true }).click();
+  await page.getByRole("link", { name: "View occupancy and availability", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/properties/${f.property.id}/units`));
 });
 

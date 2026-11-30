@@ -87,10 +87,10 @@ export function PropertyCreateFields({
         </div>
         <p className="property-edit-hint">
           {suites
-            ? "Add each independently rented suite. Each suite keeps its own occupancy, leasing status and leases."
+            ? "Add each independently rented suite. Each suite keeps its own occupancy, availability and leases."
             : value.propertyType === "office"
               ? "A whole-office rental is created automatically. You can update its name and status after saving."
-              : "A whole-home rental is created automatically. You can record occupancy, leasing status and a lease after saving."}
+              : "A whole-home rental is created automatically. You can record occupancy, availability and a lease after saving."}
         </p>
         {(suites || rentals.length > 0) &&
           rentals.map((rental, index) => (
@@ -110,7 +110,7 @@ export function PropertyCreateFields({
                 }
               />
               <details>
-                <summary>Initial occupancy and leasing status (optional)</summary>
+                <summary>Initial occupancy and availability (optional)</summary>
                 <Fields
                   schema={subset(fieldSchema(rentalSchema), ["occupancy", "availability"])}
                   value={rental}

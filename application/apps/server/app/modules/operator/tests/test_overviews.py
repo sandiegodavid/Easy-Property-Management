@@ -138,6 +138,62 @@ def test_former_archived_owner_remains_accessible_with_relationship_intervals(co
     validate_latest_schema(workspace.paths.database)
 
 
+def test_owner_property_previews_and_history_keep_periods_scoped(context):
+    _, portfolio, _, _, overviews, _ = context
+    portfolio._clock = lambda: datetime(2026, 1, 1, 19, tzinfo=UTC)
+    party, property = owner_property(portfolio)
+    other = fixtures.property_record(
+        portfolio, "Other property", [OwnershipInput("client_owner", party.id)]
+    )
+    dates = ("2026-03-01", "2026-06-01", "2026-11-01")
+    for effective, share in zip(dates, (6000, 7000, 8000), strict=True):
+        inventory_command(
+            portfolio,
+            "replace_ownerships",
+            property.id,
+            (
+                OwnershipInput("client_owner", party.id, share_basis_points=share),
+                OwnershipInput("local_operator", share_basis_points=10000 - share),
+            ),
+            effective,
+        )
+    response = overviews.overview("owner", party.id, section="properties")
+    OverviewResponse.model_validate(response)
+    item = response["sections"]["properties"]["items"][0]
+    assert item["id"] == property.id
+    assert item["ownership"]["sharePercent"] == "70.00"
+    assert item["ownership"]["relationshipState"] == "current"
+    assert item["ownership"]["startsOn"] == dates[1]
+    assert item["ownership"]["endsOn"] == dates[2]
+    assert item["scheduledOwnership"]["relationshipState"] == "scheduled"
+    assert item["scheduledOwnership"]["sharePercent"] == "80.00"
+    assert item["formerOwnershipCount"] == 2
+
+    history_query = {
+        "section": "relationships",
+        "relationship_scope": "former",
+        "relationship_property_id": property.id,
+        "limit": 1,
+    }
+    history = overviews.overview("owner", party.id, **history_query)["sections"]["relationships"]
+    assert history["matchingTotal"] == 2
+    assert history["items"][0]["sharePercent"] == "60.00"
+    assert history["nextCursor"]
+    older = overviews.overview("owner", party.id, cursor=history["nextCursor"], **history_query)
+    assert older["sections"]["relationships"]["items"][0]["startsOn"] == "2026-01-01"
+    with pytest.raises(OperatorConflict):
+        overviews.overview(
+            "owner",
+            party.id,
+            cursor=history["nextCursor"],
+            **{**history_query, "relationship_property_id": other.id},
+        )
+    with pytest.raises(OperatorError):
+        overviews.overview(
+            "owner", party.id, section="properties", relationship_property_id=property.id
+        )
+
+
 def test_bounded_overview_sections_and_independent_continuation(context):
     workspace, portfolio, _, support, overviews, _ = context
     party, property = owner_property(portfolio)

@@ -32,7 +32,7 @@ export function PortfolioStatusSummary() {
       readResult(await api.GET("/api/portfolio/status-summary", { signal })),
   });
   return (
-    <section aria-label="Portfolio occupancy and leasing status">
+    <section aria-label="Portfolio occupancy and availability">
       {result.isPending && <p role="status">Loading inventory status…</p>}
       {result.error && <p role="alert">Inventory status unavailable: {result.error.message}</p>}
       {result.data && (
@@ -47,22 +47,22 @@ export function PortfolioStatusSummary() {
               { label: "Occupied", count: result.data.occupiedCount, query: "occupancy=occupied" },
               { label: "Vacant", count: result.data.vacantCount, query: "occupancy=vacant" },
               {
-                label: "Needs occupancy classification",
+                label: "Occupancy not set",
                 count: result.data.unknownOccupancyCount,
                 query: "occupancy=unknown",
               },
               {
-                label: "Open for leasing now",
+                label: "Available now",
                 count: result.data.availableNowCount,
                 query: "availability=available_now",
               },
               {
-                label: "Open for leasing later",
+                label: "Available later",
                 count: result.data.availableLaterCount,
                 query: "availability=available_on",
               },
               {
-                label: "Review status",
+                label: "Needs review",
                 count: result.data.needsAttentionSpaceCount,
                 query: "needsAttention=true",
               },
@@ -86,7 +86,7 @@ export function PortfolioStatusSummary() {
             })}
           </nav>
           {result.data.nearestAvailableOn && (
-            <p>Next leasing opening date: {result.data.nearestAvailableOn}</p>
+            <p>Next available date: {result.data.nearestAvailableOn}</p>
           )}
         </>
       )}

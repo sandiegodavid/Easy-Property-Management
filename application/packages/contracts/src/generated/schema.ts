@@ -15084,6 +15084,28 @@ export interface components {
             /** Result */
             result: components["schemas"]["OwnerRentReportVerificationResponse"] | components["schemas"]["OwnerRentReportMutationResponse"];
         };
+        /** OwnershipPeriod */
+        OwnershipPeriod: {
+            /** Endson */
+            endsOn: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Relationshipstate
+             * @enum {string}
+             */
+            relationshipState: "current" | "former" | "scheduled";
+            /** Sharepercent */
+            sharePercent: string | null;
+            /**
+             * Startson
+             * Format: date
+             */
+            startsOn: string;
+        };
         /** OwnershipReplaceRequest */
         OwnershipReplaceRequest: {
             /**
@@ -15864,10 +15886,17 @@ export interface components {
             /** Displayname */
             displayName: string;
             /**
+             * Formerownershipcount
+             * @default 0
+             */
+            formerOwnershipCount: number;
+            /**
              * Id
              * Format: uuid
              */
             id: string;
+            ownership?: components["schemas"]["OwnershipPeriod"] | null;
+            scheduledOwnership?: components["schemas"]["OwnershipPeriod"] | null;
             /**
              * Status
              * @enum {string}
@@ -31633,6 +31662,8 @@ export interface operations {
                 throughOn?: string | null;
                 sectionLimit?: number;
                 section?: ("properties" | "relationships" | "spaces" | "leases" | "tasks" | "maintenance" | "communications" | "concerns" | "money" | "coverage") | null;
+                relationshipPropertyId?: string | null;
+                currentPropertyActivity?: boolean;
                 cursor?: string | null;
             };
             header?: never;
@@ -31798,6 +31829,8 @@ export interface operations {
                 throughOn?: string | null;
                 sectionLimit?: number;
                 section?: ("properties" | "relationships" | "spaces" | "leases" | "tasks" | "maintenance" | "communications" | "concerns" | "money" | "coverage") | null;
+                relationshipPropertyId?: string | null;
+                currentPropertyActivity?: boolean;
                 cursor?: string | null;
             };
             header?: never;

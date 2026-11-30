@@ -146,13 +146,13 @@ test("preferences persist through reload, hiding and reordering keep contextual 
   await page
     .getByRole("navigation", { name: "Hidden destinations" })
     .getByRole("link", { name: "Owners" })
-    .click();
+    .press("Enter");
   await expect(page).toHaveURL(/\/owners$/);
-  await page.goto("/owners/00000000-0000-4000-8000-000000000001/money");
-  await page.getByRole("button", { name: "View in Money" }).click();
-  await expect(page).toHaveURL(/\/money\?ownerId=/);
+  await page.goto(
+    "/money?tab=reports&ownerId=00000000-0000-4000-8000-000000000001&receivedFrom=2026-02-01&receivedTo=2026-02-28",
+  );
   await page.getByRole("button", { name: "Remove owner filter" }).click();
-  await expect(page).toHaveURL(/\/money$/);
+  await expect(page).toHaveURL("/money?tab=reports&receivedFrom=2026-02-01&receivedTo=2026-02-28");
   await page.goto("/settings");
   await page.getByRole("button", { name: "Restore defaults" }).click();
   await page.getByRole("button", { name: "Save preferences", exact: true }).click();
@@ -271,10 +271,9 @@ test("narrow navigation, keyboard operation, nested history and unsupported sect
   await expect(
     page.getByRole("heading", { name: property.displayName, exact: true }),
   ).toBeVisible();
-  await expect(sections.getByRole("link", { name: "Home", exact: true })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await expect(
+    sections.getByRole("link", { name: "Occupancy & availability", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Property home", exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,

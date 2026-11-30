@@ -572,7 +572,7 @@ function LeaseSpaceContext({ spaceId }: { spaceId: string }) {
             · {space.data.displayName}
           </p>
           <Link to={`/properties/${space.data.propertyId}/units`}>
-            View occupancy and leasing status
+            View occupancy and availability
           </Link>
         </>
       )}

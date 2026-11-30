@@ -97,11 +97,26 @@ test("payment status filter separates paid, partial, and unpaid rent", async ({ 
 
 test("birch townhome shows its rent expectations including unpaid current month", async ({
   page,
+  request,
 }) => {
   await page.goto("/properties");
   await page.getByRole("link", { name: "Birch Townhome — Rent Follow-up", exact: true }).click();
-  await page.getByRole("button", { name: "View in Money", exact: true }).click();
-  await expect(page).toHaveURL(/\/money\?propertyId=[^&]+$/);
+  const propertyId = new URL(page.url()).pathname.split("/")[2];
+  const response = await request.get("/api/rent-expectations", { params: { propertyId } });
+  expect(response.ok(), await response.text()).toBeTruthy();
+  const { items } = (await response.json()) as { items: { dueOn: string }[] };
+  expect(items).toHaveLength(3);
+  const dates = items.map(({ dueOn }) => dueOn).sort();
+  const dueFrom = dates[0];
+  const dueTo = dates[dates.length - 1];
+  await page
+    .getByRole("navigation", { name: "property sections" })
+    .getByRole("link", { name: "Money", exact: true })
+    .click();
+  await page.getByLabel("Money from").fill(dueFrom);
+  await page.getByLabel("Money through").fill(dueTo);
+  await page.getByRole("link", { name: "View transactions", exact: true }).click();
+  await expect(page).toHaveURL(`/money?${new URLSearchParams({ propertyId, dueFrom, dueTo })}`);
   await expect(page.getByText(/Showing this property.s records./)).toBeVisible(); // regex, non-exact: the notice shares its paragraph with a Remove-filter button, and the source uses a curly apostrophe.
   const context = page.getByRole("region", { name: "Property context", exact: true });
   await expect(

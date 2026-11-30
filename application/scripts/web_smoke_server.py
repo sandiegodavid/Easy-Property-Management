@@ -24,6 +24,7 @@ from app.modules.portfolio.application.service import (
     OwnershipInput,
 )
 from app.modules.parties.application.service import PartyCreateCommand
+from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
 from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioUnitOfWork
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 
@@ -89,7 +90,11 @@ def register_historical_owner_fixture(app, config, state):
             instant = yesterday.replace(hour=12, minute=0, second=0, microsecond=0).astimezone(UTC)
             recorder = AuditRecorder(SQLiteAuditRepository(workspace.paths.database))
             portfolio = PortfolioService(
-                SQLitePortfolioUnitOfWork(workspace.paths.database, recorder),
+                SQLitePortfolioUnitOfWork(
+                    workspace.paths.database,
+                    recorder,
+                    party_operations=SQLitePartyOperations(workspace.paths.database),
+                ),
                 time_zone_resolver=BundledAddressTimeZoneResolver(),
                 now=lambda: instant,
             )

@@ -159,6 +159,77 @@
   color: var(--muted);
   font-size: var(--type-small);
 }
+.information-review-issues {
+  margin-top: 1rem;
+}
+.information-review-issues-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+.information-review-issues-header > h4 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.information-review-issues-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  font-size: var(--type-small);
+}
+.information-review-issue-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.information-review-issue-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--row);
+}
+.information-review-issue-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.625rem;
+  min-width: 0;
+}
+.information-review-issue-meta {
+  color: var(--muted);
+  font-size: var(--type-small);
+}
+.information-review-issue-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.information-review-issue-pills .record-pill {
+  background: var(--surface);
+}
+.information-review-date-field {
+  display: grid;
+  gap: 0.5rem;
+}
+.information-review-date-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.information-review-date-presets > button {
+  padding: 0.25rem 0.625rem;
+  font-size: var(--type-small);
+}
 
 .home-grid {
   display: grid;
@@ -307,13 +378,15 @@
   margin: 0;
   accent-color: var(--accent);
 }
-.ui-region-heading:has(> .lease-scope-filter) {
+.property-leases-toolbar {
+  display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
   align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
 }
-.ui-region-heading:has(> .lease-scope-filter) > h3 {
-  flex: 0 0 auto;
+.property-leases-toolbar > p {
   margin: 0;
 }
 .lease-scope-filter {
@@ -321,6 +394,16 @@
 }
 .lease-scope-filter input {
   flex-shrink: 0;
+}
+.property-lease-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-bottom: 0.5rem;
+}
+.property-lease-badges .record-pill {
+  background: var(--surface);
 }
 .property-spaces-intro,
 .property-space-header {
@@ -418,16 +501,44 @@
 }
 .property-space-status {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 1rem;
-  padding: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 1rem;
+}
+.property-space-status-item {
+  padding: 0.875rem 1rem;
   border-radius: var(--radius);
   background: var(--row);
+}
+.property-space-status-item[data-needs-review="true"] {
+  background: var(--warning-soft);
+  border-inline-start: 3px solid var(--warning-border);
 }
 .property-space-status dd {
   margin: 0.375rem 0 0;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.property-space-value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+.property-space-value-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+}
+.property-space-value-row .property-space-primary,
+.property-space-value-actions button {
+  padding: 0.375rem 0.625rem;
+  font-size: var(--type-small);
+  white-space: nowrap;
+}
+.property-space-callout-action {
+  margin-top: 0.625rem;
 }
 .property-space-lease {
   display: block;
@@ -461,7 +572,12 @@
   text-decoration: underline;
 }
 .property-space-attention {
-  padding: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
   background: var(--warning-soft);
   border-inline-start: 3px solid var(--warning-border);
   margin-block: 1rem;
@@ -869,7 +985,8 @@ a {
 a:hover {
   text-decoration-thickness: 2px;
 }
-.concern-create-link {
+.concern-create-link,
+.property-money-action {
   display: inline-block;
   padding: 0.5rem 0.75rem;
   color: var(--text);
@@ -878,7 +995,8 @@ a:hover {
   border-radius: 0.4375rem;
   text-decoration: none;
 }
-.concern-create-link:hover {
+.concern-create-link:hover,
+.property-money-action:hover {
   background: var(--accent-soft);
 }
 button,
@@ -1440,7 +1558,15 @@ summary {
   flex-basis: 100%;
   margin: 0;
 }
+.property-money-summary-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-block-start: 1rem;
+}
 .property-money-period {
+  margin: 0;
   font-weight: 600;
 }
 .property-money-period > span {
@@ -1766,8 +1892,13 @@ summary {
   margin: 0 0 0.75rem;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.5rem;
+}
+@media (max-width: 1024px) {
+  .directory-coverage-list {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+  }
 }
 .directory-coverage-card {
   box-sizing: border-box;
@@ -1783,6 +1914,15 @@ summary {
   text-decoration: none;
   color: var(--text);
 }
+.directory-coverage-card[data-state="needs_review"],
+.directory-coverage-card[data-state="missing_required_information"] {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  border-inline-start-width: 3px;
+}
+.directory-coverage-card[data-state="not_applicable"] {
+  opacity: 0.72;
+}
 .context-section .directory-coverage-list {
   row-gap: 1rem;
 }
@@ -1795,6 +1935,45 @@ summary {
 }
 .property-overview-status p {
   margin: 0;
+}
+.property-overview-status-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2rem;
+  margin: 0;
+}
+.property-overview-status-facts dt,
+.property-overview-status-facts time {
+  color: var(--muted);
+  font-size: var(--type-small);
+}
+.property-overview-status-facts dd {
+  margin: 0.25rem 0 0;
+  font-weight: 600;
+}
+.property-overview-status-facts time {
+  display: block;
+  font-weight: 400;
+}
+.property-overview-suite-status,
+.property-overview-suite-status .property-overview-status-facts {
+  display: grid;
+  gap: clamp(0.5rem, 2vw, 1.5rem);
+}
+.property-overview-suite-status {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  inline-size: 100%;
+}
+.property-overview-suite-status .property-overview-status-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.property-overview-suite-status ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.property-overview-suite-status li + li {
+  margin-block-start: 0.15rem;
 }
 a.directory-coverage-card:hover {
   background: var(--row-hover);
@@ -1825,6 +2004,22 @@ a.directory-coverage-card:focus-visible {
 .property-card-recognition ul {
   margin: 0;
   padding-left: 1.25rem;
+}
+.property-card-recognition ul.property-card-unit-list {
+  list-style: none;
+  padding-left: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.property-card-unit-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+}
+.record-pill[data-attention="true"] {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
 }
 .context-item-cards {
   display: grid;
@@ -1870,6 +2065,23 @@ a.directory-coverage-card:focus-visible {
 .context-row-facts dd {
   margin: 0.25rem 0 0;
   overflow-wrap: anywhere;
+}
+.owner-property-scheduled,
+.owner-property-history {
+  border-block-start: 1px solid var(--border);
+  margin-block-start: 0.75rem;
+  padding-block-start: 0.75rem;
+}
+.owner-property-history summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+.owner-property-history ul {
+  list-style: none;
+  padding: 0;
+}
+.owner-property-history li + li {
+  border-block-start: 1px solid var(--border);
 }
 .result-card-list {
   display: grid;

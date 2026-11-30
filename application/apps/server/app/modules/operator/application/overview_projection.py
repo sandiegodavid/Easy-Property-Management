@@ -96,6 +96,24 @@ TARGETS = {
 
 def item_view(section, row):
     result = {_camel(key): row[key] for key in FIELDS[section]}
+    if section == "properties":
+        for key in ("ownership", "scheduled_ownership"):
+            period = row.get(key)
+            result[_camel(key)] = (
+                {
+                    _camel(field): period[field]
+                    for field in (
+                        "id",
+                        "share_percent",
+                        "starts_on",
+                        "ends_on",
+                        "relationship_state",
+                    )
+                }
+                if period is not None
+                else None
+            )
+        result["formerOwnershipCount"] = row.get("former_ownership_count", 0)
     if section == "leases":
         result["tenantCount"] = row["tenant_count"]
         result["tenants"] = [

@@ -8,6 +8,10 @@ Each Money property group shows up to three records at a time and has its own pa
 
 Common filters stay visible. Where **More filters** is available, its count shows how many of those filters are applied, even when the section is closed.
 
+From a property's **Money** tab, choose a period and select **View transactions** beside the summary. This opens **Money → Rent** for that property with the same dates in **Due from** and **Due to**.
+
+From an owner's **Money** tab, **View transactions** opens **Money → Owner reports** for that owner with the same dates in **Received from** and **Received to**.
+
 ## Set up rent expectations
 
 1. Execute/review the Lease and select its applicable term.

@@ -27,7 +27,7 @@ class OverviewSources:
     concerns: OwnerConcernSummaryReader
     finance_references: FinanceContextRelations
 
-    def scope(self, connection, subject, instant):
+    def scope(self, connection, subject, instant, *, property_links_only=False):
         properties = self.portfolio.property_scope(connection, subject, as_of=instant)
         spaces, leases, issues, concerns = (
             self.locations.spaces(),
@@ -53,17 +53,18 @@ class OverviewSources:
             if kind == "owner_concern" and subject.kind == "owner":
                 query = query.where(relation.c.owner_party_id == subject.id)
             queries.append(query)
-        if subject.kind == "owner":
-            queries.append(select(literal("party"), literal(subject.id)))
+        party_id = subject.id if subject.kind == "owner" and not property_links_only else None
+        if party_id:
+            queries.append(select(literal("party"), literal(party_id)))
         for relation in (
             self.leases.references(properties),
             self.finance_references.references(properties),
         ):
             queries.append(select(relation.c.entity_type, relation.c.entity_id))
         refs = union_all(*queries).cte("context_references")
-        return ContextScope(properties, refs, subject.id if subject.kind == "owner" else None)
+        return ContextScope(properties, refs, party_id)
 
-    def page(self, connection, section, subject, window):
+    def page(self, connection, section, subject, window, *, property_links_only=False):
         if section in {"properties", "relationships", "spaces"}:
             return getattr(self.portfolio, section)(connection, subject, window)
         readers = {
@@ -73,7 +74,9 @@ class OverviewSources:
             "tasks": self.tasks,
             "concerns": self.concerns,
         }
-        scope = self.scope(connection, subject, window.as_of)
+        scope = self.scope(
+            connection, subject, window.as_of, property_links_only=property_links_only
+        )
         if section in {"communications", "tasks"}:
             tasks = self.tasks.references(scope)
             references = union_all(select(scope.references), select(tasks)).cte(

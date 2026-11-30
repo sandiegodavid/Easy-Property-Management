@@ -13,11 +13,11 @@ import {
   Route,
   useLocation,
   useNavigate,
+  useOutletContext,
   useParams,
   useSearchParams,
 } from "react-router-dom";
 import { useWorkspace } from "./workspace-gate";
-import { propertyUnitsLabel } from "../shared/property-labels";
 import { PageAsOfProvider } from "../shared/page-as-of";
 import {
   destinations,
@@ -54,9 +54,9 @@ import {
   HomeReturn,
   ParentBackLink,
   useParentScroll,
-  useSourceNavigationState,
 } from "../shared/home-navigation";
 import { readResult } from "../workflows/reads";
+import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { hostedMode } from "./hosted-session-state";
 
@@ -231,11 +231,11 @@ function SharedIdentityPage() {
   );
 }
 
-function PendingPage({ title }: { title: string }) {
+function PendingPage({ title, showHeading = true }: { title: string; showHeading?: boolean }) {
   const [params, setParams] = useSearchParams();
   return (
     <>
-      <h2>{title}</h2>
+      {showHeading && <h2>{title}</h2>}
       {["propertyId", "ownerId"].map(
         (key) =>
           params.get(key) && (
@@ -256,6 +256,7 @@ function PendingPage({ title }: { title: string }) {
       )}
       <AsyncRegion
         title={`${title} availability`}
+        showHeading={showHeading}
         state={{
           kind: "unavailable",
           message: "This workflow is scheduled for a later UI slice. No records have been loaded.",
@@ -287,15 +288,11 @@ function DestinationGuard({ id }: { id: string }) {
     <Unavailable />
   );
 }
-function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
-  const sourceNavigationState = useSourceNavigationState();
-  const navigate = useNavigate();
-  const { id = "" } = useParams();
+function useContextOwner(id: string, enabled: boolean) {
   const { scope } = useWorkspace();
-  const property = usePropertyRecord(id, kind === "property");
-  const owner = useQuery({
+  return useQuery({
     queryKey: scope.key("owner-identity", id),
-    enabled: kind === "owner",
+    enabled,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/parties/{party_id}", {
@@ -304,10 +301,21 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
         }),
       ),
   });
+}
+function OwnerDetails() {
+  const owner = useOutletContext<ReturnType<typeof useContextOwner>>();
+  if (owner.error)
+    return <p role="alert">Could not load contact details. Reload the page to try again.</p>;
+  if (!owner.data) return <p role="status">Loading contact details…</p>;
+  return <ContactList party={owner.data} allowAdd allowEditName />;
+}
+function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
+  const { id = "" } = useParams();
+  const property = usePropertyRecord(id, kind === "property");
+  const owner = useContextOwner(id, kind === "owner");
   const [params] = useSearchParams();
   const location = useLocation();
   const sections = kind === "property" ? propertySections : ownerSections;
-  const moneyHref = `/money?${kind === "property" ? "propertyId" : "ownerId"}=${encodeURIComponent(id)}`;
   const navigationState: unknown = location.state;
   if (contextPath({ kind, id }) === "/home") return <Unavailable />;
   return (
@@ -335,31 +343,11 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
               </p>
             )}
           </div>
-          <div className="directory-heading-actions">
-            {kind === "owner" && (
-              <Link
-                to={`/parties?identity=${encodeURIComponent(id)}`}
-                state={{ returnTo: `/owners/${id}/details` }}
-              >
-                Manage contact details
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={() =>
-                void navigate(moneyHref, { state: sourceNavigationState(undefined, moneyHref) })
-              }
-            >
-              View in Money
-            </button>
-          </div>
         </div>
         <nav className="page-tabs" aria-label={`${kind} sections`}>
           {sections.map((section) => (
             <NavLink key={section} state={navigationState} to={`${section}?${params.toString()}`}>
-              {kind === "property" && section === "units" && property.data
-                ? propertyUnitsLabel(property.data.inventoryLayout)
-                : contextSectionLabels[section]}
+              {contextSectionLabels[section]}
             </NavLink>
           ))}
         </nav>
@@ -369,7 +357,7 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
           <Outlet />
         </div>
       ) : (
-        <Outlet />
+        <Outlet context={owner} />
       )}
     </section>
   );
@@ -589,7 +577,9 @@ export function ApplicationShell() {
                       kind === "property" && ["setup", "units"].includes(section) ? (
                         <PropertyDetails tab={section} />
                       ) : section === "documents" ? (
-                        <PendingPage title={section} />
+                        <PendingPage title={section} showHeading={false} />
+                      ) : kind === "owner" && section === "details" ? (
+                        <OwnerDetails />
                       ) : (
                         <ContextOverview kind={kind} tab={section} />
                       )

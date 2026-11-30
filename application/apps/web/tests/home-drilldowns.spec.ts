@@ -195,7 +195,7 @@ test("vacant and unknown totals open exact active-space views with frozen pages 
     );
     const back = page.url();
     await inventory
-      .getByRole("link", { name: "Review occupancy and leasing status", exact: true })
+      .getByRole("link", { name: "Review occupancy and availability", exact: true })
       .click();
     await expect(page).toHaveURL(new RegExp(`/properties/${home.id}/units`));
     await page
@@ -212,7 +212,7 @@ test("vacant and unknown totals open exact active-space views with frozen pages 
   while (true) {
     const inventory = page.getByRole("region", { name: "Home rental-unit inventory", exact: true });
     const current = inventory.getByRole("link", {
-      name: "Review occupancy and leasing status",
+      name: "Review occupancy and availability",
       exact: true,
     });
     await expect(current).toHaveCount(1);
@@ -271,9 +271,9 @@ test("coverage resolves through the actual Space source and acknowledging review
   await page.goto(`/home/collections/information_review?propertyId=${home.id}`);
   await page.getByRole("button", { name: /occupancy information/ }).click();
   await page.getByRole("link", { name: "Review information", exact: true }).click();
-  await expect(page.getByText(/Review occupancy and leasing status\. If either/)).toBeVisible();
+  await expect(page.getByText(/Review occupancy and availability\. If either/)).toBeVisible();
   const source = page.getByRole("link", {
-    name: "Set occupancy and leasing status",
+    name: "Set occupancy and availability",
     exact: true,
   });
   const classificationUrl = `/properties?workflow=portfolio.space.classify&target=${home.spaces[0].id}`;

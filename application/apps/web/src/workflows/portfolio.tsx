@@ -61,6 +61,8 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
         }),
       ),
   });
+  const navigate = useNavigate();
+  const location = useLocation();
   if (result.isPending) return <p role="status">Loading property setup…</p>;
   if (result.error) return <p role="alert">{result.error.message}</p>;
   const item = result.data;
@@ -70,47 +72,32 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
     return (
       <section aria-label={`Property ${unitLabel.toLowerCase()}`} className="property-spaces">
         <PageAsOf asOf={item.asOf} priority={1} />
-        <div className="property-spaces-intro">
-          <p>
-            {unitLabel === "Suites"
-              ? "Manage occupancy and leasing status for each suite."
-              : `Manage occupancy and leasing status for this ${unitLabel.toLowerCase()}.`}
-          </p>
-          {item.status === "active" && item.inventoryLayout === "office_suites" && (
-            <CommandLinks
-              target={id}
-              keys={["portfolio.space.create"]}
-              title="Add suite"
-              labels={{ "portfolio.space.create": "Add suite" }}
-            />
-          )}
-        </div>
-        <dl className="property-space-summary">
-          {[
-            [
-              unitLabel === "Suites" ? "Active suites" : `Active ${unitLabel.toLowerCase()}`,
-              summary.activeSpaceCount,
-            ],
-            ["Occupied", summary.occupiedCount],
-            ["Vacant", summary.vacantCount],
-            ["Needs classification", summary.unknownOccupancyCount],
-            ["Open for leasing now", summary.availableNowCount],
-            ["Open for leasing later", summary.availableLaterCount],
-          ].map(([name, count]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>{count}</dd>
-            </div>
-          ))}
-        </dl>
+        {item.spaces.length > 1 && (
+          <dl className="property-space-summary">
+            {[
+              [
+                unitLabel === "Suites" ? "Active suites" : `Active ${unitLabel.toLowerCase()}`,
+                summary.activeSpaceCount,
+              ],
+              ["Occupied", summary.occupiedCount],
+              ["Vacant", summary.vacantCount],
+              [
+                "Needs review",
+                item.spaces.filter((space) => space.attentionReasons.length > 0).length,
+              ],
+              ["Available now", summary.availableNowCount],
+              ["Available later", summary.availableLaterCount],
+            ].map(([name, count]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{count}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <div className="property-space-grid">
           {item.spaces.map((space) => (
-            <SpaceRecord
-              key={space.id}
-              space={space}
-              propertyId={id}
-              allowSuiteLifecycle={item.inventoryLayout === "office_suites"}
-            />
+            <SpaceRecord key={space.id} space={space} />
           ))}
         </div>
         {!item.spaces.length && <p>No {unitLabel.toLowerCase()} recorded.</p>}
@@ -148,64 +135,105 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
         />
         {item.notes && <p className="property-details-notes">{item.notes}</p>}
       </section>
+      {item.inventoryLayout === "office_suites" && (
+        <section className="property-details-panel" aria-label="Suites">
+          <h3>Suites</h3>
+          {item.spaces.length > 0 ? (
+            <div className="property-space-grid">
+              {item.spaces.map((space) => (
+                <article
+                  key={space.id}
+                  className="property-space-card"
+                  aria-label={space.displayName}
+                >
+                  <header className="property-space-header">
+                    <div>
+                      <div className="property-space-title-row">
+                        <h4>{space.displayName}</h4>
+                        {space.status === "active" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!scope.canWrite}
+                              onClick={() => {
+                                void navigate(workflowUrl("portfolio.space.patch", id, space.id), {
+                                  state: { returnTo: location.pathname + location.search },
+                                });
+                              }}
+                            >
+                              Edit Suite
+                            </button>
+                            <CommandLinks
+                              collapsible={false}
+                              asButtons
+                              target={id}
+                              child={space.id}
+                              keys={["portfolio.space.archive"]}
+                              title={`Actions for ${space.displayName}`}
+                              labels={{ "portfolio.space.archive": "Archive Suite" }}
+                            />
+                          </>
+                        )}
+                        {space.status === "archived" && (
+                          <CommandLinks
+                            collapsible={false}
+                            asButtons
+                            target={id}
+                            child={space.id}
+                            keys={["portfolio.space.restore"]}
+                            title="Restore suite"
+                            labels={{ "portfolio.space.restore": "Restore Suite" }}
+                          />
+                        )}
+                      </div>
+                      {space.suiteOrFloor && <p>{space.suiteOrFloor}</p>}
+                    </div>
+                    <span className="property-space-lifecycle">{statusLabel(space.status)}</span>
+                  </header>
+                  {space.notes && <p className="property-space-note">{space.notes}</p>}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p>No suites recorded.</p>
+          )}
+        </section>
+      )}
       <div className="property-details-panel">
         <History kind="property" id={id} presentation="timeline" />
       </div>
     </section>
   );
 }
-function SpaceRecord({
-  space,
-  propertyId,
-  allowSuiteLifecycle,
-}: {
-  space: Space;
-  propertyId: string;
-  allowSuiteLifecycle: boolean;
-}) {
+function SpaceRecord({ space }: { space: Space }) {
   const { scope } = useWorkspace();
   const navigate = useNavigate();
   const location = useLocation();
-  const unit = rentableUnitLabel(space.spaceKind);
-  const unitTitle = `${unit[0].toUpperCase()}${unit.slice(1)}`;
   const attentionLabels = {
-    availability_unknown: "Leasing status hasn’t been classified.",
-    occupancy_unknown: "Occupancy hasn’t been classified.",
+    availability_unknown: "Availability hasn’t been set.",
+    occupancy_unknown: "Occupancy hasn’t been set.",
     source_conflict: "Status records conflict and need review.",
     missing_status_record: "A required status record is missing.",
   };
+  const unknownOccupancy = space.currentOccupancy.occupancyStatus === "unknown";
+  const unknownLeasing = space.availability.effectiveStatus === "unknown";
+  const manualOccupancy = space.currentOccupancy.sourceKind === "manual";
+  const manualLeasing = space.availability.sourceKind === "manual";
+  const occupancyNeedsReview = space.attentionReasons.some(
+    (reason) => reason.code === "occupancy_unknown",
+  );
+  const leasingNeedsReview = space.attentionReasons.some(
+    (reason) => reason.code === "availability_unknown",
+  );
+  const otherAttentionReasons = space.attentionReasons.filter(
+    (reason) => reason.code !== "occupancy_unknown" && reason.code !== "availability_unknown",
+  );
   return (
     <article className="property-space-card" aria-label={space.displayName}>
       <header className="property-space-header">
         <div>
           <div className="property-space-title-row">
             <h4>{space.displayName}</h4>
-            {space.status === "active" && (
-              <>
-                <button
-                  type="button"
-                  disabled={!scope.canWrite}
-                  onClick={() => {
-                    void navigate(workflowUrl("portfolio.space.patch", propertyId, space.id), {
-                      state: { returnTo: location.pathname + location.search },
-                    });
-                  }}
-                >
-                  Edit {unitTitle}
-                </button>
-                {allowSuiteLifecycle && space.spaceKind === "office_suite" && (
-                  <CommandLinks
-                    collapsible={false}
-                    asButtons
-                    target={propertyId}
-                    child={space.id}
-                    keys={["portfolio.space.archive"]}
-                    title={`Actions for ${space.displayName}`}
-                    labels={{ "portfolio.space.archive": `Archive ${unitTitle}` }}
-                  />
-                )}
-              </>
-            )}
           </div>
           {(statusLabel(space.spaceKind).toLowerCase() !== space.displayName.toLowerCase() ||
             space.suiteOrFloor) && (
@@ -217,97 +245,16 @@ function SpaceRecord({
         </div>
         <span className="property-space-lifecycle">{statusLabel(space.status)}</span>
       </header>
-      <dl className="property-space-status">
-        <div>
-          <dt className="property-space-status-label">
-            Occupancy
-            {space.status === "active" && space.currentOccupancy.sourceKind === "manual" && (
-              <div className="property-space-occupancy-update">
-                <CommandLinks
-                  collapsible={false}
-                  asButtons
-                  target={space.id}
-                  keys={["portfolio.occupancy.change"]}
-                  title="Update occupancy"
-                  labels={{ "portfolio.occupancy.change": "Update occupancy" }}
-                />
-              </div>
-            )}
-          </dt>
-          <dd>
-            {statusLabel(space.currentOccupancy.occupancyStatus)}
-            {space.currentOccupancy.sourceKind === "lease" && space.currentOccupancy.sourceId && (
-              <Link
-                className="property-space-lease"
-                to={`/leases/${space.currentOccupancy.sourceId}`}
-              >
-                View lease
-              </Link>
-            )}
-            {space.currentOccupancy.sourceKind === "lease" && (
-              <span className="property-space-note">Managed by lease</span>
-            )}
-            {space.status === "active" && space.currentOccupancy.sourceKind === "manual" && (
-              <div className="property-space-occupancy-correction">
-                <CommandLinks
-                  collapsible={false}
-                  asButtons
-                  target={space.id}
-                  child={space.currentOccupancy.id}
-                  keys={["portfolio.occupancy.correct"]}
-                  title="Correct an occupancy error"
-                  labels={{ "portfolio.occupancy.correct": "Correct an error" }}
-                />
-              </div>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="property-space-status-label">
-            Leasing status
-            {space.status === "active" && space.availability.sourceKind === "manual" && (
-              <button
-                type="button"
-                disabled={!scope.canWrite}
-                className="property-space-primary"
-                onClick={() => {
-                  void navigate(workflowUrl("portfolio.availability.change", space.id), {
-                    state: { returnTo: location.pathname + location.search },
-                  });
-                }}
-              >
-                Change leasing status
-              </button>
-            )}
-          </dt>
-          <dd>
-            {statusLabel(space.availability.effectiveStatus)}
-            {space.availability.effectiveStatus === "available_on" &&
-              space.availability.availableOn && (
-                <time className="property-space-date" dateTime={space.availability.availableOn}>
-                  {space.availability.availableOn}
-                </time>
-              )}
-            {space.availability.note && (
-              <span className="property-space-note">{space.availability.note}</span>
-            )}
-            {space.availability.recordedStatus !== space.availability.effectiveStatus && (
-              <span className="property-space-note">
-                Recorded leasing intention: {statusLabel(space.availability.recordedStatus)}
-              </span>
-            )}
-          </dd>
-        </div>
-      </dl>
-      {space.notes && <p className="property-space-note">{space.notes}</p>}
-      {space.attentionReasons.length > 0 && (
+      {otherAttentionReasons.length > 0 && (
         <div className="property-space-attention">
-          <strong>Needs review</strong>
-          <ul>
-            {space.attentionReasons.map((reason, index) => (
-              <li key={index}>{attentionLabels[reason.code]}</li>
-            ))}
-          </ul>
+          <div>
+            <strong>Needs review</strong>
+            <ul>
+              {otherAttentionReasons.map((reason, index) => (
+                <li key={index}>{attentionLabels[reason.code]}</li>
+              ))}
+            </ul>
+          </div>
           {space.status === "active" && (
             <button
               type="button"
@@ -324,21 +271,143 @@ function SpaceRecord({
           )}
         </div>
       )}
-      {allowSuiteLifecycle && space.spaceKind === "office_suite" && space.status === "archived" && (
-        <div className="property-space-actions">
-          <CommandLinks
-            collapsible={false}
-            asButtons
-            target={propertyId}
-            child={space.id}
-            keys={["portfolio.space.restore"]}
-            title={`Restore ${unit}`}
-            labels={{
-              "portfolio.space.restore": `Restore ${unit}`,
-            }}
-          />
+      <dl className="property-space-status">
+        <div
+          className="property-space-status-item"
+          data-needs-review={occupancyNeedsReview ? "true" : undefined}
+        >
+          <dt>Occupancy</dt>
+          <dd>
+            <div className="property-space-value-row">
+              <span>
+                {unknownOccupancy ? "Not set" : statusLabel(space.currentOccupancy.occupancyStatus)}
+              </span>
+              {space.status === "active" && manualOccupancy && !occupancyNeedsReview && (
+                <div className="property-space-value-actions">
+                  <div className="property-space-occupancy-update">
+                    <CommandLinks
+                      collapsible={false}
+                      asButtons
+                      target={space.id}
+                      keys={["portfolio.occupancy.change"]}
+                      title="Update occupancy"
+                      labels={{ "portfolio.occupancy.change": "Update occupancy" }}
+                    />
+                  </div>
+                  {!unknownOccupancy && (
+                    <div className="property-space-occupancy-correction">
+                      <CommandLinks
+                        collapsible={false}
+                        asButtons
+                        target={space.id}
+                        child={space.currentOccupancy.id}
+                        keys={["portfolio.occupancy.correct"]}
+                        title="Correct an occupancy error"
+                        labels={{ "portfolio.occupancy.correct": "Correct an error" }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {occupancyNeedsReview && (
+              <>
+                <span className="property-space-note">{attentionLabels.occupancy_unknown}</span>
+                {space.status === "active" && manualOccupancy && (
+                  <div className="property-space-callout-action">
+                    <button
+                      type="button"
+                      disabled={!scope.canWrite}
+                      className="property-space-primary"
+                      onClick={() => {
+                        void navigate(workflowUrl("portfolio.occupancy.change", space.id), {
+                          state: { returnTo: location.pathname + location.search },
+                        });
+                      }}
+                    >
+                      Set occupancy
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+            {space.currentOccupancy.sourceKind === "lease" && space.currentOccupancy.sourceId && (
+              <Link
+                className="property-space-lease"
+                to={`/leases/${space.currentOccupancy.sourceId}`}
+              >
+                View lease
+              </Link>
+            )}
+            {space.currentOccupancy.sourceKind === "lease" && (
+              <span className="property-space-note">Managed by lease</span>
+            )}
+          </dd>
         </div>
-      )}
+        <div
+          className="property-space-status-item"
+          data-needs-review={leasingNeedsReview ? "true" : undefined}
+        >
+          <dt>Availability</dt>
+          <dd>
+            <div className="property-space-value-row">
+              <span>
+                {unknownLeasing ? "Not set" : statusLabel(space.availability.effectiveStatus)}
+              </span>
+              {space.status === "active" && manualLeasing && !leasingNeedsReview && (
+                <button
+                  type="button"
+                  disabled={!scope.canWrite}
+                  className="property-space-primary"
+                  onClick={() => {
+                    void navigate(workflowUrl("portfolio.availability.change", space.id), {
+                      state: { returnTo: location.pathname + location.search },
+                    });
+                  }}
+                >
+                  Change availability
+                </button>
+              )}
+            </div>
+            {leasingNeedsReview && (
+              <>
+                <span className="property-space-note">{attentionLabels.availability_unknown}</span>
+                {space.status === "active" && manualLeasing && (
+                  <div className="property-space-callout-action">
+                    <button
+                      type="button"
+                      disabled={!scope.canWrite}
+                      className="property-space-primary"
+                      onClick={() => {
+                        void navigate(workflowUrl("portfolio.availability.change", space.id), {
+                          state: { returnTo: location.pathname + location.search },
+                        });
+                      }}
+                    >
+                      Set availability
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+            {space.availability.effectiveStatus === "available_on" &&
+              space.availability.availableOn && (
+                <time className="property-space-date" dateTime={space.availability.availableOn}>
+                  {formatDate(space.availability.availableOn)}
+                </time>
+              )}
+            {space.availability.note && (
+              <span className="property-space-note">{space.availability.note}</span>
+            )}
+            {space.availability.recordedStatus !== space.availability.effectiveStatus && (
+              <span className="property-space-note">
+                Recorded availability intention: {statusLabel(space.availability.recordedStatus)}
+              </span>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {space.notes && <p className="property-space-note">{space.notes}</p>}
       {space.scheduledOccupancyTimeline.length > 0 && (
         <section className="property-space-scheduled" aria-label="Scheduled occupancy">
           <h5>Scheduled occupancy</h5>
@@ -525,7 +594,13 @@ export function PortfolioCommand() {
     changingLeasing || changingOccupancy
       ? {
           ...definition,
-          title: changingLeasing ? "Change leasing status" : definition.title,
+          title: changingLeasing
+            ? source.data?.space?.availability.effectiveStatus === "unknown"
+              ? "Set availability"
+              : "Change availability"
+            : source.data?.space?.currentOccupancy.occupancyStatus === "unknown"
+              ? "Set occupancy"
+              : definition.title,
           schema: {
             ...definition.schema,
             properties: {
@@ -599,14 +674,14 @@ export function PortfolioCommand() {
                 </p>
                 <p>
                   Update the property name, address and notes. Ownership, rental units, occupancy,
-                  leasing status and lease records stay unchanged.
+                  availability and lease records stay unchanged.
                 </p>
               </section>
             </>
           )}
           {(editingRental || archivingRental) && source.data?.property && selectedUnit && (
             <>
-              <ParentBackLink to={`/properties/${source.data.property.id}/units`}>
+              <ParentBackLink to={`/properties/${source.data.property.id}/setup`}>
                 ← Back to {source.data.property.displayName}
               </ParentBackLink>
               <section
@@ -625,7 +700,7 @@ export function PortfolioCommand() {
                     <dd>{statusLabel(selectedUnit.currentOccupancy.occupancyStatus)}</dd>
                   </div>
                   <div>
-                    <dt>Current leasing status</dt>
+                    <dt>Current availability</dt>
                     <dd>{statusLabel(selectedUnit.availability.effectiveStatus)}</dd>
                   </div>
                 </dl>
@@ -644,7 +719,7 @@ export function PortfolioCommand() {
                   </div>
                 ) : (
                   <p>
-                    Update the name, suite or floor, and notes. Occupancy, leasing status and lease
+                    Update the name, suite or floor, and notes. Occupancy, availability and lease
                     records stay unchanged.
                   </p>
                 )}
@@ -668,7 +743,7 @@ export function PortfolioCommand() {
                     <dd>{statusLabel(source.data.space.currentOccupancy.occupancyStatus)}</dd>
                   </div>
                   <div>
-                    <dt>Current leasing status</dt>
+                    <dt>Current availability</dt>
                     <dd>{statusLabel(source.data.space.availability.effectiveStatus)}</dd>
                     {source.data.space.availability.effectiveStatus === "available_on" &&
                       source.data.space.availability.availableOn && (
@@ -684,8 +759,8 @@ export function PortfolioCommand() {
                   {classifying
                     ? "Set only the information that needs classification. Leave an already classified status unchanged."
                     : changingOccupancy
-                      ? `Occupancy records whether this ${unit} is occupied or vacant. Changing it does not change leasing status or an existing lease. Lease-managed occupancy must be changed through Leasing.`
-                      : `Leasing status describes whether this ${unit} is open to a new tenancy. Changing it does not change occupancy or an existing lease.`}
+                      ? `Occupancy records whether this ${unit} is occupied or vacant. Changing it does not change availability or an existing lease. Lease-managed occupancy must be changed through Leasing.`
+                      : `Availability describes whether this ${unit} is open to a new tenancy. Changing it does not change occupancy or an existing lease.`}
                 </p>
               </section>
             </>
@@ -739,7 +814,7 @@ export function PortfolioCommand() {
             : (editingProperty || changingOwners) && source.data?.property
               ? `/properties/${source.data.property.id}/${changingOwners ? "overview" : "setup"}`
               : (editingRental || archivingRental) && source.data?.property
-                ? `/properties/${source.data.property.id}/units`
+                ? `/properties/${source.data.property.id}/setup`
                 : undefined
         }
       />

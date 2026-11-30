@@ -26709,6 +26709,62 @@
         "title": "OwnerReportRecoveryResponse",
         "type": "object"
       },
+      "OwnershipPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "endsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endson"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "relationshipState": {
+            "enum": [
+              "current",
+              "former",
+              "scheduled"
+            ],
+            "title": "Relationshipstate",
+            "type": "string"
+          },
+          "sharePercent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sharepercent"
+          },
+          "startsOn": {
+            "format": "date",
+            "title": "Startson",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "sharePercent",
+          "startsOn",
+          "endsOn",
+          "relationshipState"
+        ],
+        "title": "OwnershipPeriod",
+        "type": "object"
+      },
       "OwnershipReplaceRequest": {
         "additionalProperties": false,
         "properties": {
@@ -29071,10 +29127,36 @@
             "title": "Displayname",
             "type": "string"
           },
+          "formerOwnershipCount": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Formerownershipcount",
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "ownership": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnershipPeriod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scheduledOwnership": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnershipPeriod"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -33294,15 +33376,15 @@
         },
         "required": [
           "id",
-          "propertyId",
-          "propertyName",
-          "ownerKind",
           "sharePercent",
-          "partyId",
-          "ownerName",
           "startsOn",
           "endsOn",
           "relationshipState",
+          "propertyId",
+          "propertyName",
+          "ownerKind",
+          "partyId",
+          "ownerName",
           "target"
         ],
         "title": "RelationshipItem",
@@ -63638,6 +63720,33 @@
           },
           {
             "in": "query",
+            "name": "relationshipPropertyId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Relationshippropertyid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currentPropertyActivity",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Currentpropertyactivity",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -64051,6 +64160,33 @@
                 }
               ],
               "title": "Section"
+            }
+          },
+          {
+            "in": "query",
+            "name": "relationshipPropertyId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Relationshippropertyid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currentPropertyActivity",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Currentpropertyactivity",
+              "type": "boolean"
             }
           },
           {

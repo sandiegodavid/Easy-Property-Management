@@ -80,19 +80,33 @@ function ContactRow({
   );
 }
 
-export function ContactList({ party, allowAdd = false }: { party: Person; allowAdd?: boolean }) {
+export function ContactList({
+  party,
+  allowAdd = false,
+  allowEditName = false,
+}: {
+  party: Person;
+  allowAdd?: boolean;
+  allowEditName?: boolean;
+}) {
   const active = party.contactMethods?.filter((contact) => contact.status === "active") ?? [];
   const archived = party.contactMethods?.filter((contact) => contact.status === "archived") ?? [];
   return (
     <section className="person-detail-panel" aria-label="Contact details">
       <header className="person-detail-section-heading">
         <h3>Contact details</h3>
-        {allowAdd && !party.archivedAt && (
+        {(allowAdd || allowEditName) && !party.archivedAt && (
           <CommandLinks
             target={party.id}
-            keys={["party.contact.add"]}
-            labels={{ "party.contact.add": "Add contact details" }}
-            title="Add contact"
+            keys={[
+              ...(allowAdd ? ["party.contact.add"] : []),
+              ...(allowEditName ? ["party.patch"] : []),
+            ]}
+            labels={{
+              "party.contact.add": "Add contact details",
+              "party.patch": "Edit name and identity",
+            }}
+            title="Contact record actions"
             asButtons
             collapsible={false}
           />

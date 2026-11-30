@@ -67,9 +67,7 @@ test("property leases group drafts by rental with bounded pages and contextual c
     "More leases may appear under the same rental unit on the next page.",
   );
   await expect(section).not.toContainText("agreements");
-  await expect(
-    section.getByRole("checkbox", { name: "Include past, future and draft leases" }),
-  ).toBeChecked();
+  await expect(section.getByRole("checkbox", { name: "Current leases only" })).not.toBeChecked();
   const links = section.getByRole("link", { name: "View lease", exact: true });
   await expect(links).toHaveCount(10);
   const firstPage = await links.evaluateAll((items) =>
@@ -90,11 +88,6 @@ test("property leases group drafts by rental with bounded pages and contextual c
     }, theme);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      expect(
-        await section
-          .getByRole("heading", { name: "Leases", exact: true })
-          .evaluate((element) => element.getBoundingClientRect().height),
-      ).toBeLessThan(40);
       expect(await section.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
         true,
       );
@@ -123,11 +116,9 @@ test("property leases group drafts by rental with bounded pages and contextual c
     new Set([...leaseIds].map((id) => `/leases/${id}/details`)),
   );
   const scopeHistoryLength = await page.evaluate(() => history.length);
-  await section.getByRole("checkbox", { name: "Include past, future and draft leases" }).click();
+  await section.getByRole("checkbox", { name: "Current leases only" }).click();
   expect(await page.evaluate(() => history.length)).toBe(scopeHistoryLength);
-  await expect(
-    section.getByRole("checkbox", { name: "Include past, future and draft leases" }),
-  ).not.toBeChecked();
+  await expect(section.getByRole("checkbox", { name: "Current leases only" })).toBeChecked();
   await expect(section).toContainText("0 matching leases");
   await expect(links).toHaveCount(0);
   const firstGroup = section.getByRole("region", {
@@ -167,15 +158,13 @@ test("property overview shares review cards, puts them first and identifies suit
   ).toHaveCount(0);
   await expect(page.locator(".context-section").first()).toHaveAttribute("id", "coverage");
   const cards = section.getByRole("listitem");
-  await expect(cards).toHaveCount(9);
+  await expect(cards).toHaveCount(3);
   await expect(cards.first()).toContainText("Missing required information");
   await expect(section).toContainText("3 items need review");
   for (const suite of ["Suite 201", "Suite 202"]) {
-    await expect(cards.filter({ hasText: suite })).toHaveCount(4);
+    await expect(cards.filter({ hasText: suite })).toHaveCount(1);
   }
-  const inactive = cards.filter({ hasText: "Not applicable" });
-  expect(await inactive.count()).toBeGreaterThan(0);
-  await expect(inactive.locator("a")).toHaveCount(0);
+  await expect(cards.filter({ hasText: "Not applicable" })).toHaveCount(0);
   await expect(section).not.toContainText(/coverage/i);
   for (const hidden of ["Suites", "Leases", "Money", "Maintenance", "Communications"]) {
     await expect(page.getByRole("region", { name: hidden, exact: true })).toHaveCount(0);
@@ -187,11 +176,22 @@ test("property overview shares review cards, puts them first and identifies suit
     .first();
   await expect(ownerDates.getByText("From", { exact: true })).toBeVisible();
   await expect(ownerDates).not.toContainText(/\d{4}-\d{2}-\d{2}/);
-  await expect(
-    page.getByRole("region", { name: "Property status summary", exact: true }),
-  ).toContainText("2 active suites");
+  const status = page.getByRole("region", { name: "Property status summary", exact: true });
+  await expect(status).toContainText("2 active suites");
+  const statusGroups = status.locator("dl > div");
+  await expect(statusGroups.nth(0)).toContainText("Occupancy");
+  await expect(statusGroups.nth(0)).toContainText("2 need classification");
+  await expect(statusGroups.nth(1)).toContainText("Availability");
+  await expect(statusGroups.nth(1)).toContainText("0 available later");
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    const groupTops = await statusGroups.evaluateAll((groups) =>
+      groups.map((group) => group.getBoundingClientRect().top),
+    );
+    expect(groupTops[0]).toBe(groupTops[1]);
+    expect(await status.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true,
+    );
     expect(await section.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
       true,
     );
@@ -227,7 +227,7 @@ test("property overview shares review cards, puts them first and identifies suit
     .filter({ hasText: "Suite 202" })
     .getByRole("link", { name: "Review Occupancy Suite 202 Recorded", exact: true })
     .click();
-  await expect(page).toHaveURL(`/coverage/space/${item.spaces[1].id}/occupancy`);
+  await expect(page).toHaveURL(`/properties/${item.id}/units`);
 });
 
 test("relationship cards link to the other record by name without self-links or IDs", async ({
@@ -256,13 +256,210 @@ test("relationship cards link to the other record by name without self-links or 
     .getByRole("link", { name: "Relationship client owner", exact: true })
     .click();
   await expect(page).toHaveURL(`/owners/${ownerId}/overview`);
-  const relationships = page.getByRole("region", { name: "Relationships", exact: true });
+  await page
+    .getByRole("navigation", { name: "owner sections" })
+    .getByRole("link", { name: "Properties", exact: true })
+    .click();
+  const properties = page.getByRole("region", { name: "Properties", exact: true });
   await expect(
-    relationships.getByRole("link", { name: mixed.displayName, exact: true }),
+    properties.getByRole("link", { name: mixed.displayName, exact: true }),
   ).toHaveAttribute("href", `/properties/${mixed.id}/overview`);
-  await expect(relationships).not.toContainText("View source property");
-  await relationships.getByRole("link", { name: mixed.displayName, exact: true }).click();
+  await expect(properties).not.toContainText("View source property");
+  await properties.getByRole("link", { name: mixed.displayName, exact: true }).click();
   await expect(page).toHaveURL(`/properties/${mixed.id}/overview`);
+});
+
+test("owner property cards show the current share and disclose earlier periods", async ({
+  page,
+  request,
+}) => {
+  const created = await request.post("/__test__/historical-owner");
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const item = (await created.json()) as Schema["PropertyMutationResponse"];
+  const ownerId = item.ownerships[0].partyId!;
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const changed = await request.put(`/api/properties/${item.id}/ownerships`, {
+    data: {
+      expectedPropertyRevision: item.propertyRevision,
+      effectiveOn: today,
+      ownerships: [{ ownerKind: "client_owner", partyId: ownerId, sharePercent: 100 }],
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(changed.ok(), await changed.text()).toBeTruthy();
+  let historyReads = 0;
+  await page.route("**/api/operator/owners/*/overview?*", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("relationshipPropertyId") === item.id)
+      historyReads++;
+    await route.continue();
+  });
+  await page.goto(`/owners/${ownerId}/properties`);
+  const properties = page.getByRole("region", { name: "Properties", exact: true });
+  const card = properties.getByRole("listitem").filter({ hasText: item.displayName }).first();
+  await expect(card.getByText("Current", { exact: true })).toBeVisible();
+  await expect(card.getByText("100%", { exact: true })).toBeVisible();
+  await expect(card.getByText("Ongoing", { exact: true })).toBeVisible();
+  await expect(card.getByText("Not recorded", { exact: true })).toHaveCount(0);
+  expect(historyReads).toBe(0);
+  await card.getByText("Ownership history", { exact: true }).press("Enter");
+  await expect(card.getByText("Not recorded", { exact: true })).toBeVisible();
+  expect(historyReads).toBe(1);
+  await card.getByText("Ownership history", { exact: true }).click();
+  await expect(card.getByText("Not recorded", { exact: true })).toHaveCount(0);
+
+  const scope = page.getByRole("combobox", { name: "Ownership status", exact: true });
+  await expect(scope.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+  await scope.selectOption("all");
+  await expect(page).toHaveURL(/relationshipScope=all/);
+  await expect(card.getByText("Current", { exact: true })).toBeVisible();
+  await scope.selectOption("former");
+  await expect(card.getByText("Former", { exact: true })).toBeVisible();
+  await expect(card.getByText("Not recorded", { exact: true })).toBeVisible();
+
+  const tabs = page.getByRole("navigation", { name: "owner sections", exact: true });
+  const [overviewRequest] = await Promise.all([
+    page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === `/api/operator/owners/${ownerId}/overview` &&
+        !url.searchParams.has("section")
+      );
+    }),
+    tabs.getByRole("link", { name: "Overview", exact: true }).click(),
+  ]);
+  expect(new URL(overviewRequest.url()).searchParams.get("relationshipScope")).toBe("current");
+  await expect(page.getByRole("region", { name: "Tasks section", exact: true })).toBeVisible();
+  await expect(scope).toHaveCount(0);
+  await tabs.getByRole("link", { name: "Properties", exact: true }).click();
+  await expect(scope).toHaveValue("former");
+});
+
+test("owner activity stays with current properties while former property cards lead to history", async ({
+  page,
+  request,
+}) => {
+  const created = await request.post("/__test__/historical-owner");
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const former = (await created.json()) as Schema["PropertyMutationResponse"];
+  const ownerId = former.ownerships[0].partyId!;
+  const current = await property(request, "Current owner activity property", [ownerId]);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const transfer = await request.put(`/api/properties/${former.id}/ownerships`, {
+    data: {
+      expectedPropertyRevision: former.propertyRevision,
+      effectiveOn: today,
+      ownerships: [{ ownerKind: "local_operator" }],
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(transfer.ok(), await transfer.text()).toBeTruthy();
+
+  for (const [item, subject] of [
+    [former, "Former property call"],
+    [current, "Current property call"],
+  ] as const) {
+    const conversation = await request.post("/api/communications", {
+      data: {
+        subject,
+        body: "Owner called about their property.",
+        channel: "phone",
+        direction: "inbound",
+        occurredTimezone: "America/Los_Angeles",
+        record: true,
+        participants: [{ partyId: ownerId, role: "sender" }],
+        links: [{ entityType: "property", entityId: item.id }],
+        expectedRevision: 0,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+    expect(conversation.ok(), await conversation.text()).toBeTruthy();
+    const issueResponse = await request.post("/api/maintenance-issues", {
+      data: {
+        propertyId: item.id,
+        summary: `${item.displayName} cancelled issue`,
+        description: "Reported issue was withdrawn.",
+        category: "plumbing",
+        reporter: { role: "manager", subjectKind: "local_operator" },
+        expectedRevision: 0,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+    expect(issueResponse.ok(), await issueResponse.text()).toBeTruthy();
+    const issue = (await issueResponse.json()) as Schema["IssueCommandResponse"];
+    const cancelled = await request.post(`/api/maintenance-issues/${issue.id}/cancel`, {
+      data: {
+        reason: "Report withdrawn",
+        confirmed: true,
+        expectedRevision: issue.revision,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+    expect(cancelled.ok(), await cancelled.text()).toBeTruthy();
+  }
+
+  await page.goto(`/owners/${ownerId}/properties?relationshipScope=former`);
+  const tabs = page.getByRole("navigation", { name: "owner sections", exact: true });
+  const status = page.getByRole("combobox", { name: "Ownership status", exact: true });
+  await expect(status).toHaveValue("former");
+  for (const [label, section] of [
+    ["Leases", "leases"],
+    ["Money", "money"],
+    ["Maintenance", "maintenance"],
+    ["Conversations", "communications"],
+  ]) {
+    const [activityRequest] = await Promise.all([
+      page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return (
+          url.pathname === `/api/operator/owners/${ownerId}/overview` &&
+          url.searchParams.get("section") === section
+        );
+      }),
+      tabs.getByRole("link", { name: label, exact: true }).click(),
+    ]);
+    const scope = new URL(activityRequest.url()).searchParams;
+    expect(scope.get("relationshipScope")).toBe("current");
+    expect(scope.get("currentPropertyActivity")).toBe("true");
+    await expect(status).toHaveCount(0);
+    if (section === "maintenance") {
+      await expect(
+        page.getByRole("heading", { name: `${current.displayName} cancelled issue`, exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: `${former.displayName} cancelled issue`, exact: true }),
+      ).toHaveCount(0);
+    }
+  }
+  await expect(
+    page.getByRole("heading", { name: "Current property call", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Former property call", exact: true }),
+  ).toHaveCount(0);
+
+  await tabs.getByRole("link", { name: "Properties", exact: true }).click();
+  await expect(status).toHaveValue("former");
+  await page.getByRole("link", { name: former.displayName, exact: true }).click();
+  await expect(page).toHaveURL(`/properties/${former.id}/overview?relationshipScope=all`);
+  const propertyTabs = page.getByRole("navigation", { name: "property sections", exact: true });
+  await propertyTabs.getByRole("link", { name: "Maintenance", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: `${former.displayName} cancelled issue`, exact: true }),
+  ).toBeVisible();
+  await propertyTabs.getByRole("link", { name: "Conversations", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Former property call", exact: true }),
+  ).toBeVisible();
 });
 
 test("property content scrolls without moving the top area", async ({ page, request }) => {
@@ -324,6 +521,12 @@ test("applying a money period preserves the property scroll position while loadi
     Math.abs((await content.evaluate((element) => element.scrollTop)) - before),
   ).toBeLessThanOrEqual(2);
   await expect(money.getByLabel("Money through")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "View in Money", exact: true })).toHaveCount(0);
+  await money.getByRole("link", { name: "View transactions", exact: true }).click();
+  await expect(page).toHaveURL(`/money?propertyId=${item.id}&dueFrom=2026-02-01&dueTo=2026-02-28`);
+  const rent = page.getByRole("region", { name: "Rent records", exact: true });
+  await expect(rent.getByLabel("Due from", { exact: true })).toHaveValue("2026-02-01");
+  await expect(rent.getByLabel("Due to", { exact: true })).toHaveValue("2026-02-28");
 });
 
 test.describe("page capture time", () => {
@@ -496,8 +699,10 @@ test("property cards show the scheduled leasing date", async ({ page, request })
   const card = page.getByRole("listitem").filter({
     has: page.getByRole("heading", { name: "Scheduled leasing date", exact: true }),
   });
-  await expect(card).toContainText("Open for leasing later · 2099-05-01");
-  await expect(card).toContainText("Active · Single-family home · Whole home · Managed for owner");
+  await expect(card).toContainText("Available later · 2099-05-01");
+  for (const badge of ["Active", "Single-family home", "Whole home", "Managed for owner"]) {
+    await expect(card.locator(".record-pill", { hasText: badge })).toBeVisible();
+  }
   await expect(card).not.toContainText("single_family_home");
   await expect(card).not.toContainText("available_on");
 });
@@ -691,13 +896,12 @@ test("property owner counts include You and co-owners", async ({ page, request }
   await expect(tenCard).not.toContainText("No status attention");
   await expect(
     tenCard.getByText("Occupancy or leasing status needs review", { exact: true }),
-  ).toBeVisible();
-  const statusReview = tenCard.locator("p").filter({
-    hasText: "Occupancy or leasing status needs review",
-  });
-  await expect(
-    statusReview.getByRole("link", { name: "Review status for Ownership counts Ten", exact: true }),
-  ).toHaveAttribute("href", `/properties/${ten.id}/units`);
+  ).toHaveCount(0);
+  const occupancyCard = coverage.getByRole("listitem").filter({ hasText: "Occupancy" });
+  await expect(occupancyCard.getByRole("link")).toHaveAttribute(
+    "href",
+    `/properties/${ten.id}/units`,
+  );
   await expect(
     tenCard.getByRole("link", { name: "View information review", exact: true }),
   ).toHaveCount(0);
@@ -705,12 +909,7 @@ test("property owner counts include You and co-owners", async ({ page, request }
   const notApplicable = coverage.getByRole("listitem").filter({
     has: page.getByText("Not applicable", { exact: true }),
   });
-  expect(await notApplicable.count()).toBeGreaterThan(0);
-  await expect(notApplicable.getByRole("link")).toHaveCount(0);
-  const inactiveCard = notApplicable.first().locator(".directory-coverage-card");
-  await expect(inactiveCard).toBeVisible();
-  await inactiveCard.click();
-  await expect(page).toHaveURL(/\/properties\?q=Ownership/);
+  await expect(notApplicable).toHaveCount(0);
   await expect(maintenance.locator(".directory-coverage-area")).toHaveText("Review Maintenance");
   await expect(maintenance.locator(".directory-coverage-state")).toHaveText("Needs review");
   await expect(
@@ -784,8 +983,12 @@ test("real directories recognize properties and owners, preserve filters and swi
   ).toBeVisible();
   await expect(page.getByText(owner!, { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Owner workspace", exact: true })).toHaveCount(0);
+  await page
+    .getByRole("navigation", { name: "owner sections" })
+    .getByRole("link", { name: "Properties", exact: true })
+    .click();
   await expect(page.getByRole("region", { name: "Properties", exact: true })).toContainText(
-    "2 matching records",
+    "2 properties",
   );
   await expect(page.getByText("Switch owner", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "All owners", exact: true })).toHaveCount(0);
@@ -795,6 +998,10 @@ test("real directories recognize properties and owners, preserve filters and swi
   await expect(page.getByText("2 matching owners", { exact: true })).toBeVisible();
   await page.goto("/owners?q=Éclair%20Slice49&relationshipScope=former");
   await expect(page.getByText("0 matching owners", { exact: true })).toBeVisible();
+  const ownershipStatus = page.getByRole("combobox", { name: "Ownership status", exact: true });
+  await expect(ownershipStatus.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+  await ownershipStatus.selectOption("all");
+  await expect(page.getByText("1 matching owner", { exact: true })).toBeVisible();
 });
 
 test("independent task continuations and explicit whole-property money use composed reads", async ({

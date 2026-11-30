@@ -61,6 +61,8 @@ class OverviewQuery:
     through_on: str | None = None
     limit: int = 10
     section: str | None = None
+    relationship_property_id: str | None = None
+    current_property_activity: bool = False
 
     def __post_init__(self):
         if (
@@ -100,6 +102,16 @@ class OperatorOverviewService:
         names = PROPERTY_SECTIONS if kind == "property" else OWNER_SECTIONS
         if kind not in {"property", "owner"} or query.section not in (*names, None):
             raise OperatorError("Overview subject or section is invalid.")
+        if query.relationship_property_id is not None:
+            identifier(query.relationship_property_id)
+            if kind != "owner" or query.section != "relationships":
+                raise OperatorError("A property filter requires the owner's relationships section.")
+        if query.current_property_activity and (
+            kind != "owner"
+            or query.relationship_scope != "current"
+            or query.section not in {"leases", "money", "maintenance", "communications"}
+        ):
+            raise OperatorError("Current property activity requires a supported owner section.")
         if cursor and (query.section is None or query.section == "money"):
             raise OperatorError("A collection continuation requires its section.")
         instant = self.now()
@@ -107,7 +119,9 @@ class OperatorOverviewService:
             raise OperatorUnavailable("Operator clock is unavailable.")
         instant = instant.astimezone(UTC)
         runtime = (identity.workspace_id, identity.epoch)
-        subject = PortfolioSubject(kind, subject_id, query.relationship_scope)
+        subject = PortfolioSubject(
+            kind, subject_id, query.relationship_scope, query.relationship_property_id
+        )
 
         def read(tx):
             revision = read_revision(
@@ -137,7 +151,7 @@ class OperatorOverviewService:
                     captured,
                     query.limit,
                     continuation.last if continuation else None,
-                    query.relationship_scope != "current",
+                    query.relationship_scope != "current" or query.current_property_activity,
                 )
                 sections[name] = _section(
                     tx, name, _ReadContext(subject, query, window, runtime, revision)
@@ -201,7 +215,13 @@ def _read_section(tx, base, context):
     page = (
         tx.coverage_page(subject, window)
         if base["kind"] == "coverage"
-        else tx.context_collection(base["kind"], subject, window)
+        else tx.context_collection(
+            base["kind"],
+            subject,
+            window,
+            property_links_only=query.current_property_activity
+            and base["kind"] == "communications",
+        )
     )
     cursor_query = {**asdict(query), "section": base["kind"]}
     cursor = (

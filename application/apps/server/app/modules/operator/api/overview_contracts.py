@@ -62,6 +62,14 @@ class OwnerIdentity(Contract):
     archived: StrictBool
 
 
+class OwnershipPeriod(Contract):
+    id: UUID
+    sharePercent: Decimal | None = Field(gt=0, le=100, max_digits=5, decimal_places=2)
+    startsOn: date
+    endsOn: date | None
+    relationshipState: Literal["current", "former", "scheduled"]
+
+
 class PropertyItem(Contract):
     id: UUID
     displayName: str
@@ -71,6 +79,9 @@ class PropertyItem(Contract):
     countryCode: str
     timeZone: str
     target: EntityTarget
+    ownership: OwnershipPeriod | None = None
+    scheduledOwnership: OwnershipPeriod | None = None
+    formerOwnershipCount: StrictInt = Field(0, ge=0)
 
 
 class SpaceItem(Contract):
@@ -84,17 +95,12 @@ class SpaceItem(Contract):
     target: EntityTarget
 
 
-class RelationshipItem(Contract):
-    id: UUID
+class RelationshipItem(OwnershipPeriod):
     propertyId: UUID
     propertyName: str
     ownerKind: Literal["client_owner", "local_operator"]
-    sharePercent: Decimal | None = Field(gt=0, le=100, max_digits=5, decimal_places=2)
     partyId: UUID | None
     ownerName: str | None
-    startsOn: date
-    endsOn: date | None
-    relationshipState: Literal["current", "former", "scheduled"]
     target: EntityTarget
 
 

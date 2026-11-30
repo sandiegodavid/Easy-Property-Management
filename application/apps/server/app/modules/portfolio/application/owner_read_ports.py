@@ -46,6 +46,7 @@ class PortfolioSubject:
     kind: str
     id: str
     relationship_scope: str = "current"
+    relationship_property_id: str | None = None
 
     def __post_init__(self):
         if (

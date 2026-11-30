@@ -93,9 +93,11 @@ test("archived filter shows the empty directory state", async ({ page }) => {
   await expect(page.getByText("No matching records on this page.", { exact: true })).toBeVisible();
 });
 
-test("relationship scope filter keeps current owners", async ({ page }) => {
+test("ownership status filter keeps current owners in All", async ({ page }) => {
   await page.goto("/owners");
-  await page.getByLabel("Show relationships", { exact: true }).selectOption("all");
+  const status = page.getByRole("combobox", { name: "Ownership status", exact: true });
+  await expect(status.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+  await status.selectOption("all");
   await expect(page).toHaveURL(/relationshipScope=all/);
   await expect(page.getByText("10 matching owners", { exact: true })).toBeVisible();
 });
