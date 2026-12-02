@@ -152,6 +152,58 @@ class DemoLocationTests(TestCase):
                     self.assertEqual(local.date(), day)
                     self.assertEqual(local.hour, 10)
 
+    def test_owner_paid_expense_uses_property_local_date(self):
+        seed = Seeder(None, Path("unused-journal.json"), date(2026, 12, 1))
+        seed.catalog = {
+            "owners": {"owner_1": "owner-party"},
+            "providers": ["provider"],
+            "properties": [
+                {"owner": owner, "id": owner, "spaceId": f"{owner}-space", "name": owner}
+                for owner in ("operator", "owner_1", "owner_2")
+            ],
+        }
+        with (
+            patch.object(
+                seed,
+                "get",
+                side_effect=[
+                    [{"id": "repair", "displayName": "Repair"}],
+                    {"effectiveLocalDate": "2026-12-02"},
+                ],
+            ) as get,
+            patch.object(seed, "write", return_value={"id": "expense", "amount": "85.00"}) as write,
+            patch.object(seed, "upload_file"),
+        ):
+            seed.expenses()
+
+        payloads = {call.kwargs["label"]: call.args[1] for call in write.call_args_list}
+        owner_payment = payloads["expense-owner_1-0"]
+        self.assertEqual(owner_payment["paidOn"], "2026-12-02")
+        self.assertEqual(owner_payment["paidByPartyId"], "owner-party")
+        self.assertEqual(payloads["expense-operator-0"]["paidOn"], "2026-12-01")
+        self.assertEqual(payloads["expense-owner_1-1"]["paidOn"], "2026-12-01")
+        get.assert_called_with("/api/spaces/owner_1-space/status")
+
+    def test_office_check_deposit_does_not_match_seeded_bank_transfer_date(self):
+        seed = Seeder(None, Path("unused-journal.json"), date(2026, 12, 1))
+        seed.catalog["properties"] = [
+            {"key": key, "leaseId": key, "spaceId": key, "tenantId": f"{key}-tenant"}
+            for key in ("o2-condo-101", "op-home", "op-office", "o2-condo-103", "o2-office")
+        ]
+        with (
+            patch.object(seed, "get", return_value={"rentLedgerRevision": 1}),
+            patch.object(seed, "_property_local_today", return_value=date(2026, 12, 2)),
+            patch.object(seed, "_next_month_expectation", return_value={"id": "expectation"}),
+            patch.object(
+                seed, "write", return_value={"id": "check", "rentLedgerRevision": 2}
+            ) as write,
+        ):
+            seed.prepaid_checks()
+
+        payloads = {call.kwargs["label"]: call.args[1] for call in write.call_args_list}
+        self.assertEqual(payloads["check-deposited-create"]["checkDatedOn"], "2026-11-30")
+        self.assertEqual(payloads["check-deposited-deposit"]["occurredOn"], "2026-11-30")
+
     def test_demo_lease_uses_property_date_and_repairs_an_interrupted_draft(self):
         record = next(row for row in self.plan["properties"] if row["key"] == "op-office")
         scenario_date = "2026-11-28"

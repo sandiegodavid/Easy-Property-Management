@@ -27,13 +27,13 @@ async function property(request: APIRequestContext, name: string) {
 test("Home filters normalize calendar bounds, scope and horizon from server UTC", () => {
   const defaults = homeFilters(
     new URLSearchParams("horizonDays=8&fromOn=2028-02-30&propertyId=bad"),
-    "2028-02-29T23:30:00Z",
+    "2028-02-26T12:30:00Z",
   );
   expect(defaults).toEqual({
     propertyId: undefined,
     horizonDays: 7,
     fromOn: "2028-02-01",
-    throughOn: "2028-02-29",
+    throughOn: "2028-02-26",
   });
   const id = "ABCDEFAB-1234-1234-1234-123456789ABC";
   const selected = homeFilters(
@@ -43,7 +43,7 @@ test("Home filters normalize calendar bounds, scope and horizon from server UTC"
       fromOn: "2028-12-01",
       throughOn: "2028-12-31",
     }),
-    "2028-02-29T23:30:00Z",
+    "2028-02-26T12:30:00Z",
   );
   expect(selected.propertyId).toBe(id.toLowerCase());
   expect(homeParams(selected).get("horizonDays")).toBe("90");
@@ -55,7 +55,7 @@ test("Home filters normalize calendar bounds, scope and horizon from server UTC"
   ).toBe("2028-12-31");
 });
 
-test("live attention starts independently, defaults use server month and navigation stays usable", async ({
+test("live attention starts independently, defaults use month to date and navigation stays usable", async ({
   page,
 }) => {
   let release = () => {};
@@ -69,7 +69,7 @@ test("live attention starts independently, defaults use server month and navigat
   await page.route("**/api/operator/bootstrap", async (route) => {
     const response = await route.fetch();
     const bootstrap = (await response.json()) as Schemas["BootstrapResponse"];
-    await route.fulfill({ json: { ...bootstrap, serverTimeUtc: "2028-02-29T23:30:00Z" } });
+    await route.fulfill({ json: { ...bootstrap, serverTimeUtc: "2028-02-26T12:30:00Z" } });
   });
   await page.route("**/api/operator/home?*", async (route) => {
     startOrder.push("full");
@@ -96,14 +96,14 @@ test("live attention starts independently, defaults use server month and navigat
     await page.getByRole("button", { name: "Filters", exact: true }).click();
     await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2028-02-01");
     await expect(page.getByLabel("Money period through", { exact: true })).toHaveValue(
-      "2028-02-29",
+      "2028-02-26",
     );
     expect(startOrder).toEqual(["full", "attention"]);
     expect(continuationRequests).toBe(0);
     expect(fullRequests).toHaveLength(1);
     expect(liveRequests).toHaveLength(1);
     expect(fullRequests[0].searchParams.get("fromOn")).toBe("2028-02-01");
-    expect(fullRequests[0].searchParams.get("throughOn")).toBe("2028-02-29");
+    expect(fullRequests[0].searchParams.get("throughOn")).toBe("2028-02-26");
     expect(liveRequests[0].searchParams.has("fromOn")).toBe(false);
     await page
       .getByRole("navigation", { name: "Primary navigation", exact: true })
@@ -114,6 +114,98 @@ test("live attention starts independently, defaults use server month and navigat
   } finally {
     release();
   }
+});
+
+test("early attention opens the selected collection scope and Back preserves Home", async ({
+  page,
+}) => {
+  let release = () => {};
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/operator/home?*", async (route) => {
+    await hold;
+    await route.continue();
+  });
+  const filters = "horizonDays=30&fromOn=2028-02-01&throughOn=2028-02-29";
+  try {
+    await page.goto(`/home?${filters}`);
+    const link = page.getByRole("link", { name: /^View all Needs action/ });
+    await expect(link).toHaveAttribute("href", `/home/collections/needs_action?${filters}`);
+    const collection = page.waitForResponse((response) =>
+      response.url().includes("/api/operator/home/items?"),
+    );
+    await link.click();
+    expect((await collection).status()).toBe(200);
+    await expect(page).toHaveURL(new RegExp(`/home/collections/needs_action\\?${filters}`));
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/home\\?${filters}$`));
+  } finally {
+    release();
+  }
+});
+
+test("side collection navigation is available while the Home summary is pending", async ({
+  page,
+  request,
+}) => {
+  const selected = await property(request, "Pending Home collection scope");
+  const filters = `propertyId=${selected.id}&horizonDays=30&fromOn=2028-02-01&throughOn=2028-02-29`;
+  let resume = () => {};
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/api/operator/home?*", async (route) => {
+    await pending;
+    await route.continue().catch(() => {});
+  });
+  try {
+    await page.goto(`/home?${filters}`);
+    const appointments = page.getByRole("link", { name: "View all Calendar and appointments" });
+    await expect(appointments).toHaveAttribute("href", `/home/collections/appointments?${filters}`);
+    await expect(page.getByRole("link", { name: "View all Information review" })).toHaveAttribute(
+      "href",
+      `/home/collections/information_review?${filters}`,
+    );
+    await appointments.click();
+    await expect(page).toHaveURL(new RegExp(`/home/collections/appointments\\?${filters}`));
+    await expect(page.getByRole("region", { name: "Home collection page" })).toBeVisible();
+  } finally {
+    resume();
+  }
+});
+
+test("manual Home refresh retains controls and holds off additional refresh while loading", async ({
+  page,
+}) => {
+  let release = () => {};
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.goto("/home?horizonDays=90&fromOn=2028-02-01&throughOn=2028-02-29");
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("tab", { name: "Upcoming" }).click();
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await expect(refresh).toBeEnabled();
+  await page.route("**/api/operator/home?*", async (route) => {
+    await hold;
+    await route.continue();
+  });
+  const url = page.url();
+  try {
+    await refresh.click();
+    await expect(refresh).toBeDisabled();
+    await expect(refresh).toBeFocused();
+    await expect(page.getByLabel("Upcoming horizon")).toHaveValue("90");
+    await expect(page.getByRole("tab", { name: "Upcoming" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page).toHaveURL(url);
+  } finally {
+    release();
+  }
+  await expect(refresh).toBeEnabled();
 });
 
 test("scope changes cancel old reads and discard a late summary", async ({ page, request }) => {
@@ -149,7 +241,7 @@ test("scope changes cancel old reads and discard a late summary", async ({ page,
       .getByRole("combobox", { name: "Property", exact: true })
       .selectOption({ label: second.displayName });
     await expect.poll(() => latestCapture).not.toBe("");
-    const summary = page.getByRole("region", { name: "Recorded money", exact: true });
+    const summary = page.getByRole("region", { name: "Money snapshot", exact: true });
     await expect(summary.locator(".home-capture time")).toHaveAttribute("datetime", latestCapture);
     await expect.poll(() => cancelled.some((url) => url.includes(first.id))).toBe(true);
     release();
@@ -452,7 +544,7 @@ test("money and horizon changes restart only full Home while retaining live capt
   expect(attentionResponse.ok()).toBe(true);
   const { asOf } = (await attentionResponse.json()) as Attention;
   await expect(
-    page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-capture time"),
+    page.getByRole("region", { name: "Money snapshot", exact: true }).locator(".home-capture time"),
   ).toBeVisible();
   const live = page.getByRole("region", { name: "Home action list" });
   const capture = live.locator(".home-capture time");
@@ -468,7 +560,7 @@ test("money and horizon changes restart only full Home while retaining live capt
   expect((await refreshed).ok()).toBe(true);
   await expect(page).toHaveURL(/horizonDays=30.*fromOn=2026-01-01.*throughOn=2026-01-31/);
   await expect(
-    page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-capture time"),
+    page.getByRole("region", { name: "Money snapshot", exact: true }).locator(".home-capture time"),
   ).toBeVisible();
   expect(fullReads).toBe(2);
   expect(liveReads).toBe(1);

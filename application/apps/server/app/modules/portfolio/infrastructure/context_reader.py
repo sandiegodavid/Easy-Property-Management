@@ -39,6 +39,9 @@ class SQLitePortfolioContextReader:
                 select(
                     PropertyModel.id.label("property_id"),
                     SpaceModel.id.label("space_id"),
+                    SpaceModel.display_name.label("rental_name"),
+                    SpaceModel.space_kind.label("rental_kind"),
+                    PropertyModel.display_name.label("property_name"),
                     PropertyModel.time_zone.label("time_zone"),
                 )
                 .select_from(SpaceModel)
@@ -53,6 +56,9 @@ class SQLitePortfolioContextReader:
         return {
             "property_id": row["property_id"],
             "space_id": row["space_id"],
+            "rental_name": row["rental_name"],
+            "rental_kind": row["rental_kind"],
+            "property_name": row["property_name"],
             "time_zone": row["time_zone"],
         }
 
@@ -70,6 +76,9 @@ class SQLitePortfolioContextReader:
             )
             .with_only_columns(
                 SpaceModel.id.label("space_id"),
+                SpaceModel.display_name.label("rental_name"),
+                SpaceModel.space_kind.label("rental_kind"),
+                PropertyModel.display_name.label("property_name"),
                 PropertyModel.id.label("property_id"),
                 PropertyModel.time_zone,
             )
@@ -79,6 +88,9 @@ class SQLitePortfolioContextReader:
             row["space_id"]: {
                 "property_id": row["property_id"],
                 "space_id": row["space_id"],
+                "rental_name": row["rental_name"],
+                "rental_kind": row["rental_kind"],
+                "property_name": row["property_name"],
                 "time_zone": row["time_zone"],
             }
             for row in connection.execute(statement).mappings()

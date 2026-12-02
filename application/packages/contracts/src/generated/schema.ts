@@ -449,6 +449,23 @@ export interface paths {
         patch: operations["patchConditionChecklistTemplate"];
         trace?: never;
     };
+    "/api/condition-observations/{observation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Observation */
+        patch: operations["patchConditionObservation"];
+        trace?: never;
+    };
     "/api/condition-observations/{observation_id}/evidence": {
         parameters: {
             query?: never;
@@ -1133,6 +1150,23 @@ export interface paths {
         put?: never;
         /** Reopen */
         post: operations["reopenIntakeSource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/intake/sources/{source_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve */
+        post: operations["resolveIntakeSource"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5438,22 +5472,33 @@ export interface components {
             deductions: string;
             /** Detailroute */
             detailRoute: string;
+            /** Leaseendson */
+            leaseEndsOn: string | null;
             /**
              * Leaseid
              * Format: uuid
              */
             leaseId: string;
             /**
+             * Leasestartson
+             * Format: date
+             */
+            leaseStartsOn: string;
+            /**
              * Propertyid
              * Format: uuid
              */
             propertyId: string;
+            /** Propertyname */
+            propertyName: string | null;
             /** Receipts */
             receipts: string;
             /** Recordeddepositobligation */
             recordedDepositObligation: string;
             /** Refunds */
             refunds: string;
+            /** Rentalname */
+            rentalName: string | null;
             /** Requiresreview */
             requiresReview: boolean;
             /** Settlementid */
@@ -6125,7 +6170,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "emergency" | "urgent" | "overdue" | "due_today" | "follow_up_due" | "reminder_due" | "undated" | "unresolved" | "pending_verification" | "lease_review" | "continued_occupancy" | "outcome_review" | "waiting" | "follow_up_unscheduled" | "scheduled" | "missing_required" | "needs_review";
+            code: "emergency" | "urgent" | "overdue" | "unpaid_late_fee" | "due_today" | "follow_up_due" | "reminder_due" | "undated" | "unresolved" | "pending_verification" | "lease_review" | "continued_occupancy" | "outcome_review" | "waiting" | "follow_up_unscheduled" | "scheduled" | "missing_required" | "needs_review";
             /** On */
             on?: string | null;
             /**
@@ -6134,7 +6179,7 @@ export interface components {
              */
             priority: "urgent" | "overdue" | "today" | "review" | "waiting" | "future" | "information";
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             /** Timezone */
             timeZone?: string | null;
         };
@@ -8965,6 +9010,20 @@ export interface components {
             /** Tenantprofileactive */
             tenantProfileActive: boolean;
         };
+        /** DeductionEvidenceIssue */
+        DeductionEvidenceIssue: {
+            /** Blocking */
+            blocking: boolean;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "missing" | "file_unavailable" | "source_unavailable" | "source_ineligible";
+            /** Label */
+            label: string | null;
+            /** Message */
+            message: string;
+        };
         /** DeductionInput */
         DeductionInput: {
             /** Amount */
@@ -9045,6 +9104,8 @@ export interface components {
             description: string;
             /** Evidence */
             evidence: components["schemas"]["app__modules__finance__api__deposit_router__EvidenceResponse"][];
+            /** Evidenceissues */
+            evidenceIssues: components["schemas"]["DeductionEvidenceIssue"][];
             /**
              * Id
              * Format: uuid
@@ -9129,6 +9190,8 @@ export interface components {
             operationId: string;
             /** Outstandingamount */
             outstandingAmount: string | null;
+            /** Sourcehref */
+            sourceHref?: string | null;
             /**
              * Sourceid
              * Format: uuid
@@ -9186,6 +9249,8 @@ export interface components {
             id: string;
             /** Outstandingamount */
             outstandingAmount: string | null;
+            /** Sourcehref */
+            sourceHref?: string | null;
             /**
              * Sourceid
              * Format: uuid
@@ -9283,6 +9348,105 @@ export interface components {
         DepositConflictResponse: {
             detail: components["schemas"]["DepositConflictDetail"];
         };
+        /** DepositDirectoryItem */
+        DepositDirectoryItem: {
+            /** Activereceivedamount */
+            activeReceivedAmount: string;
+            /** Activerefundedamount */
+            activeRefundedAmount: string;
+            /** Actualmoveouton */
+            actualMoveOutOn?: string | null;
+            /** Agreedamount */
+            agreedAmount: string;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Currencycode
+             * @constant
+             */
+            currencyCode: "USD";
+            /** Deadlinestate */
+            deadlineState?: ("due" | "due_today" | "overdue" | "complete") | null;
+            /** Depositaccountrevision */
+            depositAccountRevision: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Leaseendson */
+            leaseEndsOn: string | null;
+            /**
+             * Leaseid
+             * Format: uuid
+             */
+            leaseId: string;
+            /**
+             * Leasestartson
+             * Format: date
+             */
+            leaseStartsOn: string;
+            /** Leasestatus */
+            leaseStatus?: ("draft" | "executed" | "ended" | "terminated" | "void") | null;
+            /**
+             * Leasetermid
+             * Format: uuid
+             */
+            leaseTermId: string;
+            /**
+             * Propertyid
+             * Format: uuid
+             */
+            propertyId: string;
+            /**
+             * Propertylocaldate
+             * Format: date
+             */
+            propertyLocalDate: string;
+            /** Propertyname */
+            propertyName: string;
+            /** Queueamount */
+            queueAmount: string | null;
+            /**
+             * Queuereason
+             * @enum {string}
+             */
+            queueReason: "continue_settlement" | "review_evidence" | "review_draft" | "additional_receipts" | "excess_refunds" | "completed_balance" | "view_completed" | "record_refund" | "complete_settlement" | "replace_settlement" | "prepare_settlement" | "received_overage" | "record_payment" | "view_account";
+            /**
+             * Queuestage
+             * @enum {string}
+             */
+            queueStage: "needs_review" | "refund_due" | "ready_to_complete" | "ready_for_settlement" | "to_collect" | "holding" | "completed";
+            /** Rentalname */
+            rentalName: string;
+            /** Replacementsourcesettlementid */
+            replacementSourceSettlementId?: string | null;
+            /** Settlementdueon */
+            settlementDueOn: string | null;
+            /** Settlementhistory */
+            settlementHistory?: components["schemas"]["DepositSettlementHistoryItem"][];
+            /** Settlementid */
+            settlementId?: string | null;
+            /** Settlementstatus */
+            settlementStatus?: ("draft" | "approved" | "completed") | null;
+            /**
+             * Spaceid
+             * Format: uuid
+             */
+            spaceId: string;
+            /** Unresolvedbalance */
+            unresolvedBalance: boolean;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
+            /** Varianceamount */
+            varianceAmount: string;
+        };
         /** DepositInput */
         DepositInput: {
             /** Confirmed */
@@ -9305,6 +9469,8 @@ export interface components {
             activeReceivedAmount: string;
             /** Activerefundedamount */
             activeRefundedAmount: string;
+            /** Actualmoveouton */
+            actualMoveOutOn?: string | null;
             /** Agreedamount */
             agreedAmount: string;
             /**
@@ -9331,6 +9497,8 @@ export interface components {
              * Format: uuid
              */
             leaseId: string;
+            /** Leasestatus */
+            leaseStatus?: ("draft" | "executed" | "ended" | "terminated" | "void") | null;
             /**
              * Leasetermid
              * Format: uuid
@@ -9346,6 +9514,10 @@ export interface components {
              * Format: uuid
              */
             propertyId: string;
+            /** Replacementsourcesettlementid */
+            replacementSourceSettlementId?: string | null;
+            /** Settlementhistory */
+            settlementHistory?: components["schemas"]["DepositSettlementHistoryItem"][];
             /** Settlementid */
             settlementId?: string | null;
             /** Settlementstatus */
@@ -9405,9 +9577,80 @@ export interface components {
         /** DepositPageResponse */
         DepositPageResponse: {
             /** Items */
-            items: components["schemas"]["DepositResponse"][];
+            items: components["schemas"]["DepositDirectoryItem"][];
             /** Nextcursor */
             nextCursor: string | null;
+            /** Queuecounts */
+            queueCounts: {
+                [key: string]: number;
+            };
+        };
+        /** DepositReceiptHistoryItem */
+        DepositReceiptHistoryItem: {
+            /**
+             * Accountid
+             * Format: uuid
+             */
+            accountId: string;
+            /** Amount */
+            amount: string;
+            /** Capturedbysettlementid */
+            capturedBySettlementId: string | null;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Currencycode
+             * @constant
+             */
+            currencyCode: "USD";
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Idempotencykey
+             * Format: uuid
+             */
+            idempotencyKey: string;
+            /**
+             * Lifecyclestatus
+             * @enum {string}
+             */
+            lifecycleStatus: "active" | "voided";
+            /** Notes */
+            notes: string | null;
+            /**
+             * Receivedbykind
+             * @enum {string}
+             */
+            receivedByKind: "local_operator" | "party";
+            /** Receivedbyname */
+            receivedByName: string | null;
+            /** Receivedbypartyid */
+            receivedByPartyId: string | null;
+            /** Receivedfromname */
+            receivedFromName: string | null;
+            /** Receivedfrompartyid */
+            receivedFromPartyId: string | null;
+            /**
+             * Receivedon
+             * Format: date
+             */
+            receivedOn: string;
+            /** Reference */
+            reference: string | null;
+            /** Replacedbyreceiptid */
+            replacedByReceiptId?: string | null;
+            /** Replacesreceiptid */
+            replacesReceiptId: string | null;
+            /** Voidreason */
+            voidReason: string | null;
+            /** Voidedat */
+            voidedAt: string | null;
         };
         /** DepositResponse */
         DepositResponse: {
@@ -9415,6 +9658,8 @@ export interface components {
             activeReceivedAmount: string;
             /** Activerefundedamount */
             activeRefundedAmount: string;
+            /** Actualmoveouton */
+            actualMoveOutOn?: string | null;
             /** Agreedamount */
             agreedAmount: string;
             /**
@@ -9441,6 +9686,8 @@ export interface components {
              * Format: uuid
              */
             leaseId: string;
+            /** Leasestatus */
+            leaseStatus?: ("draft" | "executed" | "ended" | "terminated" | "void") | null;
             /**
              * Leasetermid
              * Format: uuid
@@ -9451,6 +9698,10 @@ export interface components {
              * Format: uuid
              */
             propertyId: string;
+            /** Replacementsourcesettlementid */
+            replacementSourceSettlementId?: string | null;
+            /** Settlementhistory */
+            settlementHistory?: components["schemas"]["DepositSettlementHistoryItem"][];
             /** Settlementid */
             settlementId?: string | null;
             /** Settlementstatus */
@@ -9469,6 +9720,37 @@ export interface components {
             updatedAt: string;
             /** Varianceamount */
             varianceAmount: string;
+        };
+        /** DepositSettlementHistoryItem */
+        DepositSettlementHistoryItem: {
+            /** Approvedat */
+            approvedAt: string | null;
+            /** Completedat */
+            completedAt: string | null;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "completed" | "voided";
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
+            /** Voidedat */
+            voidedAt: string | null;
         };
         /** DesignateInput */
         DesignateInput: {
@@ -10302,6 +10584,8 @@ export interface components {
             allocationId: string;
             /** Amountminor */
             amountMinor: number;
+            /** Paymentmethodkind */
+            paymentMethodKind?: string | null;
             /**
              * Receiptid
              * Format: uuid
@@ -10334,6 +10618,11 @@ export interface components {
              * @constant
              */
             currencyCode: "USD";
+            /**
+             * Daysoverdue
+             * @default 0
+             */
+            daysOverdue: number;
             /**
              * Dueon
              * Format: date
@@ -10384,11 +10673,14 @@ export interface components {
              * Format: date
              */
             periodStartsOn: string;
+            prepaidCheck?: components["schemas"]["RentPrepaidCheckSummary"] | null;
             /**
              * Propertyid
              * Format: uuid
              */
             propertyId: string;
+            /** Propertyname */
+            propertyName?: string | null;
             /** Prorationdenominatordays */
             prorationDenominatorDays: number | null;
             /** Prorationnumeratordays */
@@ -10397,6 +10689,10 @@ export interface components {
             receivedAmountMinor: number;
             /** Rentledgerrevision */
             rentLedgerRevision: number;
+            /** Rentalkind */
+            rentalKind?: string | null;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Responsibilityboundaryon */
             responsibilityBoundaryOn: string | null;
             /** Responsibilityoverridereason */
@@ -10424,6 +10720,11 @@ export interface components {
         };
         /** ExpectationPageResponse */
         ExpectationPageResponse: {
+            /**
+             * Asof
+             * Format: date-time
+             */
+            asOf: string;
             /** Items */
             items: components["schemas"]["ExpectationResponse"][];
             /** Nextcursor */
@@ -10445,6 +10746,11 @@ export interface components {
              * @constant
              */
             currencyCode: "USD";
+            /**
+             * Daysoverdue
+             * @default 0
+             */
+            daysOverdue: number;
             /**
              * Dueon
              * Format: date
@@ -10490,17 +10796,24 @@ export interface components {
              * Format: date
              */
             periodStartsOn: string;
+            prepaidCheck?: components["schemas"]["RentPrepaidCheckSummary"] | null;
             /**
              * Propertyid
              * Format: uuid
              */
             propertyId: string;
+            /** Propertyname */
+            propertyName?: string | null;
             /** Prorationdenominatordays */
             prorationDenominatorDays: number | null;
             /** Prorationnumeratordays */
             prorationNumeratorDays: number | null;
             /** Receivedamountminor */
             receivedAmountMinor: number;
+            /** Rentalkind */
+            rentalKind?: string | null;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Responsibilityboundaryon */
             responsibilityBoundaryOn: string | null;
             /** Responsibilityoverridereason */
@@ -11546,7 +11859,7 @@ export interface components {
              */
             childId: string;
             /** Parent */
-            parent: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            parent: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             /**
              * Relation
              * @enum {string}
@@ -11564,7 +11877,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "review_task" | "record_payment" | "review_issue" | "review_report" | "review_concern" | "review_lease" | "review_appointment" | "review_coverage";
+            kind: "review_task" | "record_payment" | "review_late_fee" | "review_issue" | "review_report" | "review_concern" | "review_lease" | "review_appointment" | "review_coverage";
             target: components["schemas"]["SourceTarget"];
         };
         /** HomeErrorResponse */
@@ -11639,6 +11952,7 @@ export interface components {
             groupLinks: components["schemas"]["GroupLink"][];
             /** Key */
             key: string;
+            lateFees?: components["schemas"]["HomeLateFees"] | null;
             nextAction: components["schemas"]["HomeAction"];
             /** Outstandingminor */
             outstandingMinor?: number | null;
@@ -11656,7 +11970,7 @@ export interface components {
             reasons: components["schemas"]["AttentionReason"][];
             relatedSource?: components["schemas"]["RelatedSourceContext"] | null;
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             sourceDeadline?: components["schemas"]["TemporalFact"] | null;
             /** Sourcerevision */
             sourceRevision: string;
@@ -11669,6 +11983,28 @@ export interface components {
             taskDeadline?: components["schemas"]["TemporalFact"] | null;
             /** Title */
             title: string;
+        };
+        /** HomeLateFeeLink */
+        HomeLateFeeLink: {
+            /**
+             * Assessedon
+             * Format: date
+             */
+            assessedOn: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
+        /** HomeLateFees */
+        HomeLateFees: {
+            /** Matchingtotal */
+            matchingTotal: number;
+            /** Preview */
+            preview: components["schemas"]["HomeLateFeeLink"][];
+            /** Remainingminor */
+            remainingMinor: number;
         };
         /** HomeProblem */
         HomeProblem: {
@@ -12522,6 +12858,8 @@ export interface components {
             processingAcknowledged: boolean;
             /** Processingacknowledgmentreason */
             processingAcknowledgmentReason: string | null;
+            /** Propertyname */
+            propertyName?: string | null;
             /** Remainingbalanceminor */
             remainingBalanceMinor: number;
             /**
@@ -12529,6 +12867,8 @@ export interface components {
              * Format: uuid
              */
             rentExpectationId: string;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Replacedbyassessmentid */
             replacedByAssessmentId: string | null;
             /** Replacesassessmentid */
@@ -12659,6 +12999,11 @@ export interface components {
         };
         /** LateFeeAssessmentPageResponse */
         LateFeeAssessmentPageResponse: {
+            /**
+             * Asof
+             * Format: date-time
+             */
+            asOf: string;
             /** Items */
             items: components["schemas"]["LateFeeAssessmentListItemResponse"][];
             /** Nextcursor */
@@ -13250,6 +13595,19 @@ export interface components {
             voidReason: string | null;
             /** Voidedat */
             voidedAt: string | null;
+        };
+        /** LateFeeSource */
+        LateFeeSource: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "late_fee_assessment";
         };
         /** LateFeeWaiverResponse */
         LateFeeWaiverResponse: {
@@ -14097,7 +14455,7 @@ export interface components {
          * Metric
          * @enum {string}
          */
-        Metric: "rentReceived" | "lateFeesReceived" | "expensesPaid" | "expenseRefundsReceived" | "netRecordedExpenses" | "operatingRemainder" | "depositReceipts" | "depositRefunds" | "settlementCredits" | "settlementDeductions" | "recordedDepositObligation" | "currentDepositReceipts" | "currentDepositRefunds" | "currentDepositCredits" | "currentDepositDeductions";
+        Metric: "rentReceived" | "lateFeesReceived" | "operatingReceipts" | "operatingReceiptsLessNetExpenses" | "expensesPaid" | "expenseRefundsReceived" | "netRecordedExpenses" | "operatingRemainder" | "depositReceipts" | "depositRefunds" | "settlementCredits" | "settlementDeductions" | "recordedDepositObligation" | "currentDepositReceipts" | "currentDepositRefunds" | "currentDepositCredits" | "currentDepositDeductions";
         /** MetricDescriptor */
         MetricDescriptor: {
             /** Amount */
@@ -14280,7 +14638,7 @@ export interface components {
              * Metric
              * @enum {string}
              */
-            metric: "rentReceived" | "expensesPaid" | "expenseRefundsReceived" | "netRecordedExpenses" | "operatingRemainder";
+            metric: "rentReceived" | "lateFeesReceived" | "operatingReceipts" | "netRecordedExpenses" | "recordedDepositObligation";
             /**
              * Propertystate
              * @default all
@@ -14325,6 +14683,26 @@ export interface components {
         /** NightlyLateFeeStatusResponse */
         NightlyLateFeeStatusResponse: {
             attempt: components["schemas"]["NightlyLateFeeAttemptResponse"] | null;
+        };
+        /** ObservationPatchRequest */
+        ObservationPatchRequest: {
+            /** Cleanlinessstate */
+            cleanlinessState?: ("clean" | "needs_cleaning" | "not_assessed") | null;
+            /** Conditionstate */
+            conditionState?: ("good" | "fair" | "poor" | "damaged" | "missing" | "not_tested" | "not_applicable") | null;
+            /** Expectedrevision */
+            expectedRevision: number;
+            /**
+             * Idempotencykey
+             * Format: uuid
+             */
+            idempotencyKey: string;
+            /** Iscompleted */
+            isCompleted?: boolean | null;
+            /** Notes */
+            notes?: string | null;
+            /** Observedon */
+            observedOn?: string | null;
         };
         /** ObservationRequest */
         ObservationRequest: {
@@ -14521,6 +14899,16 @@ export interface components {
             late_fees_received: string;
             /** Net Recorded Expenses */
             net_recorded_expenses: string;
+            /**
+             * Operating Receipts
+             * @default 0.00
+             */
+            operating_receipts: string;
+            /**
+             * Operating Receipts Less Net Expenses
+             * @default 0.00
+             */
+            operating_receipts_less_net_expenses: string;
             /** Operating Remainder */
             operating_remainder: string;
             /** Rent Receipt Count */
@@ -14546,6 +14934,10 @@ export interface components {
             lateFeesReceived: string;
             /** Netrecordedexpenses */
             netRecordedExpenses: string;
+            /** Operatingreceipts */
+            operatingReceipts: string;
+            /** Operatingreceiptslessnetexpenses */
+            operatingReceiptsLessNetExpenses: string;
             /** Operatingremainder */
             operatingRemainder: string;
             /** Rentreceiptcount */
@@ -15535,6 +15927,85 @@ export interface components {
             /** Updatedat */
             updatedAt: string | null;
         };
+        /** PrepaidCheckDetailResponse */
+        PrepaidCheckDetailResponse: {
+            /** Amountminor */
+            amountMinor: number;
+            /** Candeposit */
+            canDeposit: boolean;
+            /**
+             * Checkdatedon
+             * Format: date
+             */
+            checkDatedOn: string;
+            /** Createdat */
+            createdAt: string;
+            /**
+             * Currencycode
+             * @constant
+             */
+            currencyCode: "USD";
+            /**
+             * Depositeligibility
+             * @enum {string}
+             */
+            depositEligibility: "not_yet_eligible" | "eligible" | "not_applicable";
+            /** Depositedon */
+            depositedOn: string | null;
+            expectation: components["schemas"]["ExpectationSummary"];
+            /** Expectationid */
+            expectationId: string;
+            /** Id */
+            id: string;
+            /** Leaseid */
+            leaseId: string;
+            linkableReceipt: components["schemas"]["ReceiptSummary"] | null;
+            /** Maskedreference */
+            maskedReference: string | null;
+            /** Nextdepositaction */
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
+            /** Payerpartyid */
+            payerPartyId: string;
+            /** Propertyid */
+            propertyId: string;
+            receipt: components["schemas"]["ReceiptSummary"] | null;
+            /** Receiptid */
+            receiptId: string | null;
+            /**
+             * Receivedon
+             * Format: date
+             */
+            receivedOn: string;
+            /** Reminderstatus */
+            reminderStatus: ("pending" | "acknowledged" | "dismissed") | null;
+            /** Remindertaskid */
+            reminderTaskId: string | null;
+            /** Rentpaid */
+            rentPaid: boolean;
+            /** Replacedbyprepaidcheckid */
+            replacedByPrepaidCheckId: string | null;
+            /** Replacementreason */
+            replacementReason: string | null;
+            /** Replacesprepaidcheckid */
+            replacesPrepaidCheckId: string | null;
+            /** Returnedon */
+            returnedOn: string | null;
+            /** Returnedreason */
+            returnedReason: string | null;
+            /** Spaceid */
+            spaceId: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "scheduled" | "deposited" | "returned" | "voided" | "replaced";
+            /** Updatedat */
+            updatedAt: string;
+            /** Voidreason */
+            voidReason: string | null;
+            /** Voidedat */
+            voidedAt: string | null;
+        };
         /** PrepaidCheckMutationResponse */
         PrepaidCheckMutationResponse: {
             /** Amountminor */
@@ -15567,6 +16038,8 @@ export interface components {
             leaseId: string;
             /** Maskedreference */
             maskedReference: string | null;
+            /** Nextdepositaction */
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
             /**
              * Operationid
              * Format: uuid
@@ -15653,6 +16126,8 @@ export interface components {
             leaseId: string;
             /** Maskedreference */
             maskedReference: string | null;
+            /** Nextdepositaction */
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
             /** Payerpartyid */
             payerPartyId: string;
             /** Propertyid */
@@ -17339,6 +17814,30 @@ export interface components {
              */
             expectationId: string;
         };
+        /** RentPrepaidCheckSummary */
+        RentPrepaidCheckSummary: {
+            /**
+             * Checkdatedon
+             * Format: date
+             */
+            checkDatedOn: string;
+            /** Depositedon */
+            depositedOn: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Returnedon */
+            returnedOn: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "scheduled" | "deposited" | "returned" | "voided";
+            /** Voidedat */
+            voidedAt: string | null;
+        };
         /** RentSource */
         RentSource: {
             /**
@@ -18247,6 +18746,15 @@ export interface components {
              */
             updatedAt: string;
         };
+        /** SettlementApprovalBlocker */
+        SettlementApprovalBlocker: {
+            /** Deductionid */
+            deductionId: string | null;
+            /** Description */
+            description: string;
+            /** Message */
+            message: string;
+        };
         /** SettlementInput */
         SettlementInput: {
             /**
@@ -18289,6 +18797,10 @@ export interface components {
              * Format: uuid
              */
             accountId: string;
+            /** Actualmoveouton */
+            actualMoveOutOn: string | null;
+            /** Approvalblockers */
+            approvalBlockers: components["schemas"]["SettlementApprovalBlocker"][];
             /** Approvedat */
             approvedAt: string | null;
             /** Completedat */
@@ -18319,8 +18831,22 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Includedreceipts */
+            includedReceipts: components["schemas"]["SettlementReceiptSummary"][];
             /** Inspectionwarnings */
             inspectionWarnings: string[];
+            /** Leaseendson */
+            leaseEndsOn: string | null;
+            /**
+             * Leaseid
+             * Format: uuid
+             */
+            leaseId: string;
+            /**
+             * Leasestartson
+             * Format: date
+             */
+            leaseStartsOn: string;
             /** Legalrulereference */
             legalRuleReference: string | null;
             /**
@@ -18328,12 +18854,22 @@ export interface components {
              * Format: uuid
              */
             operationId: string;
+            /** Propertyname */
+            propertyName: string;
+            /** Propertytimezone */
+            propertyTimeZone: string;
+            /** Proposedreceipttotal */
+            proposedReceiptTotal: string | null;
             /** Receipttotal */
             receiptTotal: string | null;
+            /** Receiptsoutsideapproval */
+            receiptsOutsideApproval: components["schemas"]["SettlementReceiptSummary"][];
             /** Refunddue */
             refundDue: string | null;
             /** Refunds */
             refunds: components["schemas"]["app__modules__finance__api__deposit_router__RefundResponse"][];
+            /** Rentalname */
+            rentalName: string;
             /** Replacedbysettlementid */
             replacedBySettlementId: string | null;
             /** Replacessettlementid */
@@ -18384,6 +18920,23 @@ export interface components {
             /** Settlementdueon */
             settlementDueOn?: string | null;
         };
+        /** SettlementReceiptSummary */
+        SettlementReceiptSummary: {
+            /** Amount */
+            amount: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Payer */
+            payer: string | null;
+            /**
+             * Receivedon
+             * Format: date
+             */
+            receivedOn: string;
+        };
         /** SettlementResponse */
         SettlementResponse: {
             /**
@@ -18391,6 +18944,10 @@ export interface components {
              * Format: uuid
              */
             accountId: string;
+            /** Actualmoveouton */
+            actualMoveOutOn: string | null;
+            /** Approvalblockers */
+            approvalBlockers: components["schemas"]["SettlementApprovalBlocker"][];
             /** Approvedat */
             approvedAt: string | null;
             /** Completedat */
@@ -18419,16 +18976,40 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Includedreceipts */
+            includedReceipts: components["schemas"]["SettlementReceiptSummary"][];
             /** Inspectionwarnings */
             inspectionWarnings: string[];
+            /** Leaseendson */
+            leaseEndsOn: string | null;
+            /**
+             * Leaseid
+             * Format: uuid
+             */
+            leaseId: string;
+            /**
+             * Leasestartson
+             * Format: date
+             */
+            leaseStartsOn: string;
             /** Legalrulereference */
             legalRuleReference: string | null;
+            /** Propertyname */
+            propertyName: string;
+            /** Propertytimezone */
+            propertyTimeZone: string;
+            /** Proposedreceipttotal */
+            proposedReceiptTotal: string | null;
             /** Receipttotal */
             receiptTotal: string | null;
+            /** Receiptsoutsideapproval */
+            receiptsOutsideApproval: components["schemas"]["SettlementReceiptSummary"][];
             /** Refunddue */
             refundDue: string | null;
             /** Refunds */
             refunds: components["schemas"]["app__modules__finance__api__deposit_router__RefundResponse"][];
+            /** Rentalname */
+            rentalName: string;
             /** Replacedbysettlementid */
             replacedBySettlementId: string | null;
             /** Replacessettlementid */
@@ -18568,7 +19149,7 @@ export interface components {
          * SourceKind
          * @enum {string}
          */
-        SourceKind: "task" | "rent_expectation" | "maintenance_issue" | "owner_rent_report" | "owner_concern" | "lease" | "maintenance_appointment" | "coverage";
+        SourceKind: "task" | "rent_expectation" | "maintenance_issue" | "owner_rent_report" | "owner_concern" | "lease" | "maintenance_appointment" | "coverage" | "late_fee_assessment";
         /** SourceMutationResponse */
         SourceMutationResponse: {
             /** Attachmentcount */
@@ -18701,7 +19282,7 @@ export interface components {
              */
             kind: "source";
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
         };
         /** SpaceAddRequest */
         SpaceAddRequest: {
@@ -24526,6 +25107,59 @@ export interface operations {
             };
         };
     };
+    patchConditionObservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                observation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObservationPatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportCommandResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     attachConditionEvidence: {
         parameters: {
             query?: never;
@@ -26832,6 +27466,59 @@ export interface operations {
             };
         };
     };
+    resolveIntakeSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttentionInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceMutationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["app__modules__intake__api__responses__ConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     getIntakeEvidenceRevision: {
         parameters: {
             query?: never;
@@ -26942,7 +27629,7 @@ export interface operations {
                 leaseId?: string | null;
                 rentExpectationId?: string | null;
                 policyVersionId?: string | null;
-                settlementStatus?: ("unpaid" | "partially_paid" | "paid" | "waived" | "voided") | null;
+                settlementStatus?: ("unpaid" | "partially_paid" | "paid" | "waived" | "voided" | "open") | null;
                 includeVoided?: boolean;
                 cursor?: string | null;
                 pageSize?: number;
@@ -29849,6 +30536,7 @@ export interface operations {
                 category?: ("plumbing" | "electrical" | "heating_cooling" | "appliance" | "structural" | "safety_security" | "pest" | "exterior_grounds" | "cleaning" | "other") | null;
                 priority?: ("low" | "normal" | "high" | "urgent") | null;
                 status?: ("open" | "in_progress" | "resolved" | "cancelled") | null;
+                statuses?: ("open" | "in_progress" | "resolved" | "cancelled")[] | null;
                 reporterRole?: ("owner" | "tenant" | "manager" | "staff") | null;
                 reporterPartyId?: string | null;
                 reporterSubjectKind?: ("party" | "local_operator") | null;
@@ -34268,6 +34956,7 @@ export interface operations {
                 expectationId?: string | null;
                 status?: ("scheduled" | "deposited" | "returned" | "voided" | "replaced") | null;
                 eligibility?: ("not_yet_eligible" | "eligible" | "not_applicable") | null;
+                includeActionContext?: boolean;
                 newestFirst?: boolean;
                 cursor?: string | null;
                 pageSize?: number;
@@ -34384,7 +35073,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PrepaidCheckResponse"];
+                    "application/json": components["schemas"]["PrepaidCheckDetailResponse"];
                 };
             };
             /** @description Local transport rejected. */
@@ -37123,7 +37812,7 @@ export interface operations {
             query?: {
                 leaseId?: string | null;
                 propertyId?: string | null;
-                status?: ("unpaid" | "partial" | "paid" | "voided") | null;
+                status?: ("unpaid" | "partial" | "paid" | "voided" | "open") | null;
                 dueFrom?: string | null;
                 dueTo?: string | null;
                 timelinessStatus?: ("upcoming" | "due" | "late" | "missed" | "paid_on_time" | "paid_late") | null;
@@ -38395,6 +39084,9 @@ export interface operations {
                 settlementStatus?: ("draft" | "approved" | "completed") | null;
                 deadlineState?: ("due" | "due_today" | "overdue" | "complete") | null;
                 unresolvedBalance?: boolean | null;
+                queueStage?: ("needs_review" | "refund_due" | "ready_to_complete" | "ready_for_settlement" | "to_collect" | "holding" | "completed") | null;
+                dueWithinDays?: number | null;
+                attentionHorizonDays?: number | null;
                 cursor?: string | null;
                 pageSize?: number;
             };
@@ -38560,7 +39252,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["app__modules__finance__api__deposit_router__ReceiptResponse"][];
+                    "application/json": components["schemas"]["DepositReceiptHistoryItem"][];
                 };
             };
             /** @description Local transport rejected. */

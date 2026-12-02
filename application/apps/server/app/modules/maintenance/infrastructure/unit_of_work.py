@@ -550,6 +550,7 @@ class SQLiteMaintenanceTransaction:
         category=None,
         priority=None,
         status=None,
+        statuses=None,
         reporter_role=None,
         reporter_party_id=None,
         reporter_subject_kind=None,
@@ -581,6 +582,8 @@ class SQLiteMaintenanceTransaction:
         ):
             if value is not None:
                 conditions.append(column == value)
+        if statuses is not None:
+            conditions.append(MaintenanceIssueModel.status.in_(statuses))
         if reported_from:
             conditions.append(MaintenanceIssueModel.reported_at_utc >= reported_from)
         if reported_to:

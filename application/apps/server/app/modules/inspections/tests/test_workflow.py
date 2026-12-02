@@ -664,3 +664,87 @@ class InspectionWorkflowTests(unittest.TestCase):
                 original,
             )
         self.assertEqual(restored_pre["revision"], comparisons["revision"])
+
+    def test_patch_observation_updates_status_completion_and_preserves_evidence(self):
+        pre = inspection_command(
+            self.inspections,
+            "create",
+            self.lease["id"],
+            report_kind="pre_move_in",
+            walkthrough_on=date.today(),
+            conducted_by="Operator",
+        )
+        pre = inspection_command(self.inspections, "replace_areas", pre["id"], self.checklist)
+        observation_id = pre["areas"][0]["observations"][0]["id"]
+        evidence_source = Path(self.temp.name) / "obs-photo.txt"
+        evidence_source.write_bytes(b"photo bytes")
+        evidence = inspection_command(
+            self.inspections,
+            "attach_evidence",
+            observation_id,
+            evidence_source,
+            "obs-photo.txt",
+            "text/plain",
+            "condition_photo",
+        )
+
+        # Updating an observation in place succeeds even when evidence is attached.
+        key = str(uuid4())
+        patched = self.inspections.patch_observation(
+            observation_id,
+            expected_revision=evidence["revision"],
+            idempotency_key=key,
+            condition_state="fair",
+            cleanliness_state="needs_cleaning",
+            cleanliness_state_provided=True,
+            is_completed=False,
+            notes="Scuff near entrance",
+            notes_provided=True,
+        )
+        obs = patched["areas"][0]["observations"][0]
+        self.assertEqual(obs["id"], observation_id)
+        self.assertEqual(obs["conditionState"], "fair")
+        self.assertEqual(obs["cleanlinessState"], "needs_cleaning")
+        self.assertFalse(obs["isCompleted"])
+        self.assertIsNone(obs["completedAt"])
+        self.assertEqual(obs["notes"], "Scuff near entrance")
+        self.assertEqual(obs["files"][0]["id"], evidence["id"])
+
+        # Idempotent replay returns the exact same result.
+        replayed = self.inspections.patch_observation(
+            observation_id,
+            expected_revision=evidence["revision"],
+            idempotency_key=key,
+            condition_state="fair",
+            cleanliness_state="needs_cleaning",
+            cleanliness_state_provided=True,
+            is_completed=False,
+            notes="Scuff near entrance",
+            notes_provided=True,
+        )
+        self.assertEqual(replayed, patched)
+
+        # Closing the observation again sets isCompleted and completedAt.
+        closed = self.inspections.patch_observation(
+            observation_id,
+            expected_revision=patched["revision"],
+            idempotency_key=str(uuid4()),
+            is_completed=True,
+        )
+        closed_obs = closed["areas"][0]["observations"][0]
+        self.assertTrue(closed_obs["isCompleted"])
+        self.assertIsNotNone(closed_obs["completedAt"])
+        self.assertEqual(closed_obs["notes"], "Scuff near entrance")
+
+        # Finalized reports reject observation patches.
+        acked = inspection_command(
+            self.inspections, "acknowledge", closed["id"], self._acknowledge_all(closed)
+        )
+        finalized = inspection_command(self.inspections, "finalize", acked["id"], confirmed=True)
+        with self.assertRaises(InspectionConflictError):
+            self.inspections.patch_observation(
+                observation_id,
+                expected_revision=finalized["revision"],
+                idempotency_key=str(uuid4()),
+                is_completed=False,
+            )

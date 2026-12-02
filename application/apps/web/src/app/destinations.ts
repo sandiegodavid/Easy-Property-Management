@@ -79,7 +79,6 @@ export const propertySections = [
   "maintenance",
   "conversations",
   "documents",
-  "setup",
 ] as const;
 export const ownerSections = [
   "overview",
@@ -88,7 +87,6 @@ export const ownerSections = [
   "money",
   "maintenance",
   "conversations",
-  "details",
 ] as const;
 export const contextSectionLabels = {
   overview: "Overview",
@@ -99,8 +97,6 @@ export const contextSectionLabels = {
   maintenance: "Maintenance",
   conversations: "Conversations",
   documents: "Documents",
-  setup: "Property setup",
-  details: "Details",
 } satisfies Record<(typeof propertySections)[number] | (typeof ownerSections)[number], string>;
 type ContextTarget =
   | { kind: "property"; id: string; section?: (typeof propertySections)[number] }

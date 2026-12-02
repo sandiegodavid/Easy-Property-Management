@@ -100,6 +100,10 @@ class RentSource(SourceIdentity):
     kind: Literal["rent_expectation"]
 
 
+class LateFeeSource(SourceIdentity):
+    kind: Literal["late_fee_assessment"]
+
+
 class IssueSource(SourceIdentity):
     kind: Literal["maintenance_issue"]
 
@@ -129,6 +133,7 @@ class CoverageSource(SourceIdentity):
 SourceReference = Annotated[
     TaskSource
     | RentSource
+    | LateFeeSource
     | IssueSource
     | ReportSource
     | ConcernSource
@@ -142,6 +147,7 @@ ReasonCode = Literal[
     "emergency",
     "urgent",
     "overdue",
+    "unpaid_late_fee",
     "due_today",
     "follow_up_due",
     "reminder_due",
@@ -215,6 +221,7 @@ class HomeAction(HomeContract):
     kind: Literal[
         "review_task",
         "record_payment",
+        "review_late_fee",
         "review_issue",
         "review_report",
         "review_concern",
@@ -269,6 +276,25 @@ class Provenance(HomeContract):
     recorded_at: datetime | None = None
 
 
+class HomeLateFeeLink(HomeContract):
+    id: UUID
+    assessed_on: date
+
+
+class HomeLateFees(HomeContract):
+    remaining_minor: Annotated[StrictInt, Field(gt=0)]
+    matching_total: Annotated[StrictInt, Field(gt=0)]
+    preview: tuple[HomeLateFeeLink, ...] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def bounded_preview(self):
+        if len(self.preview) != min(self.matching_total, 3) or len(
+            {item.id for item in self.preview}
+        ) != len(self.preview):
+            raise ValueError("Late fees require a unique bounded preview.")
+        return self
+
+
 class HomeItem(HomeContract):
     key: str = Field(min_length=1, max_length=200)
     source: SourceReference
@@ -293,6 +319,7 @@ class HomeItem(HomeContract):
     next_action: HomeAction
     provenance: Provenance
     outstanding_minor: StrictInt | None = Field(default=None, gt=0)
+    late_fees: HomeLateFees | None = None
     currency: Literal["USD"] | None = None
 
     @model_validator(mode="after")
@@ -508,10 +535,10 @@ class MoneyTarget(HomeContract):
     scope: HomeScope
     metric: Literal[
         "rentReceived",
-        "expensesPaid",
-        "expenseRefundsReceived",
+        "lateFeesReceived",
+        "operatingReceipts",
         "netRecordedExpenses",
-        "operatingRemainder",
+        "recordedDepositObligation",
     ]
     from_on: date
     through_on: date

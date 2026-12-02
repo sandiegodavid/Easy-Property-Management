@@ -167,10 +167,22 @@ test("property cards disclose ownership shares and rental units", async ({ page 
   await expect(alder.getByText("25%").first()).toBeVisible();
 });
 
-test("archived filter shows the empty directory state", async ({ page }) => {
+test("archived filter excludes seeded active properties and shows empty searches", async ({
+  page,
+}) => {
   await page.goto("/properties");
   await page.getByLabel("Status", { exact: true }).selectOption("archived");
   await expect(page).toHaveURL(/state=archived/);
+  await expect(page.getByRole("status").filter({ hasText: /^\d+ matching propert/ })).toBeVisible();
+  for (const name of PROPERTY_NAMES) {
+    await expect(cardFor(page, name)).toHaveCount(0);
+  }
+
+  const unmatched = "NoSuchDemoProperty";
+  await page
+    .getByRole("textbox", { name: "Property name or address", exact: true })
+    .fill(unmatched);
+  await expect(page).toHaveURL(new RegExp(`q=${unmatched}`));
   await expect(page.getByText("0 matching properties", { exact: true })).toBeVisible();
   await expect(page.getByText("No matching records on this page.", { exact: true })).toBeVisible();
 

@@ -4,6 +4,7 @@ import { CoverageLinks } from "../shared/coverage";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { ConversationDetail } from "../shared/source-detail";
 import { formatHomeTime, formatScheduledTime } from "../shared/home-time";
+import { leaseStatusLabel } from "../shared/leasing-status";
 import { useFormTimeZone } from "../shared/form-time-zone";
 import { MoneyFacts } from "./money-presentation";
 import { QuoteComparison } from "./quote-context";
@@ -13,7 +14,7 @@ import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, workflowUrl } from "./command";
-import { Facts, History, readResult } from "./reads";
+import { History, readResult } from "./reads";
 import { TaskOutcome } from "./task-controls";
 import { useRelatedRecordMeta } from "./task-related-record";
 import { ReadableFacts } from "./readable-facts";
@@ -196,6 +197,7 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   status: scalar(value.status),
                   participants: workChildren(value, "participants").map((item) => ({
                     id: scalar(item.id),
+                    partyId: scalar(item.partyId),
                     role: scalar(item.role),
                     partyDisplayName: scalar(item.partyDisplayName),
                     contactDisplayValue: scalar(item.contactDisplayValue, ""),
@@ -215,6 +217,11 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   target={id}
                   collapsible={false}
                   asButtons
+                  labels={{
+                    "communication.patch": "Edit draft",
+                    "communication.draft.record": "Record conversation",
+                    "communication.correct": "Correct record",
+                  }}
                   keys={
                     value.status === "draft"
                       ? ["communication.patch", "communication.draft.record"]
@@ -223,6 +230,14 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                         : []
                   }
                 />
+                {value.status !== "superseded" && (
+                  <Link
+                    className="button-link"
+                    to={`/tasks?workflow=task.create&relatedEntityType=communication&relatedEntityId=${id}`}
+                  >
+                    Add follow-up task
+                  </Link>
+                )}
               </section>
               {!!workChildren(value, "links").length && (
                 <section className="conversation-related" aria-label="Related records">
@@ -231,8 +246,6 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     {workChildren(value, "links").map((item) => (
                       <li key={scalar(item.id)}>
                         <RelatedLink kind={scalar(item.entityType)} id={scalar(item.entityId)} />
-                        <Facts value={item} fields={["propertyTimezoneSnapshot"]} />
-                        <Facts value={item.context} fields={Object.keys(record(item.context))} />
                       </li>
                     ))}
                   </ul>
@@ -344,7 +357,16 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
               <details className="record-detail-block">
                 <summary>Current property and lease information</summary>
                 <ReadableFacts
-                  value={value.currentSourceState}
+                  value={{
+                    ...record(value.currentSourceState),
+                    ...(record(value.currentSourceState).leaseStatus
+                      ? {
+                          leaseStatus: leaseStatusLabel(
+                            scalar(record(value.currentSourceState).leaseStatus),
+                          ),
+                        }
+                      : {}),
+                  }}
                   fields={[
                     "ownerDisplayName",
                     "propertyDisplayName",
@@ -764,13 +786,43 @@ function IssueDetails({
                             !item.voidedAt &&
                             !item.withdrawnAt &&
                             !item.endedAt &&
-                            (key !== "appointments" || item.status === "scheduled") && (
+                            key === "appointments" &&
+                            item.status === "scheduled" && (
+                              <>
+                                <Link
+                                  className="button-link"
+                                  to={`${workflowUrl("maintenance.appointment.finish", id, scalar(item.id))}&outcome=complete`}
+                                >
+                                  Complete
+                                </Link>
+                                <Link
+                                  className="button-link"
+                                  to={`${workflowUrl("maintenance.appointment.finish", id, scalar(item.id))}&outcome=cancel`}
+                                >
+                                  Cancel
+                                </Link>
+                                <Link
+                                  className="button-link"
+                                  to={workflowUrl(
+                                    "maintenance.appointment.update",
+                                    id,
+                                    scalar(item.id),
+                                  )}
+                                >
+                                  Reschedule
+                                </Link>
+                              </>
+                            )}
+                          {active &&
+                            !item.archivedAt &&
+                            !item.voidedAt &&
+                            !item.withdrawnAt &&
+                            !item.endedAt &&
+                            key !== "appointments" && (
                               <CommandLinks
                                 asButtons
                                 collapsible={false}
                                 labels={{
-                                  "maintenance.appointment.update": "Reschedule",
-                                  "maintenance.appointment.finish": "Record outcome",
                                   "maintenance.assignment.end": "End assignment",
                                   "maintenance.cost.void": "Void",
                                 }}
@@ -1374,13 +1426,30 @@ function RelatedLink({ kind, id }: { kind: string; id: string }) {
                   ? `/money?record=receipt&id=${id}`
                   : kind === "rent_expectation"
                     ? `/money?record=expectation&id=${id}`
-                    : null;
+                    : kind === "prepaid_check"
+                      ? `/money?record=check&id=${id}`
+                      : kind === "expense"
+                        ? `/money?record=expense&id=${id}`
+                        : kind === "deposit_account"
+                          ? `/money?record=deposit&id=${id}`
+                          : kind === "deposit_settlement"
+                            ? `/money?record=settlement&id=${id}`
+                            : kind === "intake_source"
+                              ? `/conversations?intake=true&source=${id}`
+                              : null;
   const url = meta.data?.url ?? fallbackUrl;
   const kindLabel = kind.replaceAll("_", " ");
   const displayName = meta.data?.label;
+  const leaseId = meta.data?.leaseId;
   return url ? (
     <p>
       Related {kindLabel}: <Link to={url}>{displayName ?? `View ${kindLabel}`}</Link>
+      {leaseId && (
+        <>
+          {" · "}
+          <Link to={`/leases/${leaseId}`}>View lease</Link>
+        </>
+      )}
     </p>
   ) : (
     <p>

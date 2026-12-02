@@ -492,6 +492,8 @@ class FinanceWorkflowTests(unittest.TestCase):
             settlement["id"],
             DeductionCommand("damage", "1.00", "Wall repair", "Photo evidence"),
         )
+        draft_line = self.deposits.settlement(settlement["id"])["deductions"][0]
+        self.assertEqual(draft_line["evidenceIssues"][0]["code"], "missing")
         source = Path(self.temp.name) / "damage-photo.txt"
         source.write_bytes(b"damage")
         stored = self.files.add(
@@ -528,6 +530,18 @@ class FinanceWorkflowTests(unittest.TestCase):
         evidence = self.deposits.settlement(settlement["id"])["deductions"][0]["evidence"][0]
         self.assertEqual(evidence["storageState"], "quarantined")
         self.assertFalse(evidence["available"])
+        issues = self.deposits.settlement(settlement["id"])["deductions"][0]["evidenceIssues"]
+        self.assertEqual(
+            issues,
+            [
+                {
+                    "code": "file_unavailable",
+                    "label": source.name,
+                    "message": "The attached file is unavailable.",
+                    "blocking": True,
+                }
+            ],
+        )
 
         self.files.archive_link(link_id, confirmed=True, reason="Evidence was attached in error.")
         self.assertEqual(

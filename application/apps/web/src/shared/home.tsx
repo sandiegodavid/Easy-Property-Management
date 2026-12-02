@@ -1,3 +1,4 @@
+import { HomeDepositWork } from "./home-deposits";
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -56,7 +57,7 @@ function DayHeading({
 }
 
 function HomeTransport() {
-  const { bootstrap } = useWorkspace();
+  const { bootstrap, scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const defaults = homeFilters(new URLSearchParams(), bootstrap.serverTimeUtc);
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
@@ -66,6 +67,7 @@ function HomeTransport() {
     (filters.fromOn !== defaults.fromOn || filters.throughOn !== defaults.throughOn ? 1 : 0);
   const normalized = homeParams(filters).toString();
   const reads = useHomeReads(filters);
+  const refreshing = reads.full.updating || reads.live.updating;
   const [showFilters, setShowFilters] = useState(false);
   const tabs = ["Needs action", "Waiting", "Upcoming"] as const;
   const [tab, setTab] = useState<(typeof tabs)[number]>("Needs action");
@@ -82,9 +84,20 @@ function HomeTransport() {
           updating={reads.live.updating || reads.live.stale || reads.live.kind === "failed"}
         />
         <div className="home-heading-actions">
-          <Link className="home-tasks-link" to="/tasks">
-            Tasks
-          </Link>
+          <button
+            type="button"
+            aria-disabled={refreshing}
+            onClick={() => {
+              if (!refreshing) {
+                reads.refresh();
+                void scope.client.invalidateQueries({
+                  queryKey: scope.key("home-deposit-work", filters.propertyId, filters.horizonDays),
+                });
+              }
+            }}
+          >
+            Refresh
+          </button>
           <button
             type="button"
             className={activeFilterCount > 0 ? "home-filters-active" : undefined}
@@ -173,7 +186,8 @@ function HomeTransport() {
             </button>
           </div>
           <p id="home-money-filter-hint" className="ui-muted home-filter-explanation">
-            Money dates apply only to Recorded money. They do not hide overdue or unresolved work.
+            Money dates filter operating receipts and net expenses. Deposit obligations and work
+            queues use current records.
           </p>
         </DynamicFilterForm>
       </div>
@@ -213,6 +227,14 @@ function HomeTransport() {
                 </button>
               ))}
             </div>
+            <div className="home-queue-links">
+              <Link className="home-tasks-link" to="/conversations">
+                Conversations
+              </Link>
+              <Link className="home-tasks-link" to="/tasks">
+                Tasks
+              </Link>
+            </div>
           </div>
           <div
             role="tabpanel"
@@ -228,6 +250,12 @@ function HomeTransport() {
                 fallback={reads.full.value?.needsAction}
                 filters={filters}
               />
+              {tab === "Needs action" && (
+                <HomeDepositWork
+                  propertyId={filters.propertyId}
+                  horizonDays={filters.horizonDays}
+                />
+              )}
             </section>
           </div>
           <div
@@ -265,6 +293,7 @@ function HomeTransport() {
           <HomeCollection
             allItems
             title="Calendar and appointments"
+            directCollection="appointments"
             filters={filters}
             collection={reads.full.value?.appointments}
             read={reads.full}
@@ -272,6 +301,7 @@ function HomeTransport() {
           <HomeCollection
             allItems
             title="Information review"
+            directCollection="information_review"
             filters={filters}
             collection={reads.full.value?.informationReview}
             read={reads.full}

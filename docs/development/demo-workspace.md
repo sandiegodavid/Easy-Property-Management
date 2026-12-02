@@ -163,6 +163,8 @@ Use `--local-config` to keep another demo or test fixture's launcher configurati
 .venv/bin/python demo/serve.py --config /absolute/path/to/demo-config.json
 ```
 
+The seeded client-owner expense uses the property’s effective local date, so it stays within the current ownership period when Eastern properties roll over before Pacific properties. Synthetic prepaid check deposits use dates distinct from the bank-transfer fixtures. The verifier evaluates Birch’s seeded unpaid rent using the property’s effective local date. Date-sensitive rent, deposit and check filters are compared with the current ledger, so a valid empty bucket after a date change is accepted. The verifier still requires the seeded missed-rent and payment-history examples.
+
 ## Validate the tooling
 
 From `application/`:

@@ -100,6 +100,7 @@ export function PropertyCreateFields({
                 schema={subset(fieldSchema(rentalSchema), ["displayName", "suiteOrFloor", "notes"])}
                 value={rental}
                 disabled={disabled}
+                showChangeControls={false}
                 onChange={(next) =>
                   onChange({
                     ...value,
@@ -115,6 +116,7 @@ export function PropertyCreateFields({
                   schema={subset(fieldSchema(rentalSchema), ["occupancy", "availability"])}
                   value={rental}
                   disabled={disabled}
+                  showChangeControls={false}
                   onChange={(next) =>
                     onChange({
                       ...value,

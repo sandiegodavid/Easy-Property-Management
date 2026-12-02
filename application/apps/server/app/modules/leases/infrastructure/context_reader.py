@@ -3,7 +3,7 @@
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, tuple_
 
 from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseModel,
@@ -165,6 +165,27 @@ class SQLiteLeaseContextReader:
             ).first()
             is not None
         )
+
+    def participant_periods(
+        self, connection: Any, pairs: Collection[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[tuple[str, str | None]]]:
+        periods: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
+        if pairs:
+            rows = connection.execute(
+                select(
+                    LeaseParticipantModel.lease_id,
+                    LeaseParticipantModel.tenant_party_id,
+                    LeaseParticipantModel.starts_on,
+                    LeaseParticipantModel.ends_on,
+                ).where(
+                    tuple_(
+                        LeaseParticipantModel.lease_id, LeaseParticipantModel.tenant_party_id
+                    ).in_(pairs)
+                )
+            )
+            for lease_id, party_id, starts_on, ends_on in rows:
+                periods.setdefault((lease_id, party_id), []).append((starts_on, ends_on))
+        return periods
 
     def rent_responsibility_ends_on(self, connection: Any, lease_id: str) -> str | None:
         return self._rent_responsibility_ends_on(connection, lease_id)

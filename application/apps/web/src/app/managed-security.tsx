@@ -310,7 +310,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
         pauseHostedSession();
         transition("resume");
       } else {
-        admitHostedSession(value.csrfToken);
+        admitHostedSession(value.csrfToken, value.renewAfter);
         transition("active");
       }
       if (renewalBaseline.current !== null) {
@@ -379,7 +379,10 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
     };
     const poll = window.setInterval(focused, 60_000);
     const paused = () => {
-      if (phaseRef.current === "active") transition("unavailable");
+      if (phaseRef.current === "active") {
+        transition("unavailable");
+        void check();
+      }
     };
     window.addEventListener("storage", changed);
     window.addEventListener("focus", focused);
@@ -402,8 +405,10 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
     if (!session || phase !== "active") return;
     const timer = window.setTimeout(
       () => {
-        pauseHostedSession();
-        transition(session.expiresAt <= Date.now() ? "renewal_required" : "unavailable");
+        if (session.expiresAt <= Date.now()) {
+          transition("renewal_required");
+          pauseHostedSession();
+        }
         void check();
       },
       Math.max(0, session.renewAfter - Date.now()),
@@ -465,7 +470,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
       void check();
       return;
     }
-    admitHostedSession(session.csrfToken);
+    admitHostedSession(session.csrfToken, session.renewAfter);
     transition("active");
     requestAnimationFrame(() => continueFocus.current?.focus({ preventScroll: true }));
   }

@@ -510,16 +510,54 @@ export function ExpenseCreateFields({
 
 export function ExpensePatchFields({
   values,
+  currentCategory,
+  categories,
   disabled,
   onChange,
 }: {
   values: Record<string, unknown>;
+  currentCategory: string;
+  categories: Choices[string];
   disabled: boolean;
   onChange: (values: Record<string, unknown>) => void;
 }) {
   const id = useId();
+  const category = scalar(values.categoryId);
   return (
     <div className="workflow-field">
+      <label htmlFor={`${id}-category`}>Expense category</label>
+      <select
+        id={`${id}-category`}
+        value={category}
+        disabled={disabled}
+        onChange={(event) =>
+          onChange({
+            ...values,
+            categoryId: event.target.value || undefined,
+            categoryChangeReason: undefined,
+          })
+        }
+      >
+        <option value="">Keep {currentCategory}</option>
+        {categories.map(({ id, label }) => (
+          <option key={id} value={id}>
+            {label}
+          </option>
+        ))}
+      </select>
+      {category && (
+        <>
+          <label htmlFor={`${id}-reason`}>Category change reason</label>
+          <textarea
+            id={`${id}-reason`}
+            required
+            maxLength={1000}
+            disabled={disabled}
+            value={scalar(values.categoryChangeReason)}
+            onChange={(event) => onChange({ ...values, categoryChangeReason: event.target.value })}
+          />
+        </>
+      )}
       <label htmlFor={`${id}-notes`}>Notes</label>
       <textarea
         id={`${id}-notes`}

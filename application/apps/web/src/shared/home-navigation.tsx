@@ -23,15 +23,10 @@ export const collectionTitles = {
 };
 
 export function collectionUrl(
-  section: components["schemas"]["AvailableCollection"],
+  collection: components["schemas"]["Collection"],
   filters: HomeFilters,
 ) {
-  const params = homeParams({
-    ...filters,
-    propertyId: section.viewAllTarget.scope.propertyId ?? undefined,
-    horizonDays: section.viewAllTarget.horizonDays,
-  });
-  return `/home/collections/${section.collection}?${params}`;
+  return `/home/collections/${collection}?${homeParams(filters)}`;
 }
 
 export function HomeSourceLink({
@@ -170,6 +165,8 @@ function parentLabel(href: string) {
           task: "task",
           communication: "conversation",
           concern: "owner concern",
+          deposit: "deposit account",
+          settlement: "deposit settlement",
         } as Record<string, string>
       )[url.searchParams.get("record")!] ?? "money record"
     );

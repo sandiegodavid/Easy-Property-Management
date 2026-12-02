@@ -54,6 +54,7 @@ class SQLiteInspectionContextReader:
                 select(
                     ConditionReportModel.lease_id,
                     ConditionReportModel.space_id,
+                    ConditionReportModel.id.label("report_id"),
                     ConditionReportModel.status,
                     ConditionObservationModel.condition_state,
                 )

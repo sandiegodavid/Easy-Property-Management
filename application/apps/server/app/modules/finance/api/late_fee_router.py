@@ -309,11 +309,14 @@ class LateFeeAssessmentMutationResponse(LateFeeAssessmentDetailResponse):
 
 
 class LateFeeAssessmentListItemResponse(LateFeeAssessmentSummaryResponse):
+    propertyName: str | None = None
+    rentalName: str | None = None
     periodStartsOn: date
     periodEndsOn: date
 
 
 class LateFeeAssessmentPageResponse(Contract):
+    asOf: AwareDatetime
     items: list[LateFeeAssessmentListItemResponse]
     nextCursor: str | None
 
@@ -735,7 +738,7 @@ def build_router(
         leaseId: UUID | None = None,
         rentExpectationId: UUID | None = None,
         policyVersionId: UUID | None = None,
-        settlementStatus: Literal["unpaid", "partially_paid", "paid", "waived", "voided"]
+        settlementStatus: Literal["unpaid", "partially_paid", "paid", "waived", "voided", "open"]
         | None = None,
         includeVoided: bool = False,
         cursor: str | None = None,

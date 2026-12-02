@@ -4,6 +4,7 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatUsd } from "../shared/presentation";
 import { Fields, type Choices } from "./fields";
 import { cents, rentPeriodLabel } from "./money-presentation";
@@ -98,6 +99,7 @@ export function ReceiptFields({
   selected,
   revision,
   duplicateDetected = false,
+  startWithAutomaticAllocation = false,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
@@ -109,8 +111,10 @@ export function ReceiptFields({
   selected?: Period;
   revision: number;
   duplicateDetected?: boolean;
+  startWithAutomaticAllocation?: boolean;
 }) {
   const { scope } = useWorkspace();
+  const [automaticAllocation, setAutomaticAllocation] = useState(startWithAutomaticAllocation);
   const pages = useInfiniteQuery({
     queryKey: scope.key("receipt-period-choices", leaseId, revision),
     initialPageParam: null as string | null,
@@ -130,6 +134,13 @@ export function ReceiptFields({
   );
   if (selected && !all.has(selected.id)) all.set(selected.id, selected);
   const allocations = Array.isArray(values.allocations) ? values.allocations.map(record) : [];
+  const automaticPeriod =
+    automaticAllocation &&
+    selected &&
+    allocations.length === 1 &&
+    allocations[0].expectationId === selected.id
+      ? all.get(selected.id)
+      : undefined;
   const open = [...all.values()]
     .sort((a, b) => a.periodStartsOn.localeCompare(b.periodStartsOn) || a.id.localeCompare(b.id))
     .filter(
@@ -153,6 +164,7 @@ export function ReceiptFields({
         })
       : undefined;
   function allocate(id: string, amount: unknown) {
+    setAutomaticAllocation(false);
     onChange({
       ...values,
       allocations: [
@@ -195,7 +207,28 @@ export function ReceiptFields({
           <Dollars
             name="Amount (USD)"
             value={values.amountMinor}
-            onChange={(amountMinor) => onChange({ ...values, amountMinor })}
+            onChange={(amountMinor) => {
+              if (
+                !automaticPeriod ||
+                automaticPeriod.voidedAt ||
+                automaticPeriod.outstandingAmountMinor <= 0 ||
+                typeof amountMinor !== "number" ||
+                amountMinor <= 0
+              ) {
+                onChange({ ...values, amountMinor });
+                return;
+              }
+              onChange({
+                ...values,
+                amountMinor,
+                allocations: [
+                  {
+                    expectationId: automaticPeriod.id,
+                    amountMinor: Math.min(amountMinor, automaticPeriod.outstandingAmountMinor),
+                  },
+                ],
+              });
+            }}
             disabled={locked}
           />
           {fields(["receivedOn", "paymentMethodKind"])}
@@ -207,6 +240,7 @@ export function ReceiptFields({
         <div className="receipt-periods">
           {open.map((period) => {
             const row = allocations.find((row) => row.expectationId === period.id);
+            const check = period.prepaidCheck;
             return (
               <div className="receipt-period" key={period.id}>
                 <label>
@@ -216,13 +250,15 @@ export function ReceiptFields({
                     disabled={locked || (!row && allocations.length >= 100)}
                     onChange={(event) => {
                       if (event.target.checked) allocate(period.id, period.outstandingAmountMinor);
-                      else
+                      else {
+                        setAutomaticAllocation(false);
                         onChange({
                           ...values,
                           allocations: allocations.filter(
                             (item) => item.expectationId !== period.id,
                           ),
                         });
+                      }
                     }}
                   />
                   {rentPeriodLabel(period)} — {formatUsd(cents(period.outstandingAmountMinor))} due
@@ -234,6 +270,29 @@ export function ReceiptFields({
                     disabled={locked}
                     onChange={(amount) => allocate(period.id, amount)}
                   />
+                )}
+                {row &&
+                  automaticPeriod?.id === period.id &&
+                  typeof row.amountMinor === "number" &&
+                  row.amountMinor < period.outstandingAmountMinor && (
+                    <p className="field-hint">
+                      {formatUsd(cents(period.outstandingAmountMinor - row.amountMinor))} still due
+                      after this payment
+                    </p>
+                  )}
+                {row && check?.status === "scheduled" && (
+                  <p className="receipt-scheduled-check-note">
+                    A prepaid check is already scheduled for this period. If this payment came from
+                    that check, record the deposit from the check record. If rent was paid another
+                    way, you can continue here.{" "}
+                    <Link
+                      to={`/money?record=check&id=${encodeURIComponent(check.id)}`}
+                      target="_blank"
+                      rel="noopener"
+                    >
+                      View prepaid check (opens in a new tab)
+                    </Link>
+                  </p>
                 )}
               </div>
             );

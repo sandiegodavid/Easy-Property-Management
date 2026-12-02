@@ -1,5 +1,8 @@
+import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
+import { useId, useRef } from "react";
+import { formatHomeTime } from "../shared/home-time";
 import { PageAsOf } from "../shared/page-as-of";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -10,25 +13,102 @@ import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { MoneyFacts, moneyRecordUrl } from "./money-records";
 
+import { OutstandingBalances } from "./money-outstanding-balances";
+import { MoneyPropertySelect } from "./money-named-filters";
 import { MoneyScope } from "./money";
 import { ReadableFacts } from "./readable-facts";
-import { formatDate, formatUsd } from "../shared/presentation";
+import { formatDate, formatUsd, moneyPeriod } from "../shared/presentation";
 
 type Metric = components["schemas"]["Metric"];
 const metricNames: Record<string, string> = {
+  operatingReceipts: "Operating receipts",
+  rentReceived: "Rent received",
+  lateFeesReceived: "Late fees received",
+  expensesPaid: "Expenses paid",
+  expenseRefundsReceived: "Expense refunds received",
+  operatingReceiptsLessNetExpenses: "Operating receipts less net expenses",
+  netRecordedExpenses: "Net expenses",
   operatingRemainder: "Rent less net expenses",
   recordedDepositObligation: "Current recorded deposit obligation",
 };
 const metricName = (value: string) =>
   metricNames[value] ??
   value.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
+const snapshotReports = {
+  operatingReceipts: {
+    label: "Operating receipts",
+    parent: "income",
+    description: "Rent and late-fee payments received.",
+  },
+  netRecordedExpenses: {
+    label: "Net expenses",
+    parent: "income",
+    description: "Expenses paid less refunds received during the selected period.",
+  },
+  recordedDepositObligation: {
+    label: "Security deposit obligations",
+    parent: "deposits",
+    description: "Current obligations across all recorded dates for the selected properties.",
+  },
+} as const;
+
+function snapshotReport(value: string | null) {
+  return value && Object.hasOwn(snapshotReports, value)
+    ? snapshotReports[value as keyof typeof snapshotReports]
+    : undefined;
+}
+
+const incomeGroups = [
+  {
+    label: "Receipts",
+    total: "operatingReceipts",
+    breakdown: ["rentReceived", "lateFeesReceived"],
+  },
+  {
+    label: "Expenses",
+    total: "netRecordedExpenses",
+    breakdown: ["expensesPaid", "expenseRefundsReceived"],
+  },
+  { label: "Balance for period", total: "operatingReceiptsLessNetExpenses", breakdown: [] },
+] as const;
+const propertyFields = incomeGroups.map(({ total }) => total);
+
 export function MoneyReporting() {
-  const { scope } = useWorkspace();
+  const { scope, bootstrap } = useWorkspace();
   const location = useLocation();
+  const fromInput = useRef<HTMLInputElement>(null);
+  const moreFilters = useRef<HTMLDetailsElement>(null);
+  const reportSelectId = useId();
   const navigationState: unknown = location.state;
   const [params, setParams] = useSearchParams();
-  const fromOn = params.get("fromOn") ?? "",
-    throughOn = params.get("throughOn") ?? "";
+  const today = new Date(bootstrap.serverTimeUtc);
+  const defaults = moneyPeriod(today);
+  const fromOn = params.get("fromOn") ?? defaults.fromOn,
+    throughOn = params.get("throughOn") ?? defaults.throughOn;
+  const metric = params.get("metric") as Metric | null;
+  const snapshot = snapshotReport(metric);
+  const report =
+    snapshot?.parent ??
+    params.get("report") ??
+    ([
+      "recordedDepositObligation",
+      "depositReceipts",
+      "depositRefunds",
+      "settlementCredits",
+      "settlementDeductions",
+      "currentDepositReceipts",
+      "currentDepositRefunds",
+      "currentDepositCredits",
+      "currentDepositDeductions",
+    ].includes(params.get("metric") ?? "")
+      ? "deposits"
+      : "income");
+  const outstanding = report === "outstanding";
+  const period =
+    ["month", "last", "year"].find((preset) => {
+      const dates = moneyPeriod(today, preset);
+      return dates.fromOn === fromOn && dates.throughOn === throughOn;
+    }) ?? "custom";
   const propertyId = params.get("propertyId") ?? undefined,
     ownerId = params.get("ownerId");
   const leaseId = params.get("leaseId");
@@ -58,8 +138,7 @@ export function MoneyReporting() {
   if (reportProperty) propertyReportParams.set("propertyId", reportProperty);
   if (fromOn) propertyReportParams.set("fromOn", fromOn);
   if (throughOn) propertyReportParams.set("throughOn", throughOn);
-  const metric = params.get("metric") as Metric | null,
-    cursor = params.get("cursor") ?? undefined;
+  const cursor = params.get("cursor") ?? undefined;
   const sourceRevision = params.get("sourceRevision") ?? undefined;
   const propertyState =
     (["active", "archived", "all"] as const).find((item) => item === params.get("propertyState")) ??
@@ -73,7 +152,8 @@ export function MoneyReporting() {
     cursor,
     sourceRevision,
   };
-  const enabled = !!fromOn && !!throughOn && (!ownerId || !!propertyId) && !params.has("leaseId");
+  const enabled =
+    !outstanding && !!fromOn && !!throughOn && (!ownerId || !!propertyId) && !params.has("leaseId");
   const properties = useQuery({
     queryKey: scope.key("money-reporting", params.toString()),
     enabled: enabled && !metric,
@@ -115,16 +195,40 @@ export function MoneyReporting() {
     if (revision) next.set("sourceRevision", revision);
     setParams(next, { state: navigationState });
   }
-  function metricTarget(value: Metric) {
+  function changeReport(selected: string) {
+    const next = new URLSearchParams(params);
+    const selectedSnapshot = snapshotReport(selected);
+    next.set("report", selectedSnapshot?.parent ?? selected);
+    next.set("fromOn", fromOn);
+    next.set("throughOn", throughOn);
+    for (const key of ["metric", "cursor", "sourceRevision", "rentCursor", "feeCursor"])
+      next.delete(key);
+    if (selectedSnapshot) next.set("metric", selected);
+    setParams(next, { state: navigationState });
+  }
+  function metricTarget(value: Metric, property?: string) {
     const next = new URLSearchParams(params);
     next.set("metric", value);
+    next.set("fromOn", fromOn);
+    next.set("throughOn", throughOn);
+    if (property) next.set("propertyId", property);
     next.set("sourceRevision", properties.data!.summary.sourceRevision);
     next.delete("cursor");
     return `/money?${next}`;
   }
   return (
     <section aria-label="Money reporting" className="money-reporting">
-      <h3>{metric ? `${metricName(metric)} records` : "Recorded money summary"}</h3>
+      <h3>
+        {snapshot?.label ??
+          (metric
+            ? `${metricName(metric)} records`
+            : outstanding
+              ? "Outstanding balances"
+              : report === "deposits"
+                ? "Security deposits"
+                : "Income & expenses")}
+      </h3>
+      {snapshot && <p className="record-detail-note">{snapshot.description}</p>}
       <MoneyScope />
       {leaseId && (
         <div>
@@ -155,37 +259,123 @@ export function MoneyReporting() {
         </p>
       )}
       <DynamicFilterForm
-        className="money-directory-filters"
+        className="money-directory-filters report-filters"
+        aria-label="Report filters"
         onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           const next = new URLSearchParams(params);
-          for (const key of ["fromOn", "throughOn", "propertyState"])
-            next.set(key, scalar(data.get(key)));
+          for (const key of ["fromOn", "throughOn", "propertyState", "propertyId"]) {
+            if (!data.has(key)) continue;
+            const value = scalar(data.get(key));
+            if (value) next.set(key, value);
+            else next.delete(key);
+          }
           next.delete("cursor");
           next.delete("sourceRevision");
-          next.delete("metric");
+          if (!snapshot) next.delete("metric");
+          next.delete("rentCursor");
+          next.delete("feeCursor");
           setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
         }}
       >
-        <label>
-          Reporting from (required)
-          <input name="fromOn" type="date" required defaultValue={fromOn} />
-        </label>
-        <label>
-          Reporting through (required)
-          <input name="throughOn" type="date" required defaultValue={throughOn} />
-        </label>
-        <label>
-          Reporting property state
-          <select name="propertyState" defaultValue={propertyState}>
-            <option value="all">All retained properties</option>
-            <option value="active">Active</option>
-            <option value="archived">Archived</option>
+        <div className="report-control">
+          <label htmlFor={reportSelectId}>Report</label>{" "}
+          <select
+            id={reportSelectId}
+            value={snapshot && metric ? metric : report}
+            onChange={(event) => {
+              event.stopPropagation();
+              changeReport(event.target.value);
+            }}
+          >
+            <option value="income">Income &amp; expenses</option>
+            {Object.entries(snapshotReports).map(([value, option]) => (
+              <option key={value} value={value}>
+                {option.label}
+              </option>
+            ))}
+            <option value="deposits">Security deposits</option>
+            <option value="outstanding">Outstanding balances</option>
           </select>
-        </label>
+        </div>
+        {!outstanding && (
+          <label>
+            Period
+            <select
+              key={period}
+              defaultValue={period}
+              onChange={(event) => {
+                event.stopPropagation();
+                if (event.target.value === "custom") {
+                  if (moreFilters.current) moreFilters.current.open = true;
+                  fromInput.current?.focus();
+                  return;
+                }
+                const dates = moneyPeriod(today, event.target.value);
+                const next = new URLSearchParams(params);
+                next.set("fromOn", dates.fromOn);
+                next.set("throughOn", dates.throughOn);
+                for (const key of ["cursor", "sourceRevision"]) next.delete(key);
+                if (!snapshot) next.delete("metric");
+                setParams(next, { state: navigationState });
+              }}
+            >
+              <option value="month">This month to date</option>
+              <option value="last">Last month</option>
+              <option value="year">Year to date</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+        )}
+        {!ownerId && !leaseId && (
+          <MoneyPropertySelect key={propertyId ?? "all"} value={propertyId ?? ""} />
+        )}
+        {!outstanding && (
+          <details
+            ref={moreFilters}
+            className="money-more-filters"
+            open={period === "custom" || undefined}
+          >
+            <summary>More filters</summary>
+            <div className="report-filter-details">
+              <label>
+                Reporting from (required)
+                <input
+                  key={fromOn}
+                  ref={fromInput}
+                  name="fromOn"
+                  type="date"
+                  required
+                  defaultValue={fromOn}
+                />
+              </label>
+              <label>
+                Reporting through (required)
+                <input
+                  key={throughOn}
+                  name="throughOn"
+                  type="date"
+                  required
+                  defaultValue={throughOn}
+                />
+              </label>
+              <label>
+                Reporting property state
+                <select key={propertyState} name="propertyState" defaultValue={propertyState}>
+                  <option value="all">All retained properties</option>
+                  <option value="active">Active</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </label>
+            </div>
+          </details>
+        )}
       </DynamicFilterForm>
-      {!enabled && <p>Choose an explicit inclusive date range to load reporting.</p>}
+
+      {outstanding && (!ownerId || propertyId) && !leaseId && (
+        <OutstandingBalances propertyId={propertyId} />
+      )}
       {result.isFetching && <p role="status">Loading money reporting…</p>}
       {result.error && (
         <div role="alert">
@@ -198,9 +388,9 @@ export function MoneyReporting() {
               const next = new URLSearchParams(params);
               next.delete("cursor");
               next.delete("sourceRevision");
-              next.delete("metric");
+              if (!snapshot) next.delete("metric");
               setParams(next, { state: navigationState });
-              if (!cursor && !sourceRevision && !metric) void result.refetch();
+              if (!cursor && !sourceRevision && (!metric || snapshot)) void result.refetch();
             }}
           >
             Restart reporting with these filters
@@ -214,111 +404,153 @@ export function MoneyReporting() {
             {properties.data.matchingTotal} matching properties · Property-local dates{" "}
             {formatDate(fromOn)} through {formatDate(throughOn)}
           </p>
-          <div className="money-reporting-totals">
-            {(["operating", "depositActivity", "depositObligations"] as const).map((name) => (
-              <section
-                className="record-detail-panel reporting-totals-panel"
-                key={name}
-                aria-label={
-                  {
-                    operating: "Rent and expenses",
-                    depositActivity: "Deposit activity",
-                    depositObligations: "Current deposit obligations",
-                  }[name]
-                }
+          {report !== "deposits" ? (
+            <>
+              {properties.data.summary.operating.available ? (
+                <section aria-label="Income & expenses totals">
+                  <div className="report-summary">
+                    {incomeGroups.map(({ label, total, breakdown }) => (
+                      <section className="report-summary-card" key={total}>
+                        <h4>{label}</h4>
+                        <dl>
+                          <div className="report-summary-primary">
+                            <dt>{metricName(total)}</dt>
+                            <dd>
+                              <Link
+                                to={metricTarget(total)}
+                                aria-label={`View ${metricName(total).toLowerCase()} records`}
+                              >
+                                {formatUsd(properties.data.summary.operating[total])}
+                              </Link>
+                            </dd>
+                          </div>
+                          {breakdown.map((field) => (
+                            <div className="report-summary-line" key={field}>
+                              <dt>{metricName(field)}</dt>
+                              <dd>
+                                <Link
+                                  to={metricTarget(field)}
+                                  aria-label={`View ${metricName(field).toLowerCase()} records`}
+                                >
+                                  {formatUsd(properties.data.summary.operating[field])}
+                                </Link>
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </section>
+                    ))}
+                  </div>
+                </section>
+              ) : (
+                <p role="alert">Income and expenses are unavailable.</p>
+              )}
+              <h4 id="report-by-property" className="report-section-heading">
+                By property
+              </h4>
+              <div
+                className="reporting-table-scroll report-property-table"
+                role="region"
+                aria-labelledby="report-by-property"
               >
-                <h4>
-                  {
-                    {
-                      operating: "Rent and expenses",
-                      depositActivity: "Deposit activity",
-                      depositObligations: "Current deposit obligations",
-                    }[name]
-                  }
-                </h4>
-                {name === "depositObligations" && (
-                  <p className="record-detail-note">
-                    Current balances include all recorded dates, not just the reporting period.
-                  </p>
-                )}
-                {properties.data.summary[name].available ? (
-                  <MoneyFacts
-                    value={properties.data.summary[name]}
-                    fields={Object.keys(properties.data.summary[name]).filter(
-                      (key) => key !== "available" && !key.endsWith("Count"),
-                    )}
-                    labels={{ operatingRemainder: "Rent less net expenses" }}
-                  />
+                <table className="reporting-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Property</th>
+                      {propertyFields.map((field) => (
+                        <th scope="col" key={field}>
+                          {metricName(field)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {properties.data.items.map((item) => {
+                      const target = new URLSearchParams(params);
+                      target.set("fromOn", fromOn);
+                      target.set("throughOn", throughOn);
+                      target.set("propertyId", item.propertyId);
+                      target.set("sourceRevision", properties.data.summary.sourceRevision);
+                      target.delete("cursor");
+                      return (
+                        <tr key={item.propertyId}>
+                          <th scope="row">
+                            <Link to={`/money?${target}`}>{item.propertyName}</Link>
+                            {item.propertyState === "archived" && <small> · Archived</small>}
+                          </th>
+                          {propertyFields.map((field) => (
+                            <td key={field}>
+                              {item.operating.available ? (
+                                <Link
+                                  to={metricTarget(field, item.propertyId)}
+                                  aria-label={`View ${metricName(field).toLowerCase()} records for ${item.propertyName}`}
+                                >
+                                  {formatUsd(item.operating[field])}
+                                </Link>
+                              ) : (
+                                "Unavailable"
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : (
+            <div className="money-reporting-totals">
+              <section className="record-detail-panel">
+                <h4>Deposit activity during this period</h4>
+                {properties.data.summary.depositActivity.available ? (
+                  <dl>
+                    {(
+                      [
+                        "depositReceipts",
+                        "depositRefunds",
+                        "settlementCredits",
+                        "settlementDeductions",
+                      ] as const
+                    ).map((field) => (
+                      <div key={field}>
+                        <dt>{metricName(field)}</dt>
+                        <dd>
+                          <Link to={metricTarget(field)}>
+                            {formatUsd(properties.data.summary.depositActivity[field])}
+                          </Link>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
                 ) : (
-                  <p role="alert">This money section is unavailable.</p>
-                )}
-                {properties.data.summary[name].available && (
-                  <details>
-                    <summary>Record counts</summary>
-                    <MoneyFacts
-                      value={properties.data.summary[name]}
-                      fields={Object.keys(properties.data.summary[name]).filter((key) =>
-                        key.endsWith("Count"),
-                      )}
-                    />
-                  </details>
+                  <p role="alert">Deposit activity is unavailable.</p>
                 )}
               </section>
-            ))}
-          </div>
-          <details className="reporting-sources">
-            <summary>Explore the records behind these totals</summary>
-            <nav aria-label="Reporting metric sources">
-              {properties.data.summary.metrics
-                .filter((item) => item.metric !== "recordedDepositObligation")
-                .map((item) => (
-                  <Link key={item.metric} to={metricTarget(item.metric)}>
-                    View {metricName(item.metric).toLowerCase()} records
-                  </Link>
-                ))}
-              <Link to={metricTarget("recordedDepositObligation")}>
-                Current recorded deposit obligation
-              </Link>
-            </nav>
-          </details>
-          <h4>By property</h4>
-          <div className="money-reporting-properties">
-            {properties.data.items.map((item) => (
-              <article className="record-detail-panel" key={item.propertyId}>
-                <header className="child-record-heading">
-                  <h4>
-                    <Link
-                      to={`/money?${new URLSearchParams({ ...Object.fromEntries([...params].filter(([key]) => key !== "cursor")), propertyId: item.propertyId, sourceRevision: properties.data.summary.sourceRevision })}`}
-                    >
-                      {item.propertyName}
+              <section className="record-detail-panel">
+                <h4>Current deposit obligations</h4>
+                <p>All recorded dates · As of {formatHomeTime(properties.data.summary.asOf)}</p>
+                {properties.data.summary.depositObligations.available ? (
+                  <>
+                    <MoneyFacts
+                      value={properties.data.summary.depositObligations}
+                      fields={[
+                        "positiveObligations",
+                        "negativeReconciliationAmount",
+                        "netRecordedObligation",
+                        "unresolvedAccountCount",
+                      ]}
+                    />
+                    <Link to={metricTarget("recordedDepositObligation")}>
+                      View deposit accounts
                     </Link>
-                  </h4>
-                  <span className="record-pill">
-                    {item.propertyState === "active" ? "Active" : "Archived"}
-                  </span>
-                </header>
-                <p>
-                  <Link to={`/properties/${item.propertyId}/money`}>Property context</Link>
-                </p>
-                {item.operating.available ? (
-                  <MoneyFacts
-                    value={item.operating}
-                    labels={{ operatingRemainder: "Rent less net expenses" }}
-                    fields={[
-                      "rentReceived",
-                      "lateFeesReceived",
-                      "expensesPaid",
-                      "expenseRefundsReceived",
-                      "netRecordedExpenses",
-                      "operatingRemainder",
-                    ]}
-                  />
+                  </>
                 ) : (
-                  <p role="alert">Operating activity for this property is unavailable.</p>
+                  <p role="alert">Deposit obligations are unavailable.</p>
                 )}
-              </article>
-            ))}
-          </div>
+              </section>
+            </div>
+          )}
         </>
       )}
       {sources.data && metric && (
@@ -371,15 +603,39 @@ export function MoneyReporting() {
       {accounts.data && metric === "recordedDepositObligation" && (
         <>
           <PageAsOf asOf={accounts.data.asOf} />
-          <p>{accounts.data.matchingTotal} deposit accounts</p>
+          <p>
+            {accounts.data.matchingTotal} deposit accounts · Current balances across all recorded
+            dates
+          </p>
           <MoneyFacts value={accounts.data.totals} fields={Object.keys(accounts.data.totals)} />
           <div className="money-record-list">
             {accounts.data.items.map((item) => (
               <article className="child-record-card deposit-obligation-card" key={item.accountId}>
-                <h4>Deposit obligation</h4>
-                <Link to={moneyRecordUrl("deposit", item.accountId)}>
-                  Open deposit obligation source
-                </Link>
+                <h4>
+                  <Link to={moneyRecordUrl("deposit", item.accountId)}>
+                    {item.rentalName || item.propertyName || "Deposit account"}
+                  </Link>
+                </h4>
+                {item.propertyName && item.propertyName !== item.rentalName && (
+                  <p>{item.propertyName}</p>
+                )}
+                <p className="money-record-date">
+                  Lease {formatDate(item.leaseStartsOn)} –{" "}
+                  {item.leaseEndsOn
+                    ? formatDate(leaseLastCoveredOn(item.leaseEndsOn)!)
+                    : "Month-to-month"}
+                </p>
+                {item.requiresReview && (
+                  <p>
+                    {Number(item.unsettledReceiptAmount) > 0 && item.settlementStatus !== "draft"
+                      ? "Receipts need settlement review."
+                      : Number(item.recordedDepositObligation) < 0
+                        ? "Recorded activity needs balance reconciliation."
+                        : item.settlementId
+                          ? "Settlement remains open."
+                          : "Deposit held without a settlement."}
+                  </p>
+                )}
                 <MoneyFacts
                   value={item}
                   fields={[
@@ -387,8 +643,6 @@ export function MoneyReporting() {
                     "agreedAmount",
                     "varianceAmount",
                     "unsettledReceiptAmount",
-                    "requiresReview",
-                    "unresolved",
                   ]}
                 />
               </article>
@@ -403,7 +657,7 @@ export function MoneyReporting() {
         )}
       {(metric
         ? (sources.data?.nextCursor ?? accounts.data?.nextCursor)
-        : properties.data?.nextCursor) && (
+        : report === "income" && properties.data?.nextCursor) && (
         <button
           onClick={() =>
             nextPage(
@@ -416,23 +670,32 @@ export function MoneyReporting() {
           Next reporting page
         </button>
       )}
-      {metric && (
-        <button
-          onClick={() => {
-            const next = new URLSearchParams(params);
-            next.delete("metric");
-            next.delete("cursor");
-            next.delete("sourceRevision");
-            setParams(next, { state: navigationState });
-          }}
-        >
-          Return to reporting totals
+      {snapshot ? (
+        <button type="button" onClick={() => changeReport(snapshot.parent)}>
+          Back to {snapshot.parent === "deposits" ? "Security deposits" : "Income & expenses"}
         </button>
+      ) : (
+        metric && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete("metric");
+              next.delete("cursor");
+              next.delete("sourceRevision");
+              setParams(next, { state: navigationState });
+            }}
+          >
+            Return to reporting totals
+          </button>
+        )
       )}
-      <p className="record-detail-note reporting-disclaimer">
-        These totals describe recorded activity, not profit, bank balance or amounts due to owners.
-        Current deposit obligations include all recorded dates at the displayed instant.
-      </p>
+      {!outstanding && (
+        <p className="record-detail-note reporting-disclaimer">
+          These totals describe recorded activity, not profit, bank balance or amounts due to
+          owners.
+        </p>
+      )}
     </section>
   );
 }

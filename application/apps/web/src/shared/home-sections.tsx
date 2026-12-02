@@ -114,9 +114,17 @@ function HomeRegion({
 
 function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calendar?: boolean }) {
   const when = item.followUp ?? item.taskDeadline ?? item.sourceDeadline;
+  const assessedOn = item.reasons.find(({ code }) => code === "unpaid_late_fee")?.on;
   const urgent = !calendar && isUrgentItem(item);
   const url = homeItemUrl(item);
   const title = item.title;
+  const overdueRent =
+    item.source.kind === "rent_expectation" &&
+    item.collection === "needs_action" &&
+    item.reasons.some(({ code }) => code === "overdue")
+      ? item.outstandingMinor
+      : null;
+  const feeBalance = item.lateFees?.remainingMinor ?? 0;
   const actionLabel = calendar ? "View" : homeActionLabel(item);
   const locationLabel =
     item.source.kind === "coverage" && item.propertyName && item.title.includes(item.propertyName)
@@ -131,16 +139,24 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
     ...(locationLabel ? [{ label: locationLabel }] : []),
     ...(item.propertyArchived ? [{ label: "Archived" }] : []),
     ...(when ? [{ label: formatHomeCardSchedule(when), title: temporal(when) }] : []),
-    ...(item.outstandingMinor != null
-      ? [{ label: `${formatUsd(cents(item.outstandingMinor))} due`, attention: true }]
+    ...(assessedOn ? [{ label: `Assessed for ${formatDate(assessedOn)}` }] : []),
+    ...(item.outstandingMinor != null && overdueRent == null
+      ? [
+          {
+            label: `${formatUsd(cents(item.outstandingMinor))} ${item.source.kind === "late_fee_assessment" ? "remaining" : "due"}`,
+            attention: true,
+          },
+        ]
       : []),
     ...(item.childCount > 0 ? [{ label: `${item.childCount} linked` }] : []),
     ...(calendar
       ? []
-      : item.reasons.map((reason) => ({
-          label: label(reason.code).replace(/^./, (character) => character.toUpperCase()),
-          attention: reason.priority === "urgent" || reason.priority === "overdue",
-        }))),
+      : item.reasons
+          .filter((reason) => reason.code !== "unpaid_late_fee")
+          .map((reason) => ({
+            label: label(reason.code).replace(/^./, (character) => character.toUpperCase()),
+            attention: reason.priority === "urgent" || reason.priority === "overdue",
+          }))),
   ];
   const content = (
     <>
@@ -165,6 +181,51 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
       {url && <span className="ui-sr-only"> — {actionLabel}</span>}
     </>
   );
+  if (overdueRent != null && url) {
+    return (
+      <li>
+        <article className="home-item-card home-rent-balances">
+          <HomeSourceLink className="home-rent-record" to={url}>
+            {content}
+          </HomeSourceLink>
+          <dl>
+            <div>
+              <dt>Overdue rent</dt>
+              <dd>{formatUsd(cents(overdueRent))}</dd>
+            </div>
+            <div>
+              <dt>Unpaid late fees</dt>
+              <dd>{formatUsd(cents(feeBalance))}</dd>
+            </div>
+            <div>
+              <dt>Total due</dt>
+              <dd>
+                <strong>{formatUsd(cents(BigInt(overdueRent) + BigInt(feeBalance)))}</strong>
+              </dd>
+            </div>
+          </dl>
+          {item.lateFees && (
+            <footer className="home-fee-links">
+              {item.lateFees.preview.map((fee) => (
+                <HomeSourceLink key={fee.id} to={`/money?record=late_fee_assessment&id=${fee.id}`}>
+                  Review late fee · {formatDate(fee.assessedOn)}
+                  <span className="ui-sr-only">
+                    {" "}
+                    · {locationLabel} · {title}
+                  </span>
+                </HomeSourceLink>
+              ))}
+              {item.lateFees.matchingTotal > item.lateFees.preview.length && (
+                <HomeSourceLink to={`${url}#rent-period-late-fees`}>
+                  View all {item.lateFees.matchingTotal} late fees
+                </HomeSourceLink>
+              )}
+            </footer>
+          )}
+        </article>
+      </li>
+    );
+  }
   return (
     <li>
       {url ? (
@@ -188,6 +249,7 @@ export function HomeCollection({
   filters,
   allItems = false,
   showHeading = true,
+  directCollection,
 }: {
   title: string;
   collection?: Collection;
@@ -198,6 +260,7 @@ export function HomeCollection({
   filters?: HomeFilters;
   allItems?: boolean;
   showHeading?: boolean;
+  directCollection?: Schema["Collection"];
 }) {
   const captureCurrent =
     read.kind === "available" &&
@@ -212,6 +275,22 @@ export function HomeCollection({
     ...rawItems.filter((item) => !isUrgentItem(item)),
   ];
   const urgentCount = Math.max(urgent ?? 0, rawItems.filter(isUrgentItem).length);
+  const available = collection?.status === "available" ? collection : undefined;
+  const link = (kind: Schema["Collection"], selected: HomeFilters) => (
+    <HomeSourceLink
+      to={collectionUrl(kind, selected)}
+      collectionCursor={
+        available?.viewAllTarget.horizonDays === selected.horizonDays &&
+        (available.viewAllTarget.scope.propertyId ?? undefined) === selected.propertyId
+          ? available.viewAllCursor
+          : undefined
+      }
+    >
+      View all {title}
+      {available &&
+        ` (${available.matchingTotal} ${available.matchingTotal === 1 ? "item" : "items"})`}
+    </HomeSourceLink>
+  );
   return (
     <HomeRegion
       title={title}
@@ -219,19 +298,17 @@ export function HomeCollection({
       capture={collection?.capture}
       read={read}
       stale={stale}
+      headingAction={
+        directCollection && filters && (available || read.kind === "loading")
+          ? link(directCollection, filters)
+          : undefined
+      }
       unavailable={collection?.status === "unavailable" ? collection.reasonCode : undefined}
     >
       {collection?.status === "available" && (
         <>
-          {filters ? (
-            <HomeSourceLink
-              to={collectionUrl(collection, filters)}
-              collectionCursor={collection.viewAllCursor}
-            >
-              View all {title} ({collection.matchingTotal}{" "}
-              {collection.matchingTotal === 1 ? "item" : "items"})
-            </HomeSourceLink>
-          ) : (
+          {filters && !directCollection && link(collection.collection, filters)}
+          {!filters && (
             <p>
               {collection.matchingTotal} {collection.matchingTotal === 1 ? "item" : "items"}
             </p>
@@ -369,13 +446,12 @@ export function LiveAttention({
   );
 }
 
-const metrics = {
-  rentReceived: "Rent received",
-  expensesPaid: "Expenses paid",
-  expenseRefundsReceived: "Expense refunds received",
-  netRecordedExpenses: "Net recorded expenses",
-  operatingRemainder: "Rent less net expenses",
-};
+const snapshotLabels = {
+  operatingReceipts: "Operating receipts",
+  netRecordedExpenses: "Net expenses",
+  recordedDepositObligation: "Security deposit obligations",
+} as const;
+
 export function HomeSummaries({
   value,
   read,
@@ -391,31 +467,62 @@ export function HomeSummaries({
   return (
     <>
       <HomeRegion
-        title="Recorded money"
+        title="Money snapshot"
         read={read}
         capture={money?.capture}
         unavailable={money?.status === "unavailable" ? money.reasonCode : undefined}
       >
-        {money?.status === "available" && (
-          <dl className="home-metric-tiles">
-            {money.metrics.map((metric) => (
-              <div key={metric.target.metric}>
-                <dt>{metrics[metric.target.metric]}</dt>
-                <dd>
-                  <HomeSourceLink
-                    to={`/money?${new URLSearchParams({ tab: "reporting", metric: metric.target.metric, fromOn: metric.target.fromOn, throughOn: metric.target.throughOn, propertyState: metric.target.propertyState, sourceRevision: money.capture.sourceRevision, ...(metric.target.scope.propertyId ? { propertyId: metric.target.scope.propertyId } : {}) })}`}
-                  >
-                    <span className="home-metric-value">{formatUsd(metric.amount)}</span>
-                    <span className="ui-sr-only">
-                      {" "}
-                      — View {metrics[metric.target.metric]} sources
-                    </span>
-                  </HomeSourceLink>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
+        {money?.status === "available" &&
+          (() => {
+            const report = new URLSearchParams({
+              tab: "reporting",
+              fromOn: money.fromOn,
+              throughOn: money.throughOn,
+              propertyState: "all",
+              sourceRevision: money.capture.sourceRevision,
+            });
+            if (value?.scope.propertyId) report.set("propertyId", value.scope.propertyId);
+            const amounts = Object.fromEntries(
+              money.metrics.map(({ target, amount }) => [target.metric, amount]),
+            );
+            return (
+              <>
+                <dl className="home-metric-tiles">
+                  {Object.entries(snapshotLabels).map(([metric, label]) => {
+                    const deposits = metric === "recordedDepositObligation";
+                    const target = new URLSearchParams(report);
+                    target.set("metric", metric);
+                    if (deposits) target.set("report", "deposits");
+                    return (
+                      <div key={metric}>
+                        <dt>{label}</dt>
+                        <dd>
+                          <HomeSourceLink to={`/money?${target}`}>
+                            <span className="home-metric-value">{formatUsd(amounts[metric])}</span>
+                            <span className="ui-sr-only"> — View {label} sources</span>
+                          </HomeSourceLink>
+                          {metric === "operatingReceipts" && (
+                            <p>
+                              {formatUsd(amounts.rentReceived)} rent ·{" "}
+                              {formatUsd(amounts.lateFeesReceived)} late fees
+                            </p>
+                          )}
+                          {deposits && (
+                            <p>All recorded dates · As of {formatHomeTime(money.capture.asOf)}</p>
+                          )}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+                <p>
+                  {value?.scope.propertyId ? "Selected property" : "All properties"} · Includes
+                  archived-property history
+                </p>
+                <HomeSourceLink to={`/money?${report}`}>View reports</HomeSourceLink>
+              </>
+            );
+          })()}
         {moneyPeriod && (
           <p className="home-money-note">
             Period: {formatDate(moneyPeriod.fromOn)} – {formatDate(moneyPeriod.throughOn)}

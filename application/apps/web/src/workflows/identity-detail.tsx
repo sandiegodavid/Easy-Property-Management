@@ -6,8 +6,9 @@ import { record } from "@epm/contracts/workflows";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
-import { CommandLinks } from "./command";
+import { CommandLinks, workflowUrl } from "./command";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { OfficialIdList } from "../shared/official-identification";
@@ -16,14 +17,6 @@ import { MapsAddressLink } from "../shared/maps-address-link";
 type Schemas = components["schemas"];
 type Person = Schemas["app__modules__parties__api__router__PartyResponse"];
 type Contact = Schemas["app__modules__parties__api__router__ContactResponse"];
-
-const LEASE_STATUS_LABELS: Record<string, string> = {
-  draft: "Draft",
-  executed: "Signed",
-  ended: "Ended",
-  terminated: "Terminated",
-  void: "Voided",
-};
 
 function contactName(contact: Contact) {
   return contact.methodKind === "mailing_address"
@@ -336,9 +329,7 @@ export function IdentityDetail({
                       )}
                     </div>
                     <div className="property-lease-badges">
-                      <span className="record-pill">
-                        {LEASE_STATUS_LABELS[lease.status] ?? lease.status.replaceAll("_", " ")}
-                      </span>
+                      <span className="record-pill">{leaseStatusLabel(lease.status)}</span>
                       <span className="record-pill">
                         {lease.leaseKind === "commercial" ? "Commercial" : "Residential"}
                       </span>
@@ -380,7 +371,8 @@ export function IdentityDetail({
             <OfficialIdList items={tenant.profile.officialIds} />
           ) : (
             <p>
-              No official ID recorded. You can save this profile, but cannot execute its lease yet.
+              No official ID recorded. You can save this profile, but cannot record a signed lease
+              yet.
             </p>
           )}
         </section>
@@ -424,22 +416,50 @@ export function IdentityDetail({
         </section>
       )}
       {!party.archivedAt && !tenantPage && (
-        <section className="person-detail-more">
-          <CommandLinks
-            target={party.id}
-            keys={[
-              ...(!party.activeRoles?.includes("tenant") ? ["tenant.designate"] : []),
-              ...(!party.activeRoles?.includes("provider") ? ["provider.designate"] : []),
-              "party.archive",
-            ]}
-            title="More actions"
-            labels={{
-              "party.archive": "Archive person or organization",
-              "tenant.designate": "Use identity as tenant",
-              "provider.designate": "Add provider role",
-            }}
-          />
-        </section>
+        <>
+          {scope.canWrite &&
+            (!party.activeRoles?.includes("tenant") ||
+              !party.activeRoles?.includes("provider") ||
+              !party.activeRoles?.includes("client_owner")) && (
+              <section className="person-detail-panel" aria-label="Add roles">
+                <h3>Add roles</h3>
+                {(!party.activeRoles?.includes("tenant") ||
+                  !party.activeRoles?.includes("provider")) && (
+                  <div className="person-role-actions">
+                    {!party.activeRoles?.includes("tenant") && (
+                      <Link className="button-link" to={workflowUrl("tenant.designate", party.id)}>
+                        Add tenant role
+                      </Link>
+                    )}
+                    {!party.activeRoles?.includes("provider") && (
+                      <Link
+                        className="button-link"
+                        to={workflowUrl("provider.designate", party.id)}
+                      >
+                        Add provider role
+                      </Link>
+                    )}
+                  </div>
+                )}
+                {!party.activeRoles?.includes("client_owner") && (
+                  <p className="field-hint">
+                    To add as a property owner, assign an ownership share from{" "}
+                    <Link to="/properties">Properties</Link>.
+                  </p>
+                )}
+              </section>
+            )}
+          <section className="person-detail-more">
+            <CommandLinks
+              target={party.id}
+              keys={["party.archive"]}
+              title="More actions"
+              labels={{
+                "party.archive": "Archive person or organization",
+              }}
+            />
+          </section>
+        </>
       )}
     </section>
   );

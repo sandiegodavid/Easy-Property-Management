@@ -1165,7 +1165,12 @@ class MoneySummaryTests(unittest.TestCase):
             for response in (direct, account, page):
                 self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(direct.json(), account.json())
-            self.assertEqual(page.json()["items"], [direct.json()])
+            rows = page.json()["items"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual({key: rows[0][key] for key in direct.json()}, direct.json())
+            self.assertTrue(rows[0]["rentalName"])
+            self.assertTrue(rows[0]["propertyName"])
+            self.assertIn(rows[0]["queueStage"], page.json()["queueCounts"])
             self.assertEqual(direct.json()["leaseId"], self.lease["id"])
             self.assertEqual(direct.json()["propertyId"], self.property_id)
             self.assertEqual(direct.json()["spaceId"], self.lease["spaceId"])

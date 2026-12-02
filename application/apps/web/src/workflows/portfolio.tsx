@@ -69,9 +69,22 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
   if (view === "spaces") {
     const summary = item.statusSummary;
     const unitLabel = propertyUnitsLabel(item.inventoryLayout);
+    const isOfficeSuites = item.inventoryLayout === "office_suites";
     return (
       <section aria-label={`Property ${unitLabel.toLowerCase()}`} className="property-spaces">
         <PageAsOf asOf={item.asOf} priority={1} />
+        {isOfficeSuites && item.status === "active" && (
+          <div className="property-setup-actions" data-status={item.status}>
+            <CommandLinks
+              target={id}
+              keys={["portfolio.space.create"]}
+              title="Suite actions"
+              labels={{ "portfolio.space.create": "Add suite" }}
+              collapsible={false}
+              asButtons
+            />
+          </div>
+        )}
         {item.spaces.length > 1 && (
           <dl className="property-space-summary">
             {[
@@ -97,7 +110,12 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
         )}
         <div className="property-space-grid">
           {item.spaces.map((space) => (
-            <SpaceRecord key={space.id} space={space} />
+            <SpaceRecord
+              key={space.id}
+              space={space}
+              propertyId={id}
+              isOfficeSuites={isOfficeSuites}
+            />
           ))}
         </div>
         {!item.spaces.length && <p>No {unitLabel.toLowerCase()} recorded.</p>}
@@ -207,7 +225,15 @@ export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "se
     </section>
   );
 }
-function SpaceRecord({ space }: { space: Space }) {
+function SpaceRecord({
+  space,
+  propertyId,
+  isOfficeSuites = false,
+}: {
+  space: Space;
+  propertyId: string;
+  isOfficeSuites?: boolean;
+}) {
   const { scope } = useWorkspace();
   const navigate = useNavigate();
   const location = useLocation();
@@ -236,6 +262,41 @@ function SpaceRecord({ space }: { space: Space }) {
         <div>
           <div className="property-space-title-row">
             <h4>{space.displayName}</h4>
+            {isOfficeSuites && space.status === "active" && (
+              <>
+                <button
+                  type="button"
+                  disabled={!scope.canWrite}
+                  onClick={() => {
+                    void navigate(workflowUrl("portfolio.space.patch", propertyId, space.id), {
+                      state: { returnTo: location.pathname + location.search },
+                    });
+                  }}
+                >
+                  Edit suite
+                </button>
+                <CommandLinks
+                  collapsible={false}
+                  asButtons
+                  target={propertyId}
+                  child={space.id}
+                  keys={["portfolio.space.archive"]}
+                  title={`Actions for ${space.displayName}`}
+                  labels={{ "portfolio.space.archive": "Archive suite" }}
+                />
+              </>
+            )}
+            {isOfficeSuites && space.status === "archived" && (
+              <CommandLinks
+                collapsible={false}
+                asButtons
+                target={propertyId}
+                child={space.id}
+                keys={["portfolio.space.restore"]}
+                title="Restore suite"
+                labels={{ "portfolio.space.restore": "Restore suite" }}
+              />
+            )}
           </div>
           {(statusLabel(space.spaceKind).toLowerCase() !== space.displayName.toLowerCase() ||
             space.suiteOrFloor) && (
@@ -247,6 +308,7 @@ function SpaceRecord({ space }: { space: Space }) {
         </div>
         <span className="property-space-lifecycle">{statusLabel(space.status)}</span>
       </header>
+      {isOfficeSuites && space.notes && <p className="property-space-note">{space.notes}</p>}
       {otherAttentionReasons.length > 0 && (
         <div className="property-space-attention">
           <div>
@@ -677,7 +739,7 @@ export function PortfolioCommand() {
           )}
           {editingProperty && source.data?.property && (
             <>
-              <ParentBackLink to={`/properties/${source.data.property.id}/setup`}>
+              <ParentBackLink to={`/properties/${source.data.property.id}/overview`}>
                 ← Back to {source.data.property.displayName}
               </ParentBackLink>
               <section className="property-edit-context" aria-label="Selected property">
@@ -687,7 +749,7 @@ export function PortfolioCommand() {
           )}
           {(editingRental || archivingRental) && source.data?.property && selectedUnit && (
             <>
-              <ParentBackLink to={`/properties/${source.data.property.id}/setup`}>
+              <ParentBackLink to={`/properties/${source.data.property.id}/units`}>
                 ← Back to {source.data.property.displayName}
               </ParentBackLink>
               <section
@@ -791,9 +853,9 @@ export function PortfolioCommand() {
           source.data?.space
             ? `/properties/${source.data.space.propertyId}/units`
             : (editingProperty || changingOwners) && source.data?.property
-              ? `/properties/${source.data.property.id}/${changingOwners ? "overview" : "setup"}`
+              ? `/properties/${source.data.property.id}/overview`
               : (editingRental || archivingRental) && source.data?.property
-                ? `/properties/${source.data.property.id}/setup`
+                ? `/properties/${source.data.property.id}/units`
                 : undefined
         }
       />

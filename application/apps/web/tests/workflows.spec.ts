@@ -153,7 +153,7 @@ test("identity contacts and Tenant preferences use their displayed source revisi
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Add contact details",
     "Save and close",
-    "Discard…",
+    "Discard changes",
   ]);
   await expect(page.getByRole("link", { name: "Return to current record" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Check latest contact record" })).toBeHidden();
@@ -924,7 +924,7 @@ test("saved forms resume after reload with the original fields", async ({ page, 
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Save name and identity",
     "Save and close",
-    "Discard…",
+    "Discard changes",
   ]);
   await expect(
     page.getByRole("button", { name: "Check latest contact record", exact: true }),

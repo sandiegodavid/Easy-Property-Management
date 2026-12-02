@@ -26,7 +26,10 @@ export function HostedChanges({ scope }: { scope: WorkspaceScope }) {
       const controller = new AbortController();
       pending = controller;
       try {
-        const result = await api.GET("/api/operator/changes", { signal: controller.signal });
+        const result = await api.GET("/api/operator/changes", {
+          signal: controller.signal,
+          priority: "low",
+        });
         if (stopped || controller.signal.aborted || !visible()) return;
         if (!result.data || result.error) throw new Error("Change check unavailable.");
         const data = result.data;

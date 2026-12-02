@@ -2,6 +2,7 @@ import { api } from "@epm/contracts";
 
 let csrf: string | undefined;
 let blocked = true;
+let writeDeadline = Infinity;
 
 function deployment() {
   return document.querySelector('meta[name="epm-deployment"]')?.getAttribute("content");
@@ -16,7 +17,7 @@ export function hostedMode() {
 }
 
 export function hostedWritesAllowed() {
-  return !hostedMode() || !blocked;
+  return !hostedMode() || (!blocked && Date.now() < writeDeadline);
 }
 
 export function pauseHostedSession(message?: string) {
@@ -25,8 +26,9 @@ export function pauseHostedSession(message?: string) {
   window.dispatchEvent(new CustomEvent("epm-session-paused", { detail: message }));
 }
 
-export function admitHostedSession(token: string) {
+export function admitHostedSession(token: string, deadline = Infinity) {
   csrf = token;
+  writeDeadline = deadline;
   blocked = false;
 }
 
@@ -68,8 +70,10 @@ api.use({
     if (!hostedMode()) return request;
     const sessionRoute = new URL(request.url).pathname.startsWith("/api/hosted/session");
     if (blocked && !sessionRoute) throw new Error("Sign in before continuing.");
-    if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && csrf) {
-      request.headers.set("X-EPM-CSRF", csrf);
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      if (!sessionRoute && !hostedWritesAllowed())
+        throw new Error("Workspace writes are unavailable.");
+      if (csrf) request.headers.set("X-EPM-CSRF", csrf);
     }
     return request;
   },

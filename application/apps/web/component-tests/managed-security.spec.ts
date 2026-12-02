@@ -12,6 +12,40 @@ const original = {
 };
 const fixture = "/component-tests/managed-security.html";
 
+test("observation refresh preserves loaded workspace while verifying the same session", async ({
+  page,
+}) => {
+  const renewAfter = now + 5_000;
+  await page.clock.install({ time: now });
+  let checks = 0;
+  let releaseRefresh = () => {};
+  const hold = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  await page.route("**/api/hosted/session", async (route) => {
+    checks++;
+    if (checks === 1) await route.fulfill({ json: { ...original, renewAfter } });
+    else {
+      await hold;
+      await route.fulfill({ json: original });
+    }
+  });
+  await page.route("**/api/operator/bootstrap", (route) => route.fulfill({ json: {} }));
+  await page.goto(fixture);
+  const input = page.getByLabel("Unsubmitted note");
+  await input.fill("Keep the workspace active");
+  await page.clock.fastForward(5_001);
+  await expect.poll(() => checks).toBeGreaterThanOrEqual(2);
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("Keep the workspace active");
+  const read = page.waitForResponse("**/api/operator/bootstrap");
+  await page.getByRole("button", { name: "Check protected record" }).click();
+  expect((await read).status()).toBe(200);
+  releaseRefresh();
+  await expect(page.getByRole("heading", { name: "Private workspace" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue to workspace" })).toHaveCount(0);
+});
+
 test("fresh sign-in stays in the same tab and returns to the workspace page", async ({
   page,
   context,

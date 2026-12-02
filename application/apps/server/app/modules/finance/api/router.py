@@ -160,6 +160,7 @@ class ExpectationAllocationSummaryResponse(Contract):
     receivedOn: date
     amountMinor: int
     receiptLifecycleStatus: Literal["active", "voided"]
+    paymentMethodKind: str | None = None
 
 
 class TimelinessReviewResponse(Contract):
@@ -170,12 +171,24 @@ class TimelinessReviewResponse(Contract):
     createdAt: AwareDatetime
 
 
+class RentPrepaidCheckSummary(Contract):
+    id: UUID
+    status: Literal["scheduled", "deposited", "returned", "voided"]
+    checkDatedOn: date
+    depositedOn: date | None
+    returnedOn: date | None
+    voidedAt: AwareDatetime | None
+
+
 class ExpectationResponse(Contract):
     id: UUID
     leaseId: UUID
     leaseTermId: str
     propertyId: UUID
     spaceId: UUID
+    propertyName: str | None = None
+    rentalName: str | None = None
+    rentalKind: str | None = None
     periodStartsOn: date
     periodEndsOn: date
     dueOn: date
@@ -202,6 +215,8 @@ class ExpectationResponse(Contract):
     allocationSummaries: list[ExpectationAllocationSummaryResponse]
     receivedAmountMinor: int
     outstandingAmountMinor: int
+    daysOverdue: int = 0
+    prepaidCheck: RentPrepaidCheckSummary | None = None
 
 
 class PaymentMethodSuggestionResponse(Contract):
@@ -237,6 +252,7 @@ class ReceiptResponse(Contract):
 
 
 class ExpectationPageResponse(Contract):
+    asOf: AwareDatetime
     items: list[ExpectationResponse]
     nextCursor: str | None
 
@@ -444,7 +460,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     def expectations(
         leaseId: str | None = None,
         propertyId: str | None = None,
-        status: Literal["unpaid", "partial", "paid", "voided"] | None = None,
+        status: Literal["unpaid", "partial", "paid", "voided", "open"] | None = None,
         dueFrom: date | None = None,
         dueTo: date | None = None,
         timelinessStatus: Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"]

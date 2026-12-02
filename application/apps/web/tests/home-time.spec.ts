@@ -19,7 +19,7 @@ for (const [instant, local] of [
     await page.goto("/home");
     const summary = page.getByRole("region", { name: "Home summary", exact: true });
     await expect(summary.locator("time")).toHaveCount(0);
-    const money = page.getByRole("region", { name: "Recorded money", exact: true });
+    const money = page.getByRole("region", { name: "Money snapshot", exact: true });
     await expect(money).toContainText(`As of ${local} · America/Los_Angeles`);
     await expect(money.locator(".home-capture time")).toHaveAttribute("datetime", instant);
     await expect(money).not.toContainText("Checked at");

@@ -181,6 +181,19 @@ def compatible_prepaid_receipt(
     tx, *, receipt_id: str, lease_id: str, expectation_id: str, amount_minor: int
 ) -> RentReceipt:
     receipt = tx.receipt(receipt_id)
+    return validate_prepaid_receipt_match(
+        receipt,
+        allocations=tx.receipt_allocations(receipt_id) if receipt is not None else [],
+        already_linked=tx.prepaid_check_by_receipt(receipt_id) is not None,
+        lease_id=lease_id,
+        expectation_id=expectation_id,
+        amount_minor=amount_minor,
+    )
+
+
+def validate_prepaid_receipt_match(
+    receipt, *, allocations, already_linked, lease_id, expectation_id, amount_minor
+) -> RentReceipt:
     if (
         receipt is None
         or receipt.voided_at is not None
@@ -188,10 +201,9 @@ def compatible_prepaid_receipt(
         or receipt.amount_minor != amount_minor
         or receipt.currency_code != "USD"
         or receipt.payment_method_kind != "check"
-        or tx.prepaid_check_by_receipt(receipt.id) is not None
+        or already_linked
     ):
         raise FinanceConflictError("Selected receipt is not compatible with this prepaid check.")
-    allocations = tx.receipt_allocations(receipt.id)
     if (
         len(allocations) != 1
         or allocations[0]["expectation_id"] != expectation_id

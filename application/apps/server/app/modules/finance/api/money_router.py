@@ -80,6 +80,8 @@ class OperatingResponse(Contract):
     expense_refunds_received: Money
     net_recorded_expenses: Money
     operating_remainder: Money
+    operating_receipts: Money
+    operating_receipts_less_net_expenses: Money
     rent_receipt_count: int
     late_fee_receipt_count: int
     expense_count: int
@@ -199,6 +201,10 @@ class AccountResponse(Contract):
     unresolved: bool
     requires_review: bool
     detail_route: str
+    property_name: str | None
+    rental_name: str | None
+    lease_starts_on: date
+    lease_ends_on: date | None
 
 
 class AccountPageResponse(Contract):

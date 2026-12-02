@@ -15,6 +15,8 @@ class SQLitePortfolioLocationRelations:
         ).subquery("retained_properties")
 
     def spaces(self):
-        return select(SpaceModel.id.label("space_id"), SpaceModel.property_id).subquery(
-            "retained_spaces"
-        )
+        return select(
+            SpaceModel.id.label("space_id"),
+            SpaceModel.property_id,
+            SpaceModel.display_name.label("rental_name"),
+        ).subquery("retained_spaces")

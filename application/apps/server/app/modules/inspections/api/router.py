@@ -88,6 +88,16 @@ class ReportPatchRequest(CommandRequest):
     generalNotes: str | None = Field(None, max_length=4000)
 
 
+class ObservationPatchRequest(CommandRequest):
+    conditionState: (
+        Literal["good", "fair", "poor", "damaged", "missing", "not_tested", "not_applicable"] | None
+    ) = None
+    cleanlinessState: Literal["clean", "needs_cleaning", "not_assessed"] | None = None
+    observedOn: date | None = None
+    isCompleted: StrictBool | None = None
+    notes: str | None = Field(None, max_length=4000)
+
+
 class AcknowledgmentItem(Contract):
     status: Literal["acknowledged", "disputed", "declined", "not_requested", "pending"]
     notes: str | None = Field(None, max_length=4000)
@@ -510,6 +520,27 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         ready()
         return invoke(
             lambda: service.replace_areas(str(report_id), areas(request.areas), **command(request))
+        )
+
+    @router.patch(
+        "/api/condition-observations/{observation_id}",
+        response_model=ReportCommandResponse,
+        operation_id="patchConditionObservation",
+    )
+    def patch_observation(observation_id: UUID, request: ObservationPatchRequest):
+        ready()
+        return invoke(
+            lambda: service.patch_observation(
+                str(observation_id),
+                condition_state=request.conditionState,
+                cleanliness_state=request.cleanlinessState,
+                cleanliness_state_provided="cleanlinessState" in request.model_fields_set,
+                observed_on=None if request.observedOn is None else request.observedOn.isoformat(),
+                is_completed=request.isCompleted,
+                notes=request.notes,
+                notes_provided="notes" in request.model_fields_set,
+                **command(request),
+            )
         )
 
     @router.put(

@@ -45,7 +45,7 @@ class SQLiteCoverageAttentionReader:
         )
         contexts = self.sources.leases.context_relation(connection, locations)
         financial = self.sources.finance.fact_relation(connection, contexts)
-        properties = select(locations.c.property_id).distinct().subquery()
+        properties = select(locations.c.property_id).distinct().cte("coverage_property_ids")
         maintenance = self.sources.maintenance.revision_relation(connection, properties)
         reviews = OperatorCoverageReviewModel.__table__
         ranked = (
@@ -124,6 +124,7 @@ class SQLiteCoverageAttentionReader:
             )
             .select_from(source)
             .cte("portfolio_coverage_views")
+            .prefix_with("MATERIALIZED", dialect="sqlite")
         )
         return select(
             views,

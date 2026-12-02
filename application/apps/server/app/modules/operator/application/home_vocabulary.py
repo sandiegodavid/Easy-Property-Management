@@ -20,3 +20,4 @@ class SourceKind(StrEnum):
     LEASE = "lease"
     APPOINTMENT = "maintenance_appointment"
     COVERAGE = "coverage"
+    LATE_FEE = "late_fee_assessment"

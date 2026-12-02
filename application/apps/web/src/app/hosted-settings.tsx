@@ -110,7 +110,7 @@ export function HostedMaintenanceBanner() {
       if (!active || document.visibilityState === "hidden") return;
       controller?.abort();
       controller = new AbortController();
-      fetchHostedSettings(controller.signal)
+      fetchHostedSettings(controller.signal, "low")
         .then((payload) => {
           if (!active) return;
           if (payload.maintenance.state === "ready" && payload.maintenance.data?.message) {
@@ -168,12 +168,16 @@ export function HostedMaintenanceBanner() {
   );
 }
 
-async function fetchHostedSettings(signal?: AbortSignal): Promise<HostedSettingsPayload> {
+async function fetchHostedSettings(
+  signal?: AbortSignal,
+  priority: RequestPriority = "auto",
+): Promise<HostedSettingsPayload> {
   const response = await fetch("/api/hosted/settings", {
     method: "GET",
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     signal,
+    priority,
   });
   await checkHostedResponse(response);
   if (!response.ok) {

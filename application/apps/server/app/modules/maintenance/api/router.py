@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
@@ -700,6 +700,10 @@ def build_router(
         | None = None,
         priority: Literal["low", "normal", "high", "urgent"] | None = None,
         status: Literal["open", "in_progress", "resolved", "cancelled"] | None = None,
+        statuses: Annotated[
+            list[Literal["open", "in_progress", "resolved", "cancelled"]] | None,
+            Query(min_length=1, max_length=4),
+        ] = None,
         reporterRole: Literal["owner", "tenant", "manager", "staff"] | None = None,
         reporterPartyId: UUID | None = None,
         reporterSubjectKind: Literal["party", "local_operator"] | None = None,
@@ -736,6 +740,7 @@ def build_router(
                 category=category,
                 priority=priority,
                 status=status,
+                statuses=statuses,
                 reporter_role=reporterRole,
                 reporter_party_id=str(reporterPartyId) if reporterPartyId else None,
                 reporter_subject_kind=reporterSubjectKind,

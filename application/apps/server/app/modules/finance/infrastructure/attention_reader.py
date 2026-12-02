@@ -9,7 +9,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select
 
 from app.modules.finance.application.money_models import MoneyUnavailable
+from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    LateFeeAssessmentModel,
     RentExpectationModel,
     RentReceiptModel,
     RentReceiptAllocationModel,
@@ -18,6 +20,8 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
 from app.modules.leases.application.location_ports import LeaseLocationRelation
 from app.platform.attention_reads import (
     AttentionFact,
+    AttentionLateFees,
+    MAX_CHILD_PREVIEW,
     AttentionPage,
     AttentionKey,
     AttentionDate,
@@ -209,13 +213,16 @@ class SQLiteRentAttentionReader:
                     ),
                 )
             )
-        rows = (
-            connection.execute(
-                selection.order_by(f.sort_priority, f.sort_at, f.id).limit(window.limit + 1)
+        selection = selection.order_by(f.sort_priority, f.sort_at, f.id).limit(window.limit + 1)
+        if window.collection == "needs_action":
+            page_rows = selection.cte("rent_attention_page")
+            fees = _late_fees_for_page(page_rows)
+            selection = (
+                select(page_rows, fees.c.fee_total, fees.c.fee_count, fees.c.fee_preview)
+                .outerjoin(fees, fees.c.expectation_id == page_rows.c.id)
+                .order_by(page_rows.c.sort_priority, page_rows.c.sort_at, page_rows.c.id)
             )
-            .mappings()
-            .all()
-        )
+        rows = connection.execute(selection).mappings().all()
         page = AttentionPage(
             totals["total"],
             tuple(_fact(row) for row in rows),
@@ -235,6 +242,40 @@ class SQLiteRentAttentionReader:
         )
         page.validate_window(window)
         return page
+
+
+def _late_fees_for_page(page_rows):
+    assessment = LateFeeAssessmentModel.__table__
+    period = assessment.c.rent_expectation_id
+    rank = func.row_number().over(
+        partition_by=period, order_by=(assessment.c.as_of_date.desc(), assessment.c.id)
+    )
+    statement = (
+        select(
+            period.label("expectation_id"),
+            assessment.c.id,
+            assessment.c.as_of_date,
+            rank.label("position"),
+        )
+        .join(
+            page_rows, and_(period == page_rows.c.id, assessment.c.lease_id == page_rows.c.lease_id)
+        )
+        .where(page_rows.c.reason == "overdue", assessment.c.voided_at.is_(None))
+    )
+    statement, _, _, remaining = with_late_fee_balance(statement)
+    ranked = statement.add_columns(remaining.label("remaining")).where(remaining > 0).subquery()
+    return (
+        select(
+            ranked.c.expectation_id,
+            func.sum(ranked.c.remaining).label("fee_total"),
+            func.count().label("fee_count"),
+            func.json_group_array(func.json_array(ranked.c.id, ranked.c.as_of_date))
+            .filter(ranked.c.position <= MAX_CHILD_PREVIEW)
+            .label("fee_preview"),
+        )
+        .group_by(ranked.c.expectation_id)
+        .subquery()
+    )
 
 
 def _local_day(zone, captured):
@@ -282,6 +323,15 @@ def _fact(row):
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
+    late_fees = None
+    if row.get("fee_count"):
+        preview = json.loads(row["fee_preview"])
+        late_fees = AttentionLateFees(
+            row["fee_total"],
+            row["fee_count"],
+            tuple((UUID(identity), date.fromisoformat(on)) for identity, on in preview),
+        )
+        revision = hashlib.sha256(f"{revision}:{late_fees}".encode()).hexdigest()
     due = AttentionDate(row["time_zone"], on=date.fromisoformat(row["due_on"]))
     return AttentionFact(
         AttentionKey(
@@ -305,6 +355,7 @@ def _fact(row):
         source_deadline=due,
         recorded_at=datetime.fromisoformat(row["created_at"]),
         outstanding_minor=row["outstanding_minor"],
+        late_fees=late_fees,
         currency="USD",
         lease_id=UUID(row["lease_id"]),
         expected_minor=row["expected_amount_minor"],

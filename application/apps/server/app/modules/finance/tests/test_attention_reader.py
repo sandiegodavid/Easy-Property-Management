@@ -9,6 +9,11 @@ from sqlalchemy import event, update
 from app.modules.finance.application.money_models import MoneyUnavailable
 from app.modules.finance.infrastructure.attention_reader import SQLiteRentAttentionReader
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    LateFeeAssessmentModel,
+    LateFeePolicyVersionModel,
+    LateFeeReceiptAllocationModel,
+    LateFeeReceiptModel,
+    LateFeeWaiverModel,
     RentExpectationModel,
     RentReceiptModel,
     RentReceiptAllocationModel,
@@ -42,6 +47,11 @@ def database(tmp_path):
         RentReceiptModel,
         RentReceiptAllocationModel,
         RentExpectationTimelinessReviewModel,
+        LateFeePolicyVersionModel,
+        LateFeeAssessmentModel,
+        LateFeeWaiverModel,
+        LateFeeReceiptModel,
+        LateFeeReceiptAllocationModel,
     ):
         model.__table__.create(engine)
     with engine.connect() as connection:
@@ -256,7 +266,7 @@ def test_expectation_counts_order_and_queries_are_bounded_without_merging_period
     statements = []
 
     def capture(connection, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append(statement)
 
     event.listen(engine, "before_cursor_execute", capture)
@@ -296,7 +306,7 @@ def test_one_snapshot_and_caller_rollback_prevent_mixed_allocation_counts(databa
     changed = []
 
     def after_count(connection, cursor, statement, parameters, context, executemany):
-        if not changed and statement.lstrip().upper().startswith("SELECT"):
+        if not changed and statement.lstrip().upper().startswith(("SELECT", "WITH")):
             changed.append(True)
             seed(engine, [], [receipt(501, 1, amount=10000)])
 

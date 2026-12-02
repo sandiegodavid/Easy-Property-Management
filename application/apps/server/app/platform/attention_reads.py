@@ -110,6 +110,7 @@ class AttentionWindow:
         Literal[
             "task",
             "rent_expectation",
+            "late_fee_assessment",
             "maintenance_issue",
             "owner_rent_report",
             "owner_concern",
@@ -138,6 +139,7 @@ class AttentionWindow:
         if self.source_kind is not None and self.source_kind not in (
             "task",
             "rent_expectation",
+            "late_fee_assessment",
             "maintenance_issue",
             "owner_rent_report",
             "owner_concern",
@@ -146,6 +148,13 @@ class AttentionWindow:
             "coverage",
         ):
             raise ValueError("Unknown attention source discriminator.")
+
+
+@dataclass(frozen=True)
+class AttentionLateFees:
+    remaining_minor: int
+    matching_total: int
+    preview: tuple[tuple[UUID, date], ...]
 
 
 @dataclass(frozen=True)
@@ -175,6 +184,7 @@ class AttentionFact:
     recorded_at: datetime | None = None
     outstanding_minor: int | None = None
     currency: Literal["USD"] | None = None
+    late_fees: AttentionLateFees | None = None
     lease_id: UUID | None = None
     expected_minor: int | None = None
     received_minor: int | None = None

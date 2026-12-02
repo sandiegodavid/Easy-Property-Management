@@ -21,6 +21,7 @@ from app.modules.finance.application.ports import FinanceUnitOfWork
 from app.modules.finance.application.receipt_handoff import (
     compatible_prepaid_receipt,
     record_receipt_in_transaction,
+    validate_prepaid_receipt_match,
     void_receipt_in_transaction,
 )
 from app.modules.finance.domain.models import (
@@ -169,7 +170,13 @@ class PrepaidCheckService:
             item = tx.prepaid_check(check_id)
             if item is None:
                 raise FinanceNotFoundError("Prepaid check was not found.")
-            return self._view(tx, item)
+            instant = self.now()
+            preloaded = self._preload_views(tx, [item])
+            actions = self._deposit_actions(tx, [item], preloaded, instant)
+            return {
+                **self._view(tx, item, instant, preloaded=preloaded),
+                **actions[item.id],
+            }
 
         return self.unit_of_work.read(operation)
 
@@ -183,6 +190,7 @@ class PrepaidCheckService:
         expectation_id: str | None = None,
         status: str | None = None,
         eligibility: str | None = None,
+        include_action_context: bool = False,
         newest_first: bool = False,
         cursor: str | None = None,
         page_size: int = 100,
@@ -216,6 +224,7 @@ class PrepaidCheckService:
             # lease-owned local-date projection, so they are evaluated only for the
             # selected chunks rather than for the whole workspace.
             values: list[dict[str, object]] = []
+            instant = self.now()
             scan_cursor = cursor_key
             has_more = False
             while len(values) <= page_size:
@@ -231,15 +240,22 @@ class PrepaidCheckService:
                 if not rows:
                     break
                 preloaded = self._preload_views(tx, rows)
+                actions = (
+                    self._deposit_actions(tx, rows, preloaded, instant)
+                    if include_action_context
+                    else {}
+                )
                 for record in rows:
                     scan_cursor = (record.check_dated_on, record.id)
-                    view = self._view(tx, record, preloaded=preloaded)
+                    view = self._view(tx, record, instant, preloaded=preloaded)
                     if property_id is not None and view["propertyId"] != property_id:
                         continue
                     if space_id is not None and view["spaceId"] != space_id:
                         continue
                     if eligibility is not None and view["depositEligibility"] != eligibility:
                         continue
+                    if include_action_context:
+                        view["nextDepositAction"] = actions[record.id]["nextDepositAction"]
                     values.append(view)
                     if len(values) > page_size:
                         has_more = True
@@ -763,6 +779,100 @@ class PrepaidCheckService:
             "receipts": receipts,
             "reminders": reminders,
         }
+
+    def _deposit_actions(self, tx, rows, preloaded, instant):
+        actions = {
+            item.id: {
+                "canDeposit": False,
+                "linkableReceipt": None,
+                "rentPaid": False,
+                "nextDepositAction": None,
+            }
+            for item in rows
+        }
+        scheduled = [item for item in rows if item.status == "scheduled"]
+        if not scheduled:
+            return actions
+        projection = tx.expectation_projection([item.expectation_id for item in scheduled])
+        active_allocations = {
+            expectation_id: [
+                row for row in data["summaries"] if row["receiptLifecycleStatus"] == "active"
+            ]
+            for expectation_id, data in projection.items()
+        }
+        candidate_ids = {
+            allocations[0]["receiptId"]
+            for allocations in active_allocations.values()
+            if len(allocations) == 1
+        }
+        receipts = tx.receipts_by_ids(candidate_ids)
+        receipt_allocations = tx.receipt_projection(candidate_ids)
+        linked_ids = tx.prepaid_check_linked_receipt_ids(candidate_ids)
+        periods = tx.participant_periods(
+            {(item.lease_id, item.payer_party_id) for item in scheduled}
+        )
+        for item in scheduled:
+            action = actions[item.id]
+            expectation = preloaded["expectations"].get(item.expectation_id)
+            context = (
+                preloaded["snapshots"].get((item.lease_id, expectation.lease_term_id))
+                if expectation is not None
+                else None
+            )
+            if (
+                expectation is None
+                or context is None
+                or expectation.voided_at
+                or expectation.is_prorated
+            ):
+                action["nextDepositAction"] = "rent_unavailable"
+                continue
+            allocations = active_allocations[item.expectation_id]
+            rent_paid = (
+                sum(row["amountMinor"] for row in allocations) == expectation.expected_amount_minor
+            )
+            action["rentPaid"] = rent_paid
+            matching_receipt = None
+            if len(allocations) == 1:
+                receipt_id = allocations[0]["receiptId"]
+                try:
+                    matching_receipt = validate_prepaid_receipt_match(
+                        receipts.get(receipt_id),
+                        allocations=[
+                            {
+                                "expectation_id": row["expectationId"],
+                                "amount_minor": row["amountMinor"],
+                            }
+                            for row in receipt_allocations.get(receipt_id, [])
+                        ],
+                        already_linked=receipt_id in linked_ids,
+                        lease_id=item.lease_id,
+                        expectation_id=item.expectation_id,
+                        amount_minor=item.amount_minor,
+                    )
+                except FinanceConflictError:
+                    pass
+            if matching_receipt:
+                action["linkableReceipt"] = {
+                    "id": matching_receipt.id,
+                    "receivedOn": matching_receipt.received_on,
+                    "voidedAt": matching_receipt.voided_at,
+                }
+            local_date = self._today(context.time_zone, instant).isoformat()
+            payer_active = any(
+                starts_on <= local_date and (ends_on is None or local_date < ends_on)
+                for starts_on, ends_on in periods.get((item.lease_id, item.payer_party_id), [])
+            )
+            if allocations and not matching_receipt:
+                action["nextDepositAction"] = "rent_paid" if rent_paid else "rent_partially_paid"
+            elif not payer_active:
+                action["nextDepositAction"] = "payer_inactive"
+            elif item.check_dated_on > local_date:
+                action["nextDepositAction"] = "upcoming"
+            else:
+                action["nextDepositAction"] = "link_receipt" if matching_receipt else "deposit"
+                action["canDeposit"] = True
+        return actions
 
     def _view(
         self, tx, item: PrepaidCheck, instant=None, *, preloaded: dict[str, object] | None = None

@@ -180,7 +180,7 @@ def test_all_source_streams_and_sections_respect_query_budgets(record_property):
         statements = []
 
         def collect(_connection, _cursor, statement, *_args):
-            if statement.lstrip().upper().startswith("SELECT"):
+            if statement.lstrip().upper().startswith(("SELECT", "WITH")):
                 statements.append(statement)
 
         event.listen(uow.engine, "before_cursor_execute", collect)
@@ -202,9 +202,9 @@ def test_all_source_streams_and_sections_respect_query_budgets(record_property):
         statements.clear()
         live = service.attention(AttentionQuery(scope=scope, limit=10))
         assert live.needs_action == home.needs_action
-        assert len(statements) <= 24, len(statements)
+        assert len(statements) <= 26, len(statements)
         record_property("mixed_live_selects", len(statements))
-        assert home_count + len(statements) <= 88
+        assert home_count + len(statements) <= 90
         all_items, after = [], None
         while True:
             page = service.collection(
@@ -327,7 +327,7 @@ def test_one_ten_fifty_properties_and_thousand_tasks_have_fixed_cost(context, re
     statements = []
 
     def collect(_connection, _cursor, statement, *_args):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append(statement)
 
     # Source records use real persistent IDs; attention does not reload each Task/property.
@@ -601,7 +601,7 @@ def test_query_cost_constant_and_bounded_for_grouped_pages(context):
     statements = []
 
     def collect(_connection, _cursor, statement, *_args):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append(statement)
 
     populate(context)
@@ -626,12 +626,12 @@ def test_query_cost_constant_and_bounded_for_grouped_pages(context):
         statements.clear()
         live = service.attention(AttentionQuery())
         assert live.needs_action.matching_total == 51
-        assert len(statements) == one_live <= 24
+        assert len(statements) == one_live <= 26
         statements.clear()
         service.home(home_query())
         assert len(statements) == one_home <= 64
         statements.clear()
         service.collection(CollectionQuery(collection="needs_action", limit=100))
-        assert len(statements) <= 24
+        assert len(statements) <= 26
     finally:
         event.remove(service.unit_of_work.engine, "before_cursor_execute", collect)

@@ -721,6 +721,22 @@
   position: relative;
   margin-bottom: 1rem;
 }
+.home-section .ui-region-heading {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.home-section .ui-region-heading > h3 {
+  flex: 0 1 auto;
+  margin: 0;
+}
+.home-section .ui-region-heading > a {
+  font-size: var(--type-small);
+}
 .home-section .ui-region-footer {
   flex-shrink: 0;
   margin-top: auto;
@@ -775,6 +791,32 @@ a.home-item-card:hover {
   border-color: var(--accent);
   background: var(--row-hover);
 }
+.home-rent-balances {
+  display: grid;
+  justify-content: stretch;
+  gap: 0.55rem;
+}
+.home-rent-record {
+  min-width: 0;
+}
+.home-rent-balances dl,
+.home-fee-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0;
+}
+.home-rent-balances dl div {
+  display: grid;
+  gap: 0.125rem;
+}
+.home-rent-balances dt {
+  color: var(--muted);
+}
+.home-rent-balances dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
 .home-item-main {
   display: grid;
   gap: 0.25rem;
@@ -820,12 +862,16 @@ a.home-item-card:hover {
   align-items: center;
   gap: 0.5rem;
 }
+.home-heading-actions button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: default;
+}
 .home-tasks-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0.5rem 0.9rem;
-  border: 1px solid var(--border);
+  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--text);
@@ -835,6 +881,7 @@ a.home-item-card:hover {
 }
 .home-tasks-link:hover {
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   color: var(--accent);
 }
 .home-filters-active {
@@ -894,7 +941,9 @@ a.home-item-card:hover {
 .home-queue-header {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
   flex-shrink: 0;
   margin-bottom: 1rem;
 }
@@ -935,6 +984,11 @@ a.home-item-card:hover {
 .home-disclosure-help:not([data-dismissed="true"]):is(:hover, :focus-within) > p {
   display: block;
 }
+
+.home-deposit-work {
+  flex-shrink: 0;
+}
+
 @media (min-width: 768px) {
   .home-grid .home-section {
     height: 19rem;
@@ -965,6 +1019,14 @@ a.home-item-card:hover {
   }
   .home-grid .ui-region > div[aria-busy] > a {
     display: inline-block;
+  }
+  .home-work:has(.home-deposit-work) {
+    max-height: none;
+  }
+  .home-live:has(.home-deposit-work) > .home-section {
+    flex: none;
+    height: 32rem;
+    min-height: 0;
   }
 }
 @media (min-width: 801px) {
@@ -1833,6 +1895,37 @@ summary {
   margin: 0;
   font-size: 1.125rem;
 }
+.rent-card-amount {
+  margin-block: 0.5rem;
+  color: var(--muted);
+}
+.rent-card-amount strong,
+.rent-period-actions .workflow-fact-amount {
+  color: var(--accent);
+  font-size: 1.35rem;
+}
+.rent-period-actions > .workflow-facts {
+  margin: 0;
+  grid-template-columns: auto;
+}
+.rent-period-actions .workflow-actions-inline > button:first-child {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.rent-period-actions .workflow-actions-inline > button:first-child:hover {
+  background: var(--accent-hover);
+}
+.rent-payment-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rent-payment-rows > li {
+  padding-block: 0.65rem;
+  border-bottom: 1px solid var(--border);
+}
 .money-property-group {
   margin-block: 1.75rem;
 }
@@ -2523,6 +2616,10 @@ a.directory-coverage-card:focus-visible {
 .command-form-actions button {
   margin: 0;
 }
+.command-submit-hint {
+  align-self: center;
+  color: var(--muted);
+}
 .command-form-actions button[type="submit"],
 .command-form-actions .command-primary-action {
   background: var(--accent);
@@ -2991,6 +3088,253 @@ a.directory-coverage-card:focus-visible {
 }
 .inspection-observation-grid > .child-record-card {
   margin: 0;
+}
+.observation-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block-start: 0.75rem;
+}
+.observation-edit-form {
+  display: grid;
+  gap: 0.65rem;
+  margin-block-start: 0.5rem;
+}
+.observation-edit-form label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: var(--type-small);
+}
+.observation-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  gap: 0.5rem;
+}
+.observation-edit-form label.observation-edit-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: fit-content;
+}
+.task-waiting-callout {
+  margin: 0 0 1rem;
+  padding: 0.65rem 0.875rem;
+  border: 1px solid var(--warning);
+  border-inline-start-width: 3px;
+  border-radius: 0.5rem;
+  background: var(--warning-soft);
+  font-size: var(--type-small);
+}
+.appointment-duration-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block: 0.5rem;
+}
+.appointment-duration-presets button {
+  padding: 0.25rem 0.6rem;
+  font-size: var(--type-small);
+}
+.appointment-timezone-row {
+  max-width: 24rem;
+  margin-block-start: 0.5rem;
+}
+.appointment-outcome-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  border: 0;
+  padding: 0;
+  margin: 0 0 0.75rem;
+}
+.appointment-outcome-toggle legend {
+  font-size: var(--type-small);
+  font-weight: 600;
+  margin-block-end: 0.35rem;
+}
+.appointment-outcome-toggle label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+.maintenance-appointment-when {
+  margin: 0.35rem 0 0.5rem;
+  font-size: var(--type-small);
+  color: var(--ink-muted);
+}
+.conversation-scope-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-block: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.625rem;
+  background: var(--surface-raised);
+}
+.conversation-scope-banner > div:first-child {
+  display: grid;
+  gap: 0.15rem;
+}
+.conversation-scope-kicker {
+  font-size: var(--type-small);
+  color: var(--ink-muted);
+}
+.conversation-scope-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.conversation-more-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 1rem;
+  margin-block-start: 0.75rem;
+}
+.conversation-card-body {
+  margin: 0.25rem 0 0;
+  font-size: var(--type-small);
+  color: var(--ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.conversation-status-recorded {
+  border-color: var(--accent);
+}
+.conversation-status-draft {
+  border-color: var(--warning);
+}
+.conversation-status-superseded {
+  opacity: 0.7;
+}
+.conversation-record-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.comm-participants-list {
+  display: grid;
+  gap: 0.75rem;
+  margin-block-end: 0.75rem;
+}
+.comm-participant-row {
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+  display: grid;
+  gap: 0.5rem;
+}
+.comm-participant-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.comm-participant-header-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.comm-participant-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.65rem;
+}
+.comm-participant-fields label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: var(--type-small);
+}
+.comm-links-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.75rem;
+  display: grid;
+  gap: 0.4rem;
+}
+.comm-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+}
+.comm-search-hits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-start: 0.5rem;
+}
+.comm-quick-create-party {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 0.65rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px dashed var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface-raised);
+}
+.comm-quick-create-party > p {
+  margin: 0;
+}
+.comm-quick-create-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.comm-quick-create-fields select,
+.comm-quick-create-fields input,
+.comm-quick-create-fields button {
+  margin: 0;
+}
+.comm-quick-create-fields select {
+  width: auto;
+}
+.comm-quick-create-fields input {
+  flex: 1 1 10rem;
+  min-width: 9rem;
+}
+.comm-followup-fields {
+  display: grid;
+  gap: 0.65rem;
+  margin-block-start: 0.75rem;
+}
+.home-queue-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+.lease-detail-heading-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.person-role-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block-end: 0.5rem;
 }
 .termination-proposal {
   padding: 1rem;
@@ -4605,6 +4949,52 @@ a.directory-coverage-card:focus-visible {
   width: 100%;
   max-width: none;
 }
+.property-edit-sections .tidy-form-section {
+  display: grid;
+  gap: 0.875rem;
+}
+.command-editor form > fieldset:has(.tidy-form-sections) > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.property-edit-sections .tidy-form-section h3 {
+  margin: 0;
+}
+.property-edit-sections .workflow-field {
+  min-width: 0;
+  margin-block: 0;
+}
+.property-edit-sections input,
+.property-edit-sections select,
+.property-edit-sections textarea {
+  width: 100%;
+  max-width: none;
+}
+.property-address-street-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 0.875rem 1rem;
+  align-items: end;
+}
+.property-address-city-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 0.875rem 1rem;
+  align-items: end;
+}
+@media (max-width: 639px) {
+  .property-address-street-row,
+  .property-address-city-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .property-edit-hint {
   color: var(--muted);
   font-size: var(--type-small);
@@ -4896,7 +5286,15 @@ form[aria-label="Home filters"] select {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: 1rem 1.5rem;
-  align-items: end;
+  align-items: start;
+}
+.tidy-form-grid--two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 639px) {
+  .tidy-form-grid--two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .tidy-form-grid .workflow-field:has(textarea),
 .tidy-form-grid .workflow-field:has(details),
@@ -4906,6 +5304,45 @@ form[aria-label="Home filters"] select {
 .tidy-form-grid .workflow-field {
   min-width: 0;
   margin-block: 0;
+}
+.tidy-form-grid .workflow-field > label {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+}
+.tidy-form-grid
+  .workflow-field
+  :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+.deposit-party-card {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--row);
+}
+.deposit-party-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.deposit-party-selected {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.deposit-party-selected > button {
+  margin: 0;
+  padding: 0.2rem 0.55rem;
+  font-size: var(--type-small);
 }
 .tidy-form-grid textarea {
   width: 100%;
@@ -4919,6 +5356,50 @@ form[aria-label="Home filters"] select {
 }
 .receipt-masked-reference-field .field-hint {
   margin: 0.35rem 0 0;
+}
+.lease-renewal-context {
+  margin-bottom: 1rem;
+}
+.renewal-end-date-field {
+  min-width: 0;
+}
+.renewal-duration-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+.renewal-duration-presets button {
+  padding: 0.25rem 0.6rem;
+  font-size: var(--type-small);
+}
+.money-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block: -0.25rem 1rem;
+}
+.money-subtabs a {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: var(--type-small);
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--muted);
+  background: transparent;
+}
+.money-subtabs a:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.money-subtabs a[aria-current="page"] {
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
 }
 .receipt-periods {
   display: grid;
@@ -4940,6 +5421,13 @@ form[aria-label="Home filters"] select {
 .receipt-period input[type="checkbox"] {
   width: auto;
   margin-inline-end: 0.5rem;
+}
+.receipt-scheduled-check-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0.75rem;
+  border-inline-start: 3px solid var(--warning);
+  background: var(--warning-soft);
 }
 .tidy-command input,
 .tidy-command select,
@@ -4988,6 +5476,93 @@ form[aria-label="Home filters"] select {
 }
 .money-reporting {
   max-width: 80rem;
+}
+.money-reporting > h3 {
+  margin-block: 1rem 0.75rem;
+}
+.report-filters,
+.report-filter-details {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+.report-control,
+.report-filter-details {
+  display: grid;
+  gap: 0.375rem;
+  min-inline-size: 0;
+}
+.report-filter-details {
+  gap: 0.75rem;
+  padding-block-start: 0.75rem;
+}
+.report-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 0.75rem;
+}
+.report-summary-card {
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-inline-size: 0;
+}
+.report-summary-card h4,
+.report-summary-card dl,
+.report-summary-card dd {
+  margin: 0;
+}
+.report-summary-card h4 {
+  font-size: 0.9rem;
+}
+.report-summary-card dl {
+  margin-block-start: 0.5rem;
+}
+.report-summary-primary dt,
+.report-summary-line dt {
+  color: var(--muted);
+}
+.report-summary-primary dd {
+  font-size: clamp(1.25rem, 2vw, 1.6rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.report-summary-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.125rem 0.75rem;
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.45rem;
+  margin-block-start: 0.45rem;
+}
+.report-summary-line dd {
+  font-variant-numeric: tabular-nums;
+}
+.report-section-heading {
+  margin-block: 1.25rem 0.5rem;
+}
+.report-property-table {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.report-property-table .reporting-table th {
+  white-space: normal;
+}
+.report-property-table .reporting-table thead {
+  background: var(--row);
+}
+.report-property-table .reporting-table :is(th, td) {
+  border-block-end: 1px solid var(--border);
+}
+.report-property-table .reporting-table tbody tr:last-child > * {
+  border-block-end: 0;
+}
+.report-property-table .reporting-table :is(th, td):not(:first-child) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
 }
 .money-reporting-totals,
 .money-reporting-properties {
@@ -5448,6 +6023,16 @@ details.issue-detail-section > summary {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.rent-schedule-preview-table {
+  min-width: 0;
+}
+.rent-schedule-preview-table :is(th, td) {
+  padding: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.rent-schedule-preview-table td:last-child {
+  white-space: normal;
+}
 
 .managed-security-dialog:modal {
   max-inline-size: min(36rem, calc(100% - 2rem));
@@ -5629,6 +6214,11 @@ details.issue-detail-section > summary {
   font-size: var(--type-small);
   color: var(--muted);
 }
+.combined-receipt-form .combined-receipt-confirmation {
+  display: flex;
+  align-items: baseline;
+  color: var(--text);
+}
 .combined-receipt-form input:not([type="checkbox"]),
 .combined-receipt-form select {
   width: 100%;
@@ -5644,4 +6234,65 @@ details.issue-detail-section > summary {
   gap: 0.5rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border);
+}
+
+.reporting-table-scroll {
+  max-inline-size: 100%;
+  overflow: auto;
+}
+
+.reporting-table {
+  width: 100%;
+  border-spacing: 0;
+}
+
+.reporting-table th,
+.reporting-table td {
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.deposit-approval-comparison {
+  overflow-x: auto;
+}
+
+.deposit-approval-comparison table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.deposit-approval-comparison :is(th, td) {
+  padding: 0.5rem;
+  border-block-end: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  body:has(details[open] > .deposit-print-sheet) {
+    background: white;
+  }
+
+  body:has(details[open] > .deposit-print-sheet) * {
+    visibility: hidden;
+  }
+
+  .deposit-print-sheet {
+    position: absolute;
+    inset: 0 0 auto;
+    color: black;
+    background: white;
+  }
+
+  body:has(details[open] > .deposit-print-sheet) .deposit-print-sheet,
+  body:has(details[open] > .deposit-print-sheet) .deposit-print-sheet * {
+    visibility: visible;
+  }
+
+  .deposit-print-sheet .ui-facts > div {
+    background: white;
+    break-inside: avoid;
+  }
 }

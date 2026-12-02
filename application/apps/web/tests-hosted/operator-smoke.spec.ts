@@ -711,12 +711,12 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
         { waitUntil: "networkidle" },
       );
       const finishForm = page.getByRole("region", { name: "Finish appointment" });
+      await finishForm.getByRole("radio", { name: "Cancelled", exact: true }).check();
       await finishForm
-        .getByRole("checkbox", { name: "I confirm this action", exact: true })
+        .getByRole("checkbox", { name: "I confirm this lifecycle change", exact: true })
         .check();
-      await finishForm.getByRole("checkbox", { name: "Cancelled", exact: true }).check();
       await finishForm
-        .getByRole("textbox", { name: "Reason", exact: true })
+        .getByRole("textbox", { name: "Cancellation reason (required)", exact: true })
         .fill(`${RUN_TAG} smoke appointment cancelled cleanly`);
 
       const finishResponsePromise = page.waitForResponse(

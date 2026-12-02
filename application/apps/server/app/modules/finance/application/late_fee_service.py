@@ -1463,6 +1463,7 @@ class LateFeeService:
         if policy_version_id is not None:
             policy_version_id = canonical_uuid(policy_version_id)
         if settlement_status is not None and settlement_status not in {
+            "open",
             "unpaid",
             "partially_paid",
             "paid",
@@ -1526,7 +1527,7 @@ class LateFeeService:
             has_more = len(rows) > page_size
             page_rows = rows[:page_size]
             if not page_rows:
-                return {"items": [], "nextCursor": None}
+                return {"items": [], "nextCursor": None, "asOf": captured_at.isoformat()}
 
             assessment_ids = [item.id for item, _, _ in page_rows]
             waived_totals = tx.late_fee_waiver_totals(assessment_ids)
@@ -1542,6 +1543,19 @@ class LateFeeService:
             else:
                 allocs_by_exp = {}
 
+            locations = {}
+            if settlement_status == "open":
+                expectations = tx.expectations_by_ids(
+                    [item.rent_expectation_id for item, _, _ in page_rows]
+                )
+                contexts = tx.historical_term_snapshots(
+                    [(item.lease_id, item.lease_term_id) for item in expectations.values()]
+                )
+                locations = {
+                    item.id: contexts.get((item.lease_id, item.lease_term_id))
+                    for item in expectations.values()
+                }
+
             items: list[dict[str, object]] = []
             for item, period_start, period_end in page_rows:
                 waived = waived_totals.get(item.id, 0)
@@ -1552,8 +1566,12 @@ class LateFeeService:
                     paid_amount_minor=paid,
                     voided_at=item.voided_at,
                 )
-                if settlement_status is not None and status != settlement_status:
+                if settlement_status == "open":
+                    if remaining <= 0 or item.voided_at is not None:
+                        continue
+                elif settlement_status is not None and status != settlement_status:
                     continue
+                location = locations.get(item.rent_expectation_id)
                 snapshot = loads(item.calculation_snapshot_json)
                 drift = self._has_source_drift(
                     item, snapshot, allocs_by_exp.get(item.rent_expectation_id, ())
@@ -1563,6 +1581,8 @@ class LateFeeService:
                         "id": item.id,
                         "leaseId": item.lease_id,
                         "rentExpectationId": item.rent_expectation_id,
+                        "propertyName": location.property_name if location else None,
+                        "rentalName": location.rental_name if location else None,
                         "periodStartsOn": period_start,
                         "periodEndsOn": period_end,
                         "policyVersionId": item.policy_version_id,
@@ -1608,7 +1628,7 @@ class LateFeeService:
                 if has_more
                 else None
             )
-            return {"items": items, "nextCursor": next_cursor}
+            return {"items": items, "nextCursor": next_cursor, "asOf": captured_at.isoformat()}
 
         return self.unit_of_work.read(operation)
 

@@ -52,7 +52,7 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
   const actionBox = await action.boundingBox();
   const informationBox = await information.boundingBox();
   const moneyBox = await page
-    .getByRole("region", { name: "Recorded money", exact: true })
+    .getByRole("region", { name: "Money snapshot", exact: true })
     .boundingBox();
   const inventoryBox = await page
     .getByRole("region", { name: "Inventory", exact: true })
@@ -93,18 +93,18 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
     page.getByRole("combobox", { name: "Property", exact: true }).locator("option:checked"),
   ).toHaveText("All properties");
   await expect(page.getByLabel("Money period from", { exact: true })).toHaveAccessibleDescription(
-    "Money dates apply only to Recorded money. They do not hide overdue or unresolved work.",
+    "Money dates filter operating receipts and net expenses. Deposit obligations and work queues use current records.",
   );
   await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
   await filters.click();
   await filters.click();
   await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-09-01");
-  const money = page.getByRole("region", { name: "Recorded money", exact: true });
+  const money = page.getByRole("region", { name: "Money snapshot", exact: true });
   await expect(money.locator(".home-capture time")).toBeVisible();
   await expect(headingBar.getByText(/^Period:/)).toHaveCount(0);
   const moneyBody = money.locator("div[aria-busy]");
   await expect(moneyBody.locator(":scope > :first-child")).toHaveJSProperty("tagName", "DL");
-  await expect(moneyBody.locator(":scope > p")).toHaveText(
+  await expect(moneyBody.locator(".home-money-note")).toHaveText(
     /^Period: [A-Z][a-z]+ \d{1,2}, \d{4} – [A-Z][a-z]+ \d{1,2}, \d{4}$/,
   );
   await page.setViewportSize({ width: 390, height: 844 });

@@ -341,6 +341,25 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         )
 
     @router.post(
+        "/{source_id}/resolve",
+        dependencies=[Depends(ready)],
+        operation_id="resolveIntakeSource",
+        response_model=SourceMutationResponse,
+    )
+    def resolve(source_id: UUID, payload: AttentionInput):
+        return call(
+            lambda: service.attention(
+                str(source_id),
+                target="resolved",
+                reason=payload.reason,
+                idempotency_key=str(payload.idempotencyKey),
+                expected_revision=str(payload.expectedRevision),
+                expected_source_revision=payload.expectedSourceRevision,
+                expected_status=payload.expectedStatus,
+            )
+        )
+
+    @router.post(
         "/{source_id}/dismiss",
         dependencies=[Depends(ready)],
         operation_id="dismissIntakeSource",

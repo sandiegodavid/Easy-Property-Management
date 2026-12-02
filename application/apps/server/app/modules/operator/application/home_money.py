@@ -13,12 +13,12 @@ from app.modules.operator.application.home_contracts import (
     MoneyTarget,
 )
 
-OPERATING_METRICS = (
+SNAPSHOT_METRICS = (
     Metric.RENT,
-    Metric.EXPENSES,
-    Metric.REFUNDS,
+    Metric.LATE_FEES,
+    Metric.OPERATING_RECEIPTS,
     Metric.NET_EXPENSES,
-    Metric.REMAINDER,
+    Metric.OBLIGATION,
 )
 
 
@@ -43,6 +43,7 @@ def money_on_home_snapshot(
     )
     if (
         not source.operating.available
+        or not source.deposit_obligations.available
         or source.currency_code != "USD"
         or datetime.fromisoformat(source.as_of) != as_of
         or (source.filters.from_on, source.filters.through_on, source.filters.property_state)
@@ -63,7 +64,7 @@ def money_on_home_snapshot(
                 through_on=query.through_on,
             ),
         )
-        for metric in OPERATING_METRICS
+        for metric in SNAPSHOT_METRICS
     )
     return AvailableMoney(
         capture=Capture(

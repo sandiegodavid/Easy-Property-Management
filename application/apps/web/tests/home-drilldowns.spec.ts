@@ -48,12 +48,10 @@ function period(home: Schema["PropertyMutationResponse"]) {
   const day = home.effectiveLocalDate;
   return `fromOn=${day.slice(0, 7)}-01&throughOn=${new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)), 0)).toISOString().slice(0, 10)}`;
 }
-const labels = {
-  rentReceived: "Rent received",
-  expensesPaid: "Expenses paid",
-  expenseRefundsReceived: "Expense refunds received",
-  netRecordedExpenses: "Net recorded expenses",
-  operatingRemainder: "Rent less net expenses",
+const labels: Record<string, string> = {
+  operatingReceipts: "Operating receipts",
+  netRecordedExpenses: "Net expenses",
+  recordedDepositObligation: "Security deposit obligations",
 };
 
 test("every Home money metric opens matching Finance contributions with its explicit period and archived scope", async ({
@@ -80,12 +78,16 @@ test("every Home money metric opens matching Finance contributions with its expl
   expect(
     snapshot.money.metrics.find((item) => item.target.metric === "netRecordedExpenses")?.amount,
   ).toBe("40.00");
-  for (const metric of snapshot.money.metrics) {
+  for (const metric of snapshot.money.metrics.filter(({ target }) => target.metric in labels)) {
     await page.goto(`/home?${query}`);
-    const region = page.getByRole("region", { name: "Recorded money", exact: true });
+    const region = page.getByRole("region", { name: "Money snapshot", exact: true });
     await expect(region).toContainText("archived-property history");
     const response = page.waitForResponse(
-      (result) => new URL(result.url()).pathname === "/api/money/sources",
+      (result) =>
+        new URL(result.url()).pathname ===
+        (metric.target.metric === "recordedDepositObligation"
+          ? "/api/money/deposit-accounts"
+          : "/api/money/sources"),
     );
     await region
       .getByRole("link", {
@@ -95,24 +97,74 @@ test("every Home money metric opens matching Finance contributions with its expl
       .click();
     const result = await response;
     expect(result.ok(), await result.text()).toBe(true);
-    const data =
-      (await result.json()) as Schema["app__modules__finance__api__money_router__SourcePageResponse"];
-    expect(data.total).toBe(metric.amount);
     const url = new URL(result.url());
     expect(url.searchParams.get("propertyState")).toBe("all");
     expect(url.searchParams.get("sourceRevision")).toBe(snapshot.money.capture.sourceRevision);
     expect(url.searchParams.get("fromOn")).toBe(metric.target.fromOn);
     expect(url.searchParams.get("throughOn")).toBe(metric.target.throughOn);
     expect(url.searchParams.getAll("propertyIds")).toEqual([home.id]);
-    await expect(page.getByRole("region", { name: "Money reporting", exact: true })).toContainText(
-      `${data.matchingTotal} source records · Total ${formatUsd(metric.amount)}`,
-    );
-    if (data.items.length)
+    if (metric.target.metric === "recordedDepositObligation") {
+      const data = (await result.json()) as Schema["AccountPageResponse"];
+      expect(data.totals.netRecordedObligation).toBe(metric.amount);
+      await expect(page.getByText(/deposit accounts/)).toBeVisible();
+    } else {
+      const data =
+        (await result.json()) as Schema["app__modules__finance__api__money_router__SourcePageResponse"];
+      expect(data.total).toBe(metric.amount);
       await expect(
-        page.getByRole("link", { name: "View source record", exact: true }).first(),
-      ).toBeVisible();
-    else await expect(page.getByText("No records in this reporting view.")).toBeVisible();
-    await expect(page.getByText(/not profit, bank balance or amounts due to owners/)).toBeVisible();
+        page.getByRole("region", { name: "Money reporting", exact: true }),
+      ).toContainText(`${data.matchingTotal} source records · Total ${formatUsd(metric.amount)}`);
+    }
+    const report = page.getByRole("region", { name: "Money reporting", exact: true });
+    const selector = report.getByRole("combobox", { name: "Report", exact: true });
+    const name = labels[metric.target.metric];
+    const parent =
+      metric.target.metric === "recordedDepositObligation"
+        ? "Security deposits"
+        : "Income & expenses";
+    await expect(report.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(selector).toHaveValue(metric.target.metric);
+    if (metric.target.metric === "operatingReceipts") {
+      // This fixture has an expense and refund but no operating receipts.
+      await expect(report.getByText("No records in this reporting view.")).toBeVisible();
+    }
+    await report.getByRole("button", { name: `Back to ${parent}`, exact: true }).click();
+    await expect(report.getByRole("heading", { name: parent, exact: true })).toBeVisible();
+    if (parent === "Income & expenses") {
+      await expect(
+        report
+          .getByRole("region", { name: "Income & expenses totals" })
+          .getByRole("link", { name: "View expenses paid records", exact: true }),
+      ).toHaveText("USD 44.56");
+    }
+    const returned = new URL(page.url()).searchParams;
+    expect(returned.has("metric")).toBe(false);
+    expect(returned.get("propertyId")).toBe(home.id);
+    expect(returned.get("fromOn")).toBe(metric.target.fromOn);
+    expect(returned.get("throughOn")).toBe(metric.target.throughOn);
+    expect(returned.get("propertyState")).toBe("all");
+
+    const selectedResponse = page.waitForResponse(
+      (selected) => new URL(selected.url()).pathname === url.pathname,
+    );
+    await selector.selectOption({ label: name });
+    const selected = await selectedResponse;
+    expect(selected.ok(), await selected.text()).toBe(true);
+    const directQuery = new URL(selected.url()).searchParams;
+    for (const key of ["fromOn", "throughOn", "propertyState", "propertyIds", "metric"])
+      expect(directQuery.get(key)).toBe(url.searchParams.get(key));
+    expect(await selected.json()).toEqual(
+      expect.objectContaining({
+        ...(metric.target.metric === "recordedDepositObligation"
+          ? { totals: expect.objectContaining({ netRecordedObligation: metric.amount }) }
+          : { total: metric.amount }),
+      }),
+    );
+    await expect(selector).toHaveValue(metric.target.metric);
+    await report.getByRole("combobox", { name: "Period", exact: true }).selectOption("last");
+    await expect(selector).toHaveValue(metric.target.metric);
+    await expect(report.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`metric=${metric.target.metric}`));
     await page
       .locator(".workspace-toolbar")
       .getByRole("link", {
@@ -130,9 +182,9 @@ test("changed money sources require restart rather than substituting a new total
 }) => {
   const home = await property(request);
   await page.goto(`/home?propertyId=${home.id}&${period(home)}`);
-  const region = page.getByRole("region", { name: "Recorded money", exact: true });
+  const region = page.getByRole("region", { name: "Money snapshot", exact: true });
   const link = region.getByRole("link", {
-    name: "USD 0.00 — View Expenses paid sources",
+    name: "USD 0.00 — View Net expenses sources",
     exact: true,
   });
   await expect(link).toBeVisible();

@@ -7,6 +7,8 @@ import { cents, MoneyFacts } from "./money-presentation";
 export function SavedRentReceipt({ value, leaseId }: { value: unknown; leaseId: string }) {
   const receipt = record(value);
   const outcomes = Array.isArray(receipt.periodOutcomes) ? receipt.periodOutcomes.map(record) : [];
+  const receiptId = scalar(receipt.id);
+  const periodId = outcomes.length === 1 ? scalar(outcomes[0].expectationId) : "";
   return (
     <>
       <MoneyFacts
@@ -41,12 +43,21 @@ export function SavedRentReceipt({ value, leaseId }: { value: unknown; leaseId: 
           </p>
         ))}
       </section>
-      <SourceWorkflowLink
-        className="button-link"
-        to={`/money?workflow=finance.rent_receipt.create&target=${leaseId}`}
-      >
-        Record another payment
-      </SourceWorkflowLink>
+      <div className="record-title-line">
+        {receiptId && (
+          <SourceWorkflowLink className="button-link" to={`/money?record=receipt&id=${receiptId}`}>
+            View receipt
+          </SourceWorkflowLink>
+        )}
+        {periodId && (
+          <SourceWorkflowLink to={`/money?record=expectation&id=${periodId}`}>
+            View rent due
+          </SourceWorkflowLink>
+        )}
+        <SourceWorkflowLink to={`/money?workflow=finance.rent_receipt.create&target=${leaseId}`}>
+          Record another payment
+        </SourceWorkflowLink>
+      </div>
     </>
   );
 }

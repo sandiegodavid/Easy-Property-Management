@@ -870,7 +870,7 @@ test("Task creation uses original recovery identity and saved forms survive relo
   await page.goto("/tasks?workflow=task.create");
   await expect(
     page.getByRole("group", { name: "Form actions", exact: true }).getByRole("button"),
-  ).toHaveText(["Create task", "Save and close", "Discard…"]);
+  ).toHaveText(["Create task", "Save and close", "Discard changes"]);
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
@@ -1276,28 +1276,50 @@ test("Reminder acknowledgement and Task completion are separate and recoverable"
   );
 });
 
-test("Task edit stale source preserves edits and explicit source review", async ({
+test("two task editors keep a stale tab’s edits through explicit source review", async ({
+  context,
   page,
   request,
 }) => {
   const original = await task(request);
+  const path = `/api/tasks/${original.id}`;
+  const stale = await context.newPage();
   await openAction(page, "task.edit", original.id);
-  await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
-  await expect(page.locator(".selected-command-context")).toHaveText(original.title);
-  await page.getByLabel("Title", { exact: true }).fill("Retained edit");
-  await post(request, `/api/tasks/${original.id}/start`, {
-    expectedRevision: original.revision,
-    idempotencyKey: crypto.randomUUID(),
-  });
-  await page.getByRole("button", { name: "Save task changes", exact: true }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
-  await expect(page.getByLabel("Title", { exact: true })).toHaveValue("Retained edit");
-  await page.getByRole("button", { name: "Review current source", exact: true }).click();
-  await page.getByRole("button", { name: "Keep my edits with this reviewed revision" }).click();
-  await save(page, "Edit task");
-  expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).title).toBe(
-    "Retained edit",
+  await openAction(stale, "task.edit", original.id);
+  const title = stale.getByLabel("Title", { exact: true });
+  const savedDraft = stale.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname.startsWith("/api/operator/recovery/") &&
+      response.ok(),
   );
+  await title.fill("Retained edit");
+  await savedDraft;
+  await page.getByLabel("Title", { exact: true }).fill("First tab title");
+  await save(page, "Edit task");
+  expect((await get<Schemas["TaskResponse"]>(request, path)).title).toBe("First tab title");
+
+  const rejectedAttempt = stale.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/operator\/recovery\/.+\/attempt$/.test(new URL(response.url()).pathname) &&
+      response.status() === 409,
+  );
+  await stale.getByRole("button", { name: "Save task changes", exact: true }).click();
+  expect(await (await rejectedAttempt).json()).toMatchObject({
+    detail: { code: "recovery_source_changed" },
+  });
+  await expect(stale.getByRole("alert").first()).toContainText("The source record changed.");
+  await expect(title).toHaveValue("Retained edit");
+  await stale.getByRole("button", { name: "Review current task", exact: true }).click();
+  await expect(stale.getByRole("region", { name: "Current source review" })).toContainText(
+    "First tab title",
+  );
+  await stale.getByRole("button", { name: "Keep my edits with this reviewed revision" }).click();
+  await expect(title).toHaveValue("Retained edit");
+  expect((await get<Schemas["TaskResponse"]>(request, path)).title).toBe("First tab title");
+  await save(stale, "Edit task");
+  expect((await get<Schemas["TaskResponse"]>(request, path)).title).toBe("Retained edit");
 });
 
 test("Issue creation records attribution and related Property, not physical verification", async ({
@@ -2717,6 +2739,7 @@ test("Provider quotes, assignment and ending remain independent of paid expenses
   await page.getByLabel("Scope summary (required)").fill("Repair leaking pipe");
   await page.getByLabel("Amount (USD) (required)").fill("100.00");
   await page.getByLabel("Received on (required)").fill(f.property.effectiveLocalDate);
+  await page.getByText("Optional schedule and terms", { exact: true }).click();
   await page.getByLabel("Earliest work start on").first().fill(f.property.effectiveLocalDate);
   await expect(
     page.getByRole("button", { name: "Record provider quote", exact: true }),
@@ -2745,6 +2768,23 @@ test("Provider quotes, assignment and ending remain independent of paid expenses
   );
   expect(assigned.expenseLinks).toHaveLength(0);
   expect(assigned.status).toBe("open");
+  const quote = assigned.quotes[0];
+  const rejectedWithdrawal = await request.post(`/api/maintenance-quotes/${quote.id}/withdraw`, {
+    data: {
+      reason: "Revised offer received",
+      confirmed: true,
+      expectedRevision: assigned.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(rejectedWithdrawal.status()).toBe(409);
+  expect(await rejectedWithdrawal.json()).toMatchObject({ detail: { code: "quote_assigned" } });
+  const stillAssigned = await get<Schemas["IssueResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}`,
+  );
+  expect(stillAssigned.quotes[0].withdrawnAt).toBeNull();
+  expect(stillAssigned.assignments[0].endedAt).toBeNull();
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await expect(
     page
@@ -2753,7 +2793,7 @@ test("Provider quotes, assignment and ending remain independent of paid expenses
       .getByRole("heading", { name: provider.party.displayName, exact: true }),
   ).toBeVisible();
   await openAction(page, "maintenance.assignment.end", f.issue.id, assigned.assignments[0].id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
   await page.getByLabel("Reason (required)").fill("Engagement ended");
   await save(page, "End provider assignment");
   const after = await get<Schemas["IssueResponse"]>(
@@ -2764,11 +2804,20 @@ test("Provider quotes, assignment and ending remain independent of paid expenses
   expect(after.status).toBe("open");
   await openAction(page, "maintenance.quote.withdraw", f.issue.id, quoted.quotes[0].id);
   await page.getByLabel("Reason (required)").fill("Revised offer received");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
   await save(page, "Withdraw quote");
+  const withdrawn = await get<Schemas["IssueResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}`,
+  );
+  expect(withdrawn.quotes[0].withdrawnAt).not.toBeNull();
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await page.getByRole("link", { name: "Replace withdrawn quote", exact: true }).click();
   await expect(page.getByLabel("Provider (required)")).toHaveValue(provider.party.id);
+  await page.getByText("Optional schedule and terms", { exact: true }).click();
+  await expect(page.getByLabel("Earliest work start on").first()).toHaveValue(
+    f.property.effectiveLocalDate,
+  );
   await page.getByLabel("Amount (USD) (required)").fill("110.00");
   await save(page, "Record provider quote");
   const replaced = await get<Schemas["IssueResponse"]>(
@@ -3340,6 +3389,41 @@ test("Narrow Task actions are keyboard accessible without hiding their deadline"
   await expect(page.getByLabel("Waiting for label")).toBeEnabled();
 });
 
+test("Task deletion evicts detail and reminder queries before refreshing the directory", async ({
+  page,
+  request,
+}) => {
+  const original = await task(request);
+  await page.goto(`/tasks/${original.id}`);
+  const detail = `/api/tasks/${original.id}`;
+  const reminders = `${detail}/reminders`;
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  const rereads: string[] = [];
+  let deleted = false;
+  page.on("response", (response) => {
+    if (
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname === detail &&
+      response.ok()
+    ) {
+      deleted = true;
+    }
+  });
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (deleted && request.method() === "GET" && (path === detail || path === reminders))
+      rereads.push(path);
+  });
+  await page.getByRole("checkbox", { name: "I confirm this action" }).check();
+  await page.getByRole("button", { name: "Save delete task", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Delete task — complete" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Tasks", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByText(original.title, { exact: true })).toHaveCount(0);
+  expect(deleted).toBe(true);
+  expect(rereads).toEqual([]);
+});
+
 test("Lost Task deletion can resume and reconcile after its source is unavailable", async ({
   page,
   request,
@@ -3353,7 +3437,7 @@ test("Lost Task deletion can resume and reconcile after its source is unavailabl
     await route.abort("failed");
   });
   await openAction(page, "task.delete", original.id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByRole("checkbox", { name: "I confirm this action" }).check();
   await page.getByRole("button", { name: "Save delete task", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission" })).toBeVisible();
   const recoveries = await get<Schemas["RecoveryPage"]>(

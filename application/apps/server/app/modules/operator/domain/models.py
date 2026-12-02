@@ -44,6 +44,10 @@ class OperatorNotFound(OperatorError):
     status_code = 404
 
 
+class RecoverySourceChanged(OperatorConflict):
+    code = "recovery_source_changed"
+
+
 class OperatorUnavailable(OperatorError):
     code = "workspace_unavailable"
     status_code = 503

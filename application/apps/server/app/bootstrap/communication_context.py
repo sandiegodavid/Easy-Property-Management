@@ -8,9 +8,13 @@ from sqlalchemy import select
 
 from app.modules.communications.domain.models import Communication
 from app.modules.communications.application.service import FollowUpInput
+from app.modules.communications.infrastructure.sqlalchemy_models import CommunicationModel
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    ExpenseModel,
+    PrepaidCheckModel,
     RentExpectationModel,
     RentReceiptModel,
+    SecurityDepositAccountModel,
 )
 from app.modules.intake.application.ports import IntakeSourceReader
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseRenewalOptionModel
@@ -106,6 +110,22 @@ class SQLiteCommunicationContextOperations:
             ),
             "rent_receipt": lambda: _existing_link(
                 connection, RentReceiptModel.id, entity_id, "rent receipt"
+            ),
+            "prepaid_check": lambda: _existing_link(
+                connection, PrepaidCheckModel.id, entity_id, "prepaid check"
+            ),
+            "expense": lambda: _one_zone(
+                connection,
+                select(PropertyModel.time_zone)
+                .join(ExpenseModel, ExpenseModel.property_id == PropertyModel.id)
+                .where(ExpenseModel.id == entity_id),
+                "expense",
+            ),
+            "deposit_account": lambda: _existing_link(
+                connection, SecurityDepositAccountModel.id, entity_id, "deposit account"
+            ),
+            "communication": lambda: _existing_link(
+                connection, CommunicationModel.id, entity_id, "communication"
             ),
             "renewal_option": lambda: _one_zone(
                 connection,

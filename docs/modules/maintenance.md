@@ -38,6 +38,8 @@ An effective entry offers a reasoned correction with its factual payload prefill
 
 `/api/maintenance-issues` owns issue/detail/list and child workflows; quote/assignment/appointment/cost/link routes validate owning issue context. `/api/maintenance-command-receipts/{id}` returns immutable original results. Work-journal reads are issue- or Provider-scoped and bounded. Source-owned Task/File/Finance ports and caller-owned transactions preserve atomic required effects and correlated audit history.
 
+The issue directory accepts the existing single `status` parameter and repeatable `statuses` values. The API applies the selected statuses before paging and combines them with the remaining directory filters. For example, the active directory uses `statuses=open&statuses=in_progress`.
+
 ## Current implementation detail
 
 Quoted earliest-start and estimated-finish dates exist in current `QuoteCreate` validation, persistence and browser comparisons. Older planning statements that the fields or comparison UI are absent are historical.

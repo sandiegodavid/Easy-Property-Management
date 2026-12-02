@@ -16,6 +16,8 @@ Report verification, any new Finance receipt/allocations, command result and aud
 
 Pending reports can be patched. Verified/rejected records preserve the decision. A later voided receipt leaves the report historically verified but financially ineffective; reads disclose the receipt's current status. Replacement lineage cannot branch. A verified replacement must correspond to the active Finance replacement receipt and its voided predecessor.
 
+The Owner-reported rent directory exposes supporting evidence and active or voided linked receipt filters under **More filters**. These filters combine with report status and received dates and persist in the URL.
+
 ## API and interpretation
 
 `/api/owner-rent-reports` supplies create/edit/verify/reject/detail/list; `/api/owner-rent-report-operations/{key}` recovers committed results. Owner summaries count the linked receipt once. Statements, fees, distributable balances and disbursements are separate planned capabilities and are not computed by this report module.

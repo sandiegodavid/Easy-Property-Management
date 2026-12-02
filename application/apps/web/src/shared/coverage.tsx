@@ -37,7 +37,7 @@ const explain: Record<Area, string> = {
     "Review occupancy and availability. If either is unset or incorrect, follow the link below to update the property’s records.",
   lease:
     "Occupied rentals need an applicable lease and term. Review the lease source to resolve missing context.",
-  rent: "Rent tracking needs a confirmed schedule for an executed lease. Relevant term changes require review or synchronization.",
+  rent: "Rent tracking needs a confirmed schedule for a signed lease. Relevant term changes require review or synchronization.",
   deposit: "Applicable deposit tracking must exist and agree with the lease terms.",
   maintenance:
     "Review recorded issues explicitly. An empty issue list does not establish the absence of problems.",
@@ -50,6 +50,7 @@ const causeLabels: Partial<Record<Coverage["causes"][number], string>> = {
   source_changed: "Maintenance records changed since the last review.",
   review_date_reached: "Scheduled next review date has arrived.",
   lease_context_missing: "No applicable lease is linked to this rental unit.",
+  no_current_executed_lease: "No current signed lease is recorded.",
   lease_context_ambiguous_or_missing_term: "Lease term is missing or ambiguous.",
   rent_expectations_missing: "Rent schedule has not been set up.",
   rent_synchronization_required: "Rent schedule needs to be updated to match the lease.",

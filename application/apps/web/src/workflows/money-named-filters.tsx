@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
@@ -6,7 +6,13 @@ import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
 import { comparePropertyNames } from "./money-presentation";
 
-export function MoneyPropertySelect({ value }: { value: string }) {
+export function MoneyPropertySelect({
+  value,
+  onSelect,
+}: {
+  value: string;
+  onSelect?: (value: string) => void;
+}) {
   const { scope } = useWorkspace();
   const properties = useQuery({
     queryKey: scope.key("money-filter-properties"),
@@ -25,8 +31,22 @@ export function MoneyPropertySelect({ value }: { value: string }) {
   return (
     <label>
       Property
-      <select name="propertyId" defaultValue={value}>
+      <select
+        name="propertyId"
+        {...(onSelect
+          ? {
+              value,
+              onChange: (event: ChangeEvent<HTMLSelectElement>) => {
+                event.stopPropagation();
+                onSelect(event.target.value);
+              },
+            }
+          : { defaultValue: value })}
+      >
         <option value="">All properties</option>
+        {value && !items.some((property) => property.id === value) && (
+          <option value={value}>Selected property</option>
+        )}
         {items.map((property) => (
           <option key={property.id} value={property.id}>
             {property.displayName}

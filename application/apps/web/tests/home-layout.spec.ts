@@ -35,7 +35,7 @@ function hold() {
 }
 async function ready(page: Page) {
   await page.goto(`/home?${period}`);
-  await expect(page.getByRole("region", { name: "Recorded money", exact: true })).toContainText(
+  await expect(page.getByRole("region", { name: "Money snapshot", exact: true })).toContainText(
     "USD",
   );
   await expect(page.getByRole("region", { name: "Home action list", exact: true })).toContainText(
@@ -88,7 +88,7 @@ test("day heading uses local date and truthful complete, partial and empty actio
   }
 });
 
-test("Home renders every region, exact totals, keyboard source disclosure and both themes at narrow width", async ({
+test("Home renders every region, exact totals, keyboard source navigation and both themes at narrow width", async ({
   page,
   request,
 }) => {
@@ -101,7 +101,7 @@ test("Home renders every region, exact totals, keyboard source disclosure and bo
     "Upcoming",
     "Calendar and appointments",
     "Information review",
-    "Recorded money",
+    "Money snapshot",
     "Inventory",
   ]) {
     if (name === "Waiting" || name === "Upcoming" || name === "Needs action")
@@ -110,8 +110,8 @@ test("Home renders every region, exact totals, keyboard source disclosure and bo
   }
   await page.getByRole("tab", { name: "Needs action", exact: true }).click();
   await expect(
-    page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-metric-value"),
-  ).toHaveCount(5);
+    page.getByRole("region", { name: "Money snapshot", exact: true }).locator(".home-metric-value"),
+  ).toHaveCount(3);
   await expect(
     page.getByRole("region", { name: "Inventory", exact: true }).locator(".home-metric-value"),
   ).toHaveCount(2);
@@ -121,19 +121,19 @@ test("Home renders every region, exact totals, keyboard source disclosure and bo
   await expect(action.getByRole("link", { name: /^View all Needs action/ })).toHaveText(
     `View all Needs action (${current.live.needsAction.matchingTotal} ${current.live.needsAction.matchingTotal === 1 ? "item" : "items"})`,
   );
-  const row = action.getByRole("button", { name: new RegExp(task.title) });
-  await row.focus();
-  await page.keyboard.press("Enter");
-  await expect(row).toHaveAttribute("aria-expanded", "true");
-  await expect(action.getByRole("link", { name: "View", exact: true }).first()).toHaveAttribute(
-    "href",
-    new RegExp(task.id),
-  );
+  const row = action.getByRole("link", { name: new RegExp(task.title) });
+  await expect(row).toHaveAttribute("href", new RegExp(task.id));
   for (const theme of ["light", "dark"]) {
-    await page.evaluate(
-      (value) => document.documentElement.setAttribute("data-theme", value),
-      theme,
-    );
+    await page.evaluate(async (value) => {
+      document.documentElement.setAttribute("data-theme", value);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await Promise.allSettled(
+        document
+          .getAnimations()
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((transition) => transition.finished),
+      );
+    }, theme);
     await page.evaluate(axe.source);
     const result = await page.evaluate(async () =>
       window.axe.run(document.querySelector('section[aria-label="Home"]') ?? document.body),
@@ -144,9 +144,9 @@ test("Home renders every region, exact totals, keyboard source disclosure and bo
     );
   }
   await row.focus();
-  await page.keyboard.press("Space");
-  await expect(row).toHaveAttribute("aria-expanded", "false");
   await expect(row).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(task.id));
 });
 
 test("agenda rows retain appointment time and reach the owning issue details", async ({
@@ -236,7 +236,7 @@ test("independent section failures never fabricate counts or an all-clear", asyn
     route.fulfill({ json: data.live }),
   );
   await page.goto(`/home?${period}`);
-  await expect(page.getByRole("region", { name: "Recorded money", exact: true })).toContainText(
+  await expect(page.getByRole("region", { name: "Money snapshot", exact: true })).toContainText(
     "unavailable",
   );
   const action = page.getByRole("region", { name: "Needs action", exact: true });
@@ -291,7 +291,7 @@ test("slow initial reads show bounded skeletons, delayed feedback and cancellabl
     await page.unroute("**/api/operator/home/attention?*");
     await page.getByRole("button", { name: "Retry Needs action", exact: true }).click();
     await expect(action).toContainText("View all Needs action");
-    await expect(page.getByRole("region", { name: "Recorded money", exact: true })).toContainText(
+    await expect(page.getByRole("region", { name: "Money snapshot", exact: true })).toContainText(
       "timed out",
     );
   } finally {
@@ -336,7 +336,7 @@ test("refresh retains the original capture and form input on failure, and remove
     refreshing = true;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByText("No immediate actions in recorded information.")).toHaveCount(0);
-    const money = page.getByRole("region", { name: "Recorded money", exact: true });
+    const money = page.getByRole("region", { name: "Money snapshot", exact: true });
     await expect(money).toContainText("Updating");
     await expect(money.locator(".home-capture time")).toHaveAttribute(
       "datetime",

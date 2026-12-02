@@ -22,7 +22,12 @@ from app.modules.finance.application.late_fee_ports import NightlyAssessmentAtte
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.api.operator_settings import SETTINGS_ROUTE
-from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+from app.modules.hosted_access.application.identity_evidence import (
+    IdentityBinding,
+    ManagedObservation,
+    SessionObservationGrant,
+)
+from app.modules.hosted_access.application.managed_provider import ProviderUnavailable
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.free_storage_admission import (
     FreeStorageAdmission,
@@ -33,6 +38,7 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
 from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
+from app.modules.hosted_access.infrastructure.source_sessions import observation_hash
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
@@ -203,6 +209,8 @@ def hosted_app(tmp_path):
         target_origin=ORIGIN,
     )
     key = Ed25519PrivateKey.generate()
+    central_key = Ed25519PrivateKey.generate()
+    central = SimpleNamespace()
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(socket_dir / "source.sock"))
     app = create_app(
@@ -211,8 +219,8 @@ def hosted_app(tmp_path):
             engine=access_engine,
             binding=lambda: binding,
             signer=IdentitySigner("source-key-1", key),
-            central_key=lambda *_args: None,
-            central=SimpleNamespace(),
+            central_key=lambda *_args: central_key.public_key(),
+            central=central,
             clock=lambda: clock[0],
             listener=listener,
             relay_uid=1000,
@@ -238,6 +246,9 @@ def hosted_app(tmp_path):
             "admission": admission,
             "access_engine": access_engine,
             "business_engine": business_engine,
+            "binding": binding,
+            "central": central,
+            "central_signer": IdentitySigner("central-key-1", central_key),
         }
     finally:
         listener.close()
@@ -249,6 +260,74 @@ def hosted_app(tmp_path):
 def _headers(cookie: str, csrf: str) -> dict[str, str]:
     name = IdentityCookiePolicy().operator
     return {"Cookie": f"{name}={cookie}", "Origin": ORIGIN, "X-EPM-CSRF": csrf}
+
+
+def test_reporting_first_read_renews_expired_observation_and_fails_closed(hosted_app):
+    engine = hosted_app["access_engine"]
+    with immediate_transaction(engine) as conn:
+        conn.execute(
+            text("UPDATE main.access_sessions SET revocation_valid_until=:now"),
+            {"now": NOW},
+        )
+    signer = hosted_app["central_signer"]
+    binding = hosted_app["binding"]
+    refreshed = []
+
+    def observe(request_binding, session_id, managed_id):
+        assert request_binding == binding
+        refreshed.append(session_id)
+        return signer.sign(
+            SessionObservationGrant(
+                key_id=signer.key_id,
+                binding=binding,
+                operation_id=str(uuid4()),
+                request_hash=observation_hash(session_id, managed_id),
+                nonce_hash=_digest(str(uuid4())),
+                issued_at=NOW,
+                expires_at=NOW + 30_000,
+                managed=ManagedObservation(
+                    managed_session_id=managed_id,
+                    revision=2,
+                    issuer=ISSUER,
+                    subject=SUBJECT,
+                    method="google",
+                    purpose="operator",
+                    operator_id=OPERATOR_ID,
+                    email_verified=True,
+                    authenticated_at=NOW - 1000,
+                    mfa_verified_at=None,
+                    issued_at=NOW - 1000,
+                    provider_valid_until=NOW + 3_600_000,
+                    remembered_until=NOW + 3_600_000,
+                    checked_at=NOW,
+                    valid_until=NOW + 60_000,
+                    revoked=False,
+                ),
+            )
+        )
+
+    def unavailable(*_):
+        raise ProviderUnavailable()
+
+    central = hosted_app["central"]
+    central.refresh_status = observe
+    report = "/api/money/properties?fromOn=2026-12-01&throughOn=2026-12-01&propertyState=all"
+    first = _headers(COOKIE_A, CSRF_A)
+    second = _headers(COOKIE_B, CSRF_B)
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        assert client.get(report, headers=first).status_code == HTTP_OK
+        session = hosted_app["app"].state.hosted_source_sessions.authorize(COOKIE_A)
+        assert refreshed == [session.session_id]
+        assert session.revocation_valid_until == NOW + 60_000
+        assert client.get(report, headers=first).status_code == HTTP_OK
+        assert refreshed == [session.session_id]
+        blocked_write = client.post("/api/parties", json={}, headers=second)
+        assert blocked_write.status_code == HTTP_SERVICE_UNAVAILABLE
+        assert refreshed == [session.session_id]
+        central.refresh_status = unavailable
+        blocked_read = client.get(report, headers=second)
+        assert blocked_read.status_code == HTTP_SERVICE_UNAVAILABLE
+        assert blocked_read.json()["detail"]["code"] == "hosted_session_unavailable"
 
 
 def test_nightly_assessment_status_requires_own_hosted_session(hosted_app):

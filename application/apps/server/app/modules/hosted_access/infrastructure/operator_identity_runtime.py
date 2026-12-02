@@ -295,7 +295,7 @@ def compose_operator_identity(
         operator.recovery_authority = leases
         app.include_router(build_draft_lease_router(leases))
         business = ManagedBusiness(
-            app, sessions, lock, inputs.business, database, leases, namespaces
+            app, sessions, inputs.central, lock, inputs.business, database, leases, namespaces
         )
 
         async def handle_error(_request, error):

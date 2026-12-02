@@ -157,12 +157,15 @@ class SourceSessions:
         return self.authorize_with_restore(cookie, csrf=csrf, write=write)[0]
 
     def authorize_read_with_refresh(self, cookie, central):
+        return self.authorize_read_with_restore_and_refresh(cookie, central)[0]
+
+    def authorize_read_with_restore_and_refresh(self, cookie, central):
         """Admit a read after verifying fresh signed evidence if the observation expired."""
         try:
-            return self.authorize(cookie)
+            return self.authorize_with_restore(cookie)
         except SessionObservationExpired:
             self.refresh(cookie, central.refresh_status)
-            return self.authorize(cookie)
+            return self.authorize_with_restore(cookie)
 
     def authorize_with_restore(self, cookie, *, csrf=None, write=False):
         """Read indexed local authority and its restore fence in one snapshot."""

@@ -114,7 +114,13 @@ test("office lease cards read commercial", async ({ page }) => {
 });
 
 test("lease detail links to its money records", async ({ page }) => {
-  await page.goto("/leasing");
+  const directoryRead = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/leases/directory",
+  );
+  await page.goto("/leasing?status=&propertyId=&spaceId=&tenantPartyId=&cursor=");
+  const directory = await directoryRead;
+  expect(directory.status()).toBe(200);
+  expect(new URL(directory.url()).search).toBe("?limit=25");
   const card = leaseCardFor(page, "Willow House — Prepaid");
   await card.getByRole("link").first().click();
   await expect(page).toHaveURL(/\/leases\/[^/]+$/);

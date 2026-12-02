@@ -1,9 +1,49 @@
 import { record, scalar } from "@epm/contracts/workflows";
+import type { components } from "@epm/contracts/generated";
 import { label } from "./fields";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 
 export const MONEY_PAGE_SIZE = 3;
+
+export type RentPrepaidCheckSummary = components["schemas"]["RentPrepaidCheckSummary"];
+
+export function PrepaidCheckStatus({
+  check,
+  rentPaid,
+}: {
+  check: RentPrepaidCheckSummary;
+  rentPaid: boolean;
+}) {
+  const date = {
+    scheduled: check.checkDatedOn,
+    deposited: check.depositedOn,
+    returned: check.returnedOn,
+    voided: check.voidedAt,
+  }[check.status];
+  return (
+    <>
+      <span className="money-record-status" data-status={check.status}>
+        {label(check.status)}
+      </span>
+      {date && (
+        <span className="record-detail-note">
+          {check.status === "scheduled" && "Check date "}
+          <time dateTime={date}>
+            {check.status === "voided"
+              ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(date))
+              : formatDate(date)}
+          </time>
+        </span>
+      )}
+      {rentPaid && check.status === "scheduled" && (
+        <span className="record-detail-note">
+          Rent is paid. Review the scheduled check before depositing.
+        </span>
+      )}
+    </>
+  );
+}
 
 export function rentPeriodLabel(period: { periodStartsOn: string; periodEndsOn: string }) {
   return `${formatDate(period.periodStartsOn)} – ${formatDate(period.periodEndsOn)}`;

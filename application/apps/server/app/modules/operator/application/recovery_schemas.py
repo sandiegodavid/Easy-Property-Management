@@ -26,7 +26,22 @@ class TaskForm(Contract):
     dueTimezone: str | None = Field(None, max_length=100)
     isAllDay: StrictBool | None = None
     relatedEntityType: (
-        Literal["property", "space", "lease", "maintenance_issue", "owner_concern", "party"] | None
+        Literal[
+            "property",
+            "space",
+            "lease",
+            "maintenance_issue",
+            "owner_concern",
+            "party",
+            "prepaid_check",
+            "expense",
+            "rent_expectation",
+            "rent_receipt",
+            "deposit_account",
+            "deposit_settlement",
+            "communication",
+        ]
+        | None
     ) = None
     relatedEntityId: UUID | None = None
     relatedLabel: str | None = Field(None, max_length=255)

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { partyNames } from "../shared/party-names";
 import { formatDate } from "../shared/presentation";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
@@ -9,10 +9,17 @@ import { record, workflows, type Workflow } from "@epm/contracts/workflows";
 import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
+import { Fields } from "./fields";
 import { useSaveCompletion } from "./saved-command";
-import { Facts, History, readResult } from "./reads";
+import { readResult } from "./reads";
 import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
+import {
+  InspectionComparisonFields,
+  InspectionFinalizeFields,
+  InspectionLeaseBanner,
+  InspectionReportFields,
+} from "./inspection-fields";
 
 type Report = components["schemas"]["ReportResponse"];
 type Lease = components["schemas"]["LeaseResponse"];
@@ -40,7 +47,7 @@ export function InspectionList({ lease }: { lease: Lease }) {
       ),
   });
   return (
-    <section aria-label="Lease inspections">
+    <section id="condition-reports" aria-label="Lease inspections">
       <h3>Inspections</h3>
       <ReadableFacts
         value={reports.data?.attention ?? lease.inspectionAttention}
@@ -57,37 +64,42 @@ export function InspectionList({ lease }: { lease: Lease }) {
           const missing = (["pre_move_in", "post_move_out"] as const).filter(
             (required) => !finalized.some((report) => report.reportKind === required),
           );
+          const hasReports = reports.data.reports.length > 0;
+          const extraKeys = [
+            ...(hasReports ? ["inspection.report.create"] : []),
+            ...(!missing.length ? ["inspection.comparison.review"] : []),
+          ];
           return (
             <>
-              {scope.canWrite &&
-                (current ? (
-                  <Link className="button-link" to={`/inspections/${current.id}`}>
-                    Resume {reportKindLabels[kind].toLowerCase()} inspection
-                  </Link>
-                ) : (
-                  !finalized.some((report) => report.reportKind === kind) && (
-                    <Link
-                      className="button-link"
-                      to={`${workflowUrl("inspection.report.create", lease.id)}&reportKind=${kind}`}
-                    >
-                      Start {reportKindLabels[kind].toLowerCase()} inspection
+              <div className="command-form-actions">
+                {scope.canWrite &&
+                  (current ? (
+                    <Link className="button-link" to={`/inspections/${current.id}`}>
+                      Resume {reportKindLabels[kind].toLowerCase()} inspection
                     </Link>
-                  )
-                ))}
-              <CommandLinks
-                target={lease.id}
-                keys={
-                  missing.length
-                    ? ["inspection.report.create"]
-                    : ["inspection.report.create", "inspection.comparison.review"]
-                }
-                title="Inspection actions"
-                labels={{ "inspection.report.create": "Create another inspection draft" }}
-                asButtons
-                collapsible={false}
-              />
-              {missing.length > 0 && (
-                <p>
+                  ) : (
+                    !finalized.some((report) => report.reportKind === kind) && (
+                      <Link
+                        className="button-link"
+                        to={`${workflowUrl("inspection.report.create", lease.id)}&reportKind=${kind}`}
+                      >
+                        Start {reportKindLabels[kind].toLowerCase()} inspection
+                      </Link>
+                    )
+                  ))}
+                {extraKeys.length > 0 && (
+                  <CommandLinks
+                    target={lease.id}
+                    keys={extraKeys}
+                    title="Inspection actions"
+                    labels={{ "inspection.report.create": "Create another inspection draft" }}
+                    asButtons
+                    collapsible={false}
+                  />
+                )}
+              </div>
+              {hasReports && missing.length > 0 && (
+                <p className="ui-muted">
                   To compare condition, finalize the{" "}
                   {missing.map((entry) => reportKindLabels[entry].toLowerCase()).join(" and ")}{" "}
                   {missing.length === 1 ? "report" : "reports"}.
@@ -144,28 +156,65 @@ function TemplateDirectory() {
   return (
     <section aria-label="Inspection templates">
       <ParentBackLink to="/leasing">← Back to Leasing</ParentBackLink>
-      <h2>Inspection templates</h2>
-      <CommandLinks keys={["inspection.template.create"]} title="Template actions" />
+      <header className="lease-detail-heading">
+        <h2>Inspection templates</h2>
+        <CommandLinks
+          keys={["inspection.template.create"]}
+          title="Template actions"
+          asButtons
+          collapsible={false}
+        />
+      </header>
       {templates.isPending && <p role="status">Loading templates…</p>}
       {templates.error && <p role="alert">{templates.error.message}</p>}
-      {templates.data?.map((item) => (
-        <article key={item.id}>
-          <h3>{item.displayName}</h3>
-          <Facts value={item} fields={["applicability", "notes", "archivedAt"]} />
-          {item.items.map((observation) => (
-            <p key={observation.id}>
-              {observation.areaDisplayName} · {observation.itemName}
-            </p>
-          ))}
-          {!item.archivedAt && (
-            <CommandLinks
-              target={item.id}
-              keys={["inspection.template.patch"]}
-              title={`Edit ${item.displayName}`}
-            />
-          )}
-        </article>
-      ))}
+      {templates.data?.length === 0 && <p>No inspection templates recorded.</p>}
+      {templates.data?.map((item) => {
+        const grouped = new Map<string, string[]>();
+        for (const observation of item.items) {
+          const list = grouped.get(observation.areaDisplayName) ?? [];
+          list.push(observation.itemName);
+          grouped.set(observation.areaDisplayName, list);
+        }
+        return (
+          <article className="child-record-card" key={item.id}>
+            <header className="child-record-heading">
+              <div className="child-record-title-group">
+                <h3>{item.displayName}</h3>
+                <span className="record-pill">
+                  {item.archivedAt
+                    ? "Archived"
+                    : item.applicability
+                        .replaceAll("_", " ")
+                        .replace(/^\w/, (l) => l.toUpperCase())}
+                </span>
+              </div>
+              {!item.archivedAt && (
+                <div className="child-record-actions">
+                  <CommandLinks
+                    target={item.id}
+                    keys={["inspection.template.patch"]}
+                    title={`Edit ${item.displayName}`}
+                    labels={{ "inspection.template.patch": "Edit" }}
+                    asButtons
+                    collapsible={false}
+                  />
+                </div>
+              )}
+            </header>
+            {item.notes && <p>{item.notes}</p>}
+            {grouped.size > 0 && (
+              <dl className="money-facts">
+                {[...grouped.entries()].map(([area, items]) => (
+                  <div key={area}>
+                    <dt>{area}</dt>
+                    <dd>{items.join(", ")}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </article>
+        );
+      })}
     </section>
   );
 }
@@ -203,6 +252,7 @@ function ReportRecord({ id }: { id: string }) {
         <h2>{reportKindLabels[item.reportKind]} inspection</h2>
         <span className="record-pill">{reportStatusLabels[item.status]}</span>
       </header>
+      <InspectionLeaseBanner leaseId={item.leaseId} />
       <ReadableFacts
         value={item}
         fields={[
@@ -216,10 +266,6 @@ function ReportRecord({ id }: { id: string }) {
           "finalizedAt",
         ]}
       />
-      <p>
-        Report finalization preserves condition evidence. It does not complete move-out or approve
-        deposit deductions.
-      </p>
       <CommandLinks
         asButtons
         collapsible={false}
@@ -236,6 +282,13 @@ function ReportRecord({ id }: { id: string }) {
               ? ["inspection.report.correct"]
               : []
         }
+        labels={{
+          "inspection.report.patch": "Edit details",
+          "inspection.report.areas.replace": "Edit checklist",
+          "inspection.report.acknowledge": "Acknowledgments",
+          "inspection.report.finalize": "Finalize report",
+          "inspection.report.correct": "Correct report",
+        }}
         title="Report actions"
       />
       {item.supersedesReportId && (
@@ -246,61 +299,240 @@ function ReportRecord({ id }: { id: string }) {
       {item.areas.map((area) => (
         <article className="record-detail-block" key={area.id}>
           <h3>{area.displayName}</h3>
-          <p>{area.notes}</p>
+          {area.notes && <p>{area.notes}</p>}
           <div className="inspection-observation-grid">
             {area.observations.map((observation) => (
-              <section
-                className="child-record-card"
+              <InspectionObservationCard
                 key={observation.id}
-                aria-label={observation.itemName}
-              >
-                <h4>{observation.itemName}</h4>
-                <ReadableFacts
-                  value={observation}
-                  fields={[
-                    "conditionState",
-                    "cleanlinessState",
-                    "observedOn",
-                    "isCompleted",
-                    "notes",
-                  ]}
-                />
-                {item.status === "draft" && (
-                  <Link
-                    to={`${workflowUrl("inspection.evidence.attach", observation.id)}&report=${id}`}
-                  >
-                    Attach evidence for {observation.itemName}
-                  </Link>
-                )}
-                {observation.files.map((file) => (
-                  <EvidenceItem key={file.id} name={file.originalName} state={file.storageState}>
-                    <Link to={`/money?file=${file.id}`}>
-                      Metadata and history: {file.originalName}
-                    </Link>{" "}
-                    {file.available ? (
-                      <FileDownload fileId={file.id} name={file.originalName}>
-                        Download {file.originalName}
-                      </FileDownload>
-                    ) : (
-                      <span>Content unavailable; opening disabled.</span>
-                    )}
-                    {item.status === "draft" &&
-                      file.links
-                        .filter((link) => link.entityId === observation.id && !link.archivedAt)
-                        .map((link) => (
-                          <Link key={link.id} to={workflowUrl("file.link.archive", link.id)}>
-                            Archive evidence association for {file.originalName}
-                          </Link>
-                        ))}
-                  </EvidenceItem>
-                ))}
-              </section>
+                report={item}
+                observation={observation}
+              />
             ))}
           </div>
         </article>
       ))}
       <InspectionAcknowledgments report={item} />
-      <History kind="condition_report" id={id} />
+    </section>
+  );
+}
+
+type Observation = Report["areas"][number]["observations"][number];
+type ConditionState = Observation["conditionState"];
+type CleanlinessState = NonNullable<Observation["cleanlinessState"]>;
+
+const conditionOptions: { value: ConditionState; label: string }[] = [
+  { value: "good", label: "Good" },
+  { value: "fair", label: "Fair" },
+  { value: "poor", label: "Poor" },
+  { value: "damaged", label: "Damaged" },
+  { value: "missing", label: "Missing" },
+  { value: "not_tested", label: "Not tested" },
+  { value: "not_applicable", label: "Not applicable" },
+];
+
+const cleanlinessOptions: { value: "" | CleanlinessState; label: string }[] = [
+  { value: "", label: "Not set" },
+  { value: "clean", label: "Clean" },
+  { value: "needs_cleaning", label: "Needs cleaning" },
+  { value: "not_assessed", label: "Not assessed" },
+];
+
+function InspectionObservationCard({
+  report,
+  observation,
+}: {
+  report: Report;
+  observation: Observation;
+}) {
+  const { scope } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [conditionState, setConditionState] = useState<ConditionState>(observation.conditionState);
+  const [cleanlinessState, setCleanlinessState] = useState<"" | CleanlinessState>(
+    observation.cleanlinessState ?? "",
+  );
+  const [observedOn, setObservedOn] = useState(observation.observedOn ?? "");
+  const [notes, setNotes] = useState(observation.notes ?? "");
+  const [isCompleted, setIsCompleted] = useState(observation.isCompleted);
+
+  const patch = useMutation({
+    mutationFn: async (
+      changes: Omit<
+        components["schemas"]["ObservationPatchRequest"],
+        "expectedRevision" | "idempotencyKey"
+      >,
+    ) =>
+      readResult(
+        await api.PATCH("/api/condition-observations/{observation_id}", {
+          params: { path: { observation_id: observation.id } },
+          body: {
+            expectedRevision: report.revision,
+            idempotencyKey: crypto.randomUUID(),
+            ...changes,
+          },
+        }),
+      ),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(scope.key("inspection-record", report.id), updated);
+      setEditing(false);
+    },
+  });
+
+  function openEdit() {
+    setConditionState(observation.conditionState);
+    setCleanlinessState(observation.cleanlinessState ?? "");
+    setObservedOn(observation.observedOn ?? "");
+    setNotes(observation.notes ?? "");
+    setIsCompleted(observation.isCompleted);
+    patch.reset();
+    setEditing(true);
+  }
+
+  const isDraft = report.status === "draft" && scope.canWrite;
+
+  return (
+    <section className="child-record-card" aria-label={observation.itemName}>
+      <header className="child-record-heading">
+        <h4>{observation.itemName}</h4>
+        <span className="record-pill">{observation.isCompleted ? "Completed" : "Open"}</span>
+      </header>
+      {editing && isDraft ? (
+        <form
+          className="observation-edit-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            patch.mutate({
+              conditionState,
+              cleanlinessState: cleanlinessState || null,
+              observedOn: observedOn || undefined,
+              notes: notes.trim() || null,
+              isCompleted,
+            });
+          }}
+        >
+          <div className="observation-edit-grid">
+            <label>
+              Condition
+              <select
+                value={conditionState}
+                disabled={patch.isPending}
+                onChange={(event) => setConditionState(event.target.value as ConditionState)}
+              >
+                {conditionOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Cleanliness
+              <select
+                value={cleanlinessState}
+                disabled={patch.isPending}
+                onChange={(event) =>
+                  setCleanlinessState(event.target.value as "" | CleanlinessState)
+                }
+              >
+                {cleanlinessOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Observed on
+              <input
+                type="date"
+                value={observedOn}
+                disabled={patch.isPending}
+                onChange={(event) => setObservedOn(event.target.value)}
+              />
+            </label>
+          </div>
+          <label>
+            Notes
+            <textarea
+              rows={2}
+              value={notes}
+              disabled={patch.isPending}
+              onChange={(event) => setNotes(event.target.value)}
+            />
+          </label>
+          <label className="observation-edit-checkbox">
+            <input
+              type="checkbox"
+              checked={isCompleted}
+              disabled={patch.isPending}
+              onChange={(event) => setIsCompleted(event.target.checked)}
+            />
+            Completed
+          </label>
+          {patch.error && <p role="alert">{patch.error.message}</p>}
+          <div className="observation-card-actions">
+            <button type="submit" disabled={patch.isPending}>
+              {patch.isPending ? "Saving…" : "Save"}
+            </button>
+            <button type="button" disabled={patch.isPending} onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <ReadableFacts
+            value={observation}
+            fields={["conditionState", "cleanlinessState", "observedOn", "notes"]}
+          />
+          {patch.error && <p role="alert">{patch.error.message}</p>}
+          {isDraft && (
+            <div className="observation-card-actions">
+              <button
+                type="button"
+                disabled={patch.isPending}
+                onClick={() => patch.mutate({ isCompleted: !observation.isCompleted })}
+              >
+                {patch.isPending
+                  ? "Saving…"
+                  : observation.isCompleted
+                    ? "Reopen"
+                    : "Mark completed"}
+              </button>
+              <button type="button" disabled={patch.isPending} onClick={openEdit}>
+                Edit
+              </button>
+              <Link
+                className="button-link"
+                aria-label={`Attach evidence for ${observation.itemName}`}
+                to={`${workflowUrl("inspection.evidence.attach", observation.id)}&report=${report.id}`}
+              >
+                Attach evidence
+              </Link>
+            </div>
+          )}
+        </>
+      )}
+      {observation.files.map((file) => (
+        <EvidenceItem key={file.id} name={file.originalName} state={file.storageState}>
+          <Link to={`/money?file=${file.id}`}>Metadata and history: {file.originalName}</Link>{" "}
+          {file.available ? (
+            <FileDownload fileId={file.id} name={file.originalName}>
+              Download {file.originalName}
+            </FileDownload>
+          ) : (
+            <span>Content unavailable; opening disabled.</span>
+          )}
+          {report.status === "draft" &&
+            file.links
+              .filter((link) => link.entityId === observation.id && !link.archivedAt)
+              .map((link) => (
+                <Link key={link.id} to={workflowUrl("file.link.archive", link.id)}>
+                  Archive evidence association for {file.originalName}
+                </Link>
+              ))}
+        </EvidenceItem>
+      ))}
     </section>
   );
 }
@@ -609,6 +841,13 @@ function InspectionCommand() {
   const target = params.get("target") ?? undefined;
   const { scope } = useWorkspace();
   const [session] = useState(() => crypto.randomUUID());
+  const [localToday] = useState(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  });
   const source = useQuery({
     queryKey: scope.key("inspection-command-source", session, target),
     enabled: !definition.sourceKind || !!target,
@@ -631,9 +870,15 @@ function InspectionCommand() {
   const item = source.data;
   const kind = params.get("reportKind");
   const initial =
-    definition.formKey === "inspection.report.create" && kind === "post_move_out"
-      ? { ...item.initial, reportKind: kind }
+    definition.formKey === "inspection.report.create"
+      ? {
+          ...item.initial,
+          walkthroughOn: localToday,
+          ...(kind === "post_move_out" ? { reportKind: kind } : {}),
+        }
       : item.initial;
+  const leaseId =
+    item.report?.leaseId ?? (definition.sourceKind === "inspection_lease" ? target : undefined);
   const choices = {
     templateId:
       templates.data
@@ -657,6 +902,7 @@ function InspectionCommand() {
   return (
     <>
       {!completed && <ParentBackLink to={item.returnTo} />}
+      {leaseId && <InspectionLeaseBanner leaseId={leaseId} />}
       {templates.error && (
         <p role="alert">Template choices are unavailable: {templates.error.message}</p>
       )}
@@ -687,6 +933,54 @@ function InspectionCommand() {
         revision={item.revision}
         initial={initial}
         choices={choices}
+        renderFields={
+          definition.formKey === "inspection.report.create" ||
+          definition.formKey === "inspection.report.patch"
+            ? (values, disabled, onChange) => (
+                <InspectionReportFields
+                  schema={item.schema}
+                  values={values}
+                  disabled={disabled}
+                  onChange={onChange}
+                  choices={choices}
+                  isCreate={definition.formKey === "inspection.report.create"}
+                />
+              )
+            : definition.formKey === "inspection.report.acknowledge" ||
+                definition.formKey === "inspection.report.correct"
+              ? (values, disabled, onChange) => (
+                  <Fields
+                    schema={item.schema}
+                    value={values}
+                    onChange={(next) => onChange(record(next))}
+                    choices={choices}
+                    disabled={disabled}
+                    showChangeControls={false}
+                  />
+                )
+              : definition.formKey === "inspection.report.finalize"
+                ? (values, disabled, onChange) => (
+                    <InspectionFinalizeFields
+                      schema={item.schema}
+                      values={values}
+                      disabled={disabled}
+                      onChange={onChange}
+                      reportKind={item.report?.reportKind}
+                    />
+                  )
+                : definition.formKey === "inspection.comparison.review"
+                  ? (values, disabled, onChange) => (
+                      <InspectionComparisonFields
+                        schema={item.schema}
+                        values={values}
+                        disabled={disabled}
+                        onChange={onChange}
+                        choices={choices}
+                        comparison={item.comparison}
+                      />
+                    )
+                  : undefined
+        }
         returnTo={item.returnTo}
         reviewSource={async () => {
           const current = await inspectionSource(definition, target);

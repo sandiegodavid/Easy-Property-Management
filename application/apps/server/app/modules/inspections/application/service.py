@@ -676,6 +676,107 @@ class InspectionService:
             correlation=correlation,
         )
 
+    def patch_observation(
+        self,
+        observation_id: str,
+        *,
+        expected_revision,
+        idempotency_key,
+        condition_state=None,
+        cleanliness_state=None,
+        cleanliness_state_provided=False,
+        observed_on=None,
+        is_completed=None,
+        notes=None,
+        notes_provided=False,
+    ):
+        report_view = self.unit_of_work.observation_report_view(observation_id)
+        if report_view is None:
+            raise InspectionNotFoundError("Condition observation was not found.")
+        report_id = str(report_view["id"])
+        correlation = str(uuid4())
+
+        def write(tx):
+            report = self._draft(tx, report_id)
+            observation = tx.observation(observation_id)
+            if observation is None:
+                raise InspectionNotFoundError("Condition observation was not found.")
+            if (
+                condition_state is None
+                and not cleanliness_state_provided
+                and observed_on is None
+                and is_completed is None
+                and not notes_provided
+            ):
+                return tx.report_view(report.id)
+            next_condition = (
+                observation.condition_state if condition_state is None else condition_state
+            )
+            if next_condition not in STATES:
+                raise InspectionError("Unsupported condition state.")
+            next_cleanliness = (
+                observation.cleanliness_state
+                if not cleanliness_state_provided
+                else cleanliness_state
+            )
+            if next_cleanliness is not None and next_cleanliness not in CLEAN:
+                raise InspectionError("Unsupported cleanliness state.")
+            next_observed = (
+                observation.observed_on
+                if observed_on is None
+                else _date(observed_on, "Observed date")
+            )
+            if is_completed is not None and not isinstance(is_completed, bool):
+                raise InspectionError("Observation completion must be a boolean.")
+            next_completed = observation.is_completed if is_completed is None else is_completed
+            now = _now()
+            if next_completed:
+                next_completed_at = observation.completed_at or now
+            else:
+                next_completed_at = None
+            next_notes = observation.notes if not notes_provided else _text(notes, "Notes")
+            updated = replace(
+                observation,
+                condition_state=next_condition,
+                cleanliness_state=next_cleanliness,
+                observed_on=next_observed,
+                is_completed=next_completed,
+                completed_at=next_completed_at,
+                notes=next_notes,
+            )
+            tx.replace_observation(updated)
+            tx.replace_report(replace(report, updated_at=now))
+            self._audit(
+                tx,
+                "condition_observation",
+                observation.id,
+                "updated",
+                observation.to_dict(),
+                updated.to_dict(),
+                correlation,
+            )
+            return tx.report_view(report.id)
+
+        return self._write_command(
+            write,
+            action="report.areas",
+            target_kind="report",
+            target_id=report_id,
+            request={
+                "observation_id": observation_id,
+                "condition_state": condition_state,
+                "cleanliness_state": cleanliness_state,
+                "cleanliness_state_provided": cleanliness_state_provided,
+                "observed_on": observed_on,
+                "is_completed": is_completed,
+                "notes": notes,
+                "notes_provided": notes_provided,
+            },
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            correlation=correlation,
+        )
+
     def acknowledge(self, report_id, acknowledgments, *, expected_revision, idempotency_key):
         correlation = str(uuid4())
 

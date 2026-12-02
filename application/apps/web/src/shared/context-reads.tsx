@@ -13,6 +13,7 @@ import { SourceDetail } from "./source-detail";
 import { statusLabel } from "../workflows/portfolio-status";
 import { PageAsOf } from "./page-as-of";
 import { leaseLastCoveredOn } from "./lease-dates";
+import { leaseStatusLabel } from "./leasing-status";
 import { DisclosureHelp } from "./home-disclosure-help";
 import { formatHomeTemporal, formatHomeTime, formatScheduledTime } from "./home-time";
 import { ownershipShareLabel } from "./ownership-shares";
@@ -1024,7 +1025,7 @@ function PropertyLeases({
                 <li key={lease.id}>
                   <div className="property-lease-card-header">
                     <div className="property-lease-badges">
-                      <span className="record-pill">{label(lease.status)}</span>
+                      <span className="record-pill">{leaseStatusLabel(lease.status)}</span>
                       <span className="record-pill">{label(lease.leaseKind)}</span>
                     </div>
                     <Link to={`/leases/${lease.id}`}>View lease</Link>
@@ -1513,6 +1514,20 @@ function OverviewSection({
   return (
     <section id={initial.kind} aria-label={`${heading} section`} className="context-section">
       {initial.kind === "money" && <MoneyPeriodFilter query={query} />}
+      {initial.kind === "communications" && (
+        <div className="owners-heading-actions">
+          <Link
+            className="button-link"
+            to={
+              kind === "property"
+                ? `/conversations?workflow=communication.create&entityType=property&entityId=${id}`
+                : `/conversations?workflow=communication.create&entityType=party&entityId=${id}&participantId=${id}`
+            }
+          >
+            Record conversation
+          </Link>
+        </div>
+      )}
       {result.error ? (
         <>
           {showHeading && <h3>{heading}</h3>}
@@ -1646,11 +1661,17 @@ function LeaseScopeFilter({ value }: { value: Scope }) {
     </label>
   );
 }
-function RelationshipCheckboxes({ value }: { value: Scope }) {
+function RelationshipCheckboxes({
+  value,
+  ariaLabel = "Include owners",
+}: {
+  value: Scope;
+  ariaLabel?: string;
+}) {
   const [params, setParams] = useSearchParams();
   const navigationState: unknown = useLocation().state;
   return (
-    <div className="relationship-filter" role="group" aria-label="Include owners">
+    <div className="relationship-filter" role="group" aria-label={ariaLabel}>
       {(["current", "former"] as const).map((option) => (
         <label key={option}>
           <input
@@ -1722,7 +1743,7 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
   const unitNames = Object.fromEntries(
     (property.data?.spaces ?? []).map((unit) => [unit.id, unit.displayName]),
   );
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const ownerOverview = kind === "owner" && tab === "overview";
   const ownerProperties = kind === "owner" && tab === "properties";
   const propertyLeases = kind === "property" && tab === "leases";
@@ -1760,25 +1781,9 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
     <>
       <SourceDetail />
       {ownerProperties && (
-        <DynamicFilterForm
-          className="read-filters"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            const next = new URLSearchParams(params);
-            values.forEach((value, key) => {
-              if (typeof value === "string" && value) next.set(key, value);
-            });
-            next.delete("cursor");
-            setParams(next, { replace: true, preventScrollReset: true });
-          }}
-        >
-          <Select
-            name="relationshipScope"
-            value={relationshipScope}
-            options={["current", "former", "all"]}
-          />
-        </DynamicFilterForm>
+        <div className="read-filters">
+          <RelationshipCheckboxes value={relationshipScope} ariaLabel="Include properties" />
+        </div>
       )}
       {result.error ? (
         <ReadError
@@ -1865,6 +1870,47 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
                 </p>
               )}
             </div>
+          )}
+          {kind === "property" && tab === "overview" && property.data && (
+            <section className="property-details-panel" aria-label="Property information">
+              <div className="property-setup-actions" data-status={property.data.status}>
+                <CommandLinks
+                  target={id}
+                  keys={
+                    property.data.status === "archived"
+                      ? ["portfolio.property.restore"]
+                      : ["portfolio.property.patch", "portfolio.property.archive"]
+                  }
+                  title="Property actions"
+                  labels={{
+                    "portfolio.property.patch": "Edit property",
+                  }}
+                  collapsible={false}
+                  asButtons
+                />
+              </div>
+              <dl className="ui-facts">
+                <div>
+                  <dt>Property type</dt>
+                  <dd>{statusLabel(property.data.propertyType)}</dd>
+                </div>
+                <div>
+                  <dt>Inventory layout</dt>
+                  <dd>{statusLabel(property.data.inventoryLayout)}</dd>
+                </div>
+                <div>
+                  <dt>Time zone</dt>
+                  <dd>{property.data.timeZone}</dd>
+                </div>
+                <div>
+                  <dt>Status</dt>
+                  <dd>{statusLabel(property.data.status)}</dd>
+                </div>
+              </dl>
+              {property.data.notes && (
+                <p className="property-details-notes">{property.data.notes}</p>
+              )}
+            </section>
           )}
           {Object.values(result.data.sections)
             .filter((item): item is Section => {

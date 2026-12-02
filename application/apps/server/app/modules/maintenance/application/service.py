@@ -1221,6 +1221,7 @@ class MaintenanceService:
         category=None,
         priority=None,
         status=None,
+        statuses=None,
         reporter_role=None,
         reporter_party_id=None,
         reporter_subject_kind=None,
@@ -1247,8 +1248,11 @@ class MaintenanceService:
             raise MaintenanceError("Category is invalid.")
         if priority is not None and priority not in PRIORITIES:
             raise MaintenanceError("Priority is invalid.")
-        if status is not None and status not in {"open", "in_progress", "resolved", "cancelled"}:
+        allowed_statuses = {"open", "in_progress", "resolved", "cancelled"}
+        if status is not None and status not in allowed_statuses:
             raise MaintenanceError("Status is invalid.")
+        if statuses is not None and (not statuses or not allowed_statuses.issuperset(statuses)):
+            raise MaintenanceError("Statuses are invalid.")
         if reporter_role is not None and reporter_role not in REPORTER_ROLES:
             raise MaintenanceError("Reporter role is invalid.")
         if (
@@ -1279,6 +1283,7 @@ class MaintenanceService:
                 category=category,
                 priority=priority,
                 status=status,
+                statuses=statuses,
                 reporter_role=reporter_role,
                 reporter_party_id=reporter_party_id,
                 reporter_subject_kind=reporter_subject_kind,

@@ -101,9 +101,13 @@ class _Transaction:
             "leaseId": lease["id"],
             "status": lease["status"],
             "propertyId": portfolio_context["property_id"],
+            "propertyName": portfolio_context["property_name"],
             "spaceId": portfolio_context["space_id"],
             "timeZone": portfolio_context["time_zone"],
             "actualMoveOutOn": lease["actual_move_out_on"],
+            "rentalName": portfolio_context["rental_name"],
+            "leaseStartsOn": lease["contract_starts_on"],
+            "leaseEndsOn": lease["contract_ends_on"],
             "agreedSecurityDepositMinor": term["agreed_security_deposit_minor"],
         }
 
@@ -348,6 +352,7 @@ class _Transaction:
                     "leaseId": row["lease_id"],
                     "spaceId": row["space_id"],
                     "summary": f"Inspection observation {row['condition_state']}",
+                    "reportId": row["report_id"],
                     "active": row["status"] == "finalized",
                 }
             )

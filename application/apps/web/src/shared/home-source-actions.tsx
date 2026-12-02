@@ -14,6 +14,7 @@ const words = (value: string) => value.replaceAll("_", " ");
 const actions = {
   review_task: "View",
   record_payment: "Record payment",
+  review_late_fee: "Review late fee",
   review_issue: "Review issue",
   review_report: "Review report",
   review_concern: "Review concern",
@@ -39,6 +40,8 @@ function homeSourceUrl(source: Source): string | null {
       return `/money?record=report&id=${id}`;
     case "rent_expectation":
       return `/money?record=expectation&id=${id}`;
+    case "late_fee_assessment":
+      return `/money?record=late_fee_assessment&id=${id}`;
     case "lease":
       return `/leases/${id}`;
     case "coverage":

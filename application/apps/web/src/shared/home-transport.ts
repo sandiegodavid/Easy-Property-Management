@@ -1,3 +1,4 @@
+import { moneyPeriod } from "./presentation";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "@epm/contracts";
@@ -6,7 +7,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { usePreferences } from "../app/preferences";
 import { readResult } from "../workflows/reads";
 
-const INITIAL_ATTENTION_DELAY_MS = 1000;
+const INITIAL_ATTENTION_DELAY_MS = 2_500;
 
 type Schemas = components["schemas"];
 export type Attention =
@@ -72,10 +73,7 @@ function calendarDate(value: string | null): value is string {
 export function homeFilters(params: URLSearchParams, serverTime: string): HomeFilters {
   const instant = new Date(serverTime);
   if (!Number.isFinite(instant.getTime())) throw new Error("Server calendar is unavailable.");
-  const year = instant.getFullYear();
-  const monthIndex = instant.getMonth();
-  const month = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
-  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  const defaults = moneyPeriod(instant);
   const from = params.get("fromOn"),
     through = params.get("throughOn");
   const validPeriod = calendarDate(from) && calendarDate(through) && from <= through;
@@ -87,8 +85,8 @@ export function homeFilters(params: URLSearchParams, serverTime: string): HomeFi
         ? property
         : undefined,
     horizonDays: horizon === "30" ? 30 : horizon === "90" ? 90 : 7,
-    fromOn: validPeriod ? from : `${month}-01`,
-    throughOn: validPeriod ? through : `${month}-${String(lastDay).padStart(2, "0")}`,
+    fromOn: validPeriod ? from : defaults.fromOn,
+    throughOn: validPeriod ? through : defaults.throughOn,
   };
 }
 
@@ -132,7 +130,7 @@ function useRead<T>(
     retry: false,
     // Home reads refresh on mount and while visible; continuation pages retain their capture.
     refetchOnMount: options?.refreshDelay ? "always" : true,
-    refetchOnWindowFocus: options?.refreshDelay ? "always" : false,
+    refetchOnWindowFocus: false,
     refetchInterval: options?.refreshDelay
       ? (current) => options.refreshDelay?.(current.state.data) ?? false
       : false,
@@ -142,7 +140,7 @@ function useRead<T>(
   });
   const { refetch } = query;
   useEffect(() => {
-    if (!options?.refreshDelay) return;
+    if (!ready || !options?.refreshDelay) return;
     const refreshOnReturn = () => {
       if (document.visibilityState === "visible") void refetch({ cancelRefetch: false });
     };
@@ -155,7 +153,7 @@ function useRead<T>(
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [options?.refreshDelay, refetch]);
+  }, [options?.refreshDelay, ready, refetch]);
   const elapsed = useElapsed(query.isFetching);
   return {
     kind: !ready ? "unavailable" : query.error ? "failed" : query.data ? "available" : "loading",
@@ -261,6 +259,7 @@ export function useHomeReads(filters: HomeFilters) {
       admitted(
         readResult(
           await api.GET("/api/operator/home", {
+            priority: "high",
             signal,
             params: { query: { ...filters, limitPerSection: 5 } },
           }),
@@ -271,12 +270,17 @@ export function useHomeReads(filters: HomeFilters) {
       ),
     { interval, refreshDelay: () => interval },
   );
-  const [attentionFallback, setAttentionFallback] = useState(false);
+  const [attentionFallbackScope, setAttentionFallbackScope] = useState<string>();
+  const propertyScope = filters.propertyId ?? "";
+  const attentionFallback = attentionFallbackScope === propertyScope;
   useEffect(() => {
     if (!ready || attentionFallback || full.kind !== "loading") return;
-    const timer = window.setTimeout(() => setAttentionFallback(true), INITIAL_ATTENTION_DELAY_MS);
+    const timer = window.setTimeout(
+      () => setAttentionFallbackScope(propertyScope),
+      INITIAL_ATTENTION_DELAY_MS,
+    );
     return () => window.clearTimeout(timer);
-  }, [attentionFallback, full.kind, ready]);
+  }, [attentionFallback, full.kind, propertyScope, ready]);
   // Let the full read start first. Slow full reads still get independent attention.
   const live = useRead(
     ready && (full.kind !== "loading" || attentionFallback),

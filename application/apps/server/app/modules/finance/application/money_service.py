@@ -218,6 +218,10 @@ def _operating(totals):
         refund.record_count,
         late_fees_received=money(late_fees.amount_minor),
         late_fee_receipt_count=late_fees.record_count,
+        operating_receipts=money(rent.amount_minor + late_fees.amount_minor),
+        operating_receipts_less_net_expenses=money(
+            rent.amount_minor + late_fees.amount_minor - expense.amount_minor + refund.amount_minor
+        ),
     )
 
 
@@ -260,6 +264,8 @@ def _summary(query, as_of, revision, scope, totals, obligations):
     values = {
         Metric.RENT: operating.rent_received,
         Metric.LATE_FEES: operating.late_fees_received,
+        Metric.OPERATING_RECEIPTS: operating.operating_receipts,
+        Metric.OPERATING_NET: operating.operating_receipts_less_net_expenses,
         Metric.EXPENSES: operating.expenses_paid,
         Metric.REFUNDS: operating.expense_refunds_received,
         Metric.NET_EXPENSES: operating.net_recorded_expenses,
@@ -338,6 +344,10 @@ def _account(row):
         bool(row["unresolved"]),
         row["obligation"] < 0 or bool(row["unresolved"]),
         f"/api/leases/{row['lease_id']}/security-deposit",
+        row["property_name"],
+        row["rental_name"],
+        row["lease_starts_on"],
+        row["lease_ends_on"],
     )
 
 

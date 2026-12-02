@@ -141,6 +141,17 @@ class VoidInput(CommandInput):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class DepositSettlementHistoryItem(Contract):
+    id: UUID
+    status: Literal["draft", "approved", "completed", "voided"]
+    updatedAt: AwareDatetime
+    createdAt: AwareDatetime
+    approvedAt: AwareDatetime | None
+    completedAt: AwareDatetime | None
+    voidedAt: AwareDatetime | None
+    reason: str | None
+
+
 class DepositResponse(Contract):
     depositAccountRevision: StrictInt
     id: UUID
@@ -154,16 +165,59 @@ class DepositResponse(Contract):
     activeRefundedAmount: str
     varianceAmount: str
     settlementId: UUID | None = None
+    replacementSourceSettlementId: UUID | None = None
     settlementStatus: Literal["draft", "approved", "completed"] | None = None
+    settlementHistory: list[DepositSettlementHistoryItem] = Field(default_factory=list)
     deadlineState: Literal["due", "due_today", "overdue", "complete"] | None = None
+    actualMoveOutOn: date | None = None
+    leaseStatus: Literal["draft", "executed", "ended", "terminated", "void"] | None = None
     unresolvedBalance: bool
     createdAt: AwareDatetime
     updatedAt: AwareDatetime
 
 
+DepositQueueStage = Literal[
+    "needs_review",
+    "refund_due",
+    "ready_to_complete",
+    "ready_for_settlement",
+    "to_collect",
+    "holding",
+    "completed",
+]
+
+
+class DepositDirectoryItem(DepositResponse):
+    propertyName: str
+    rentalName: str
+    leaseStartsOn: date
+    leaseEndsOn: date | None
+    settlementDueOn: date | None
+    propertyLocalDate: date
+    queueStage: DepositQueueStage
+    queueReason: Literal[
+        "continue_settlement",
+        "review_evidence",
+        "review_draft",
+        "additional_receipts",
+        "excess_refunds",
+        "completed_balance",
+        "view_completed",
+        "record_refund",
+        "complete_settlement",
+        "replace_settlement",
+        "prepare_settlement",
+        "received_overage",
+        "record_payment",
+        "view_account",
+    ]
+    queueAmount: str | None
+
+
 class DepositPageResponse(Contract):
-    items: list[DepositResponse]
+    items: list[DepositDirectoryItem]
     nextCursor: str | None
+    queueCounts: dict[DepositQueueStage, int]
 
 
 class ReceiptResponse(Contract):
@@ -186,6 +240,10 @@ class ReceiptResponse(Contract):
     voidReason: str | None
     createdAt: AwareDatetime
     lifecycleStatus: Literal["active", "voided"]
+
+
+class DepositReceiptHistoryItem(ReceiptResponse):
+    capturedBySettlementId: UUID | None
 
 
 class EvidenceResponse(Contract):
@@ -212,6 +270,7 @@ class DeductionSourceResponse(Contract):
     ]
     sourceId: UUID
     sourceSummary: str
+    sourceHref: str | None = None
     outstandingAmount: str | None
     historicalConfirmed: bool
     historicalReason: str | None
@@ -242,9 +301,17 @@ class DeductionLineResponse(Contract):
     updatedAt: AwareDatetime
 
 
+class DeductionEvidenceIssue(Contract):
+    code: Literal["missing", "file_unavailable", "source_unavailable", "source_ineligible"]
+    label: str | None
+    message: str
+    blocking: bool
+
+
 class DeductionResponse(DeductionLineResponse):
     sources: list[DeductionSourceResponse]
     evidence: list[EvidenceResponse]
+    evidenceIssues: list[DeductionEvidenceIssue]
 
 
 class CreditResponse(Contract):
@@ -285,9 +352,33 @@ class RefundResponse(Contract):
     lifecycleStatus: Literal["active", "voided"]
 
 
+class SettlementApprovalBlocker(Contract):
+    description: str
+    deductionId: UUID | None
+    message: str
+
+
+class SettlementReceiptSummary(Contract):
+    id: UUID
+    receivedOn: date
+    amount: str
+    payer: str | None
+
+
 class SettlementResponse(Contract):
     id: UUID
     accountId: UUID
+    leaseId: UUID
+    propertyName: str
+    rentalName: str
+    actualMoveOutOn: date | None
+    leaseStartsOn: date
+    leaseEndsOn: date | None
+    propertyTimeZone: str
+    proposedReceiptTotal: str | None
+    approvalBlockers: list[SettlementApprovalBlocker]
+    includedReceipts: list[SettlementReceiptSummary]
+    receiptsOutsideApproval: list[SettlementReceiptSummary]
     status: Literal["draft", "approved", "completed", "voided"]
     settlementDueOn: date
     legalRuleReference: str | None
@@ -430,7 +521,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.get(
         "/api/security-deposits/{account_id}/receipts",
-        response_model=list[ReceiptResponse],
+        response_model=list[DepositReceiptHistoryItem],
         operation_id="listSecurityDepositReceipts",
     )
     def receipt_history(account_id: UUID):
@@ -458,6 +549,9 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         settlementStatus: Literal["draft", "approved", "completed"] | None = None,
         deadlineState: Literal["due", "due_today", "overdue", "complete"] | None = None,
         unresolvedBalance: bool | None = None,
+        queueStage: DepositQueueStage | None = None,
+        dueWithinDays: int | None = Query(None, ge=0, le=90),
+        attentionHorizonDays: int | None = Query(None, ge=0, le=90),
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -470,6 +564,9 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
                 settlement_state=settlementStatus,
                 deadline_state=deadlineState,
                 unresolved_balance=unresolvedBalance,
+                queue_stage=queueStage,
+                due_within_days=dueWithinDays,
+                attention_horizon_days=attentionHorizonDays,
                 cursor=cursor,
                 page_size=pageSize,
             )

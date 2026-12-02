@@ -28,7 +28,7 @@ IDENTITY_STATES = frozenset(
 # history; Intake state itself must stay portable and safe to project.
 FAILURE_CODES = frozenset({"attachment_content_unavailable"})
 ATTENTION_TRANSITIONS = {
-    "unprocessed": frozenset({"in_review", "dismissed"}),
+    "unprocessed": frozenset({"in_review", "resolved", "dismissed"}),
     "in_review": frozenset({"resolved", "dismissed", "unprocessed"}),
     "dismissed": frozenset({"unprocessed"}),
     "resolved": frozenset(),

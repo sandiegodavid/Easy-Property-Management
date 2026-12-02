@@ -1137,6 +1137,43 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         finally:
             engine.dispose()
 
+    def test_selected_issue_statuses_filter_before_paging(self) -> None:
+        opened = [self.issue() for _ in range(3)]
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            started = client.post(
+                f"/api/maintenance-issues/{opened[0]['id']}/start",
+                json={"expectedRevision": opened[0]["revision"], "idempotencyKey": str(uuid4())},
+            )
+            self.assertEqual(started.status_code, 200, started.text)
+            terminal = self.issue()
+            cancelled = client.post(
+                f"/api/maintenance-issues/{terminal['id']}/cancel",
+                json={
+                    "expectedRevision": terminal["revision"],
+                    "idempotencyKey": str(uuid4()),
+                    "confirmed": True,
+                    "reason": "Duplicate report",
+                },
+            )
+            self.assertEqual(cancelled.status_code, 200, cancelled.text)
+            path = "/api/maintenance-issues"
+            query = {"statuses": ["open", "in_progress"], "pageSize": 2}
+            first_page = client.get(path, params=query)
+            self.assertEqual(first_page.status_code, 200, first_page.text)
+            first = first_page.json()
+            self.assertEqual(len(first["items"]), 2)
+            self.assertIsNotNone(first["nextCursor"])
+            second_page = client.get(path, params={**query, "cursor": first["nextCursor"]})
+            self.assertEqual(second_page.status_code, 200, second_page.text)
+            second = second_page.json()
+            self.assertEqual(len(second["items"]), 1)
+            self.assertIsNone(second["nextCursor"])
+            self.assertEqual(
+                {item["id"] for item in first["items"] + second["items"]},
+                {item["id"] for item in opened},
+            )
+            self.assertEqual(client.get(path, params={"statuses": "unknown"}).status_code, 422)
+
     def test_documented_api_paths_and_category_detail_patch(self) -> None:
         with TestClient(create_app(self.workspace.config.config_path)) as client:
             created = client.post(

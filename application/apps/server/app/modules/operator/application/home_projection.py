@@ -14,6 +14,9 @@ from app.modules.operator.application.home_contracts import (
     CoverageSource,
     TaskSource,
     RentSource,
+    LateFeeSource,
+    HomeLateFees,
+    HomeLateFeeLink,
     IssueSource,
     ReportSource,
     ConcernSource,
@@ -27,6 +30,7 @@ from app.modules.operator.application.home_vocabulary import SourceKind
 SOURCES = {
     SourceKind.TASK: TaskSource,
     SourceKind.RENT: RentSource,
+    SourceKind.LATE_FEE: LateFeeSource,
     SourceKind.ISSUE: IssueSource,
     SourceKind.REPORT: ReportSource,
     SourceKind.CONCERN: ConcernSource,
@@ -132,4 +136,14 @@ def home_item(fact, collection):
         ),
         outstanding_minor=fact.outstanding_minor,
         currency=fact.currency,
+        late_fees=HomeLateFees(
+            remaining_minor=fact.late_fees.remaining_minor,
+            matching_total=fact.late_fees.matching_total,
+            preview=tuple(
+                HomeLateFeeLink(id=identity, assessed_on=assessed_on)
+                for identity, assessed_on in fact.late_fees.preview
+            ),
+        )
+        if fact.late_fees
+        else None,
     )

@@ -39,123 +39,130 @@ export function PropertyEditFields({
   }
 
   return (
-    <fieldset className="property-edit-group">
-      <legend>Property details</legend>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-name`}>
-          {label("displayName")}
-          {creating && " (required)"}
-        </label>
-        <input
-          id={`${id}-name`}
-          name="displayName"
-          value={scalar(value.displayName)}
-          disabled={disabled}
-          maxLength={maxLen("displayName")}
-          required
-          onChange={(event) => updateField("displayName", event.target.value)}
-        />
-      </div>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-addr1`}>
-          {label("addressLine1")}
-          {creating && " (required)"}
-        </label>
-        <input
-          id={`${id}-addr1`}
-          name="addressLine1"
-          value={scalar(value.addressLine1)}
-          disabled={disabled}
-          maxLength={maxLen("addressLine1")}
-          required
-          onChange={(event) => updateField("addressLine1", event.target.value)}
-        />
-      </div>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-addr2`}>{label("addressLine2")} (optional)</label>
-        <input
-          id={`${id}-addr2`}
-          name="addressLine2"
-          value={scalar(value.addressLine2)}
-          disabled={disabled}
-          maxLength={maxLen("addressLine2")}
-          onChange={(event) => updateField("addressLine2", event.target.value)}
-        />
-      </div>
-      <div className="property-create-layout">
+    <div className="tidy-form-sections property-edit-sections">
+      <section className="tidy-form-section" aria-label="Property details">
+        {creating && <h3>Property details</h3>}
         <div className="workflow-field">
-          <label htmlFor={`${id}-city`}>
-            {label("city")}
+          <label htmlFor={`${id}-name`}>
+            {label("displayName")}
             {creating && " (required)"}
           </label>
           <input
-            id={`${id}-city`}
-            name="city"
-            value={scalar(value.city)}
+            id={`${id}-name`}
+            name="displayName"
+            value={scalar(value.displayName)}
             disabled={disabled}
-            maxLength={maxLen("city")}
+            maxLength={maxLen("displayName")}
             required
-            onChange={(event) => updateField("city", event.target.value)}
+            onChange={(event) => updateField("displayName", event.target.value)}
           />
         </div>
         <div className="workflow-field">
-          <label htmlFor={`${id}-state`}>State</label>
-          <select
-            id={`${id}-state`}
-            name="region"
-            value={selectedState}
+          <label htmlFor={`${id}-notes`}>{label("notes")} (optional)</label>
+          <textarea
+            id={`${id}-notes`}
+            name="notes"
+            rows={3}
+            value={scalar(value.notes)}
             disabled={disabled}
-            autoComplete="address-level1"
-            onChange={(event) => updateField("region", event.target.value)}
-          >
-            <option value="">Choose a state</option>
-            {currentRegion && !usStates.some(([code]) => code === selectedState) && (
-              <option value={currentRegion}>{currentRegion} (current value)</option>
-            )}
-            {usStates.map(([code, name]) => (
-              <option key={code} value={code}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="workflow-field">
-          <label htmlFor={`${id}-postal`}>{label("postalCode")}</label>
-          <input
-            id={`${id}-postal`}
-            name="postalCode"
-            value={scalar(value.postalCode)}
-            disabled={disabled}
-            maxLength={maxLen("postalCode")}
-            onChange={(event) => updateField("postalCode", event.target.value)}
+            maxLength={maxLen("notes")}
+            onChange={(event) => updateField("notes", event.target.value)}
           />
         </div>
-      </div>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-notes`}>{label("notes")} (optional)</label>
-        <textarea
-          id={`${id}-notes`}
-          name="notes"
-          rows={3}
-          value={scalar(value.notes)}
-          disabled={disabled}
-          maxLength={maxLen("notes")}
-          onChange={(event) => updateField("notes", event.target.value)}
-        />
-      </div>
-      <details className="task-exact-time-details">
-        <summary>Time zone override ({currentTimeZone || "Determine from address"})</summary>
-        <TimeZoneSelect
-          label="Property time zone"
-          emptyOption="Determine from address"
-          value={currentTimeZone}
-          disabled={disabled}
-          onChange={(next) =>
-            onChange({ ...value, timeZone: next || (creating ? undefined : null) })
-          }
-        />
-      </details>
-    </fieldset>
+      </section>
+      <section className="tidy-form-section" aria-label="Address and time zone">
+        <h3>Address</h3>
+        <div className="property-address-street-row">
+          <div className="workflow-field">
+            <label htmlFor={`${id}-addr1`}>
+              {label("addressLine1")}
+              {creating && " (required)"}
+            </label>
+            <input
+              id={`${id}-addr1`}
+              name="addressLine1"
+              value={scalar(value.addressLine1)}
+              disabled={disabled}
+              maxLength={maxLen("addressLine1")}
+              required
+              onChange={(event) => updateField("addressLine1", event.target.value)}
+            />
+          </div>
+          <div className="workflow-field">
+            <label htmlFor={`${id}-addr2`}>{label("addressLine2")} (optional)</label>
+            <input
+              id={`${id}-addr2`}
+              name="addressLine2"
+              value={scalar(value.addressLine2)}
+              disabled={disabled}
+              maxLength={maxLen("addressLine2")}
+              onChange={(event) => updateField("addressLine2", event.target.value)}
+            />
+          </div>
+        </div>
+        <div className="property-address-city-row">
+          <div className="workflow-field">
+            <label htmlFor={`${id}-city`}>
+              {label("city")}
+              {creating && " (required)"}
+            </label>
+            <input
+              id={`${id}-city`}
+              name="city"
+              value={scalar(value.city)}
+              disabled={disabled}
+              maxLength={maxLen("city")}
+              required
+              onChange={(event) => updateField("city", event.target.value)}
+            />
+          </div>
+          <div className="workflow-field">
+            <label htmlFor={`${id}-state`}>State</label>
+            <select
+              id={`${id}-state`}
+              name="region"
+              value={selectedState}
+              disabled={disabled}
+              autoComplete="address-level1"
+              onChange={(event) => updateField("region", event.target.value)}
+            >
+              <option value="">Choose a state</option>
+              {currentRegion && !usStates.some(([code]) => code === selectedState) && (
+                <option value={currentRegion}>{currentRegion} (current value)</option>
+              )}
+              {usStates.map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="workflow-field">
+            <label htmlFor={`${id}-postal`}>{label("postalCode")}</label>
+            <input
+              id={`${id}-postal`}
+              name="postalCode"
+              value={scalar(value.postalCode)}
+              disabled={disabled}
+              maxLength={maxLen("postalCode")}
+              onChange={(event) => updateField("postalCode", event.target.value)}
+            />
+          </div>
+        </div>
+        <details className="task-exact-time-details">
+          <summary>Time zone override ({currentTimeZone || "Determine from address"})</summary>
+          <TimeZoneSelect
+            label="Property time zone"
+            emptyOption="Determine from address"
+            value={currentTimeZone}
+            disabled={disabled}
+            onChange={(next) =>
+              onChange({ ...value, timeZone: next || (creating ? undefined : null) })
+            }
+          />
+        </details>
+      </section>
+    </div>
   );
 }
 

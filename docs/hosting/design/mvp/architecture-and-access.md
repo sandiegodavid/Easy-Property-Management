@@ -133,10 +133,11 @@ on every business read. Exact origin/CSRF and current source authority still app
 with explicit fresh-auth renewal inside the original thirty-day EPM remembered-session
 ceiling. Periodic prompts are accepted; no server refresh-token vault or promise of
 thirty prompt-free days. Provider revocation observations are at most five minutes
-old. Operator session and Settings reads can renew expired observations over the
-signed identity channel and then recheck local authority before returning data.
-Other business reads and writes still require a current observation. An identity
-outage leaves expired access paused. Use backend-recognized email-link completion and Google plus
+old. Operator session, Settings, and managed business reads can renew expired
+observations over the signed identity channel and then recheck local authority
+and the current workspace binding before returning data. Business writes require
+an already current observation and retain their commit-time authority checks.
+An identity outage leaves expired access paused. Use backend-recognized email-link completion and Google plus
 managed TOTP for Admin; matching password-provider text is not email-link proof.
 Verified provider realms map to immutable protected issuer aliases after exact token
 validation. The same decisions define auth-only routing and the private source relay;

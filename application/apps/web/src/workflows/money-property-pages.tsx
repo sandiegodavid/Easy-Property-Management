@@ -67,14 +67,19 @@ export function MoneyPropertyPages<T>({
   items,
   name,
   children,
+  page: restoredPage,
+  onPage,
 }: {
   items: readonly T[];
   name: string;
   children: (page: T[]) => ReactNode;
+  page?: number;
+  onPage?: (page: number) => void;
 }) {
   const [requestedPage, setPage] = useState(0);
   const lastPage = Math.max(0, Math.ceil(items.length / MONEY_PAGE_SIZE) - 1);
-  const page = Math.min(requestedPage, lastPage);
+  const page = Math.min(restoredPage ?? requestedPage, lastPage);
+  const changePage = onPage ?? setPage;
   const start = page * MONEY_PAGE_SIZE;
   const visible = items.slice(start, start + MONEY_PAGE_SIZE);
   return (
@@ -82,13 +87,13 @@ export function MoneyPropertyPages<T>({
       {children(visible)}
       {lastPage > 0 && (
         <nav className="form-actions" aria-label={`${name} pages`}>
-          <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
+          <button type="button" disabled={page === 0} onClick={() => changePage(page - 1)}>
             Previous page
           </button>
           <span role="status">
             Page {page + 1} of {lastPage + 1}
           </span>
-          <button type="button" disabled={page === lastPage} onClick={() => setPage(page + 1)}>
+          <button type="button" disabled={page === lastPage} onClick={() => changePage(page + 1)}>
             Next page
           </button>
         </nav>

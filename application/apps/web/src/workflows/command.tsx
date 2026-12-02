@@ -1,4 +1,4 @@
-import { createElement, useCallback, useState, type ReactNode } from "react";
+import { createElement, useCallback, useId, useRef, useState, type ReactNode } from "react";
 import { useWatch } from "react-hook-form";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -23,6 +23,7 @@ import type { Recovery } from "../shared/recovery";
 import { clean, Fields, type Choices } from "./fields";
 import { Facts, readResult } from "./reads";
 import { MoneyFacts } from "./money-presentation";
+import type { ApprovalChange } from "./deposit-approval-review";
 import { TaskCreateFields, TaskReminderFields, TaskWaitingFields } from "./task-fields";
 import { MaintenanceCreateFields } from "./maintenance-create-fields";
 import { GroupedCommandFields } from "./grouped-command-fields";
@@ -119,7 +120,7 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "finance.rent_receipt.void":
     "Give a reason for voiding the receipt and removing its payments from rent totals.",
   "finance.prepaid_check.deposit":
-    "Record the date you deposited the check. This creates a rent receipt.",
+    "Record the deposit date. If you already recorded a payment for this check, select its existing receipt.",
   "finance.prepaid_check.return": "Record when the check was returned and why.",
   "finance.deposit_settlement.approve":
     "Review the refund amount and attach evidence to each deduction before approving.",
@@ -411,8 +412,18 @@ export function CommandLinks({
   );
 }
 
+type SourceReview = {
+  revision: number;
+  value: unknown;
+  spaceRevision?: number;
+  relatedRevisions?: Record<string, number>;
+  approvalChanges?: ApprovalChange[];
+  accept?: () => void;
+};
+
 type CommandHostBaseProps = {
   definition: Workflow;
+  submitLabel?: string;
   propertyTimeZone?: string;
   timeZoneSource?: Record<string, unknown>;
   sourceId?: string;
@@ -421,13 +432,10 @@ type CommandHostBaseProps = {
   choicesForValues?: (values: Record<string, unknown>) => Choices;
   returnTo?: string;
   onSaved?: () => void;
-  reviewSource?: () => Promise<{
-    revision: number;
-    value: unknown;
-    relatedRevisions?: Record<string, number>;
-  }>;
+  reviewSource?: () => Promise<SourceReview>;
   checkSource?: (values: Record<string, unknown>) => Promise<void>;
   canSubmit?: (values: Record<string, unknown>) => boolean;
+  submitBlockedReason?: (values: Record<string, unknown>) => string | undefined;
   renderContext?: (
     values: Record<string, unknown>,
     locked: boolean,
@@ -457,6 +465,7 @@ type CommandEditorProps = CommandHostBaseProps & {
 
 export function CommandLoader({
   definition,
+  submitLabel,
   propertyTimeZone,
   timeZoneSource,
   sourceId,
@@ -474,6 +483,7 @@ export function CommandLoader({
   renderContext,
   renderFields,
   canSubmit,
+  submitBlockedReason,
 }: CommandLoaderProps) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
@@ -506,6 +516,7 @@ export function CommandLoader({
     <CommandEditor
       key={`${scope.workspaceId}:${scope.runtimeEpoch}:${definition.formKey}:${sourceId}:${selectedChild}:${recoveryId}`}
       definition={definition}
+      submitLabel={submitLabel}
       propertyTimeZone={propertyTimeZone}
       timeZoneSource={timeZoneSource}
       sourceId={sourceId}
@@ -524,12 +535,14 @@ export function CommandLoader({
       renderContext={renderContext}
       renderFields={renderFields}
       canSubmit={canSubmit}
+      submitBlockedReason={submitBlockedReason}
     />
   );
 }
 
 function CommandEditor({
   definition,
+  submitLabel,
   propertyTimeZone,
   timeZoneSource = {},
   sourceId,
@@ -548,8 +561,10 @@ function CommandEditor({
   renderContext,
   renderFields,
   canSubmit,
+  submitBlockedReason,
 }: CommandEditorProps) {
   const { scope } = useWorkspace();
+  const submitHintId = useId();
   const navigate = useNavigate();
   const [showSubmitted, setShowSubmitted] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -589,12 +604,15 @@ function CommandEditor({
   const [error, setError] = useState<string>();
   const [sourceCheckFailed, setSourceCheckFailed] = useState(false);
   const [feedbackAttempt, setFeedbackAttempt] = useState(0);
-  const [review, setReview] = useState<{
-    revision: number;
-    value: unknown;
-    spaceRevision?: number;
-    relatedRevisions?: Record<string, number>;
-  }>();
+  const [review, setReview] = useState<SourceReview>();
+  const checkingApproval = useRef(false);
+  const settlementApproval = definition.formKey === "finance.deposit_settlement.approve";
+  const focusApprovalReview = useCallback(
+    (heading: HTMLHeadingElement | null) => {
+      if (settlementApproval) heading?.focus();
+    },
+    [settlementApproval],
+  );
   const [attachment, setAttachment] = useState<File>();
   const [intakeFiles, setIntakeFiles] = useState<File[]>([]);
   const [selecting, setSelecting] = useState(false);
@@ -780,6 +798,18 @@ function CommandEditor({
     setError(undefined);
     try {
       await operation();
+      const deletedTask =
+        definition.formKey === "task.delete" &&
+        sourceId &&
+        controller.getSnapshot().command === "committed"
+          ? sourceId
+          : undefined;
+      const deletedTaskReads = deletedTask
+        ? [scope.key("work-record", "task", deletedTask), scope.key("task-reminders", deletedTask)]
+        : [];
+      for (const queryKey of deletedTaskReads) {
+        scope.client.removeQueries({ queryKey, exact: true });
+      }
       await scope.client.invalidateQueries({
         predicate: (query) =>
           query.queryKey[0] === scope.workspaceId &&
@@ -885,7 +915,7 @@ function CommandEditor({
       ? String(record(location.state).returnTo)
       : (returnTo ??
         (definition.sourceKind === "property"
-          ? `/properties/${sourceId}/setup`
+          ? `/properties/${sourceId}/overview`
           : definition.sourceKind === "space"
             ? `/properties?space=${sourceId}`
             : definition.sourceKind === "provider"
@@ -910,45 +940,64 @@ function CommandEditor({
           ? "Check latest contact record"
           : definition.formKey === "portfolio.ownerships.replace"
             ? "Check latest property record"
-            : "Refresh latest record"}
+            : definition.formKey === "task.edit"
+              ? "Review current task"
+              : settlementApproval
+                ? "Refresh approval review"
+                : "Refresh latest record"}
       </button>
     ) : null;
+  const submitHint = scope.canWrite ? submitBlockedReason?.(values) : undefined;
   const saveActions = (
     <>
       <button
         type="submit"
-        disabled={!scope.canWrite || selecting || addingOwner || canSubmit?.(values) === false}
+        aria-describedby={submitHint ? submitHintId : undefined}
+        disabled={
+          !scope.canWrite ||
+          selecting ||
+          addingOwner ||
+          (settlementApproval && !!review) ||
+          !!submitHint ||
+          canSubmit?.(values) === false
+        }
       >
-        {definition.formKey === "maintenance.issue.patch"
-          ? "Save issue changes"
-          : definition.formKey === "maintenance.issue.start"
-            ? "Start work"
-            : definition.formKey === "maintenance.issue.resolve"
-              ? "Resolve issue"
-              : definition.formKey === "maintenance.issue.cancel"
-                ? "Cancel issue"
-                : definition.formKey === "maintenance.quote.withdraw"
-                  ? "Withdraw quote"
-                  : createsRecord || definition.formKey === "portfolio.space.archive"
-                    ? commandTitle
-                    : editingContact
-                      ? "Save contact details"
-                      : removingContact
-                        ? "Remove contact details"
-                        : definition.formKey === "party.patch"
-                          ? "Save name and identity"
-                          : definition.formKey === "portfolio.ownerships.replace"
-                            ? "Save ownership change"
-                            : definition.formKey === "portfolio.availability.change"
-                              ? "Save availability"
-                              : definition.formKey === "portfolio.occupancy.change"
-                                ? "Save occupancy"
-                                : editSubject
-                                  ? `Save ${editSubject.toLowerCase()} changes`
-                                  : correctionSubject
-                                    ? `Save ${correctionSubject.toLowerCase()} correction`
-                                    : `Save ${definition.title.toLowerCase()}`}
+        {submitLabel ??
+          (definition.formKey === "maintenance.issue.patch"
+            ? "Save issue changes"
+            : definition.formKey === "maintenance.issue.start"
+              ? "Start work"
+              : definition.formKey === "maintenance.issue.resolve"
+                ? "Resolve issue"
+                : definition.formKey === "maintenance.issue.cancel"
+                  ? "Cancel issue"
+                  : definition.formKey === "maintenance.quote.withdraw"
+                    ? "Withdraw quote"
+                    : createsRecord || definition.formKey === "portfolio.space.archive"
+                      ? commandTitle
+                      : editingContact
+                        ? "Save contact details"
+                        : removingContact
+                          ? "Remove contact details"
+                          : definition.formKey === "party.patch"
+                            ? "Save name and identity"
+                            : definition.formKey === "portfolio.ownerships.replace"
+                              ? "Save ownership change"
+                              : definition.formKey === "portfolio.availability.change"
+                                ? "Save availability"
+                                : definition.formKey === "portfolio.occupancy.change"
+                                  ? "Save occupancy"
+                                  : editSubject
+                                    ? `Save ${editSubject.toLowerCase()} changes`
+                                    : correctionSubject
+                                      ? `Save ${correctionSubject.toLowerCase()} correction`
+                                      : `Save ${definition.title.toLowerCase()}`)}
       </button>
+      {submitHint && (
+        <span id={submitHintId} className="command-submit-hint">
+          {submitHint}
+        </span>
+      )}
       {state.draft === "failed" && (
         <button
           type="button"
@@ -986,11 +1035,11 @@ function CommandEditor({
           setRecoveryBusy(true);
           void action(async () => {
             await controller.discard();
-            await navigate("/settings/recovery");
+            await navigate(recovered ? "/settings/recovery" : back);
           }).finally(() => setRecoveryBusy(false));
         }}
       >
-        Discard…
+        Discard changes
       </button>
     </>
   );
@@ -1049,11 +1098,11 @@ function CommandEditor({
                 setRecoveryBusy(true);
                 void action(async () => {
                   await controller.discard();
-                  await navigate("/settings/recovery");
+                  await navigate(recovered ? "/settings/recovery" : back);
                 }).finally(() => setRecoveryBusy(false));
               }}
             >
-              Discard…
+              Discard changes
             </button>
             <button
               type="button"
@@ -1102,8 +1151,10 @@ function CommandEditor({
                       "Review the displayed record and make an explicit change. Saved input is an unfinished form, not an official record.")}
         </p>
       )}
-      {(sourceCheckFailed ||
+      {((settlementApproval && !review) ||
+        sourceCheckFailed ||
         state.draft === "conflicted" ||
+        state.problem?.code === "recovery_source_changed" ||
         state.problem?.code === "stale_revision" ||
         state.problem?.code === "revision_conflict") &&
         currentSourceAction}
@@ -1222,12 +1273,36 @@ function CommandEditor({
               throw new Error("Select the evidence file before submitting.");
             if (requiresRemovalConfirmation && !removalConfirmed)
               throw new Error("Confirm removal of this Lease participant.");
+            if (
+              definition.formKey === "finance.expense.patch" &&
+              scalar(values.categoryId) &&
+              !scalar(values.categoryChangeReason).trim()
+            )
+              throw new Error("Enter a reason for the category change.");
             if (definition.formKey === "finance.rent_receipt.create" && checkSource)
               await checkSource(values);
             validateForm(definition.schema, {
               ...record(clean(definition.schema, values)),
               idempotencyKey: crypto.randomUUID(),
             });
+            if (settlementApproval && reviewSource) {
+              if (checkingApproval.current || review || submitHint) return;
+              checkingApproval.current = true;
+              try {
+                const latest = await reviewSource();
+                if (
+                  latest.revision !== Number(values[revisionField]) ||
+                  latest.approvalChanges?.length
+                ) {
+                  setReview(latest);
+                  return;
+                }
+                await controller.submit(dispatch);
+              } finally {
+                checkingApproval.current = false;
+              }
+              return;
+            }
             if (checkSource && definition.formKey !== "finance.rent_receipt.create") {
               try {
                 await checkSource({
@@ -1556,7 +1631,9 @@ function CommandEditor({
               onChange={(next) => form.setValue("data", record(next))}
               choices={choicesForValues?.(values) ?? choices}
               disabled={locked}
-              showChangeControls={!(addingContact || editingContact)}
+              showChangeControls={
+                definition.method.toLowerCase() === "patch" && !(addingContact || editingContact)
+              }
             />
           )}
         </fieldset>
@@ -1593,13 +1670,39 @@ function CommandEditor({
       )}
       {state.draft === "conflicted" && (
         <p>
-          Your input is retained. Return to the current record to review its latest revision before
-          starting a new command.
+          Your input is retained. Use the review action to check the latest revision before saving.
         </p>
       )}
       {review && (
         <section aria-label="Current source review">
-          <h3>Current source information</h3>
+          <h3 tabIndex={settlementApproval ? -1 : undefined} ref={focusApprovalReview}>
+            {settlementApproval ? "Review settlement changes" : "Current source information"}
+          </h3>
+          {review.approvalChanges &&
+            (review.approvalChanges.length ? (
+              <div className="deposit-approval-comparison">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">Changed item</th>
+                      <th scope="col">When opened or last reviewed</th>
+                      <th scope="col">Latest</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {review.approvalChanges.map(({ field, before, after }, index) => (
+                      <tr key={index}>
+                        <th scope="row">{field}</th>
+                        <td>{before}</td>
+                        <td>{after}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p>The latest review found no changes to the displayed settlement details.</p>
+            ))}
           {definition.formKey.startsWith("intake.") && (
             <>
               <Facts
@@ -1620,6 +1723,7 @@ function CommandEditor({
           <Facts
             value={review.value}
             fields={[
+              ...(definition.formKey === "task.edit" ? ["title", "description", "priority"] : []),
               "displayName",
               "status",
               "archivedAt",
@@ -1628,9 +1732,28 @@ function CommandEditor({
               "notes",
             ]}
           />
+          {definition.formKey.startsWith("finance.deposit_") && !settlementApproval && (
+            <MoneyFacts
+              value={review.value}
+              fields={[
+                "activeReceivedAmount",
+                "activeRefundedAmount",
+                "settlementDueOn",
+                "approvedRefund",
+                "remainingRefund",
+              ]}
+              labels={{
+                activeReceivedAmount: "Deposit received",
+                activeRefundedAmount: "Refunded",
+                settlementDueOn: "Settlement deadline",
+                remainingRefund: "Refund still due",
+              }}
+            />
+          )}
           <p>
-            Your requested business fields remain unchanged. Only the concurrency revision will
-            change after you confirm this review.
+            {settlementApproval
+              ? "Use the latest proposal, then confirm approval again."
+              : "Your requested business fields remain unchanged. Only the concurrency revision will change after you confirm this review."}
           </p>
           <button
             onClick={() => {
@@ -1652,6 +1775,7 @@ function CommandEditor({
                 form.setValue("data", {
                   ...values,
                   [revisionField]: review.revision,
+                  ...(settlementApproval ? { confirmed: false } : {}),
                   ...(definition.formKey.startsWith("intake.")
                     ? {
                         expectedEvidenceRevisionId: record(review.value).evidenceRevisionId,
@@ -1664,12 +1788,15 @@ function CommandEditor({
                     : { expectedRevision: review.spaceRevision }),
                 });
                 await controller.flush();
+                review.accept?.();
                 setReview(undefined);
                 setSourceCheckFailed(false);
               });
             }}
           >
-            Keep my edits with this reviewed revision
+            {settlementApproval
+              ? "Use latest proposal"
+              : "Keep my edits with this reviewed revision"}
           </button>
         </section>
       )}

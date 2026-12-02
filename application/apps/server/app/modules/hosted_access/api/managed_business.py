@@ -68,8 +68,9 @@ def business_error(error):
 
 
 class ManagedBusiness:
-    def __init__(self, app, sessions, lock, inputs, database, leases, namespaces):
+    def __init__(self, app, sessions, central, lock, inputs, database, leases, namespaces):
         self.sessions, self.lock, self.inputs, self.database = sessions, lock, inputs, database
+        self.central = central
         self.leases = leases
         self.namespaces = {}
         for form, table in namespaces.items():
@@ -163,9 +164,14 @@ class ManagedBusiness:
                     raise HostedAccessError(
                         "hosted_capability_forbidden", "File action unavailable.", 403
                     )
-                session, restore = self.sessions.authorize_with_restore(
-                    cookie, csrf=csrf, write=write
-                )
+                if write:
+                    session, restore = self.sessions.authorize_with_restore(
+                        cookie, csrf=csrf, write=True
+                    )
+                else:
+                    session, restore = self.sessions.authorize_read_with_restore_and_refresh(
+                        cookie, self.central
+                    )
                 return session, restore, self.sessions.destination.binding().scope
 
             session, restore, identity = await run_in_threadpool(admit)

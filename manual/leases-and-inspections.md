@@ -12,7 +12,7 @@ Before starting, confirm the property and rental unit exist, participants have c
 4. Review the rent amount, payment frequency, deposit agreement and term dates. Monthly rent defaults to the first of the month and you can change the due day. Weekly rent has no day-of-month field. Use **Change rent terms** for editable draft terms.
 5. Attach relevant lease documents through the document panel; wait for upload confirmation.
 6. Review the **Signing** section. Resolve any missing rent terms, participant role or occupancy date shown there, then choose **Record signed lease**. The app checks each tenant's recorded identity and the rental's occupancy again when saving.
-7. In **Rent tracking**, choose **Set up rent schedule** for the first rent periods or **View rent** once periods exist. Received rent, Scheduled checks, Deposits, and Late fees open with the lease selected. **View property reporting** opens property-wide totals. Recording the signed lease does not create payments.
+7. Choose **Set up rent schedule** for the first rent periods. Once periods exist, use **View rent** to review them or **Extend rent schedule** when more periods can be added. Received rent, Scheduled checks, Deposits, and Late fees open with the lease selected. **View property reporting** opens property-wide totals. Recording the signed lease does not create payments.
 
 A document upload is not execution or e-signing. Contract end and physical move-out are distinct facts. Opening an inspection failure must not conceal a recorded lease.
 
@@ -32,7 +32,7 @@ For negotiated termination:
 2. Add proposal versions with termination date, fees, conditions, access and other terms.
 3. Use the review/acceptance action only for an actual reviewed decision; attaching documents does not imply agreement.
 4. Choose **Complete termination** after the proposal is accepted and the tenant has moved out.
-5. Review the move-out inspection and choose **Review deposit settlement** to open Deposits for this lease. The same handoff appears after recording a normal lease end.
+5. Review the move-out inspection. In **Move-out recorded**, open the current settlement or deposit account. If the lease has a deposit agreement and no account, use **Set up deposit account**. The same handoff appears after recording a normal lease end.
 
 Attach case documents from the termination context. History retains proposals and decision dates. Eviction/legal-case administration is a separate planned workflow.
 
@@ -53,7 +53,7 @@ Use the lease’s **Inspections** section to start or resume the relevant report
 
 Select the relevant reports and **Review condition comparison**. Review changed observations and source evidence. Record the operator's comparison decision. This provides evidence; it does not automatically decide tenant liability, create a deposit deduction or issue a refund.
 
-After move-out, use **Review deposit settlement** in Money. Keep report finalization, deduction approval and actual refund recording as separate actions.
+After move-out, use the lease’s **Move-out recorded** section to open the Money record. Finalize the inspection, approve any deductions through the settlement, and record the actual refund as separate actions.
 
 ## Documents and archived evidence
 

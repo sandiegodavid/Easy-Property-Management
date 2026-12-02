@@ -13,6 +13,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { normalizeApiError } from "./mutations";
 import { PageAsOf } from "./page-as-of";
 import { leaseLastCoveredOn } from "./lease-dates";
+import { leaseStatusLabel } from "./leasing-status";
 import { formatHomeTemporal, formatScheduledTime } from "./home-time";
 
 type Conversation = components["schemas"]["CommunicationResponse"];
@@ -43,6 +44,7 @@ type ConversationPresentation = {
   body: string;
   participants: {
     id: string;
+    partyId?: string;
     role: string;
     partyDisplayName: string;
     contactDisplayValue?: string | null;
@@ -91,7 +93,13 @@ export function ConversationDetail({
                   ? "To"
                   : readable(participant.role)}
             </span>{" "}
-            <strong>{participant.partyDisplayName}</strong>
+            {participant.partyId ? (
+              <Link to={`/parties?identity=${participant.partyId}`}>
+                <strong>{participant.partyDisplayName}</strong>
+              </Link>
+            ) : (
+              <strong>{participant.partyDisplayName}</strong>
+            )}
             {participant.contactDisplayValue && <> · {participant.contactDisplayValue}</>}
           </li>
         ))}
@@ -136,7 +144,7 @@ async function readSource(kind: string, id: string, signal: AbortSignal): Promis
       return {
         title: `${readable(item.leaseKind)} lease`,
         facts: {
-          Status: readable(item.status),
+          Status: leaseStatusLabel(item.status),
           "Contract starts": item.contractStartsOn,
           "Lease end (last covered day)": leaseLastCoveredOn(item.contractEndsOn),
           "Occupancy starts": item.occupancyStartsOn,

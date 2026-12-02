@@ -210,7 +210,7 @@ export function OwnershipFields({
                     <div className="owner-contact-details-header">
                       <span>Contact details</span>
                       <Link
-                        to={`/owners/${scalar(owner.partyId)}/details`}
+                        to={`/owners/${scalar(owner.partyId)}/overview`}
                         state={{ returnTo: location.pathname + location.search }}
                       >
                         Manage contact details

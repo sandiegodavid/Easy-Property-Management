@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
 from app.modules.finance.application.late_fee_service import LateFeeService
+from app.modules.finance.application.service import FinanceService
 from app.modules.finance.domain.late_fee_models import (
     AssessLateFeeCommand,
     CreateLateFeePolicyCommand,
@@ -19,6 +20,7 @@ from app.modules.finance.domain.models import (
     FinanceConflictError,
     FinanceValidationError,
     ReceiptAllocationCommand,
+    RecordReceiptCommand,
     SynchronizeExpectationsCommand,
 )
 from app.modules.finance.tests import test_finance as fixtures
@@ -84,6 +86,45 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
         )
         self.rev = self.assessment["rentLedgerRevision"]
 
+    def home_fee(self, client):
+        property_id = self.expectation["propertyId"]
+        response = client.get(f"/api/operator/home/attention?propertyId={property_id}&limit=10")
+        self.assertEqual(response.status_code, 200, response.text)
+        section = response.json()["needsAction"]
+        self.assertEqual(section["status"], "available", section)
+        return next(
+            (
+                row
+                for row in section["items"]
+                if row["source"] == {"id": self.assessment["id"], "kind": "late_fee_assessment"}
+                or any(
+                    link["id"] == self.assessment["id"]
+                    for link in (row.get("lateFees") or {}).get("preview", [])
+                )
+            ),
+            None,
+        )
+
+    def test_home_retains_fee_as_separate_action_when_rent_is_paid(self):
+        amount = self.expectation["expectedAmountMinor"]
+        finance = FinanceService(self.finance.unit_of_work, now=lambda: self.eligible_instant)
+        finance.record_receipt(
+            RecordReceiptCommand(
+                lease_id=self.lease_id,
+                idempotency_key=str(uuid4()),
+                received_on=self.due.isoformat(),
+                amount_minor=amount,
+                currency_code="USD",
+                allocations=(ReceiptAllocationCommand(self.expectation["id"], amount),),
+                payment_method_kind="cash",
+            ),
+            expected_revision=self.rev,
+        )
+        with TestClient(create_app(self.config)) as client:
+            item = self.home_fee(client)
+            self.assertEqual(item["source"]["kind"], "late_fee_assessment")
+            self.assertEqual(item["outstandingMinor"], 5000)
+
     def test_standalone_late_fee_receipt_masked_reference_void_replace_and_recovery(self):
         # FIN-006 masked-reference enforcement rejects raw unmasked numbers.
         with self.assertRaises(FinanceValidationError):
@@ -113,6 +154,30 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
         )
         self.assertEqual(partial["amountMinor"], 2000)
         self.assertEqual(partial["maskedReference"], "Check •••• 9182")
+        with TestClient(create_app(self.config)) as client:
+            page = client.get(
+                f"/api/late-fee-assessments?settlementStatus=open&leaseId={self.lease_id}"
+            )
+            self.assertEqual(page.status_code, 200, page.text)
+            self.assertEqual(len(page.json()["items"]), 1)
+            balance = page.json()["items"][0]
+            self.assertEqual(balance["id"], self.assessment["id"])
+            self.assertEqual(balance["remainingBalanceMinor"], 3000)
+            self.assertEqual(balance["settlementStatus"], "partially_paid")
+            self.assertTrue(balance["propertyName"])
+            self.assertTrue(balance["rentalName"])
+            item = self.home_fee(client)
+            self.assertIsNotNone(item)
+            self.assertEqual(
+                (item.get("lateFees") or {}).get("remainingMinor", item["outstandingMinor"]), 3000
+            )
+            self.assertEqual(item["currency"], "USD")
+            self.assertEqual(item["nextAction"]["target"]["source"], item["source"])
+
+        rent_page = self.finance.list_expectations(status="open", lease_id=self.lease_id)
+        self.assertTrue(all(row["outstandingAmountMinor"] > 0 for row in rent_page["items"]))
+        self.assertNotIn("upcoming", {row["timelinessStatus"] for row in rent_page["items"]})
+
         self.assertIsNone(partial["paymentBatchId"])
         rev = partial["rentLedgerRevision"]
 
@@ -134,6 +199,11 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
         self.assertIsNotNone(voided["voidedAt"])
         rev = voided["rentLedgerRevision"]
         self.assertEqual(self.svc.get_assessment(self.assessment["id"])["paidAmountMinor"], 0)
+        with TestClient(create_app(self.config)) as client:
+            item = self.home_fee(client)
+            self.assertEqual(
+                (item.get("lateFees") or {}).get("remainingMinor", item["outstandingMinor"]), 5000
+            )
 
         replaced = self.svc.record_late_fee_receipt(
             self.lease_id,
@@ -154,6 +224,7 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
 
         # HTTP detail & command recovery work cleanly.
         with TestClient(create_app(self.config)) as client:
+            self.assertIsNone(self.home_fee(client))
             got = client.get(f"/api/late-fee-receipts/{replaced['id']}")
             self.assertEqual(got.status_code, 200, got.text)
             self.assertEqual(got.json()["amountMinor"], 5000)
@@ -237,6 +308,24 @@ class LateFeeReceiptsAndReportingSlice4Tests(unittest.TestCase):
             self.assertEqual(op["rentReceiptCount"], 1)
             self.assertEqual(op["lateFeesReceived"], "50.00")
             self.assertEqual(op["lateFeeReceiptCount"], 1)
+            total = rent_amt + fee_amt
+            total_usd = f"{total // 100}.{total % 100:02d}"
+            self.assertEqual(op["operatingReceipts"], total_usd)
+            self.assertEqual(op["operatingReceiptsLessNetExpenses"], total_usd)
+            for metric in ("operatingReceipts", "operatingReceiptsLessNetExpenses"):
+                combined_sources = client.get(
+                    f"/api/money/sources?fromOn={from_on}&throughOn={through_on}&metric={metric}"
+                )
+                self.assertEqual(combined_sources.status_code, 200, combined_sources.text)
+                self.assertEqual(combined_sources.json()["total"], total_usd)
+                self.assertEqual(combined_sources.json()["matchingTotal"], 2)
+
+            balances = client.get("/api/late-fee-assessments?settlementStatus=open")
+            self.assertEqual(balances.status_code, 200, balances.text)
+            matching = [
+                item for item in balances.json()["items"] if item["id"] == self.assessment["id"]
+            ]
+            self.assertEqual(bool(matching), self.assessment["assessedAmountMinor"] > fee_amt)
 
             # Drill-down on metric=lateFeesReceived returns the late_fee_receipt with detailRoute.
             sources = client.get(

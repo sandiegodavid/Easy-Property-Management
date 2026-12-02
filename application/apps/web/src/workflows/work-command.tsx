@@ -10,10 +10,11 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
 import { IdentityLookup, readResult } from "./reads";
-import { type Choices } from "./fields";
+import { Fields, type Choices } from "./fields";
 import { loadWorkRecord, workChildren } from "./work-records";
 import { workUrl, type WorkKind } from "./work-links";
 import { CommunicationContext } from "./communication-context";
+import { CommunicationFields } from "./communication-fields";
 import { MaintenanceContext } from "./maintenance-context";
 import { ReporterContext, reporterProblem, reporterChanged } from "./reporter-context";
 import { QuoteCommandContext, assignmentProblem, quoteProblem } from "./quote-context";
@@ -22,6 +23,7 @@ import { GroupedCommandFields } from "./grouped-command-fields";
 import { JournalCommandContext, journalProblem } from "./work-journal";
 import { ConcernContext, concernProblem } from "./concern-context";
 import { IssueRecordAndLinkExpense } from "./issue-expense-link";
+import { AppointmentFinishFields } from "./appointment-fields";
 import type { components } from "@epm/contracts/generated";
 
 function UnlinkExpenseSummary({ link }: { link?: Record<string, unknown> }) {
@@ -247,6 +249,23 @@ export function WorkCommand() {
         }),
       ),
   });
+  const communicationIntakeSource = useQuery({
+    queryKey: scope.key("communication-intake-source", params.get("entityId")),
+    enabled:
+      definition?.formKey === "communication.create" &&
+      params.get("entityType") === "intake_source" &&
+      !!params.get("entityId") &&
+      !resume,
+    retry: false,
+    gcTime: 0,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/intake/sources/{source_id}", {
+          signal,
+          params: { path: { source_id: params.get("entityId")! } },
+        }),
+      ),
+  });
   const saved = useQuery({
     queryKey: scope.key("workflow-recovery", resume),
     enabled: !!resume,
@@ -294,6 +313,14 @@ export function WorkCommand() {
     return <p role="status">Loading issue reporter context…</p>;
   if (communicationIssue.error)
     return <p role="alert">Issue context unavailable: {communicationIssue.error.message}</p>;
+  if (communicationIntakeSource.isEnabled && communicationIntakeSource.isPending)
+    return <p role="status">Loading retained source context…</p>;
+  if (communicationIntakeSource.error)
+    return (
+      <p role="alert">
+        Retained source context unavailable: {communicationIntakeSource.error.message}
+      </p>
+    );
   const originalOnly =
     !!saved.data &&
     saved.data.formKey === definition.formKey &&
@@ -390,21 +417,40 @@ export function WorkCommand() {
       ...(reporter.partyId ? { partyId: reporter.partyId } : {}),
     };
   }
-  if (definition.formKey === "communication.create")
+  if (definition.formKey === "communication.create") {
+    const intake = communicationIntakeSource.data?.evidence;
+    const intakeChannel =
+      intake?.channel === "email"
+        ? "email"
+        : intake?.channel === "sms"
+          ? "sms"
+          : intake?.channel === "voice"
+            ? "phone"
+            : intake
+              ? "other"
+              : "phone";
     initial = {
-      direction: "inbound",
-      channel: "phone",
-      record: false,
+      direction: intake?.channel === "internal" ? "internal" : "inbound",
+      channel: intakeChannel,
+      ...(intake?.subject ? { subject: intake.subject } : {}),
+      ...(intake?.body ? { body: intake.body } : {}),
+      occurredAtUtc: intake?.occurredAtContext ?? new Date().toISOString(),
+      record: true,
       participants:
         communicationIssue.data?.reporter.subjectKind === "party" &&
         communicationIssue.data.reporter.partyId
           ? [{ partyId: communicationIssue.data.reporter.partyId, role: "reporter" }]
-          : [],
+          : params.get("participantId")
+            ? [{ partyId: params.get("participantId"), role: "sender" }]
+            : [],
       links: params.get("entityId")
         ? [{ entityType: params.get("entityType"), entityId: params.get("entityId") }]
         : [],
     };
-  if (definition.formKey === "maintenance.appointment.finish") initial.cancelled = false;
+  }
+  if (definition.formKey === "maintenance.appointment.finish") {
+    initial.cancelled = params.get("outcome") === "cancel";
+  }
   if (definition.formKey === "maintenance.journal.record") {
     initial = {
       entryKind: "general_note",
@@ -548,7 +594,7 @@ export function WorkCommand() {
           : undefined
       }
     >
-      <ParentBackLink to={parentTarget} />
+      {!(completed && definition.formKey === "task.delete") && <ParentBackLink to={parentTarget} />}
       {!completed && communicationIssue.data && (
         <div className="selected-command-context">
           <strong>{communicationIssue.data.summary}</strong>
@@ -639,26 +685,33 @@ export function WorkCommand() {
           initial={initial}
           choices={choices}
           canSubmit={(values) =>
-            definition.formKey === "maintenance.issue.resolve"
-              ? upcomingAppointments.length === 0
-              : definition.formKey === "owner_concern.create"
-                ? !concernProblem(values)
-                : definition.formKey === "maintenance.journal.record"
-                  ? !journalProblem(
-                      values,
-                      ["resolved", "cancelled"].includes(scalar(context.value.status)),
-                    )
-                  : definition.formKey === "maintenance.quote.create"
-                    ? !quoteProblem(values)
-                    : ![
-                        "maintenance.issue.create",
-                        "maintenance.reporter.correct",
-                        "maintenance.issue.patch",
-                      ].includes(definition.formKey) ||
-                      (!reporterProblem(values) &&
-                        (definition.formKey !== "maintenance.issue.patch" ||
-                          !reporterChanged(values, context.value.reporter) ||
-                          !!scalar(values.reporterCorrectionReason, "").trim()))
+            definition.formKey === "maintenance.appointment.create" ||
+            definition.formKey === "maintenance.appointment.update"
+              ? !(
+                  scalar(values.startsAtUtc) &&
+                  scalar(values.endsAtUtc) &&
+                  Date.parse(scalar(values.endsAtUtc)) <= Date.parse(scalar(values.startsAtUtc))
+                )
+              : definition.formKey === "maintenance.issue.resolve"
+                ? upcomingAppointments.length === 0
+                : definition.formKey === "owner_concern.create"
+                  ? !concernProblem(values)
+                  : definition.formKey === "maintenance.journal.record"
+                    ? !journalProblem(
+                        values,
+                        ["resolved", "cancelled"].includes(scalar(context.value.status)),
+                      )
+                    : definition.formKey === "maintenance.quote.create"
+                      ? !quoteProblem(values)
+                      : ![
+                          "maintenance.issue.create",
+                          "maintenance.reporter.correct",
+                          "maintenance.issue.patch",
+                        ].includes(definition.formKey) ||
+                        (!reporterProblem(values) &&
+                          (definition.formKey !== "maintenance.issue.patch" ||
+                            !reporterChanged(values, context.value.reporter) ||
+                            !!scalar(values.reporterCorrectionReason, "").trim()))
           }
           renderFields={
             definition.formKey === "maintenance.assignment.create"
@@ -716,7 +769,53 @@ export function WorkCommand() {
                         )}
                       />
                     )
-                  : undefined
+                  : [
+                        "communication.create",
+                        "communication.patch",
+                        "communication.correct",
+                      ].includes(definition.formKey)
+                    ? (values, locked, onChange) => (
+                        <CommunicationFields
+                          formKey={definition.formKey}
+                          schema={definition.schema}
+                          values={values}
+                          disabled={locked}
+                          onChange={(next) => onChange(record(next))}
+                        />
+                      )
+                    : definition.formKey === "maintenance.appointment.finish"
+                      ? (values, locked, onChange) => (
+                          <AppointmentFinishFields
+                            value={values}
+                            disabled={locked}
+                            onChange={(next) => onChange(record(next))}
+                            appointment={context.children.find((item) => item.id === child)}
+                          />
+                        )
+                      : definition.formKey === "task.complete"
+                        ? (values, locked, onChange) => (
+                            <>
+                              {scalar(context.value.waitingForKind, "") && (
+                                <p className="task-waiting-callout" role="note">
+                                  Currently waiting on{" "}
+                                  <strong>
+                                    {scalar(context.value.waitingForLabel, "an external item")}
+                                  </strong>{" "}
+                                  — completing this task will automatically clear the waiting state
+                                  {scalar(context.value.followUpAt, "") ? " and follow-up" : ""}.
+                                </p>
+                              )}
+                              <Fields
+                                schema={definition.schema}
+                                value={values}
+                                disabled={locked}
+                                onChange={(next) => onChange(record(next))}
+                                choices={choices}
+                                showChangeControls={false}
+                              />
+                            </>
+                          )
+                        : undefined
           }
           choicesForValues={(values) =>
             context.properties
@@ -765,7 +864,10 @@ export function WorkCommand() {
               : choices
           }
           renderContext={(values, locked, onChange) =>
-            definition.formKey.startsWith("communication.") ? (
+            definition.formKey.startsWith("communication.") &&
+            !["communication.create", "communication.patch", "communication.correct"].includes(
+              definition.formKey,
+            ) ? (
               <CommunicationContext values={values} locked={locked} onChange={onChange} />
             ) : definition.formKey.startsWith("maintenance.") ? (
               <>

@@ -3,9 +3,8 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar, fieldSchema, type RequestSchema } from "@epm/contracts/workflows";
 import { readResult } from "./reads";
-import { MoneyFacts } from "./money-presentation";
-import { cents } from "./money-presentation";
-import { formatUsd } from "../shared/presentation";
+import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
+import { formatDate, formatUsd } from "../shared/presentation";
 
 type Preview = components["schemas"]["SchedulePreviewResponse"];
 function scheduleRequest(values: Record<string, unknown>) {
@@ -22,6 +21,57 @@ function scheduleRequest(values: Record<string, unknown>) {
 }
 export function scheduleKey(values: Record<string, unknown>) {
   return JSON.stringify([values.expectedRevision, scheduleRequest(values)]);
+}
+
+export function rentScheduleSuggestedAnchor(term: Record<string, unknown>) {
+  if (term.paymentFrequency !== "monthly" || !term.effectiveOn) return;
+  const [year, month] = scalar(term.effectiveOn).split("-").map(Number);
+  const dueDay = Number(term.paymentDueDay);
+  const dueDate = (index: number) =>
+    new Date(
+      Date.UTC(year, index, Math.min(dueDay, new Date(Date.UTC(year, index + 1, 0)).getUTCDate())),
+    )
+      .toISOString()
+      .slice(0, 10);
+  const first = dueDate(month - 1);
+  return first < scalar(term.effectiveOn) ? dueDate(month) : first;
+}
+
+function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; caption: string }) {
+  return (
+    <div className="receipt-allocation-scroll">
+      <table className="receipt-allocation-table rent-schedule-preview-table">
+        <caption>{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Rent period</th>
+            <th scope="col">Due date</th>
+            <th scope="col">Rent expected</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item) => (
+            <tr key={`${item.periodStartsOn}:${item.periodEndsOn}:${item.dueOn}`}>
+              <th scope="row">
+                {rentPeriodLabel(item)}
+                {item.lifecycleStatus === "voided" && <span className="record-pill">Voided</span>}
+              </th>
+              <td>{formatDate(item.dueOn)}</td>
+              <td>
+                {formatUsd(cents(item.expectedAmountMinor))}
+                {item.isProrated && (
+                  <details>
+                    <summary>Prorated</summary>
+                    {item.prorationNumeratorDays} of {item.prorationDenominatorDays} days
+                  </details>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 export function RentScheduleContext({
   leaseId,
@@ -47,26 +97,7 @@ export function RentScheduleContext({
   const term = (Array.isArray(lease.terms) ? lease.terms : [])
     .map(record)
     .find((term) => term.id === values.leaseTermId);
-  let suggestion = term ? scalar(term.effectiveOn) : undefined;
-  if (term?.paymentFrequency === "monthly" && suggestion) {
-    const [year, month] = suggestion.split("-").map(Number);
-    let anchor = new Date(
-      Date.UTC(
-        year,
-        month - 1,
-        Math.min(Number(term.paymentDueDay), new Date(Date.UTC(year, month, 0)).getUTCDate()),
-      ),
-    );
-    if (anchor.toISOString().slice(0, 10) < suggestion)
-      anchor = new Date(
-        Date.UTC(
-          year,
-          month,
-          Math.min(Number(term.paymentDueDay), new Date(Date.UTC(year, month + 1, 0)).getUTCDate()),
-        ),
-      );
-    suggestion = anchor.toISOString().slice(0, 10);
-  }
+  const suggestion = term && rentScheduleSuggestedAnchor(term);
   return (
     <section aria-label="Rent schedule preview">
       <h3>Review the rent schedule</h3>
@@ -76,15 +107,15 @@ export function RentScheduleContext({
           fields={["effectiveOn", "endsOn", "baseRentMinor", "paymentFrequency", "paymentDueDay"]}
         />
       )}
-      {suggestion && (
+      {suggestion && !values.scheduleAnchorOn && (
         <p>
-          Suggested recurrence anchor: {suggestion}{" "}
+          Suggested billing cycle start: {formatDate(suggestion)}{" "}
           <button
             type="button"
             disabled={locked}
             onClick={() => onChange({ ...values, scheduleAnchorOn: suggestion })}
           >
-            Use suggested anchor
+            Use suggested date
           </button>
         </p>
       )}
@@ -138,28 +169,17 @@ export function RentScheduleContext({
               "scheduleAnchorOn",
             ]}
           />
-          <p>{current.items.length} new rent charges</p>
-          {[...current.existingItems, ...current.items].map((item, index) => (
-            <article key={index}>
-              <p>{index < current.existingItems.length ? "Existing charge" : "New charge"}</p>
-              <MoneyFacts
-                value={item}
-                fields={[
-                  "lifecycleStatus",
-                  "periodStartsOn",
-                  "periodEndsOn",
-                  "dueOn",
-                  "expectedAmountMinor",
-                  "responsibilityBoundaryOn",
-                ]}
-              />
-              <p>
-                {item.isProrated
-                  ? `Prorated for ${item.prorationNumeratorDays} of ${item.prorationDenominatorDays} days.`
-                  : "Full period"}
-              </p>
-            </article>
-          ))}
+          {current.items.length ? (
+            <ScheduleChargeTable items={current.items} caption="New rent charges" />
+          ) : (
+            <p>No new rent charges through this date.</p>
+          )}
+          {current.existingItems.length > 0 && (
+            <details>
+              <summary>Existing rent charges ({current.existingItems.length})</summary>
+              <ScheduleChargeTable items={current.existingItems} caption="Existing rent charges" />
+            </details>
+          )}
           <label>
             <input
               type="checkbox"
@@ -219,6 +239,18 @@ export function ReceiptAllocationContext({ values }: { values: Record<string, un
       </dl>
       <p>Apply the full payment to open rent charges on this lease.</p>
     </section>
+  );
+}
+
+export function ReceiptRemainingNote({ values }: { values: Record<string, unknown> }) {
+  const { remaining } = receiptBalance(values);
+  if (remaining === undefined || remaining === 0n) return null;
+  return (
+    <p className="field-hint">
+      {remaining > 0n
+        ? `Allocate the remaining ${formatUsd(cents(remaining))} before recording the payment.`
+        : `Reduce the allocation total by ${formatUsd(cents(-remaining))} before recording the payment.`}
+    </p>
   );
 }
 

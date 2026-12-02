@@ -1,14 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
-import { scalar } from "@epm/contracts/workflows";
+import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
-import { MoneyFacts } from "./money-presentation";
+import { cents, MoneyFacts } from "./money-presentation";
 import { ReceiptAllocationContext, receiptBalance } from "./rent-context";
-import { formatDate } from "../shared/presentation";
+import { formatDate, formatUsd } from "../shared/presentation";
+import { leaseStatusLabel } from "../shared/leasing-status";
+import { label } from "./fields";
+import { MoneyMoreFilters } from "./money-more-filters";
 
 export function ownerVerificationProblem(
   values: Record<string, unknown>,
@@ -185,6 +188,8 @@ export function OwnerReportContext({
 
 export function OwnerReportFilters() {
   const [params, setParams] = useSearchParams();
+  const evidenceId = useId();
+  const receiptId = useId();
   return (
     <DynamicFilterForm
       className="money-directory-filters"
@@ -192,7 +197,13 @@ export function OwnerReportFilters() {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
           next = new URLSearchParams(params);
-        for (const key of ["status", "receivedFrom", "receivedTo"]) {
+        for (const key of [
+          "status",
+          "receivedFrom",
+          "receivedTo",
+          "hasEvidence",
+          "receiptLifecycle",
+        ]) {
           const value = data.get(key);
           if (typeof value === "string" && value) next.set(key, value);
           else next.delete(key);
@@ -218,6 +229,202 @@ export function OwnerReportFilters() {
         Received to
         <input type="date" name="receivedTo" defaultValue={params.get("receivedTo") ?? ""} />
       </label>
+      <MoneyMoreFilters fields={["hasEvidence", "receiptLifecycle"]}>
+        <div>
+          <label htmlFor={evidenceId}>Supporting evidence</label>
+          <select id={evidenceId} name="hasEvidence" defaultValue={params.get("hasEvidence") ?? ""}>
+            <option value="">Any</option>
+            <option value="true">Has evidence</option>
+            <option value="false">No evidence</option>
+          </select>
+        </div>
+        <div>
+          <label htmlFor={receiptId}>Linked receipt</label>
+          <select
+            id={receiptId}
+            name="receiptLifecycle"
+            defaultValue={params.get("receiptLifecycle") ?? ""}
+          >
+            <option value="">Any</option>
+            <option value="active">Active receipt</option>
+            <option value="voided">Voided receipt</option>
+          </select>
+        </div>
+      </MoneyMoreFilters>
     </DynamicFilterForm>
+  );
+}
+
+export function OwnerReportDetailContext({ report }: { report: Record<string, unknown> }) {
+  const { scope } = useWorkspace();
+  const propertyId = scalar(report.propertyId, "");
+  const spaceId = scalar(report.spaceId, "");
+  const leaseId = scalar(report.leaseId, "");
+  const receivedOn = scalar(report.receivedOn, "");
+  const allocations = Array.isArray(report.receiptAllocations)
+    ? report.receiptAllocations.map(record)
+    : [];
+
+  const property = useQuery({
+    queryKey: scope.key("owner-report-detail-property", propertyId),
+    enabled: !!propertyId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties/{property_id}", {
+          signal,
+          params: { path: { property_id: propertyId } },
+        }),
+      ),
+  });
+
+  const lease = useQuery({
+    queryKey: scope.key("owner-report-detail-lease", leaseId),
+    enabled: !!leaseId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+        }),
+      ),
+  });
+
+  const expectations = useQuery({
+    queryKey: scope.key("owner-report-detail-expectations", leaseId),
+    enabled: !!leaseId && allocations.length === 0,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/rent-expectations", {
+          signal,
+          params: { query: { leaseId, pageSize: 50 } },
+        }),
+      ),
+  });
+
+  const matchedSpace = property.data?.spaces.find((space) => space.id === spaceId);
+  const terms = lease.data?.terms ?? [];
+  const activeTerm =
+    (receivedOn
+      ? terms.find(
+          (term) => term.effectiveOn <= receivedOn && (!term.endsOn || receivedOn <= term.endsOn),
+        )
+      : undefined) ?? terms[terms.length - 1];
+
+  const expectationItems = expectations.data?.items ?? [];
+  const matchingExpectation =
+    (receivedOn
+      ? expectationItems.find(
+          (exp) =>
+            exp.lifecycleStatus === "active" &&
+            exp.periodStartsOn <= receivedOn &&
+            receivedOn <= exp.periodEndsOn,
+        )
+      : undefined) ??
+    expectationItems.find(
+      (exp) => exp.lifecycleStatus === "active" && exp.settlementStatus !== "paid",
+    );
+
+  if (!propertyId && !leaseId) return null;
+
+  return (
+    <section className="record-detail-panel" aria-label="Property, lease, and rent">
+      <dl className="ui-facts">
+        {propertyId && (
+          <div>
+            <dt>Property</dt>
+            <dd>
+              {property.data ? (
+                <>
+                  <Link to={`/properties/${propertyId}/overview`}>{property.data.displayName}</Link>
+                  {matchedSpace &&
+                    (property.data.spaces.length > 1 ||
+                      matchedSpace.displayName !== property.data.displayName) && (
+                      <> · {matchedSpace.displayName}</>
+                    )}
+                </>
+              ) : property.error ? (
+                <Link to={`/properties/${propertyId}/overview`}>View property</Link>
+              ) : (
+                "Loading property…"
+              )}
+            </dd>
+          </div>
+        )}
+        {leaseId && (
+          <div>
+            <dt>Lease</dt>
+            <dd>
+              {lease.data ? (
+                <>
+                  <Link to={`/leases/${leaseId}`}>
+                    {formatDate(lease.data.contractStartsOn)} –{" "}
+                    {lease.data.contractEndsOn
+                      ? formatDate(lease.data.contractEndsOn)
+                      : "Month-to-month"}
+                  </Link>{" "}
+                  <span className="record-pill">{leaseStatusLabel(lease.data.status)}</span>
+                </>
+              ) : lease.error ? (
+                <Link to={`/leases/${leaseId}`}>View lease</Link>
+              ) : (
+                "Loading lease…"
+              )}
+            </dd>
+          </div>
+        )}
+        {leaseId && (
+          <div>
+            <dt>Rent</dt>
+            <dd>
+              {activeTerm ? (
+                <>
+                  <strong>{formatUsd(cents(activeTerm.baseRentMinor))} / month</strong>
+                  {" · "}
+                </>
+              ) : null}
+              {allocations.length > 0 ? (
+                allocations.map((allocation, index) => (
+                  <span key={scalar(allocation.expectationId) || index}>
+                    {index > 0 && ", "}
+                    <Link to={`/money?record=expectation&id=${scalar(allocation.expectationId)}`}>
+                      {formatDate(scalar(allocation.expectationPeriodStartsOn))} –{" "}
+                      {formatDate(scalar(allocation.expectationPeriodEndsOn))}
+                    </Link>
+                    {typeof allocation.allocatedAmountMinor === "number" &&
+                      ` (${formatUsd(cents(allocation.allocatedAmountMinor))} applied)`}
+                  </span>
+                ))
+              ) : matchingExpectation ? (
+                <>
+                  <Link to={`/money?record=expectation&id=${matchingExpectation.id}`}>
+                    {formatDate(matchingExpectation.periodStartsOn)} –{" "}
+                    {formatDate(matchingExpectation.periodEndsOn)}
+                  </Link>{" "}
+                  (Due {formatDate(matchingExpectation.dueOn)} ·{" "}
+                  {formatUsd(cents(matchingExpectation.expectedAmountMinor))}
+                  {matchingExpectation.settlementStatus
+                    ? ` · ${label(matchingExpectation.settlementStatus)}`
+                    : ""}
+                  )
+                </>
+              ) : expectations.isPending ? (
+                "Loading rent schedule…"
+              ) : (
+                <Link to={`/money?tab=rent&leaseId=${leaseId}`}>View rent ledger</Link>
+              )}
+              {(allocations.length > 0 || matchingExpectation) && (
+                <>
+                  {" · "}
+                  <Link to={`/money?tab=rent&leaseId=${leaseId}`}>View rent ledger</Link>
+                </>
+              )}
+            </dd>
+          </div>
+        )}
+      </dl>
+    </section>
   );
 }

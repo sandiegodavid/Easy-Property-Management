@@ -68,7 +68,7 @@ Every smoke test inherits these mandatory invariants:
 
 | Step | Action | Verification / Pass Criteria |
 | --- | --- | --- |
-| 2.1 | Load `/home` and record baseline counts & `Recorded money` metrics | All Home widgets (`Needs action`, `Waiting`, `Upcoming`, `Calendar and appointments`, `Recorded money`, `Information review`) load with `200` responses and zero `source_read_unavailable` banners. |
+| 2.1 | Load `/home` and record baseline counts & `Money snapshot` metrics | All Home widgets (`Needs action`, `Waiting`, `Upcoming`, `Calendar and appointments`, `Money snapshot`, `Information review`) load with `200` responses and zero `source_read_unavailable` banners. |
 | 2.2 | Switch work-queue sub-tabs (`Needs action` → `Waiting` → `Upcoming`), expand one summary bar, and click `"View all Calendar and appointments"` | Sub-tabs switch without error; summary bar expands inline; clicking `"View all..."` navigates to `/home/collections/appointments` with filters preserved (regression guard for `H-04` pointer-event/clipping bug). |
 | 2.3 | Press `Ctrl+K` / `⌘+K` to open `/search`, enter 1 char (`a`), then `>=2` chars (a known seeded property name, e.g., `Alder`) | Shortcut navigates to `/search` (regression guard for `G-02`); 1-char input prompts for 2+ chars; `>=2` chars returns matching property/lease/owner results; clicking a property result opens `/properties/:id/overview`. |
 | 2.4 | Inspect **Property Overview** (`/properties/:id/overview`) and navigate to a linked **Owner Overview** (`/owners/:id/overview`) | Every overview section — specifically including the **Tasks** section — renders cleanly with zero `source_read_unavailable` errors (regression guard for `P-03`/`O-02` SQLite CTE bug). |
@@ -92,14 +92,14 @@ Every smoke test inherits these mandatory invariants:
 
 ### `SMOKE-04`: Financial Ledger, Reporting Parity & Logical Storage Accounting
 
-**Purpose:** Prove financial mutations commit atomically, reflect accurately across filtered ledgers and Reporting summaries (matching Home `Recorded money`), update Free v1 storage accounting cleanly, and roll back/void cleanly.
+**Purpose:** Prove financial mutations commit atomically, reflect accurately across filtered ledgers and Reporting summaries (matching Home `Money snapshot`), update Free v1 storage accounting cleanly, and roll back/void cleanly.
 
 | Step | Action | Verification / Pass Criteria |
 | --- | --- | --- |
-| 4.1 | Open `/money?tab=reporting` for the current month (`YYYY-MM-01`..`YYYY-MM-DD`) and record baseline `Expenses paid` total; also capture `used_bytes` from `GET /api/hosted/settings` | Reporting loads with `200` and matches `Home → Recorded money` for the identical date range. |
+| 4.1 | Open `/money?tab=reporting` for the current month (`YYYY-MM-01`..`YYYY-MM-DD`) and record baseline `Expenses paid` and `Net expenses`; also capture `used_bytes` from `GET /api/hosted/settings` | Reporting loads with `200` and matches `Home → Money snapshot` for the identical date range. |
 | 4.2 | Open `/money?tab=expenses` → **Record paid expense**; attempt an invalid submission (amount `0` or negative) | Client/server validation rejects invalid amount (`400`/`422`) cleanly without creating a ledger row. |
 | 4.3 | Record a valid paid expense of `$12.34` titled `[SMOKE-<id>] Filter Replacement` on a seeded property and expense category for today's date | `200`/`201`; expense appears in `/money?tab=expenses` with exact amount `$12.34` and persists across reload. |
-| 4.4 | Re-open `/money?tab=reporting` (same current-month range) and `GET /api/hosted/settings` | `Expenses paid` increases by exactly `+$12.34` (matching Home `Recorded money`); `/api/hosted/settings` returns `200` with valid non-negative logical `used_bytes` under `50,000,000`. |
+| 4.4 | Re-open `/money?tab=reporting` (same current-month range) and `GET /api/hosted/settings` | `Expenses paid` and `Net expenses` each increase by exactly `+$12.34`, with Home matching the net figure; `/api/hosted/settings` returns `200` with valid non-negative logical `used_bytes` under `50,000,000`. |
 | 4.5 | Open the `[SMOKE-<id>]` expense detail view and **Void** it; re-check `/money?tab=expenses` and `/money?tab=reporting` | Voided expense is hidden when `Include voided history` is unchecked, visible when checked, and `/money?tab=reporting` `Expenses paid` returns to the exact pre-test baseline. |
 
 ---

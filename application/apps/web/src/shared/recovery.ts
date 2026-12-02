@@ -530,6 +530,9 @@ export class RecoveryController {
         }
       }
       this.publish({
+        ...(error instanceof MutationFailure && error.problem.code === "recovery_source_changed"
+          ? { draft: "conflicted" }
+          : {}),
         command:
           this.pendingPrepare || this.snapshot.record?.status === "outcome_unknown"
             ? "outcome_unknown"

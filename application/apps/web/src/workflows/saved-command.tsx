@@ -1,3 +1,4 @@
+import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -7,6 +8,9 @@ import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import type { Recovery } from "../shared/recovery";
 import { loadWorkflowResult } from "./workflow-result";
 import { SavedItem } from "./saved-item";
+import { depositDraftTotals, depositSettlementState } from "./deposit-settlement-state";
+import { MoneyFacts, cents } from "./money-presentation";
+import { readResult } from "./reads";
 import { SavedRentReceipt } from "./saved-rent-receipt";
 
 export function useSaveCompletion() {
@@ -115,12 +119,15 @@ function destination(
     };
   if (form.startsWith("portfolio."))
     return {
-      to: `/properties/${scalar(item.propertyId, id)}/${/space\./.test(form) ? "units" : ["portfolio.property.create", "portfolio.ownerships.replace"].includes(form) ? "overview" : "setup"}`,
+      to: `/properties/${scalar(item.propertyId, id)}/${/space\./.test(form) ? "units" : "overview"}`,
       label: "Back to property",
     };
   if (form.startsWith("party.")) {
-    if (back.split(/[?#]/, 1)[0] === `/owners/${parent}/details`)
-      return { to: back, label: "Back to owner details" };
+    if (
+      back.split(/[?#]/, 1)[0] === `/owners/${parent}/overview` ||
+      back.split(/[?#]/, 1)[0] === `/owners/${parent}/details`
+    )
+      return { to: `/owners/${parent}/overview`, label: "Back to owner" };
     return back.startsWith("/tenants")
       ? { to: back, label: "Back to tenant" }
       : { to: `/parties?identity=${parent}`, label: "Back to contact details" };
@@ -148,6 +155,7 @@ function destination(
           : `/inspections/${scalar(item.reportId, id || source)}`,
       label: "Back to inspection",
     };
+  if (form === "task.delete") return { to: "/tasks", label: "Back to Tasks" };
   if (
     form.startsWith("task.") ||
     /follow_up$/.test(form) ||
@@ -174,6 +182,20 @@ function destination(
       to: `/money?tab=rent${source || scalar(item.leaseId) ? `&leaseId=${source ?? scalar(item.leaseId)}` : ""}`,
       label: "Back to rent",
     };
+  if (form.startsWith("finance.deposit_settlement.") && item.id)
+    return {
+      to: `/money?record=settlement&id=${scalar(item.id)}`,
+      label: form.endsWith(".void")
+        ? "Review voided settlement"
+        : item.replacesSettlementId && form.endsWith(".create")
+          ? "View replacement settlement"
+          : "View settlement",
+    };
+  if (form.startsWith("finance.deposit_refund.") && item.authorizedBySettlementId)
+    return {
+      to: `/money?record=settlement&id=${scalar(item.authorizedBySettlementId)}`,
+      label: "Back to settlement",
+    };
   const kind = form.startsWith("owner_rent_report.")
     ? "report"
     : form.startsWith("finance.expense_category.")
@@ -189,6 +211,166 @@ function destination(
     to: `/money?record=${kind}&id=${scalar(item.expenseId ?? item.accountId, kind === "deposit" ? (source ?? id) : id)}`,
     label: `Back to ${kind === "report" ? "owner rent report" : kind === "category" ? "expense category" : kind === "check" ? "prepaid check" : kind === "receipt" ? "rent receipt" : kind === "deposit" ? "deposit account" : "expense"}`,
   };
+}
+
+function SavedDepositBalance({
+  accountId,
+  paymentId,
+  formKey,
+}: {
+  accountId: string;
+  paymentId: string;
+  formKey: string;
+}) {
+  const { scope } = useWorkspace();
+  const refund = formKey.startsWith("finance.deposit_refund.");
+  const paymentVoid =
+    formKey === "finance.deposit_receipt.void" || formKey === "finance.deposit_refund.void";
+  const settlementVoid = formKey === "finance.deposit_settlement.void";
+  const paymentPath = { path: { account_id: accountId } };
+  const balance = useQuery({
+    queryKey: scope.key("saved-deposit-balance", accountId, formKey, paymentId),
+    retry: false,
+    refetchOnMount: "always",
+    queryFn: async ({ signal }) => {
+      const account = readResult(
+        await api.GET("/api/security-deposits/{account_id}", {
+          signal,
+          params: paymentPath,
+        }),
+      );
+      const settlementId = account.settlementId;
+      const settlement = settlementId
+        ? readResult(
+            await api.GET("/api/security-deposit-settlements/{settlement_id}", {
+              signal,
+              params: { path: { settlement_id: settlementId } },
+            }),
+          )
+        : undefined;
+      const state = settlement ? depositSettlementState(settlement) : undefined;
+      const proposedRefund =
+        settlement?.status === "draft" ? depositDraftTotals(settlement).proposed : undefined;
+      const replacedBy = paymentVoid
+        ? refund
+          ? readResult(
+              await api.GET("/api/security-deposits/{account_id}/refunds", {
+                signal,
+                params: paymentPath,
+              }),
+            ).find((item) => item.replacesRefundId === paymentId)?.id
+          : readResult(
+              await api.GET("/api/security-deposits/{account_id}/receipts", {
+                signal,
+                params: paymentPath,
+              }),
+            ).find((item) => item.replacesReceiptId === paymentId)?.id
+        : undefined;
+      const refundStillDue = state?.remaining;
+      const needsReplacement =
+        !!settlement?.approvedAt && state?.unsettled !== undefined && state.unsettled > 0n;
+      const settlementUrl = `/money?record=settlement&id=${settlementId ?? ""}`;
+      const destination = replacedBy
+        ? {
+            to: `/money?record=deposit&id=${accountId}#deposit-payment-${replacedBy}`,
+            label: "View replacement payment",
+          }
+        : paymentVoid && !refund && scope.canWrite
+          ? {
+              to: `/money?workflow=finance.deposit_receipt.create&target=${accountId}&replacesReceiptId=${paymentId}`,
+              label: "Record replacement deposit payment",
+            }
+          : paymentVoid &&
+              refund &&
+              scope.canWrite &&
+              state?.action === "finance.deposit_refund.create"
+            ? {
+                to: `/money?workflow=finance.deposit_refund.create&target=${accountId}&child=${settlementId}&replacesRefundId=${paymentId}`,
+                label: "Record replacement refund",
+              }
+            : settlementVoid &&
+                !settlementId &&
+                scope.canWrite &&
+                account.replacementSourceSettlementId === paymentId
+              ? {
+                  to: `/money?workflow=finance.deposit_settlement.create&target=${accountId}&replacesSettlementId=${paymentId}`,
+                  label: "Prepare replacement settlement",
+                }
+              : settlementId && (needsReplacement || paymentVoid || settlementVoid)
+                ? {
+                    to: settlementUrl,
+                    label: settlementVoid
+                      ? "View current settlement"
+                      : "Review affected settlement",
+                  }
+                : settlementId &&
+                    state?.action === "finance.deposit_settlement.complete" &&
+                    scope.canWrite
+                  ? {
+                      to: `/money?workflow=finance.deposit_settlement.complete&target=${accountId}&child=${settlementId}`,
+                      label: "Complete deposit settlement",
+                    }
+                  : undefined;
+      return {
+        activeReceivedAmount: account.activeReceivedAmount,
+        activeRefundedAmount: account.activeRefundedAmount,
+        depositStillToCollect: account.varianceAmount.startsWith("-")
+          ? account.varianceAmount.slice(1)
+          : "0.00",
+        collectedOverage: Number(account.varianceAmount) > 0 ? account.varianceAmount : undefined,
+        refundStillDue:
+          refundStillDue !== undefined && refundStillDue >= 0n ? cents(refundStillDue) : undefined,
+        refundedOverApproved:
+          refundStillDue !== undefined && refundStillDue < 0n ? cents(-refundStillDue) : undefined,
+        proposedRefund: proposedRefund === undefined ? undefined : cents(proposedRefund),
+        needsReplacement,
+        destination,
+      };
+    },
+  });
+  return (
+    <section aria-label="Current deposit balance">
+      {balance.isPending && <p role="status">Loading current deposit balance…</p>}
+      {balance.isError && (
+        <div role="alert">
+          <p>Your change was saved. The current balance could not be loaded.</p>
+          <button type="button" onClick={() => void balance.refetch()}>
+            Retry balance
+          </button>
+        </div>
+      )}
+      {balance.data && (
+        <MoneyFacts
+          value={balance.data}
+          fields={[
+            "activeReceivedAmount",
+            "activeRefundedAmount",
+            "depositStillToCollect",
+            "collectedOverage",
+            "proposedRefund",
+            "refundStillDue",
+            "refundedOverApproved",
+          ]}
+          labels={{
+            activeReceivedAmount: "Deposit received",
+            activeRefundedAmount: "Refunded",
+            proposedRefund: "Current proposed refund",
+          }}
+        />
+      )}
+      {balance.data?.needsReplacement && (
+        <p>
+          New deposit receipts need a replacement settlement. Review the settlement before
+          completing it.
+        </p>
+      )}
+      {balance.data?.destination && (
+        <Link className="button-link" to={balance.data.destination.to}>
+          {balance.data.destination.label}
+        </Link>
+      )}
+    </section>
+  );
 }
 
 export function SavedCommand({
@@ -229,10 +411,63 @@ export function SavedCommand({
   const summary = record(recovery.receipt?.result);
   const target = scalar(summary.targetId ?? summary.resultId ?? summary.id);
   const rentReceipt = definition.formKey === "finance.rent_receipt.create";
+  const voidedRentReceiptId =
+    definition.formKey === "finance.rent_receipt.void" ? scalar(record(result.data).id) : "";
+  const prepaidCheckDeposit = definition.formKey === "finance.prepaid_check.deposit";
+  const prepaidCheckCreate = definition.formKey === "finance.prepaid_check.create";
+  const prepaidCheckReplacement = definition.formKey === "finance.prepaid_check.replace";
+  const scheduledCheck = prepaidCheckCreate || prepaidCheckReplacement;
+  const scheduledCheckId = scheduledCheck ? scalar(record(result.data).id) : "";
+  const checkRentConfirmation =
+    definition.formKey === "finance.prepaid_check.return"
+      ? "Check returned"
+      : definition.formKey === "finance.prepaid_check.void"
+        ? "Check voided"
+        : undefined;
+  const depositReceiptId = prepaidCheckDeposit ? scalar(record(result.data).receiptId) : "";
+  const affectedExpectationId = checkRentConfirmation
+    ? scalar(record(result.data).expectationId)
+    : "";
+  const depositPaymentTitle: Record<string, string> = {
+    "finance.deposit_receipt.create": recovery.payload.replacesReceiptId
+      ? "Replacement deposit recorded"
+      : "Deposit received",
+    "finance.deposit_receipt.void": "Deposit receipt voided",
+    "finance.deposit_refund.create": recovery.payload.replacesRefundId
+      ? "Replacement refund recorded"
+      : "Refund recorded",
+    "finance.deposit_refund.void": "Refund voided",
+  };
+  const settlementTitle =
+    definition.formKey === "finance.deposit_settlement.void"
+      ? "Settlement voided"
+      : definition.formKey === "finance.deposit_settlement.create" &&
+          recovery.payload.replacesSettlementId
+        ? "Replacement settlement prepared"
+        : undefined;
+  const savedDepositPayment = record(result.data);
+  const replacementPayment =
+    (definition.formKey === "finance.deposit_receipt.create" &&
+      savedDepositPayment.replacesReceiptId) ||
+    (definition.formKey === "finance.deposit_refund.create" &&
+      savedDepositPayment.replacesRefundId);
   return (
     <SavedItem
       title={
-        lifecycle ? `${definition.title} — complete` : `${name} ${edited ? "updated" : "saved"}`
+        prepaidCheckDeposit
+          ? scalar(recovery.payload.existingReceiptId)
+            ? "Receipt linked"
+            : "Check deposited"
+          : scheduledCheck
+            ? prepaidCheckReplacement
+              ? "Check replaced"
+              : "Check scheduled"
+            : (checkRentConfirmation ??
+              settlementTitle ??
+              depositPaymentTitle[definition.formKey] ??
+              (lifecycle
+                ? `${definition.title} — complete`
+                : `${name} ${edited ? "updated" : "saved"}`))
       }
       value={rentReceipt || scheduleZone?.pending || scheduleZone?.error ? undefined : result.data}
       displayTimeZone={scheduleZone?.timeZone}
@@ -240,9 +475,30 @@ export function SavedCommand({
       destination={
         rentReceipt
           ? { to: `/money?tab=rent&leaseId=${sourceId}`, label: "Back to rent" }
-          : destination(definition.formKey, result.data, target, sourceId, back)
+          : scheduledCheck
+            ? scheduledCheckId
+              ? {
+                  to: `/money?record=check&id=${encodeURIComponent(scheduledCheckId)}`,
+                  label: prepaidCheckReplacement ? "View replacement check" : "View prepaid check",
+                }
+              : undefined
+            : destination(definition.formKey, result.data, target, sourceId, back)
       }
     >
+      {depositReceiptId && (
+        <p>
+          <Link to={`/money?record=receipt&id=${encodeURIComponent(depositReceiptId)}`}>
+            View receipt
+          </Link>
+        </p>
+      )}
+      {affectedExpectationId && (
+        <p>
+          <Link to={`/money?record=expectation&id=${encodeURIComponent(affectedExpectationId)}`}>
+            View rent due
+          </Link>
+        </p>
+      )}
       {scheduleZone?.pending && <p role="status">Loading scheduling time zone…</p>}
       {!!scheduleZone?.error && (
         <p role="alert">
@@ -252,6 +508,32 @@ export function SavedCommand({
       )}
       {rentReceipt && result.data !== undefined && (
         <SavedRentReceipt value={result.data} leaseId={sourceId!} />
+      )}
+      {voidedRentReceiptId && sourceId && (
+        <Link
+          className="button-link"
+          to={`/money?workflow=finance.rent_receipt.create&target=${sourceId}&replacesReceiptId=${voidedRentReceiptId}`}
+        >
+          Record replacement
+        </Link>
+      )}
+      {result.data !== undefined &&
+      (depositPaymentTitle[definition.formKey] ||
+        definition.formKey === "finance.deposit_settlement.void" ||
+        (definition.formKey === "finance.deposit_settlement.create" &&
+          recovery.payload.replacesSettlementId)) ? (
+        <SavedDepositBalance
+          accountId={scalar(savedDepositPayment.accountId, sourceId)}
+          paymentId={scalar(savedDepositPayment.id)}
+          formKey={definition.formKey}
+        />
+      ) : null}
+      {!!replacementPayment && (
+        <Link
+          to={`/money?record=deposit&id=${scalar(savedDepositPayment.accountId)}#deposit-payment-${scalar(savedDepositPayment.id)}`}
+        >
+          View replacement payment
+        </Link>
       )}
       {result.isPending && <p role="status">Loading saved {name.toLowerCase()} details…</p>}
       {result.error && (
@@ -272,6 +554,16 @@ export function SavedCommand({
             to={`/money?workflow=file.upload&entityType=expense&entityId=${scalar(record(result.data).id)}&purpose=receipt`}
           >
             Add expense evidence
+          </Link>
+        </p>
+      )}
+      {result.data !== undefined && definition.formKey === "finance.deposit_account.create" && (
+        <p>
+          <Link
+            className="button-link"
+            to={`/money?workflow=finance.deposit_receipt.create&target=${scalar(record(result.data).id, target)}`}
+          >
+            Record deposit payment
           </Link>
         </p>
       )}

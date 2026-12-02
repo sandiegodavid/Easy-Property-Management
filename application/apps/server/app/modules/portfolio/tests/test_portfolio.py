@@ -175,12 +175,19 @@ class PortfolioTests(unittest.TestCase):
                     lambda: reader.context_for_space(connection, first_spaces[0])
                 )
                 self.assertEqual(context["property_id"], first.id)
-                self.assertEqual(len(queries), 2)
+                self.assertEqual(context["property_name"], "Reader office")
+                self.assertEqual(context["rental_kind"], "office_suite")
+                self.assertEqual(len(queries), 1)
 
                 contexts, queries = measured(
                     lambda: reader.contexts_for_spaces(connection, first_spaces)
                 )
                 self.assertEqual(set(contexts), set(first_spaces))
+                self.assertEqual(contexts[first_spaces[0]], context)
+                self.assertEqual(
+                    {item["rental_name"] for item in contexts.values()},
+                    {"Suite 100", "Suite 200"},
+                )
                 self.assertEqual(len(queries), 1)
 
                 empty_spaces, queries = measured(

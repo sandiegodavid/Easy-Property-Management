@@ -19,35 +19,33 @@ import { expect, test, type Page } from "@playwright/test";
 // expenses, nine funded security deposits and no scheduled checks. Settlement
 // counts are stable over time; timeliness states are not asserted.
 
-const MONEY_TABS = [
-  "Rent",
-  "Received rent",
+const MONEY_TABS = ["Rent", "Expenses", "Deposits", "Reporting"];
+const RENT_TABS = [
+  "Rent due",
+  "Received payments",
   "Late fees",
-  "Expenses",
-  "Deposits",
   "Scheduled checks",
-  "Owner reports",
-  "Expense categories",
-  "Reporting",
+  "Owner-reported rent",
 ];
 
 function moneyViews(page: Page) {
   return page.getByRole("navigation", { name: "Money views", exact: true });
 }
 
+function rentViews(page: Page) {
+  return page.getByRole("navigation", { name: "Rent views", exact: true });
+}
+
 test("money workspace shows its views and rent filters", async ({ page }) => {
   await page.goto("/money");
   const workspace = page.getByRole("region", { name: "Money workspace", exact: true });
   await expect(workspace.getByRole("heading", { name: "Money", exact: true })).toBeVisible();
-  await expect(
-    workspace.getByText(
-      "Recorded payments, paid expenses and held deposits are separate records. Scheduled checks and pending owner reports are not received income.",
-      { exact: true },
-    ),
-  ).toBeVisible();
   const views = moneyViews(page);
   for (const name of MONEY_TABS) {
     await expect(views.getByRole("link", { name, exact: true })).toBeVisible();
+  }
+  for (const name of RENT_TABS) {
+    await expect(rentViews(page).getByRole("link", { name, exact: true })).toBeVisible();
   }
   await expect(views.getByRole("link", { name: "Rent", exact: true })).toHaveAttribute(
     "aria-current",
@@ -62,6 +60,13 @@ test("money workspace shows its views and rent filters", async ({ page }) => {
   ).toBeVisible();
   await expect(records.getByLabel("Due from", { exact: true })).toBeVisible();
   await expect(records.getByLabel("Due to", { exact: true })).toBeVisible();
+  await views.getByRole("link", { name: "Expenses", exact: true }).click();
+  await expect(
+    page.getByRole("navigation", { name: "Expense views", exact: true }).getByRole("link", {
+      name: "Categories",
+      exact: true,
+    }),
+  ).toBeVisible();
 });
 
 test("rent tab lists the seeded expectations", async ({ page }) => {
@@ -143,7 +148,7 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
   await expect(rent.getByRole("article")).toHaveCount(2);
   await expect(rent.getByText("USD 2,350.00", { exact: true }).first()).toBeVisible();
 
-  await moneyViews(page).getByRole("link", { name: "Received rent", exact: true }).click();
+  await rentViews(page).getByRole("link", { name: "Received payments", exact: true }).click();
   await expect(page).toHaveURL(/tab=receipts/);
   const receipts = page.getByRole("region", { name: "Received rent records", exact: true });
   await expect(receipts.getByRole("article")).toHaveCount(2);
@@ -173,30 +178,126 @@ test("expenses tab lists the seeded paid expenses", async ({ page }) => {
   await expect(records.getByRole("article")).toHaveCount(1);
 });
 
-test("deposits tab lists the funded security deposits", async ({ page }) => {
+test("deposits tab lists the nine seeded security deposits", async ({ page }) => {
   await page.goto("/money?tab=deposits");
   const records = page.getByRole("region", { name: "Deposits records", exact: true });
+  const seededDeposits = [
+    ["Birch Townhome — Rent Follow-up", "1,950.00"],
+    ["Maple House", "2,150.00"],
+    ["Operator Office", "2,800.00"],
+    ["Owner 2 Office", "3,200.00"],
+    ["Riverbend Condo 101", "1,800.00"],
+    ["Riverbend Condo 102", "1,850.00"],
+    ["Riverbend Condo 103", "1,900.00"],
+    ["Spruce House", "2,600.00"],
+    ["Willow House — Prepaid", "2,350.00"],
+  ];
   await expect(
-    records.getByRole("heading", { name: /^USD [\d,]+\.\d{2} agreed deposit$/ }),
-  ).toHaveCount(9);
-  await expect(records.getByText("USD 2,150.00", { exact: true }).first()).toBeVisible();
+    records
+      .getByRole("region", { name: "Ready for settlement", exact: true })
+      .getByText("Overdue", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    records
+      .getByRole("region", { name: "Refund due", exact: true })
+      .getByRole("link", { name: "Record deposit refund" }),
+  ).toBeVisible();
+  await expect(
+    records
+      .getByRole("region", { name: "Completed", exact: true })
+      .getByRole("link", { name: "View completed settlement" }),
+  ).toBeVisible();
+  const seen = new Set<string>();
+  const groups = records.locator("section.money-property-group");
+  for (const group of await groups.all()) {
+    const next = group.getByRole("button", { name: "Next page", exact: true });
+    const status = group.getByRole("status");
+    for (let pageNumber = 1; ; pageNumber++) {
+      if (await status.count()) await expect(status).toContainText(`Page ${pageNumber} of`);
+      for (const card of await group.getByRole("article").all()) {
+        const cardText = await card.innerText();
+        const match = seededDeposits.find(
+          ([property, amount]) => cardText.includes(property) && cardText.includes(`USD ${amount}`),
+        );
+        expect(match).toBeDefined();
+        seen.add(match![0]);
+        await expect(card.locator("time").first()).toBeVisible();
+      }
+      if (!(await next.count()) || !(await next.isEnabled())) break;
+      await next.click();
+    }
+  }
+  expect(seen.size).toBe(9);
 });
 
 test("scheduled checks tab lists seeded checks across lifecycle states", async ({ page }) => {
   await page.goto("/money?tab=checks");
   const records = page.getByRole("region", { name: "Scheduled checks records", exact: true });
-  await expect(records.getByRole("article")).toHaveCount(6);
+  const seededChecks = [
+    ["Maple House", ["Scheduled"]],
+    ["Operator Office", ["Deposited"]],
+    ["Owner 2 Office", ["Scheduled", "Replaced"]],
+    ["Riverbend Condo 101", ["Scheduled"]],
+    ["Riverbend Condo 103", ["Returned"]],
+  ] as const;
+  for (const [property, statuses] of seededChecks) {
+    const checks = records.getByRole("region", { name: property, exact: true });
+    await expect(checks.getByRole("article")).toHaveCount(statuses.length);
+    for (const status of statuses) {
+      await expect(checks.getByText(status, { exact: true })).toBeVisible();
+    }
+  }
 });
 
 test("owner reports tab lists pending, verified, and rejected reports", async ({ page }) => {
   await page.goto("/money?tab=reports");
   const records = page.getByRole("region", { name: "Owner reports records", exact: true });
-  await expect(records.getByRole("article")).toHaveCount(3);
-  const status = records.getByRole("combobox", { name: "Report status", exact: true });
-  for (const option of ["pending", "verified", "rejected"]) {
-    await status.selectOption(option);
-    await expect(records.getByRole("article")).toHaveCount(1);
+  const seededReports = [
+    ["pending", "Spruce House"],
+    ["verified", "Riverbend Condo 101"],
+    ["rejected", "Riverbend Condo 103"],
+  ] as const;
+  for (const [state, property] of seededReports) {
+    const card = records.getByRole("region", { name: property, exact: true }).getByRole("article");
+    await expect(card).toHaveCount(1);
+    await expect(card.locator(".money-record-status")).toHaveAttribute("data-status", state);
   }
+  const status = records.getByRole("combobox", { name: "Report status", exact: true });
+  for (const [option, property] of seededReports) {
+    await status.selectOption(option);
+    await expect(
+      records.getByRole("region", { name: property, exact: true }).getByRole("article"),
+    ).toHaveCount(1);
+    for (const [otherState, otherProperty] of seededReports) {
+      if (otherState !== option)
+        await expect(records.getByRole("region", { name: otherProperty, exact: true })).toHaveCount(
+          0,
+        );
+    }
+  }
+  await status.selectOption("");
+  const more = records.locator("summary").filter({ hasText: "More filters" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  const evidence = records.getByRole("combobox", { name: "Supporting evidence", exact: true });
+  const receipt = records.getByRole("combobox", { name: "Linked receipt", exact: true });
+  const verified = records.getByRole("region", { name: "Riverbend Condo 101", exact: true });
+  const pending = records.getByRole("region", { name: "Spruce House", exact: true });
+  await evidence.selectOption("true");
+  await expect(page).toHaveURL(/hasEvidence=true/);
+  await expect(verified).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  await receipt.selectOption("active");
+  await expect(page).toHaveURL(/receiptLifecycle=active/);
+  await expect(verified).toBeVisible();
+  await receipt.selectOption("voided");
+  await expect(page).toHaveURL(/receiptLifecycle=voided/);
+  await expect(verified).toHaveCount(0);
+  await receipt.selectOption("");
+  await evidence.selectOption("false");
+  await expect(page).toHaveURL(/hasEvidence=false/);
+  await expect(pending).toBeVisible();
+  await expect(verified).toHaveCount(0);
 });
 
 test("late fees tab lists paid and unpaid assessments and filters by payment status", async ({

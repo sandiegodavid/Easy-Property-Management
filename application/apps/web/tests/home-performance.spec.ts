@@ -26,7 +26,7 @@ async function task(request: APIRequestContext) {
 
 async function ready(page: Page) {
   await expect(
-    page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-capture time"),
+    page.getByRole("region", { name: "Money snapshot", exact: true }).locator(".home-capture time"),
   ).toBeVisible();
   await expect(page.getByRole("region", { name: "Home action list", exact: true })).toContainText(
     "As of",
@@ -109,8 +109,7 @@ test("Home live reads meet local p95 and shell-feedback gates without a snapshot
     initial.push(await latency(page, "home-ready"));
 
     const attention = page.getByRole("region", { name: "Needs action", exact: true });
-    await attention.getByRole("button", { name: new RegExp(sample.title) }).click();
-    await attention.getByRole("link", { name: "View", exact: true }).click();
+    await attention.getByRole("link", { name: new RegExp(sample.title) }).click();
     await expect(page).toHaveURL(/\/tasks\?record=task/);
     await page.getByRole("link", { name: "Home", exact: true }).click();
     await expect(

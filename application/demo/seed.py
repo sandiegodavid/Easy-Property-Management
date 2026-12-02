@@ -716,13 +716,15 @@ class Seeder:
                 provider = self.catalog["providers"][index % len(self.catalog["providers"])]
                 category = categories[index % len(categories)]
                 owner_paid = group == "owner_1" and index == 0
+                # The owner recorded at setup is effective from the property's local date.
+                paid_on = self._property_local_today(row) if owner_paid else self.today
                 expense_payload = {
                     "expectedRevision": 0,
                     "propertyId": row["id"],
                     "spaceId": row["spaceId"],
                     "categoryId": category["id"],
                     "paidByKind": "party" if owner_paid else "local_operator",
-                    "paidOn": self.today.isoformat(),
+                    "paidOn": paid_on.isoformat(),
                     "amount": f"{85 + index * 37}.00",
                     "currencyCode": "USD",
                     "providerPartyId": provider,
@@ -1048,6 +1050,8 @@ class Seeder:
         # 3. Deposited (not_applicable)
         office = by_key["op-office"]
         office_today = self._property_local_today(office)
+        # A one-day offset from the office date can land on the seed's bank transfer date.
+        office_deposit_date = min(office_today, self.today) - timedelta(days=1)
         office_exp = self._next_month_expectation(office)
         ledger = self.get(f"/api/leases/{office['leaseId']}/rent-ledger")
         dep_check = self.write(
@@ -1057,7 +1061,7 @@ class Seeder:
                 "expectationId": office_exp["id"],
                 "payerPartyId": office["tenantId"],
                 "receivedOn": (office_today - timedelta(days=3)).isoformat(),
-                "checkDatedOn": (office_today - timedelta(days=1)).isoformat(),
+                "checkDatedOn": office_deposit_date.isoformat(),
                 "maskedReference": "Check •••• 7103",
             },
             label="check-deposited-create",
@@ -1067,7 +1071,7 @@ class Seeder:
             {
                 "expectedRevision": dep_check["rentLedgerRevision"],
                 "confirmed": True,
-                "occurredOn": (office_today - timedelta(days=1)).isoformat(),
+                "occurredOn": office_deposit_date.isoformat(),
             },
             label="check-deposited-deposit",
         )

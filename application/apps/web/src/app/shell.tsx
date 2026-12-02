@@ -310,7 +310,7 @@ function OwnerDetails() {
     return <p role="alert">Could not load contact details. Reload the page to try again.</p>;
   if (!owner.data) return <p role="status">Loading contact details…</p>;
   return (
-    <>
+    <section className="property-details-panel" aria-label="Owner contact details">
       <ContactList party={owner.data} allowAdd allowEditName linkContacts />
       <div className="person-tenant-lifecycle">
         <CommandLinks
@@ -325,7 +325,7 @@ function OwnerDetails() {
           collapsible={false}
         />
       </div>
-    </>
+    </section>
   );
 }
 function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
@@ -609,17 +609,26 @@ export function ApplicationShell() {
                 element={<ContextWorkspace kind={kind} />}
               >
                 <Route index element={<Navigate to="overview" replace />} />
+                {kind === "property" && (
+                  <Route path="setup" element={<Navigate to="../overview" replace />} />
+                )}
+                {kind === "owner" && (
+                  <Route path="details" element={<Navigate to="../overview" replace />} />
+                )}
                 {(kind === "property" ? propertySections : ownerSections).map((section) => (
                   <Route
                     key={section}
                     path={section}
                     element={
-                      kind === "property" && ["setup", "units"].includes(section) ? (
+                      kind === "property" && section === "units" ? (
                         <PropertyDetails tab={section} />
                       ) : section === "documents" ? (
                         <PendingPage title={section} showHeading={false} />
-                      ) : kind === "owner" && section === "details" ? (
-                        <OwnerDetails />
+                      ) : kind === "owner" && section === "overview" ? (
+                        <>
+                          <OwnerDetails />
+                          <ContextOverview kind={kind} tab={section} />
+                        </>
                       ) : (
                         <ContextOverview kind={kind} tab={section} />
                       )

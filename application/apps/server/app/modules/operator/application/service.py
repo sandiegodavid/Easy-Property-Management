@@ -20,6 +20,7 @@ from app.modules.operator.domain.models import (
     OperatorStorageFailure,
     OperatorUnavailable,
     Preferences,
+    RecoverySourceChanged,
     canonical,
     concurrency,
     fingerprint,
@@ -27,6 +28,15 @@ from app.modules.operator.domain.models import (
     source_identifier,
     audit_metadata,
 )
+
+
+def require_recoverable_source(state, unavailable_message):
+    if state == "source_changed":
+        raise RecoverySourceChanged(
+            "The source record changed. Review the current record before saving your edits."
+        )
+    if state != "available":
+        raise OperatorConflict(unavailable_message)
 
 
 class OperatorService:
@@ -252,10 +262,9 @@ class OperatorService:
                 "expires_at": (instant + timedelta(days=30)).isoformat(),
             }
             state = tx.validate_recovery(value)
-            if state != "available":
-                raise OperatorConflict(
-                    "The source is unavailable, changed, or has an official draft."
-                )
+            require_recoverable_source(
+                state, "The source is unavailable, changed, or has an official draft."
+            )
             tx.save_recovery(value)
             return record_operation(
                 tx,
@@ -445,11 +454,11 @@ class OperatorService:
             check_revision(current["revision"], expected_revision)
             if current["status"] != "active":
                 raise OperatorConflict("This form cannot begin a recoverable command attempt.")
-            if (
-                current["expires_at"] <= instant.isoformat()
-                or tx.validate_recovery(current) != "available"
-            ):
+            if current["expires_at"] <= instant.isoformat():
                 raise OperatorConflict("Refresh this form before starting an attempt.")
+            require_recoverable_source(
+                tx.validate_recovery(current), "Refresh this form before starting an attempt."
+            )
             from app.modules.operator.application.command_forms import source_owns_fingerprint
 
             if source_owns_fingerprint(current["form_key"]):

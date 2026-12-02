@@ -144,7 +144,7 @@ test("ownership changes use named owner search and property-local date help", as
   await expect(page.locator(".command-form-actions button")).toHaveText([
     "Save ownership change",
     "Save and close",
-    "Discard…",
+    "Discard changes",
   ]);
   await page.getByRole("button", { name: "Add owner", exact: true }).click();
   await expect(
@@ -635,7 +635,7 @@ test("property edit groups and prefills details without changing ownership or re
     await expect(editor.locator(".command-form-actions").getByRole("button")).toHaveText([
       "Save property changes",
       "Save and close",
-      "Discard…",
+      "Discard changes",
     ]);
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });

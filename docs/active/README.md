@@ -23,6 +23,12 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 Each functional backlog includes its own UI and browser acceptance. DATA-002/003 own import; INGEST-002 owns issue review; ASST-001 owns shared assistant setup with MCP-001/ASST-FILE-001 transport diagnostics and ASST-INTAKE-001 source controls; AI-DRAFT-001 owns drafting; LEGAL-001 and HOA-001 own their post-MVP workflows. The former UI-002/003/004 plans are archived as superseded allocation history, not separate delivery gates.
 
 - [Leasing workflow remediation](leasing-workflow-remediation.md) covers drafting, signing, tracking money, renewing, and moving out, with implementation status in the linked checkpoint.
+- [Rent workflow remediation](rent-workflow-remediation.md) proposes improvements to rent-period navigation, payment entry, corrections, and schedule setup.
+- [Security deposit workflow improvements](deposit-workflow-remediation.md) covers deposit collection, move-out settlement, refunds, and corrections. See the [implementation checkpoint](deposit-workflow-remediation-checkpoint.md) for status and verification.
+- [Security deposit workflow follow-up](deposit-workflow-follow-up.md) covers settlement review, payment checks, corrections, named account setup, and the Home, reporting, and statement views.
+- [Money snapshot, Reports, and OWNER-005](OWNER-005_AND_MONEY_REPORTS_DESIGN.md) records the delivered Home and Reports changes and the planned management fee collection workflows.
+- [Money Reports layout remediation](MONEY_REPORTS_LAYOUT_REMEDIATION.md) records layout changes and the local browser results.
+- [Home late-fee live remediation](HOME_LATE_FEE_LIVE_REMEDIATION.md) records the verification disposition and links to the browser evidence.
 
 ## Proposed domain and integration changes
 

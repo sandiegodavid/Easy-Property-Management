@@ -560,7 +560,15 @@ class SQLiteMoneyReadTransaction:
 
     def account_page(self, query, after):
         accounts = self._accounts(query)
-        statement = select(accounts)
+        statement = select(
+            accounts,
+            self.locations.c.property_name,
+            self.locations.c.rental_name,
+            self.locations.c.lease_starts_on,
+            self.locations.c.lease_ends_on,
+        ).select_from(
+            accounts.join(self.locations, accounts.c.lease_id == self.locations.c.lease_id)
+        )
         if after:
             statement = statement.where(accounts.c.account_id > after)
         return list(
@@ -584,6 +592,13 @@ EVENT_KINDS = (
 METRIC_SIGNS = {
     Metric.RENT: {"rent_receipt": 1},
     Metric.LATE_FEES: {"late_fee_receipt": 1},
+    Metric.OPERATING_RECEIPTS: {"rent_receipt": 1, "late_fee_receipt": 1},
+    Metric.OPERATING_NET: {
+        "rent_receipt": 1,
+        "late_fee_receipt": 1,
+        "expense": -1,
+        "expense_refund": 1,
+    },
     Metric.EXPENSES: {"expense": 1},
     Metric.REFUNDS: {"expense_refund": 1},
     Metric.NET_EXPENSES: {"expense": 1, "expense_refund": -1},

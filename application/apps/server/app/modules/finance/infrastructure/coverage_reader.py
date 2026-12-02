@@ -53,7 +53,11 @@ class SQLiteFinanceCoverageReader:
             ).where(t.c.lease_id.in_(lease_ids)),
             select(*_deposit_references(lease_ids).c),
         ).subquery()
-        markers = self.marker.grouped_markers(refs)
+        markers = (
+            select(self.marker.grouped_markers(refs))
+            .cte("coverage_accounting_markers")
+            .prefix_with("MATERIALIZED", dialect="sqlite")
+        )
         rent_marker, deposit_marker = markers.alias("rent_marker"), markers.alias("deposit_marker")
         source = (
             contexts.outerjoin(rents, rents.c.lease_term_id == term_id)

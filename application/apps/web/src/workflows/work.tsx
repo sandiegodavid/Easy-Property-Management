@@ -8,7 +8,6 @@ import {
   MaintenancePropertyFilter,
   parseIssueStatuses,
   serializeIssueStatuses,
-  type IssueStatus,
 } from "./maintenance-context";
 import { ConcernFilters } from "./concern-filters";
 import { MaintenanceEvidenceArchive } from "./maintenance-evidence";
@@ -25,9 +24,41 @@ import { TaskCompletion, TaskOutcome } from "./task-controls";
 import { readResult } from "./reads";
 import { WorkCommand } from "./work-command";
 import { WorkRecord } from "./work-records";
+import { useRelatedRecordMeta } from "./task-related-record";
 import { workUrl, type WorkKind } from "./work-links";
 import { IntakeWorkspace } from "./intake";
-import { formatHomeTime, formatHomeSchedule, formatScheduledTime } from "../shared/home-time";
+import { formatHomeTime, formatScheduledTime } from "../shared/home-time";
+
+const ALL_TASK_STATUSES = ["open", "in_progress", "completed", "cancelled"] as const;
+type TaskStatus = (typeof ALL_TASK_STATUSES)[number];
+const DEFAULT_TASK_STATUSES: readonly TaskStatus[] = ["open", "in_progress"];
+const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  open: "Open",
+  in_progress: "In progress",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+function parseTaskStatuses(raw: string | null): TaskStatus[] {
+  if (!raw) return [...DEFAULT_TASK_STATUSES];
+  const parsed = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item): item is TaskStatus => (ALL_TASK_STATUSES as readonly string[]).includes(item));
+  return parsed.length
+    ? ALL_TASK_STATUSES.filter((item) => parsed.includes(item))
+    : [...DEFAULT_TASK_STATUSES];
+}
+
+function serializeTaskStatuses(statuses: readonly TaskStatus[]): string | undefined {
+  if (
+    statuses.length === DEFAULT_TASK_STATUSES.length &&
+    DEFAULT_TASK_STATUSES.every((item) => statuses.includes(item))
+  ) {
+    return undefined;
+  }
+  return statuses.join(",");
+}
 
 export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
   const [params] = useSearchParams();
@@ -85,24 +116,30 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
         </>
       ) : (
         <>
-          <h2>
-            {current === "communication" ? "Conversations" : "Maintenance and owner concerns"}
-          </h2>
-          <p>
-            Recording a conversation does not send a message. Completing a task or appointment does
-            not resolve an issue or verify physical work.
-          </p>
-          <nav className="page-tabs" aria-label="Work views">
-            <Link to="/maintenance">Issues</Link>{" "}
-            <Link to="/maintenance?tab=concerns">Owner concerns</Link>{" "}
-            <Link
-              to="/conversations"
-              aria-current={current === "communication" ? "page" : undefined}
-            >
+          <header className="maintenance-directory-heading">
+            <h2>Conversations</h2>
+            {params.get("entityType") && params.get("entityId") ? (
+              <Link
+                className="concern-create-link"
+                to={`/conversations?workflow=communication.create&entityType=${encodeURIComponent(params.get("entityType")!)}&entityId=${encodeURIComponent(params.get("entityId")!)}`}
+              >
+                Record conversation
+              </Link>
+            ) : (
+              <CommandLinks
+                keys={["communication.create"]}
+                title="Conversation actions"
+                labels={{ "communication.create": "Record conversation" }}
+                asButtons
+                collapsible={false}
+              />
+            )}
+          </header>
+          <nav className="page-tabs" aria-label="Conversation views">
+            <Link to="/conversations" aria-current="page">
               Conversations
-            </Link>{" "}
-            <Link to="/conversations?intake=true">Retained sources</Link>{" "}
-            <Link to="/tasks">Tasks</Link>
+            </Link>
+            <Link to="/conversations?intake=true">Retained sources</Link>
           </nav>
         </>
       )}
@@ -139,7 +176,16 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
   const priority = params.get("priority") ?? undefined;
   const due = params.get("due") ?? undefined;
   const selectedIssueStatuses = kind === "issue" ? parseIssueStatuses(status) : [];
-  const apiIssueStatus = selectedIssueStatuses.length === 1 ? selectedIssueStatuses[0] : undefined;
+  const selectedTaskStatuses = kind === "task" ? parseTaskStatuses(status ?? null) : [];
+  const apiTaskStatus = selectedTaskStatuses.length === 1 ? selectedTaskStatuses[0] : undefined;
+  const taskSummary = useQuery({
+    queryKey: scope.key("task-work-summary"),
+    enabled: kind === "task",
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/tasks/summary", { signal, params: { query: { limitPerBucket: 10 } } }),
+      ),
+  });
   const result = useQuery({
     queryKey: scope.key("work-directory", kind, params.toString()),
     retry: false,
@@ -154,7 +200,12 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   propertyId,
                   cursor,
                   pageSize: 25,
-                  status: apiIssueStatus,
+                  status: selectedIssueStatuses.length === 1 ? selectedIssueStatuses[0] : undefined,
+                  statuses:
+                    selectedIssueStatuses.length > 1 &&
+                    serializeIssueStatuses(selectedIssueStatuses)
+                      ? selectedIssueStatuses
+                      : undefined,
                   spaceId: params.get("spaceId") ?? undefined,
                   reporterRole:
                     (params.get("reporterRole") as
@@ -267,7 +318,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                     query: {
                       pageSize: 25,
                       cursor,
-                      status,
+                      status: apiTaskStatus,
                       priority,
                       due,
                       includeVoided: true,
@@ -289,9 +340,63 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
           kind === "task" ? "completed" : "resolved",
           kind === "concern" ? "dismissed" : "cancelled",
         ];
+  const entityMeta = useRelatedRecordMeta(
+    kind === "communication" && entityType && entityId ? entityType : "",
+    kind === "communication" && entityType && entityId ? entityId : "",
+  );
+  const commExtraFilterCount =
+    (params.get("occurredOnOrAfter") ? 1 : 0) + (params.get("occurredOnOrBefore") ? 1 : 0);
+  const hasCommExtraFilters = commExtraFilterCount > 0;
+  const hasCommFilters = Boolean(
+    status ||
+    propertyId ||
+    params.get("direction") ||
+    params.get("channel") ||
+    hasCommExtraFilters ||
+    params.get("partyId") ||
+    params.get("spaceId") ||
+    params.get("leaseId"),
+  );
+
   return (
     <section aria-label="Work directory">
-      {kind === "communication" && <CommandLinks keys={["communication.create"]} />}
+      {kind === "communication" && entityType && entityId && (
+        <div className="conversation-scope-banner" role="region" aria-label="Filtered record">
+          <div>
+            <span className="conversation-scope-kicker">Filtered to {workLabel(entityType)}</span>
+            <strong>
+              {entityMeta.data?.url ? (
+                <Link to={entityMeta.data.url}>{entityMeta.data.label}</Link>
+              ) : (
+                (entityMeta.data?.label ?? "Loading record…")
+              )}
+            </strong>
+          </div>
+          <div className="conversation-scope-actions">
+            {entityMeta.data?.url && (
+              <Link className="button-link" to={entityMeta.data.url}>
+                ← Back to {workLabel(entityType).toLowerCase()}
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = new URLSearchParams(params);
+                next.delete("entityType");
+                next.delete("entityId");
+                next.delete("cursor");
+                setParams(next, {
+                  state: navigationState,
+                  replace: true,
+                  preventScrollReset: true,
+                });
+              }}
+            >
+              Show all conversations
+            </button>
+          </div>
+        </div>
+      )}
       {kind === "issue" && (
         <IssueStatusCheckboxes
           selected={selectedIssueStatuses}
@@ -315,24 +420,36 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
         <DynamicFilterForm
           key={filterReset}
           onReset={
-            kind === "issue"
+            kind === "issue" || kind === "communication"
               ? (event) => {
                   event.preventDefault();
-                  setParams(
-                    {},
-                    {
-                      state: navigationState,
-                      replace: true,
-                      preventScrollReset: true,
-                      flushSync: true,
-                    },
-                  );
+                  const next = new URLSearchParams();
+                  if (kind === "communication" && entityType && entityId) {
+                    next.set("entityType", entityType);
+                    next.set("entityId", entityId);
+                  }
+                  setParams(next, {
+                    state: navigationState,
+                    replace: true,
+                    preventScrollReset: true,
+                    flushSync: true,
+                  });
                   setFilterReset((value) => value + 1);
                 }
               : undefined
           }
-          className={kind === "issue" ? "maintenance-directory-filters" : undefined}
-          aria-label={kind === "issue" ? "Maintenance filters" : undefined}
+          className={
+            kind === "issue" || kind === "communication"
+              ? "maintenance-directory-filters"
+              : undefined
+          }
+          aria-label={
+            kind === "issue"
+              ? "Maintenance filters"
+              : kind === "communication"
+                ? "Conversation filters"
+                : undefined
+          }
           onSubmit={(event) => {
             event.preventDefault();
             const data = filterFormData(event.currentTarget);
@@ -380,9 +497,9 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
             setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
           }}
         >
-          {kind === "issue" ? (
+          {kind === "issue" || kind === "task" ? (
             <input type="hidden" name="status" value={status ?? ""} />
-          ) : (
+          ) : kind === "communication" ? null : (
             <label>
               Status
               <select name="status" defaultValue={status ?? ""}>
@@ -401,65 +518,79 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
           {kind === "issue" && <MaintenanceFilters />}
           {kind === "communication" && (
             <>
+              <input type="hidden" name="entityType" value={entityType ?? ""} />
+              <input type="hidden" name="entityId" value={entityId ?? ""} />
+              <input type="hidden" name="partyId" value={params.get("partyId") ?? ""} />
+              <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
+              <input type="hidden" name="leaseId" value={params.get("leaseId") ?? ""} />
+              <input
+                type="hidden"
+                name="linkedTaskStatus"
+                value={params.get("linkedTaskStatus") ?? ""}
+              />
               <label>
-                Related entity type
-                <input name="entityType" defaultValue={entityType} />
+                Status
+                <select name="status" defaultValue={status ?? ""}>
+                  <option value="">All statuses</option>
+                  {statuses.map((item) => (
+                    <option key={item} value={item}>
+                      {workLabel(item)}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label>
-                Related entity ID
-                <input name="entityId" defaultValue={entityId} />
-              </label>
-            </>
-          )}
-          {kind === "communication" && (
-            <>
-              {[
-                ["direction", "Direction", ["inbound", "outbound", "internal"]],
-                ["channel", "Channel", ["phone", "email", "sms", "in_person", "letter", "other"]],
-                [
-                  "linkedTaskStatus",
-                  "Follow-up Task status",
-                  ["open", "in_progress", "completed", "cancelled"],
-                ],
-              ].map(([key, title, options]) => (
-                <label key={key as string}>
-                  {title}
-                  <select name={key as string} defaultValue={params.get(key as string) ?? ""}>
-                    <option value="">Any</option>
-                    {(options as string[]).map((option) => (
-                      <option key={option} value={option}>
-                        {workLabel(option)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-              {[
-                ["partyId", "Participant Party ID"],
-                ["spaceId", "Space ID"],
-                ["leaseId", "Lease ID"],
-              ].map(([key, title]) => (
-                <label key={key}>
-                  {title}
-                  <input name={key} maxLength={36} defaultValue={params.get(key) ?? ""} />
-                </label>
-              ))}
-              <label>
-                Recorded from (stored local date)
-                <input
-                  type="date"
-                  name="occurredOnOrAfter"
-                  defaultValue={params.get("occurredOnOrAfter") ?? ""}
-                />
+                Direction
+                <select name="direction" defaultValue={params.get("direction") ?? ""}>
+                  <option value="">Any direction</option>
+                  {["inbound", "outbound", "internal"].map((option) => (
+                    <option key={option} value={option}>
+                      {workLabel(option)}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label>
-                Recorded to (stored local date)
-                <input
-                  type="date"
-                  name="occurredOnOrBefore"
-                  defaultValue={params.get("occurredOnOrBefore") ?? ""}
-                />
+                Channel
+                <select name="channel" defaultValue={params.get("channel") ?? ""}>
+                  <option value="">Any channel</option>
+                  {["phone", "email", "sms", "in_person", "letter", "other"].map((option) => (
+                    <option key={option} value={option}>
+                      {workLabel(option)}
+                    </option>
+                  ))}
+                </select>
               </label>
+              <details className="maintenance-more-filters" open={hasCommExtraFilters}>
+                <summary>
+                  {commExtraFilterCount > 0
+                    ? `More filters (${commExtraFilterCount})`
+                    : "More filters"}
+                </summary>
+                <div className="conversation-more-filters-grid">
+                  <label>
+                    Recorded from
+                    <input
+                      type="date"
+                      name="occurredOnOrAfter"
+                      defaultValue={params.get("occurredOnOrAfter") ?? ""}
+                    />
+                  </label>
+                  <label>
+                    Recorded to
+                    <input
+                      type="date"
+                      name="occurredOnOrBefore"
+                      defaultValue={params.get("occurredOnOrBefore") ?? ""}
+                    />
+                  </label>
+                </div>
+              </details>
+              {hasCommFilters && (
+                <button type="reset" className="maintenance-clear-filters">
+                  Clear filters
+                </button>
+              )}
             </>
           )}
           {kind === "task" && (
@@ -480,9 +611,18 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   Due period
                   <select name="due" defaultValue={due ?? ""}>
                     <option value="">All due dates</option>
-                    <option value="overdue">Overdue</option>
-                    <option value="today">Today</option>
-                    <option value="next7days">Next 7 days</option>
+                    <option value="overdue">
+                      Overdue
+                      {taskSummary.data ? ` (${taskSummary.data.overdueTotal})` : ""}
+                    </option>
+                    <option value="today">
+                      Today
+                      {taskSummary.data ? ` (${taskSummary.data.todayTotal})` : ""}
+                    </option>
+                    <option value="next7days">
+                      Next 7 days
+                      {taskSummary.data ? ` (${taskSummary.data.next7daysTotal})` : ""}
+                    </option>
                     <option value="nodate">No due date</option>
                   </select>
                 </label>
@@ -536,9 +676,9 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
       {result.data &&
         (() => {
           const visibleItems =
-            kind === "issue"
+            kind === "task" && !follow
               ? result.data.items.filter((item) =>
-                  selectedIssueStatuses.includes(item.status as IssueStatus),
+                  selectedTaskStatuses.includes(item.status as TaskStatus),
                 )
               : result.data.items;
           return (
@@ -595,7 +735,13 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   }))}
                 />
               ) : (
-                <ul className={kind === "issue" ? "maintenance-issue-grid" : "work-directory-grid"}>
+                <ul
+                  className={
+                    kind === "issue" || kind === "communication"
+                      ? "maintenance-issue-grid"
+                      : "work-directory-grid"
+                  }
+                >
                   {visibleItems.map((item) => (
                     <li key={item.id}>
                       {kind === "issue" && "reporter" in item ? (
@@ -623,6 +769,36 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                           <p className="maintenance-issue-reported">
                             Recorded {formatHomeTime(item.reportedAtUtc)} ·{" "}
                             {item.reporter.displayName}
+                          </p>
+                        </Link>
+                      ) : kind === "communication" && "channel" in item ? (
+                        <Link
+                          className="maintenance-issue-card conversation-card"
+                          to={workUrl("communication", item.id)}
+                        >
+                          <div className="maintenance-issue-card-heading">
+                            <h3>{item.subject}</h3>
+                            <span
+                              className={`maintenance-issue-status conversation-status-${item.status}`}
+                            >
+                              {workLabel(item.status)}
+                            </span>
+                          </div>
+                          <div className="maintenance-issue-tags">
+                            <span>{workLabel(item.direction)}</span>
+                            <span>{workLabel(item.channel)}</span>
+                            {item.followUpTasks.length > 0 && (
+                              <span>
+                                {item.followUpTasks.length}{" "}
+                                {item.followUpTasks.length === 1 ? "follow-up" : "follow-ups"}
+                              </span>
+                            )}
+                          </div>
+                          {item.body && <p className="conversation-card-body">{item.body}</p>}
+                          <p className="maintenance-issue-reported">
+                            {formatScheduledTime(item.occurredAtUtc, item.occurredTimezone)}
+                            {item.participants.length > 0 &&
+                              ` · ${item.participants.map((p) => p.partyDisplayName).join(", ")}`}
                           </p>
                         </Link>
                       ) : (
@@ -742,8 +918,7 @@ function TaskSummaryBar() {
   const location = useLocation();
   const navigationState: unknown = location.state;
   const follow = params.get("followUps") === "true";
-  const status = params.get("status") ?? "";
-  const due = params.get("due") ?? "";
+  const selected = parseTaskStatuses(params.get("status"));
   const result = useQuery({
     queryKey: scope.key("task-work-summary"),
     queryFn: async ({ signal }) =>
@@ -751,84 +926,67 @@ function TaskSummaryBar() {
         await api.GET("/api/tasks/summary", { signal, params: { query: { limitPerBucket: 10 } } }),
       ),
   });
-  function selectView(view: "all" | "open" | "in_progress" | "waiting" | "completed") {
-    const next = new URLSearchParams(params);
-    next.delete("cursor");
-    next.delete("due");
-    next.delete("state");
-    if (view === "waiting") {
-      next.set("followUps", "true");
-      next.delete("status");
-    } else if (view === "all") {
-      next.delete("followUps");
-      next.delete("status");
-    } else {
-      next.delete("followUps");
-      next.set("status", view);
-    }
-    setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
-  }
-  function toggleDue(bucket: "overdue" | "today" | "next7days") {
+
+  function updateStatuses(nextStatuses: TaskStatus[]) {
     const next = new URLSearchParams(params);
     next.delete("cursor");
     next.delete("followUps");
     next.delete("state");
-    if (status === "completed" || status === "cancelled") next.delete("status");
-    if (due === bucket && !follow) next.delete("due");
-    else next.set("due", bucket);
+    const serialized = serializeTaskStatuses(nextStatuses);
+    if (serialized) next.set("status", serialized);
+    else next.delete("status");
     setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
   }
-  const activeView = follow
-    ? "waiting"
-    : status === "open" || status === "in_progress" || status === "completed"
-      ? status
-      : "all";
+
+  function toggleWaiting(checked: boolean) {
+    const next = new URLSearchParams(params);
+    next.delete("cursor");
+    next.delete("due");
+    next.delete("state");
+    if (checked) {
+      next.set("followUps", "true");
+      next.delete("status");
+    } else {
+      next.delete("followUps");
+    }
+    setParams(next, { state: navigationState, replace: true, preventScrollReset: true });
+  }
+
   return (
-    <section className="task-summary-bar" aria-label="Task views and deadlines">
-      <div className="task-view-pills" role="group" aria-label="Task view">
-        {(
-          [
-            ["all", "All tasks"],
-            ["open", "Open"],
-            ["in_progress", "In progress"],
-            ["waiting", "Waiting"],
-            ["completed", "Completed"],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className="task-filter-chip"
-            aria-pressed={activeView === key}
-            onClick={() => selectView(key)}
-          >
-            {label}
-          </button>
-        ))}
+    <section className="task-summary-bar" aria-label="Task status filters">
+      <div className="relationship-filter" role="group" aria-label="Task status">
+        {ALL_TASK_STATUSES.map((statusKey) => {
+          const checked = !follow && selected.includes(statusKey);
+          return (
+            <label key={statusKey}>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={checked && selected.length === 1}
+                onChange={(event) => {
+                  const base = follow ? [] : selected;
+                  const next = event.target.checked
+                    ? ALL_TASK_STATUSES.filter((item) => item === statusKey || base.includes(item))
+                    : base.filter((item) => item !== statusKey);
+                  updateStatuses(next.length ? next : [statusKey]);
+                }}
+              />{" "}
+              {TASK_STATUS_LABELS[statusKey]}
+            </label>
+          );
+        })}
+        <label>
+          <input
+            type="checkbox"
+            checked={follow}
+            onChange={(event) => toggleWaiting(event.target.checked)}
+          />{" "}
+          Waiting / Follow-ups
+        </label>
       </div>
       {result.data && (
         <>
           <PageAsOf asOf={result.data.asOf} priority={1} />
-          <div className="task-deadline-chips" role="group" aria-label="Deadline summary">
-            {(
-              [
-                ["overdue", "Overdue", result.data.overdueTotal],
-                ["today", "Due today", result.data.todayTotal],
-                ["next7days", "Next 7 days", result.data.next7daysTotal],
-              ] as const
-            ).map(([bucket, label, total]) => (
-              <button
-                key={bucket}
-                type="button"
-                className="task-filter-chip"
-                data-attention={bucket === "overdue" && total > 0 ? "true" : undefined}
-                aria-pressed={!follow && due === bucket}
-                onClick={() => toggleDue(bucket)}
-              >
-                {label} ({total})
-              </button>
-            ))}
-          </div>
           {result.data.dueRemindersTotal > 0 && (
             <div className="task-due-reminders" aria-label="Due reminders">
               <strong>Due reminders ({result.data.dueRemindersTotal}):</strong>{" "}
@@ -837,7 +995,10 @@ function TaskSummaryBar() {
                   {index > 0 ? " · " : ""}
                   <Link to={workUrl("task", item.taskId)}>{item.taskTitle}</Link> (
                   <time dateTime={item.remindAtUtc}>
-                    {formatHomeSchedule({ at: item.remindAtUtc })}
+                    {formatScheduledTime(
+                      item.remindAtUtc,
+                      item.taskDueTimezone ?? item.taskFollowUpTimezone ?? "",
+                    )}
                   </time>
                   )
                 </span>

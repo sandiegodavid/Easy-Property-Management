@@ -165,7 +165,7 @@ test("money, work, leasing, category and Intake forms share contextual action-ro
       await expect(buttons.nth(0)).toHaveAttribute("type", "submit");
       await expect(buttons.nth(1)).toHaveText("Save and close");
       await expect(buttons.nth(1)).toHaveAttribute("type", "button");
-      await expect(buttons.nth(2)).toHaveText("Discard…");
+      await expect(buttons.nth(2)).toHaveText("Discard changes");
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
         const primary = (await buttons.nth(0).boundingBox())!;

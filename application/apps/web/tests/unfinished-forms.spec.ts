@@ -46,7 +46,7 @@ test("incomplete forms can save and close, resume editing, and discard without c
     "Only a saved name",
   );
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Discard…", exact: true }).click();
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/recovery$/);
   await expect(card).toHaveCount(0);
 });
@@ -84,8 +84,8 @@ test("discarding a never-delivered submission fences its original key", async ({
   await expect(page.getByRole("region", { name: "Submission needs checking" })).toBeVisible();
   await expect(page.getByLabel("Display name (required)", { exact: true })).not.toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Discard…", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/recovery$/);
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page).toHaveURL(/\/properties$/);
   const delayed = await request.post("/api/properties", { data: body });
   expect(delayed.status(), await delayed.text()).toBe(409);
   expect((await delayed.json()) as { detail: { code: string } }).toMatchObject({

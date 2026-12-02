@@ -713,7 +713,7 @@ test("a complete Lease draft is created through its saved command contract", asy
   const f = await fixture(request);
   await page.goto(`/leasing?workflow=lease.create&spaceId=${f.property.spaces[0].id}`);
   await expect(page.getByLabel("Rental (required)")).toHaveValue(f.property.spaces[0].id);
-  await expect(page.getByLabel("Last covered day", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Lease end date", { exact: true })).toBeVisible();
   const leaseStart = page.getByLabel("Lease starts on (required)");
   const occupancyStart = page.getByLabel("Occupancy starts on (required)");
   const participantStart = page.getByLabel("Starts on", { exact: true });
@@ -935,7 +935,7 @@ test("standalone lease draft picks a named property, rental and tenant and saves
   await expect(leaseType).toHaveValue("residential");
   await page.getByLabel("Lease starts on (required)").fill(f.today);
   await page.getByLabel("Occupancy starts on (required)").fill(f.today);
-  const leaseEnd = page.getByLabel("Last covered day", { exact: true });
+  const leaseEnd = page.getByLabel("Lease end date", { exact: true });
   const participantEnd = page.getByLabel("Ends on", { exact: true });
   const followingDay = new Date(`${f.today}T00:00:00Z`);
   followingDay.setUTCDate(followingDay.getUTCDate() + 1);
@@ -1398,10 +1398,20 @@ test("inspection template, correction and comparison forms preserve their own li
   const reports = await request.get(`/api/leases/${f.lease.id}/condition-reports`);
   const items = ((await reports.json()) as Schemas["ReportListResponse"]).reports;
   expect(items.find((r) => r.id === draft.id)?.status).toBe("finalized");
-  expect(items.find((r) => r.supersedesReportId === draft.id)?.status).toBe("draft");
-  expect(items.find((r) => r.supersedesReportId === draft.id)?.conductedBy).toBe(
-    "Corrected operator",
-  );
+  const correction = items.find((r) => r.supersedesReportId === draft.id)!;
+  expect(correction.status).toBe("draft");
+  expect(correction.conductedBy).toBe("Corrected operator");
+  await page.goto(`/leasing?workflow=inspection.report.acknowledge&target=${correction.id}`);
+  await page.getByLabel("Status (required)").selectOption("not_requested");
+  await save(page, "Record inspection acknowledgments");
+  await page.goto(`/leasing?workflow=inspection.report.finalize&target=${correction.id}`);
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
+  await save(page, "Finalize corrected inspection");
+  const history = (await (
+    await request.get(`/api/leases/${f.lease.id}/condition-reports`)
+  ).json()) as Schemas["ReportListResponse"];
+  expect(history.reports.find((r) => r.id === draft.id)?.status).toBe("superseded");
+  expect(history.reports.find((r) => r.id === correction.id)?.status).toBe("finalized");
   await page.goto(`/leasing?workflow=inspection.comparison.review&target=${f.lease.id}`);
   await expect(
     page.getByText(
@@ -1446,8 +1456,10 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   expect(ended.ok(), await ended.text()).toBe(true);
   await page.goto(`/leases/${f.lease.id}`);
   await expect(
-    page.getByRole("link", { name: "Review deposit settlement", exact: true }),
-  ).toHaveAttribute("href", `/money?tab=deposits&leaseId=${f.lease.id}`);
+    page
+      .getByRole("region", { name: "Move-out and lease ending" })
+      .getByRole("link", { name: "Set up deposit account", exact: true }),
+  ).toHaveAttribute("href", `/money?workflow=finance.deposit_account.create&leaseId=${f.lease.id}`);
   await page.getByRole("link", { name: "Start move-out inspection", exact: true }).click();
   await expect(page.getByLabel("Report kind (required)")).toHaveValue("post_move_out");
   await page.getByLabel("Walkthrough on (required)").fill(moveOut);
@@ -1472,7 +1484,7 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   await page.getByLabel("Status (required)").selectOption("not_requested");
   await save(page, "Record inspection acknowledgments");
   await page.goto(`/leasing?workflow=inspection.report.finalize&target=${post.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
   await save(page, "Finalize inspection");
   await page.goto(`/leases/${f.lease.id}`);
   await page.getByRole("button", { name: "Review condition comparison", exact: true }).click();
@@ -1490,6 +1502,8 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   await save(page, "Review condition comparison");
   const current = await request.get(`/api/leases/${f.lease.id}`);
   expect(((await current.json()) as Schemas["LeaseResponse"]).status).toBe("ended");
+  const deposit = await request.get(`/api/leases/${f.lease.id}/security-deposit`);
+  expect(deposit.status()).toBe(404);
 });
 
 test("a stale Space timeline preserves lease inputs for explicit review", async ({

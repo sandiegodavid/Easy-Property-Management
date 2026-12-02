@@ -144,15 +144,43 @@
             "title": "Detailroute",
             "type": "string"
           },
+          "leaseEndsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseendson"
+          },
           "leaseId": {
             "format": "uuid",
             "title": "Leaseid",
+            "type": "string"
+          },
+          "leaseStartsOn": {
+            "format": "date",
+            "title": "Leasestartson",
             "type": "string"
           },
           "propertyId": {
             "format": "uuid",
             "title": "Propertyid",
             "type": "string"
+          },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
           },
           "receipts": {
             "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$",
@@ -168,6 +196,17 @@
             "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$",
             "title": "Refunds",
             "type": "string"
+          },
+          "rentalName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalname"
           },
           "requiresReview": {
             "title": "Requiresreview",
@@ -234,7 +273,11 @@
           "approvedRefundDue",
           "unresolved",
           "requiresReview",
-          "detailRoute"
+          "detailRoute",
+          "propertyName",
+          "rentalName",
+          "leaseStartsOn",
+          "leaseEndsOn"
         ],
         "title": "AccountResponse",
         "type": "object"
@@ -1997,6 +2040,7 @@
               "emergency",
               "urgent",
               "overdue",
+              "unpaid_late_fee",
               "due_today",
               "follow_up_due",
               "reminder_due",
@@ -2044,6 +2088,7 @@
             "discriminator": {
               "mapping": {
                 "coverage": "#/components/schemas/CoverageSource",
+                "late_fee_assessment": "#/components/schemas/LateFeeSource",
                 "lease": "#/components/schemas/LeaseSource",
                 "maintenance_appointment": "#/components/schemas/AppointmentSource",
                 "maintenance_issue": "#/components/schemas/IssueSource",
@@ -2060,6 +2105,9 @@
               },
               {
                 "$ref": "#/components/schemas/RentSource"
+              },
+              {
+                "$ref": "#/components/schemas/LateFeeSource"
               },
               {
                 "$ref": "#/components/schemas/IssueSource"
@@ -10212,6 +10260,48 @@
         "title": "CurrentSourceState",
         "type": "object"
       },
+      "DeductionEvidenceIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "blocking": {
+            "title": "Blocking",
+            "type": "boolean"
+          },
+          "code": {
+            "enum": [
+              "missing",
+              "file_unavailable",
+              "source_unavailable",
+              "source_ineligible"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "label",
+          "message",
+          "blocking"
+        ],
+        "title": "DeductionEvidenceIssue",
+        "type": "object"
+      },
       "DeductionInput": {
         "additionalProperties": false,
         "properties": {
@@ -10373,6 +10463,13 @@
             "title": "Evidence",
             "type": "array"
           },
+          "evidenceIssues": {
+            "items": {
+              "$ref": "#/components/schemas/DeductionEvidenceIssue"
+            },
+            "title": "Evidenceissues",
+            "type": "array"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -10410,7 +10507,8 @@
           "createdAt",
           "updatedAt",
           "sources",
-          "evidence"
+          "evidence",
+          "evidenceIssues"
         ],
         "title": "DeductionResponse",
         "type": "object"
@@ -10531,6 +10629,17 @@
               }
             ],
             "title": "Outstandingamount"
+          },
+          "sourceHref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcehref"
           },
           "sourceId": {
             "format": "uuid",
@@ -10664,6 +10773,17 @@
               }
             ],
             "title": "Outstandingamount"
+          },
+          "sourceHref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcehref"
           },
           "sourceId": {
             "format": "uuid",
@@ -10937,6 +11057,282 @@
         "title": "DepositConflictResponse",
         "type": "object"
       },
+      "DepositDirectoryItem": {
+        "additionalProperties": false,
+        "properties": {
+          "activeReceivedAmount": {
+            "title": "Activereceivedamount",
+            "type": "string"
+          },
+          "activeRefundedAmount": {
+            "title": "Activerefundedamount",
+            "type": "string"
+          },
+          "actualMoveOutOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualmoveouton"
+          },
+          "agreedAmount": {
+            "title": "Agreedamount",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "deadlineState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "due",
+                  "due_today",
+                  "overdue",
+                  "complete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadlinestate"
+          },
+          "depositAccountRevision": {
+            "title": "Depositaccountrevision",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "leaseEndsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseendson"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "leaseStartsOn": {
+            "format": "date",
+            "title": "Leasestartson",
+            "type": "string"
+          },
+          "leaseStatus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "executed",
+                  "ended",
+                  "terminated",
+                  "void"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leasestatus"
+          },
+          "leaseTermId": {
+            "format": "uuid",
+            "title": "Leasetermid",
+            "type": "string"
+          },
+          "propertyId": {
+            "format": "uuid",
+            "title": "Propertyid",
+            "type": "string"
+          },
+          "propertyLocalDate": {
+            "format": "date",
+            "title": "Propertylocaldate",
+            "type": "string"
+          },
+          "propertyName": {
+            "title": "Propertyname",
+            "type": "string"
+          },
+          "queueAmount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queueamount"
+          },
+          "queueReason": {
+            "enum": [
+              "continue_settlement",
+              "review_evidence",
+              "review_draft",
+              "additional_receipts",
+              "excess_refunds",
+              "completed_balance",
+              "view_completed",
+              "record_refund",
+              "complete_settlement",
+              "replace_settlement",
+              "prepare_settlement",
+              "received_overage",
+              "record_payment",
+              "view_account"
+            ],
+            "title": "Queuereason",
+            "type": "string"
+          },
+          "queueStage": {
+            "enum": [
+              "needs_review",
+              "refund_due",
+              "ready_to_complete",
+              "ready_for_settlement",
+              "to_collect",
+              "holding",
+              "completed"
+            ],
+            "title": "Queuestage",
+            "type": "string"
+          },
+          "rentalName": {
+            "title": "Rentalname",
+            "type": "string"
+          },
+          "replacementSourceSettlementId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacementsourcesettlementid"
+          },
+          "settlementDueOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlementdueon"
+          },
+          "settlementHistory": {
+            "items": {
+              "$ref": "#/components/schemas/DepositSettlementHistoryItem"
+            },
+            "title": "Settlementhistory",
+            "type": "array"
+          },
+          "settlementId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlementid"
+          },
+          "settlementStatus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "approved",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlementstatus"
+          },
+          "spaceId": {
+            "format": "uuid",
+            "title": "Spaceid",
+            "type": "string"
+          },
+          "unresolvedBalance": {
+            "title": "Unresolvedbalance",
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          },
+          "varianceAmount": {
+            "title": "Varianceamount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "depositAccountRevision",
+          "id",
+          "leaseId",
+          "leaseTermId",
+          "propertyId",
+          "spaceId",
+          "agreedAmount",
+          "currencyCode",
+          "activeReceivedAmount",
+          "activeRefundedAmount",
+          "varianceAmount",
+          "unresolvedBalance",
+          "createdAt",
+          "updatedAt",
+          "propertyName",
+          "rentalName",
+          "leaseStartsOn",
+          "leaseEndsOn",
+          "settlementDueOn",
+          "propertyLocalDate",
+          "queueStage",
+          "queueReason",
+          "queueAmount"
+        ],
+        "title": "DepositDirectoryItem",
+        "type": "object"
+      },
       "DepositInput": {
         "additionalProperties": false,
         "properties": {
@@ -10998,6 +11394,18 @@
             "title": "Activerefundedamount",
             "type": "string"
           },
+          "actualMoveOutOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualmoveouton"
+          },
           "agreedAmount": {
             "title": "Agreedamount",
             "type": "string"
@@ -11043,6 +11451,24 @@
             "title": "Leaseid",
             "type": "string"
           },
+          "leaseStatus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "executed",
+                  "ended",
+                  "terminated",
+                  "void"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leasestatus"
+          },
           "leaseTermId": {
             "format": "uuid",
             "title": "Leasetermid",
@@ -11057,6 +11483,25 @@
             "format": "uuid",
             "title": "Propertyid",
             "type": "string"
+          },
+          "replacementSourceSettlementId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacementsourcesettlementid"
+          },
+          "settlementHistory": {
+            "items": {
+              "$ref": "#/components/schemas/DepositSettlementHistoryItem"
+            },
+            "title": "Settlementhistory",
+            "type": "array"
           },
           "settlementId": {
             "anyOf": [
@@ -11221,7 +11666,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/DepositResponse"
+              "$ref": "#/components/schemas/DepositDirectoryItem"
             },
             "title": "Items",
             "type": "array"
@@ -11236,13 +11681,237 @@
               }
             ],
             "title": "Nextcursor"
+          },
+          "queueCounts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "needs_review",
+                "refund_due",
+                "ready_to_complete",
+                "ready_for_settlement",
+                "to_collect",
+                "holding",
+                "completed"
+              ]
+            },
+            "title": "Queuecounts",
+            "type": "object"
           }
         },
         "required": [
           "items",
-          "nextCursor"
+          "nextCursor",
+          "queueCounts"
         ],
         "title": "DepositPageResponse",
+        "type": "object"
+      },
+      "DepositReceiptHistoryItem": {
+        "additionalProperties": false,
+        "properties": {
+          "accountId": {
+            "format": "uuid",
+            "title": "Accountid",
+            "type": "string"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "capturedBySettlementId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capturedbysettlementid"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "lifecycleStatus": {
+            "enum": [
+              "active",
+              "voided"
+            ],
+            "title": "Lifecyclestatus",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "receivedByKind": {
+            "enum": [
+              "local_operator",
+              "party"
+            ],
+            "title": "Receivedbykind",
+            "type": "string"
+          },
+          "receivedByName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedbyname"
+          },
+          "receivedByPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedbypartyid"
+          },
+          "receivedFromName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedfromname"
+          },
+          "receivedFromPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedfrompartyid"
+          },
+          "receivedOn": {
+            "format": "date",
+            "title": "Receivedon",
+            "type": "string"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "replacedByReceiptId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacedbyreceiptid"
+          },
+          "replacesReceiptId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacesreceiptid"
+          },
+          "voidReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidreason"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "accountId",
+          "idempotencyKey",
+          "receivedOn",
+          "amount",
+          "currencyCode",
+          "receivedFromPartyId",
+          "receivedFromName",
+          "receivedByKind",
+          "receivedByPartyId",
+          "receivedByName",
+          "reference",
+          "notes",
+          "replacesReceiptId",
+          "voidedAt",
+          "voidReason",
+          "createdAt",
+          "lifecycleStatus",
+          "capturedBySettlementId"
+        ],
+        "title": "DepositReceiptHistoryItem",
         "type": "object"
       },
       "DepositResponse": {
@@ -11255,6 +11924,18 @@
           "activeRefundedAmount": {
             "title": "Activerefundedamount",
             "type": "string"
+          },
+          "actualMoveOutOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualmoveouton"
           },
           "agreedAmount": {
             "title": "Agreedamount",
@@ -11301,6 +11982,24 @@
             "title": "Leaseid",
             "type": "string"
           },
+          "leaseStatus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "executed",
+                  "ended",
+                  "terminated",
+                  "void"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leasestatus"
+          },
           "leaseTermId": {
             "format": "uuid",
             "title": "Leasetermid",
@@ -11310,6 +12009,25 @@
             "format": "uuid",
             "title": "Propertyid",
             "type": "string"
+          },
+          "replacementSourceSettlementId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacementsourcesettlementid"
+          },
+          "settlementHistory": {
+            "items": {
+              "$ref": "#/components/schemas/DepositSettlementHistoryItem"
+            },
+            "title": "Settlementhistory",
+            "type": "array"
           },
           "settlementId": {
             "anyOf": [
@@ -11375,6 +12093,95 @@
           "updatedAt"
         ],
         "title": "DepositResponse",
+        "type": "object"
+      },
+      "DepositSettlementHistoryItem": {
+        "additionalProperties": false,
+        "properties": {
+          "approvedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approvedat"
+          },
+          "completedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completedat"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "approved",
+              "completed",
+              "voided"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "updatedAt",
+          "createdAt",
+          "approvedAt",
+          "completedAt",
+          "voidedAt",
+          "reason"
+        ],
+        "title": "DepositSettlementHistoryItem",
         "type": "object"
       },
       "DesignateInput": {
@@ -13534,6 +14341,17 @@
             "title": "Amountminor",
             "type": "integer"
           },
+          "paymentMethodKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paymentmethodkind"
+          },
           "receiptId": {
             "format": "uuid",
             "title": "Receiptid",
@@ -13586,6 +14404,11 @@
             "const": "USD",
             "title": "Currencycode",
             "type": "string"
+          },
+          "daysOverdue": {
+            "default": 0,
+            "title": "Daysoverdue",
+            "type": "integer"
           },
           "dueOn": {
             "format": "date",
@@ -13653,10 +14476,31 @@
             "title": "Periodstartson",
             "type": "string"
           },
+          "prepaidCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RentPrepaidCheckSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "propertyId": {
             "format": "uuid",
             "title": "Propertyid",
             "type": "string"
+          },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
           },
           "prorationDenominatorDays": {
             "anyOf": [
@@ -13688,6 +14532,28 @@
             "minimum": 0.0,
             "title": "Rentledgerrevision",
             "type": "integer"
+          },
+          "rentalKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalkind"
+          },
+          "rentalName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalname"
           },
           "responsibilityBoundaryOn": {
             "anyOf": [
@@ -13827,6 +14693,11 @@
       "ExpectationPageResponse": {
         "additionalProperties": false,
         "properties": {
+          "asOf": {
+            "format": "date-time",
+            "title": "Asof",
+            "type": "string"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/ExpectationResponse"
@@ -13847,6 +14718,7 @@
           }
         },
         "required": [
+          "asOf",
           "items",
           "nextCursor"
         ],
@@ -13876,6 +14748,11 @@
             "const": "USD",
             "title": "Currencycode",
             "type": "string"
+          },
+          "daysOverdue": {
+            "default": 0,
+            "title": "Daysoverdue",
+            "type": "integer"
           },
           "dueOn": {
             "format": "date",
@@ -13938,10 +14815,31 @@
             "title": "Periodstartson",
             "type": "string"
           },
+          "prepaidCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RentPrepaidCheckSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "propertyId": {
             "format": "uuid",
             "title": "Propertyid",
             "type": "string"
+          },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
           },
           "prorationDenominatorDays": {
             "anyOf": [
@@ -13968,6 +14866,28 @@
           "receivedAmountMinor": {
             "title": "Receivedamountminor",
             "type": "integer"
+          },
+          "rentalKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalkind"
+          },
+          "rentalName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalname"
           },
           "responsibilityBoundaryOn": {
             "anyOf": [
@@ -16753,6 +17673,7 @@
             "discriminator": {
               "mapping": {
                 "coverage": "#/components/schemas/CoverageSource",
+                "late_fee_assessment": "#/components/schemas/LateFeeSource",
                 "lease": "#/components/schemas/LeaseSource",
                 "maintenance_appointment": "#/components/schemas/AppointmentSource",
                 "maintenance_issue": "#/components/schemas/IssueSource",
@@ -16769,6 +17690,9 @@
               },
               {
                 "$ref": "#/components/schemas/RentSource"
+              },
+              {
+                "$ref": "#/components/schemas/LateFeeSource"
               },
               {
                 "$ref": "#/components/schemas/IssueSource"
@@ -16829,6 +17753,7 @@
             "enum": [
               "review_task",
               "record_payment",
+              "review_late_fee",
               "review_issue",
               "review_report",
               "review_concern",
@@ -17014,6 +17939,16 @@
             "title": "Key",
             "type": "string"
           },
+          "lateFees": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeLateFees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "nextAction": {
             "$ref": "#/components/schemas/HomeAction"
           },
@@ -17085,6 +18020,7 @@
             "discriminator": {
               "mapping": {
                 "coverage": "#/components/schemas/CoverageSource",
+                "late_fee_assessment": "#/components/schemas/LateFeeSource",
                 "lease": "#/components/schemas/LeaseSource",
                 "maintenance_appointment": "#/components/schemas/AppointmentSource",
                 "maintenance_issue": "#/components/schemas/IssueSource",
@@ -17101,6 +18037,9 @@
               },
               {
                 "$ref": "#/components/schemas/RentSource"
+              },
+              {
+                "$ref": "#/components/schemas/LateFeeSource"
               },
               {
                 "$ref": "#/components/schemas/IssueSource"
@@ -17199,6 +18138,58 @@
           "provenance"
         ],
         "title": "HomeItem",
+        "type": "object"
+      },
+      "HomeLateFeeLink": {
+        "additionalProperties": false,
+        "properties": {
+          "assessedOn": {
+            "format": "date",
+            "title": "Assessedon",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "assessedOn"
+        ],
+        "title": "HomeLateFeeLink",
+        "type": "object"
+      },
+      "HomeLateFees": {
+        "additionalProperties": false,
+        "properties": {
+          "matchingTotal": {
+            "exclusiveMinimum": 0.0,
+            "title": "Matchingtotal",
+            "type": "integer"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/HomeLateFeeLink"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Preview",
+            "type": "array"
+          },
+          "remainingMinor": {
+            "exclusiveMinimum": 0.0,
+            "title": "Remainingminor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "remainingMinor",
+          "matchingTotal",
+          "preview"
+        ],
+        "title": "HomeLateFees",
         "type": "object"
       },
       "HomeProblem": {
@@ -19515,6 +20506,17 @@
             ],
             "title": "Processingacknowledgmentreason"
           },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
+          },
           "remainingBalanceMinor": {
             "minimum": 0.0,
             "title": "Remainingbalanceminor",
@@ -19524,6 +20526,17 @@
             "format": "uuid",
             "title": "Rentexpectationid",
             "type": "string"
+          },
+          "rentalName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalname"
           },
           "replacedByAssessmentId": {
             "anyOf": [
@@ -19896,6 +20909,11 @@
       "LateFeeAssessmentPageResponse": {
         "additionalProperties": false,
         "properties": {
+          "asOf": {
+            "format": "date-time",
+            "title": "Asof",
+            "type": "string"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/LateFeeAssessmentListItemResponse"
@@ -19916,6 +20934,7 @@
           }
         },
         "required": [
+          "asOf",
           "items",
           "nextCursor"
         ],
@@ -21665,6 +22684,27 @@
           "allocations"
         ],
         "title": "LateFeeReceiptResponse",
+        "type": "object"
+      },
+      "LateFeeSource": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "late_fee_assessment",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "title": "LateFeeSource",
         "type": "object"
       },
       "LateFeeWaiverResponse": {
@@ -23804,6 +24844,8 @@
         "enum": [
           "rentReceived",
           "lateFeesReceived",
+          "operatingReceipts",
+          "operatingReceiptsLessNetExpenses",
           "expensesPaid",
           "expenseRefundsReceived",
           "netRecordedExpenses",
@@ -24266,10 +25308,10 @@
           "metric": {
             "enum": [
               "rentReceived",
-              "expensesPaid",
-              "expenseRefundsReceived",
+              "lateFeesReceived",
+              "operatingReceipts",
               "netRecordedExpenses",
-              "operatingRemainder"
+              "recordedDepositObligation"
             ],
             "title": "Metric",
             "type": "string"
@@ -24369,6 +25411,98 @@
           "attempt"
         ],
         "title": "NightlyLateFeeStatusResponse",
+        "type": "object"
+      },
+      "ObservationPatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cleanlinessState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "clean",
+                  "needs_cleaning",
+                  "not_assessed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanlinessstate"
+          },
+          "conditionState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "good",
+                  "fair",
+                  "poor",
+                  "damaged",
+                  "missing",
+                  "not_tested",
+                  "not_applicable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditionstate"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "isCompleted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iscompleted"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "observedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedon"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey"
+        ],
+        "title": "ObservationPatchRequest",
         "type": "object"
       },
       "ObservationRequest": {
@@ -24933,6 +26067,16 @@
             "title": "Net Recorded Expenses",
             "type": "string"
           },
+          "operating_receipts": {
+            "default": "0.00",
+            "title": "Operating Receipts",
+            "type": "string"
+          },
+          "operating_receipts_less_net_expenses": {
+            "default": "0.00",
+            "title": "Operating Receipts Less Net Expenses",
+            "type": "string"
+          },
           "operating_remainder": {
             "title": "Operating Remainder",
             "type": "string"
@@ -24998,6 +26142,16 @@
             "title": "Netrecordedexpenses",
             "type": "string"
           },
+          "operatingReceipts": {
+            "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$",
+            "title": "Operatingreceipts",
+            "type": "string"
+          },
+          "operatingReceiptsLessNetExpenses": {
+            "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$",
+            "title": "Operatingreceiptslessnetexpenses",
+            "type": "string"
+          },
           "operatingRemainder": {
             "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$",
             "title": "Operatingremainder",
@@ -25020,6 +26174,8 @@
           "expenseRefundsReceived",
           "netRecordedExpenses",
           "operatingRemainder",
+          "operatingReceipts",
+          "operatingReceiptsLessNetExpenses",
           "rentReceiptCount",
           "lateFeeReceiptCount",
           "expenseCount",
@@ -27939,6 +29095,307 @@
         "title": "PreferenceResponse",
         "type": "object"
       },
+      "PrepaidCheckDetailResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "amountMinor": {
+            "title": "Amountminor",
+            "type": "integer"
+          },
+          "canDeposit": {
+            "title": "Candeposit",
+            "type": "boolean"
+          },
+          "checkDatedOn": {
+            "format": "date",
+            "title": "Checkdatedon",
+            "type": "string"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "depositEligibility": {
+            "enum": [
+              "not_yet_eligible",
+              "eligible",
+              "not_applicable"
+            ],
+            "title": "Depositeligibility",
+            "type": "string"
+          },
+          "depositedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depositedon"
+          },
+          "expectation": {
+            "$ref": "#/components/schemas/ExpectationSummary"
+          },
+          "expectationId": {
+            "title": "Expectationid",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "leaseId": {
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "linkableReceipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maskedReference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maskedreference"
+          },
+          "nextDepositAction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "deposit",
+                  "link_receipt",
+                  "upcoming",
+                  "rent_paid",
+                  "rent_partially_paid",
+                  "payer_inactive",
+                  "rent_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextdepositaction"
+          },
+          "payerPartyId": {
+            "title": "Payerpartyid",
+            "type": "string"
+          },
+          "propertyId": {
+            "title": "Propertyid",
+            "type": "string"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receiptId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptid"
+          },
+          "receivedOn": {
+            "format": "date",
+            "title": "Receivedon",
+            "type": "string"
+          },
+          "reminderStatus": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "acknowledged",
+                  "dismissed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reminderstatus"
+          },
+          "reminderTaskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remindertaskid"
+          },
+          "rentPaid": {
+            "title": "Rentpaid",
+            "type": "boolean"
+          },
+          "replacedByPrepaidCheckId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacedbyprepaidcheckid"
+          },
+          "replacementReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacementreason"
+          },
+          "replacesPrepaidCheckId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacesprepaidcheckid"
+          },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "returnedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedreason"
+          },
+          "spaceId": {
+            "title": "Spaceid",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "scheduled",
+              "deposited",
+              "returned",
+              "voided",
+              "replaced"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "string"
+          },
+          "voidReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidreason"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "expectationId",
+          "leaseId",
+          "propertyId",
+          "spaceId",
+          "payerPartyId",
+          "receivedOn",
+          "checkDatedOn",
+          "amountMinor",
+          "currencyCode",
+          "maskedReference",
+          "status",
+          "receiptId",
+          "depositedOn",
+          "returnedOn",
+          "returnedReason",
+          "voidedAt",
+          "voidReason",
+          "replacesPrepaidCheckId",
+          "replacedByPrepaidCheckId",
+          "replacementReason",
+          "reminderTaskId",
+          "reminderStatus",
+          "createdAt",
+          "updatedAt",
+          "depositEligibility",
+          "expectation",
+          "receipt",
+          "canDeposit",
+          "linkableReceipt",
+          "rentPaid"
+        ],
+        "title": "PrepaidCheckDetailResponse",
+        "type": "object"
+      },
       "PrepaidCheckMutationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -28006,6 +29463,26 @@
               }
             ],
             "title": "Maskedreference"
+          },
+          "nextDepositAction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "deposit",
+                  "link_receipt",
+                  "upcoming",
+                  "rent_paid",
+                  "rent_partially_paid",
+                  "payer_inactive",
+                  "rent_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextdepositaction"
           },
           "operationId": {
             "format": "uuid",
@@ -28306,6 +29783,26 @@
               }
             ],
             "title": "Maskedreference"
+          },
+          "nextDepositAction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "deposit",
+                  "link_receipt",
+                  "upcoming",
+                  "rent_paid",
+                  "rent_partially_paid",
+                  "payer_inactive",
+                  "rent_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextdepositaction"
           },
           "payerPartyId": {
             "title": "Payerpartyid",
@@ -33964,6 +35461,77 @@
         "title": "RentAllocationInput",
         "type": "object"
       },
+      "RentPrepaidCheckSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "checkDatedOn": {
+            "format": "date",
+            "title": "Checkdatedon",
+            "type": "string"
+          },
+          "depositedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depositedon"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "status": {
+            "enum": [
+              "scheduled",
+              "deposited",
+              "returned",
+              "voided"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "checkDatedOn",
+          "depositedOn",
+          "returnedOn",
+          "voidedAt"
+        ],
+        "title": "RentPrepaidCheckSummary",
+        "type": "object"
+      },
       "RentSource": {
         "additionalProperties": false,
         "properties": {
@@ -36454,6 +38022,38 @@
         "title": "SettingsResponse",
         "type": "object"
       },
+      "SettlementApprovalBlocker": {
+        "additionalProperties": false,
+        "properties": {
+          "deductionId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deductionid"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "deductionId",
+          "message"
+        ],
+        "title": "SettlementApprovalBlocker",
+        "type": "object"
+      },
       "SettlementInput": {
         "additionalProperties": false,
         "properties": {
@@ -36559,6 +38159,25 @@
             "title": "Accountid",
             "type": "string"
           },
+          "actualMoveOutOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualmoveouton"
+          },
+          "approvalBlockers": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementApprovalBlocker"
+            },
+            "title": "Approvalblockers",
+            "type": "array"
+          },
           "approvedAt": {
             "anyOf": [
               {
@@ -36662,12 +38281,41 @@
             "title": "Id",
             "type": "string"
           },
+          "includedReceipts": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementReceiptSummary"
+            },
+            "title": "Includedreceipts",
+            "type": "array"
+          },
           "inspectionWarnings": {
             "items": {
               "type": "string"
             },
             "title": "Inspectionwarnings",
             "type": "array"
+          },
+          "leaseEndsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseendson"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "leaseStartsOn": {
+            "format": "date",
+            "title": "Leasestartson",
+            "type": "string"
           },
           "legalRuleReference": {
             "anyOf": [
@@ -36685,6 +38333,25 @@
             "title": "Operationid",
             "type": "string"
           },
+          "propertyName": {
+            "title": "Propertyname",
+            "type": "string"
+          },
+          "propertyTimeZone": {
+            "title": "Propertytimezone",
+            "type": "string"
+          },
+          "proposedReceiptTotal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposedreceipttotal"
+          },
           "receiptTotal": {
             "anyOf": [
               {
@@ -36695,6 +38362,13 @@
               }
             ],
             "title": "Receipttotal"
+          },
+          "receiptsOutsideApproval": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementReceiptSummary"
+            },
+            "title": "Receiptsoutsideapproval",
+            "type": "array"
           },
           "refundDue": {
             "anyOf": [
@@ -36713,6 +38387,10 @@
             },
             "title": "Refunds",
             "type": "array"
+          },
+          "rentalName": {
+            "title": "Rentalname",
+            "type": "string"
           },
           "replacedBySettlementId": {
             "anyOf": [
@@ -36807,6 +38485,17 @@
         "required": [
           "id",
           "accountId",
+          "leaseId",
+          "propertyName",
+          "rentalName",
+          "actualMoveOutOn",
+          "leaseStartsOn",
+          "leaseEndsOn",
+          "propertyTimeZone",
+          "proposedReceiptTotal",
+          "approvalBlockers",
+          "includedReceipts",
+          "receiptsOutsideApproval",
           "status",
           "settlementDueOn",
           "legalRuleReference",
@@ -36918,6 +38607,44 @@
         "title": "SettlementPatchInput",
         "type": "object"
       },
+      "SettlementReceiptSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "payer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payer"
+          },
+          "receivedOn": {
+            "format": "date",
+            "title": "Receivedon",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "receivedOn",
+          "amount",
+          "payer"
+        ],
+        "title": "SettlementReceiptSummary",
+        "type": "object"
+      },
       "SettlementResponse": {
         "additionalProperties": false,
         "properties": {
@@ -36925,6 +38652,25 @@
             "format": "uuid",
             "title": "Accountid",
             "type": "string"
+          },
+          "actualMoveOutOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actualmoveouton"
+          },
+          "approvalBlockers": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementApprovalBlocker"
+            },
+            "title": "Approvalblockers",
+            "type": "array"
           },
           "approvedAt": {
             "anyOf": [
@@ -37025,12 +38771,41 @@
             "title": "Id",
             "type": "string"
           },
+          "includedReceipts": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementReceiptSummary"
+            },
+            "title": "Includedreceipts",
+            "type": "array"
+          },
           "inspectionWarnings": {
             "items": {
               "type": "string"
             },
             "title": "Inspectionwarnings",
             "type": "array"
+          },
+          "leaseEndsOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseendson"
+          },
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "leaseStartsOn": {
+            "format": "date",
+            "title": "Leasestartson",
+            "type": "string"
           },
           "legalRuleReference": {
             "anyOf": [
@@ -37043,6 +38818,25 @@
             ],
             "title": "Legalrulereference"
           },
+          "propertyName": {
+            "title": "Propertyname",
+            "type": "string"
+          },
+          "propertyTimeZone": {
+            "title": "Propertytimezone",
+            "type": "string"
+          },
+          "proposedReceiptTotal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposedreceipttotal"
+          },
           "receiptTotal": {
             "anyOf": [
               {
@@ -37053,6 +38847,13 @@
               }
             ],
             "title": "Receipttotal"
+          },
+          "receiptsOutsideApproval": {
+            "items": {
+              "$ref": "#/components/schemas/SettlementReceiptSummary"
+            },
+            "title": "Receiptsoutsideapproval",
+            "type": "array"
           },
           "refundDue": {
             "anyOf": [
@@ -37071,6 +38872,10 @@
             },
             "title": "Refunds",
             "type": "array"
+          },
+          "rentalName": {
+            "title": "Rentalname",
+            "type": "string"
           },
           "replacedBySettlementId": {
             "anyOf": [
@@ -37165,6 +38970,17 @@
         "required": [
           "id",
           "accountId",
+          "leaseId",
+          "propertyName",
+          "rentalName",
+          "actualMoveOutOn",
+          "leaseStartsOn",
+          "leaseEndsOn",
+          "propertyTimeZone",
+          "proposedReceiptTotal",
+          "approvalBlockers",
+          "includedReceipts",
+          "receiptsOutsideApproval",
           "status",
           "settlementDueOn",
           "legalRuleReference",
@@ -37506,7 +39322,8 @@
           "owner_concern",
           "lease",
           "maintenance_appointment",
-          "coverage"
+          "coverage",
+          "late_fee_assessment"
         ],
         "title": "SourceKind",
         "type": "string"
@@ -37850,6 +39667,7 @@
             "discriminator": {
               "mapping": {
                 "coverage": "#/components/schemas/CoverageSource",
+                "late_fee_assessment": "#/components/schemas/LateFeeSource",
                 "lease": "#/components/schemas/LeaseSource",
                 "maintenance_appointment": "#/components/schemas/AppointmentSource",
                 "maintenance_issue": "#/components/schemas/IssueSource",
@@ -37866,6 +39684,9 @@
               },
               {
                 "$ref": "#/components/schemas/RentSource"
+              },
+              {
+                "$ref": "#/components/schemas/LateFeeSource"
               },
               {
                 "$ref": "#/components/schemas/IssueSource"
@@ -48613,6 +50434,7 @@
                     "emergency",
                     "urgent",
                     "overdue",
+                    "unpaid_late_fee",
                     "due_today",
                     "follow_up_due",
                     "reminder_due",
@@ -52585,6 +54407,79 @@
         ]
       }
     },
+    "/api/condition-observations/{observation_id}": {
+      "patch": {
+        "operationId": "patchConditionObservation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "observation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Observation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportCommandResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectionConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Observation",
+        "tags": [
+          "inspections"
+        ]
+      }
+    },
     "/api/condition-observations/{observation_id}/evidence": {
       "post": {
         "operationId": "attachConditionEvidence",
@@ -55914,6 +57809,79 @@
         ]
       }
     },
+    "/api/intake/sources/{source_id}/resolve": {
+      "post": {
+        "operationId": "resolveIntakeSource",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttentionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__modules__intake__api__responses__ConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve",
+        "tags": [
+          "intake"
+        ]
+      }
+    },
     "/api/intake/sources/{source_id}/revisions/{revision_id}": {
       "get": {
         "operationId": "getIntakeEvidenceRevision",
@@ -56144,7 +58112,8 @@
                     "partially_paid",
                     "paid",
                     "waived",
-                    "voided"
+                    "voided",
+                    "open"
                   ],
                   "type": "string"
                 },
@@ -60444,6 +62413,33 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statuses",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "open",
+                      "in_progress",
+                      "resolved",
+                      "cancelled"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Statuses"
             }
           },
           {
@@ -68304,6 +70300,16 @@
           },
           {
             "in": "query",
+            "name": "includeActionContext",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Includeactioncontext",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "newestFirst",
             "required": false,
             "schema": {
@@ -68466,7 +70472,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrepaidCheckResponse"
+                  "$ref": "#/components/schemas/PrepaidCheckDetailResponse"
                 }
               }
             },
@@ -72783,7 +74789,8 @@
                     "unpaid",
                     "partial",
                     "paid",
-                    "voided"
+                    "voided",
+                    "open"
                   ],
                   "type": "string"
                 },
@@ -74814,6 +76821,67 @@
           },
           {
             "in": "query",
+            "name": "queueStage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "needs_review",
+                    "refund_due",
+                    "ready_to_complete",
+                    "ready_for_settlement",
+                    "to_collect",
+                    "holding",
+                    "completed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Queuestage"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dueWithinDays",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 90,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duewithindays"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attentionHorizonDays",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 90,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attentionhorizondays"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -75061,7 +77129,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/app__modules__finance__api__deposit_router__ReceiptResponse"
+                    "$ref": "#/components/schemas/DepositReceiptHistoryItem"
                   },
                   "title": "Response Listsecuritydepositreceipts",
                   "type": "array"

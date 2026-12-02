@@ -5,7 +5,11 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { fieldSchema, record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { leaseExclusiveEnd, leaseLastCoveredOn } from "../shared/lease-dates";
+import {
+  addLeaseMonthsExclusive,
+  leaseExclusiveEnd,
+  leaseLastCoveredOn,
+} from "../shared/lease-dates";
 import { usePropertyRecord } from "../shared/use-property-record";
 import { Fields } from "./fields";
 import { readResult } from "./reads";
@@ -94,20 +98,24 @@ export function LeaseNamePicker({
         </div>
       )}
       {!unavailable && matches?.length === 0 && <small role="status">No matches.</small>}
-      {matches?.map((item) => (
-        <button
-          type="button"
-          key={item.sourceId}
-          onClick={() => {
-            onSelect(item.sourceId);
-            setInput("");
-          }}
-        >
-          {item.label}
-          {item.archived && " · Archived"}
-          {item.context ? ` · ${item.context}` : ""}
-        </button>
-      ))}
+      {!!matches?.length && (
+        <div className="comm-search-hits">
+          {matches.map((item) => (
+            <button
+              type="button"
+              key={item.sourceId}
+              onClick={() => {
+                onSelect(item.sourceId);
+                setInput("");
+              }}
+            >
+              {item.label}
+              {item.archived && " · Archived"}
+              {item.context ? ` · ${item.context}` : ""}
+            </button>
+          ))}
+        </div>
+      )}
       {searching && results.hasNextPage && (
         <button
           type="button"
@@ -130,60 +138,9 @@ function LeaseTenantPicker({
   disabled: boolean;
   onSelect: (id: string) => void;
 }) {
-  const { scope } = useWorkspace();
-  const tenants = useQuery({
-    queryKey: scope.key("lease-draft-tenants"),
-    staleTime: 30_000,
-    queryFn: async ({ signal }) =>
-      readResult(
-        // /api/operator/tenants caps limit at 50 (HTTP 422 above 50); falls back to search when nextCursor is present.
-        await api.GET("/api/operator/tenants", {
-          signal,
-          params: { query: { limit: 50, includeArchived: false } },
-        }),
-      ),
-  });
-  const selected = useQuery({
-    queryKey: scope.key("lease-picker-selected", "tenants", id),
-    enabled: !!id,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/parties/{party_id}", { signal, params: { path: { party_id: id } } }),
-      ),
-  });
-  const group = tenants.data?.groups.tenants;
-  const useSearchFallback = Boolean(group?.nextCursor);
-  if (useSearchFallback) {
-    return <LeaseNamePicker group="tenants" id={id} onSelect={onSelect} disabled={disabled} />;
-  }
-  const items = [...(group?.items ?? [])].sort((left, right) =>
-    left.label.localeCompare(right.label, undefined, { sensitivity: "base" }),
-  );
-  const hasSelected = items.some((item) => item.sourceId === id);
   return (
     <div className="lease-name-picker">
-      <label>
-        Tenant (required)
-        <select
-          disabled={disabled || tenants.isPending}
-          required
-          value={id}
-          onChange={(event) => onSelect(event.target.value)}
-        >
-          <option value="">{tenants.isPending ? "Loading tenants…" : "Choose a tenant"}</option>
-          {id && !hasSelected && (
-            <option value={id}>
-              {selected.data?.displayName ?? "Selected tenant"}
-              {selected.data?.archivedAt ? " · Archived" : ""}
-            </option>
-          )}
-          {items.map((item) => (
-            <option key={item.sourceId} value={item.sourceId}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <LeaseNamePicker group="tenants" id={id} onSelect={onSelect} disabled={disabled} />
       <Link to="/tenants?workflow=tenant.create">+ New tenant</Link>
     </div>
   );
@@ -579,26 +536,180 @@ export function LeaseFields({
           key === "contractEndsOn" ||
           key === "proposedEndsOn" ||
           (creatingDraft && key === "endsOn")
-        )
+        ) {
+          const startsOn =
+            key === "contractEndsOn"
+              ? typeof values.contractStartsOn === "string"
+                ? values.contractStartsOn
+                : ""
+              : "";
           return (
+            <>
+              <label>
+                {key === "endsOn"
+                  ? "Ends on"
+                  : key === "proposedEndsOn"
+                    ? "Proposed lease end date"
+                    : "Lease end date"}
+                {required && " (required)"}
+                <input
+                  type="date"
+                  disabled={disabled}
+                  value={
+                    typeof value === "string" && value ? (leaseLastCoveredOn(value) ?? "") : ""
+                  }
+                  onChange={(event) =>
+                    update(event.target.value ? leaseExclusiveEnd(event.target.value) : null)
+                  }
+                />
+              </label>
+              {key === "contractEndsOn" && (
+                <>
+                  <div className="appointment-duration-presets" aria-label="Lease term presets">
+                    <span className="field-hint">Set end date:</span>
+                    {[6, 12, 24].map((months) => (
+                      <button
+                        key={months}
+                        type="button"
+                        disabled={disabled || !startsOn}
+                        onClick={() => {
+                          const nextEnd = addLeaseMonthsExclusive(startsOn, months);
+                          if (nextEnd) update(nextEnd);
+                        }}
+                      >
+                        +{months} months
+                      </button>
+                    ))}
+                    {typeof value === "string" && value && (
+                      <button type="button" disabled={disabled} onClick={() => update(null)}>
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <small>Last day of the lease (inclusive). Leave blank for month-to-month.</small>
+                </>
+              )}
+            </>
+          );
+        }
+      }}
+    />
+  );
+}
+
+const PARTICIPANT_ROLES = [
+  { value: "primary_tenant", label: "Primary tenant" },
+  { value: "co_tenant", label: "Co-tenant" },
+  { value: "guarantor", label: "Guarantor" },
+  { value: "business_signatory", label: "Business signatory" },
+] as const;
+
+export function LeaseParticipantFields({
+  schema,
+  values,
+  disabled,
+  onChange,
+  editing = false,
+}: {
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (next: Record<string, unknown>) => void;
+  editing?: boolean;
+}) {
+  const properties = schema.properties ?? {};
+  const required = new Set(schema.required ?? []);
+  const hasTenant = "tenantPartyId" in properties;
+  const roleRequired = required.has("participantRole");
+  const maxNotes = fieldSchema(properties.notes ?? {}).maxLength;
+
+  function updateOptional(key: "startsOn" | "endsOn" | "notes", next: string) {
+    onChange({
+      ...values,
+      [key]: next === "" ? (editing ? null : undefined) : next,
+    });
+  }
+
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Participant">
+        <h3>Participant</h3>
+        {hasTenant && (
+          <div className="workflow-field">
+            <LeaseTenantPicker
+              id={scalar(values.tenantPartyId)}
+              onSelect={(nextId) => onChange({ ...values, tenantPartyId: nextId || undefined })}
+              disabled={disabled}
+            />
+          </div>
+        )}
+        <div className="workflow-field">
+          <label>
+            Participant role{roleRequired ? " (required)" : ""}
+            <select
+              disabled={disabled}
+              required={roleRequired}
+              value={scalar(values.participantRole, "")}
+              onChange={(event) =>
+                onChange({ ...values, participantRole: event.target.value || undefined })
+              }
+            >
+              <option value="">Choose a role…</option>
+              {PARTICIPANT_ROLES.map((role) => (
+                <option key={role.value} value={role.value}>
+                  {role.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+      <section className="tidy-form-section" aria-label="Participation dates">
+        <h3>Participation dates</h3>
+        <div className="tidy-form-grid">
+          <div className="workflow-field">
             <label>
-              {key === "endsOn"
-                ? "Ends on"
-                : key === "proposedEndsOn"
-                  ? "Proposed last covered day"
-                  : "Last covered day"}
-              {required && " (required)"}
+              Starts on
               <input
                 type="date"
                 disabled={disabled}
-                value={typeof value === "string" && value ? (leaseLastCoveredOn(value) ?? "") : ""}
-                onChange={(event) =>
-                  update(event.target.value ? leaseExclusiveEnd(event.target.value) : null)
-                }
+                value={scalar(values.startsOn)}
+                onChange={(event) => updateOptional("startsOn", event.target.value)}
               />
             </label>
-          );
-      }}
-    />
+          </div>
+          <div className="workflow-field">
+            <label>
+              Ends on
+              <input
+                type="date"
+                disabled={disabled}
+                value={scalar(values.endsOn)}
+                onChange={(event) => updateOptional("endsOn", event.target.value)}
+              />
+            </label>
+          </div>
+        </div>
+        <p className="field-hint">
+          Leave blank to match the lease dates. If entering an end date, use the first day they are
+          no longer a participant.
+        </p>
+      </section>
+      <section className="tidy-form-section" aria-label="Notes">
+        <div className="workflow-field">
+          <label>
+            Notes
+            <textarea
+              rows={3}
+              disabled={disabled}
+              maxLength={maxNotes}
+              placeholder="Optional notes about this participant…"
+              value={scalar(values.notes)}
+              onChange={(event) => updateOptional("notes", event.target.value)}
+            />
+          </label>
+        </div>
+      </section>
+    </div>
   );
 }

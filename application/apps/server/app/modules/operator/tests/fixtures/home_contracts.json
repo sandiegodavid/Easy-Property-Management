@@ -324,6 +324,7 @@
     },
     "supportedSources": [
       "task",
+      "late_fee_assessment",
       "rent_expectation",
       "maintenance_issue",
       "owner_rent_report",
@@ -805,7 +806,7 @@
             "scope": {
               "kind": "portfolio"
             },
-            "metric": "expensesPaid",
+            "metric": "lateFeesReceived",
             "fromOn": "2026-10-01",
             "throughOn": "2026-10-31",
             "propertyState": "all"
@@ -820,7 +821,7 @@
             "scope": {
               "kind": "portfolio"
             },
-            "metric": "expenseRefundsReceived",
+            "metric": "operatingReceipts",
             "fromOn": "2026-10-01",
             "throughOn": "2026-10-31",
             "propertyState": "all"
@@ -850,7 +851,7 @@
             "scope": {
               "kind": "portfolio"
             },
-            "metric": "operatingRemainder",
+            "metric": "recordedDepositObligation",
             "fromOn": "2026-10-01",
             "throughOn": "2026-10-31",
             "propertyState": "all"
@@ -868,6 +869,7 @@
     },
     "supportedSources": [
       "task",
+      "late_fee_assessment",
       "rent_expectation",
       "maintenance_issue",
       "owner_rent_report",
@@ -1176,6 +1178,7 @@
     },
     "supportedSources": [
       "task",
+      "late_fee_assessment",
       "rent_expectation",
       "maintenance_issue",
       "owner_rent_report",
@@ -1465,6 +1468,7 @@
       },
       "supportedSources": [
         "task",
+        "late_fee_assessment",
         "rent_expectation",
         "maintenance_issue",
         "owner_rent_report",
@@ -1507,6 +1511,7 @@
       },
       "supportedSources": [
         "task",
+        "late_fee_assessment",
         "rent_expectation",
         "maintenance_issue",
         "owner_rent_report",
@@ -1549,6 +1554,7 @@
       },
       "supportedSources": [
         "task",
+        "late_fee_assessment",
         "rent_expectation",
         "maintenance_issue",
         "owner_rent_report",

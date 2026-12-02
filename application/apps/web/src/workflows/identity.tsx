@@ -244,7 +244,7 @@ export function IdentityWorkspace() {
       (routeLocation.pathname === "/tenants" || party.data?.activeRoles?.includes("tenant")
         ? `/tenants?identity=${party.data?.id ?? ""}`
         : party.data?.activeRoles?.includes("client_owner")
-          ? `/owners/${party.data.id}/details`
+          ? `/owners/${party.data.id}/overview`
           : `/parties?identity=${party.data?.id ?? ""}`);
     const choices: Choices = {
       preferredContactMethodId:

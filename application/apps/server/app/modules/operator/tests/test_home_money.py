@@ -122,10 +122,10 @@ def test_home_reuses_exact_finance_metrics_drilldowns_and_caller_transaction(sou
             assert connection.in_transaction()
         assert {metric.target.metric: metric.amount for metric in result.metrics} == {
             "rentReceived": "1200.00",
-            "expensesPaid": "400.00",
-            "expenseRefundsReceived": "0.00",
+            "lateFeesReceived": "0.00",
+            "operatingReceipts": "1200.00",
             "netRecordedExpenses": "400.00",
-            "operatingRemainder": "800.00",
+            "recordedDepositObligation": "500.00",
         }
         assert len(statements) <= 15
         assert result.capture.as_of == result.capture.checked_at == NOW
@@ -153,10 +153,10 @@ def test_home_reuses_exact_finance_metrics_drilldowns_and_caller_transaction(sou
         )
     assert {metric.target.metric: metric.amount for metric in february.metrics} == {
         "rentReceived": "0.00",
-        "expensesPaid": "0.00",
-        "expenseRefundsReceived": "100.00",
+        "lateFeesReceived": "0.00",
+        "operatingReceipts": "0.00",
         "netRecordedExpenses": "-100.00",
-        "operatingRemainder": "100.00",
+        "recordedDepositObligation": "500.00",
     }
 
 

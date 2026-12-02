@@ -1,14 +1,15 @@
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { filterFormData, InstantFilter } from "../shared/instant-filter";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
-import { workflows } from "@epm/contracts/workflows";
+import { workflows, record } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader } from "./command";
+import { IntakeSourceFields } from "./intake-fields";
 import { readResult } from "./reads";
 import { label } from "./fields";
 import { ReadableFacts } from "./readable-facts";
@@ -16,6 +17,11 @@ import { formatHomeTime } from "../shared/home-time";
 import { ImportedEvidence } from "./imported-evidence";
 
 type Source = components["schemas"]["SourceDetailResponse"];
+
+function formatAttentionStatus(value: string) {
+  if (value === "resolved") return "Processed";
+  return value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+}
 
 async function detail(id: string, signal?: AbortSignal): Promise<Source> {
   // This source-owned endpoint commits its sensitive-read audit before disclosure.
@@ -31,27 +37,38 @@ export function IntakeWorkspace() {
   const [params] = useSearchParams();
   const back = new URLSearchParams(params);
   back.delete("source");
+  const isDetail = params.has("source") && !params.has("workflow");
+  const isDirectory = !params.has("source") && !params.has("workflow");
   return (
-    <section aria-label="Retained sources">
-      {!params.has("source") && !params.has("workflow") && (
-        <ParentBackLink to="/conversations">← Back to Conversations</ParentBackLink>
-      )}
-      {params.has("source") && !params.has("workflow") && (
+    <section aria-label="Retained sources" className="maintenance-directory">
+      {isDetail && (
         <ParentBackLink to={`/conversations?${back}`}>← Back to Retained sources</ParentBackLink>
       )}
       {!params.has("workflow") && (
         <>
-          <h2>Retained sources</h2>
-          <p>
-            Manual evidence is an unverified claim. Retaining or reviewing it does not send a
-            message, create an issue, or establish that work occurred.
-          </p>
-          <nav className="page-tabs" aria-label="Source views">
-            <Link to="/conversations?intake=true" aria-current="page">
-              Retained sources
-            </Link>
-            <Link to="/conversations">Recorded conversations</Link>
-          </nav>
+          <header className="maintenance-directory-heading">
+            <h2>{isDetail ? "Retained source" : "Conversations"}</h2>
+            {isDirectory && (
+              <CommandLinks
+                keys={["intake.source.admit", "intake.source.import"]}
+                title="Retain evidence"
+                labels={{
+                  "intake.source.admit": "Admit message",
+                  "intake.source.import": "Import file",
+                }}
+                asButtons
+                collapsible={false}
+              />
+            )}
+          </header>
+          {isDirectory && (
+            <nav className="page-tabs" aria-label="Conversation views">
+              <Link to="/conversations">Conversations</Link>
+              <Link to="/conversations?intake=true" aria-current="page">
+                Retained sources
+              </Link>
+            </nav>
+          )}
         </>
       )}
       {params.has("workflow") ? (
@@ -68,6 +85,7 @@ export function IntakeWorkspace() {
 function SourceDirectory() {
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
+  const [filterReset, setFilterReset] = useState(0);
   const loaded = useQuery({
     queryKey: scope.key("intake-directory", params.toString()),
     retry: false,
@@ -98,33 +116,55 @@ function SourceDirectory() {
         }),
       ),
   });
-  const choices = {
-    sourceKind: [
-      "email_message",
-      "sms_message",
-      "chat_message",
-      "operator_note",
-      "voice_transcript",
-    ],
-    channel: ["email", "sms", "chat", "internal", "voice"],
-    technicalStatus: ["ready", "failed", "superseded"],
-    attentionStatus: ["unprocessed", "in_review", "resolved", "dismissed"],
-    accountIdentityState: [
-      "transport_verified",
-      "operator_confirmed",
-      "unverified_claim",
-      "not_applicable",
-    ],
-    hasDuplicate: ["true", "false"],
-  };
+  const primaryChoices: { key: string; title: string; values: string[] }[] = [
+    {
+      key: "sourceKind",
+      title: "Source kind",
+      values: ["email_message", "sms_message", "chat_message", "operator_note", "voice_transcript"],
+    },
+    {
+      key: "channel",
+      title: "Channel",
+      values: ["email", "sms", "chat", "internal", "voice"],
+    },
+    {
+      key: "attentionStatus",
+      title: "Review status",
+      values: ["unprocessed", "in_review", "resolved", "dismissed"],
+    },
+    {
+      key: "technicalStatus",
+      title: "Technical status",
+      values: ["ready", "failed", "superseded"],
+    },
+  ];
+  const extraFilterCount =
+    (params.get("accountIdentityState") ? 1 : 0) +
+    (params.get("hasDuplicate") ? 1 : 0) +
+    (params.get("originSystem") ? 1 : 0) +
+    (params.get("receivedFrom") ? 1 : 0) +
+    (params.get("receivedTo") ? 1 : 0);
+  const hasFilters = Boolean(
+    params.get("sourceKind") ||
+    params.get("channel") ||
+    params.get("attentionStatus") ||
+    params.get("technicalStatus") ||
+    extraFilterCount > 0,
+  );
+  const formatOption = (value: string) =>
+    value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+
   return (
     <>
-      <CommandLinks
-        keys={["intake.source.admit", "intake.source.import"]}
-        title="Retain evidence"
-      />
       <DynamicFilterForm
-        className="read-filters"
+        key={filterReset}
+        className="maintenance-directory-filters"
+        aria-label="Retained source filters"
+        onReset={(event) => {
+          event.preventDefault();
+          setParams({ intake: "true" }, { replace: true, preventScrollReset: true });
+          setFilterReset((value) => value + 1);
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           const data = filterFormData(event.currentTarget);
@@ -134,26 +174,70 @@ function SourceDirectory() {
           setParams(next, { replace: true, preventScrollReset: true });
         }}
       >
-        {Object.entries(choices).map(([key, values]) => (
+        {primaryChoices.map(({ key, title, values }) => (
           <label key={key}>
-            {label(key)}
+            {title}
             <select name={key} defaultValue={params.get(key) ?? ""}>
               <option value="">All</option>
               {values.map((value) => (
                 <option key={value} value={value}>
-                  {value.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase())}
+                  {key === "attentionStatus" ? formatAttentionStatus(value) : formatOption(value)}
                 </option>
               ))}
             </select>
           </label>
         ))}
-        <label>
-          Origin system
-          <input name="originSystem" defaultValue={params.get("originSystem") ?? ""} />
-        </label>
-        {["receivedFrom", "receivedTo"].map((key) => (
-          <InstantFilter key={key} name={key} label={label(key)} value={params.get(key) ?? ""} />
-        ))}
+        <details className="maintenance-more-filters" open={extraFilterCount > 0}>
+          <summary>
+            {extraFilterCount > 0 ? `More filters (${extraFilterCount})` : "More filters"}
+          </summary>
+          <div className="conversation-more-filters-grid">
+            <label>
+              Identity verification
+              <select
+                name="accountIdentityState"
+                defaultValue={params.get("accountIdentityState") ?? ""}
+              >
+                <option value="">Any</option>
+                {[
+                  "transport_verified",
+                  "operator_confirmed",
+                  "unverified_claim",
+                  "not_applicable",
+                ].map((value) => (
+                  <option key={value} value={value}>
+                    {formatOption(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Duplicate status
+              <select name="hasDuplicate" defaultValue={params.get("hasDuplicate") ?? ""}>
+                <option value="">Any</option>
+                <option value="true">Has duplicate</option>
+                <option value="false">No duplicate</option>
+              </select>
+            </label>
+            <label>
+              Origin system
+              <input name="originSystem" defaultValue={params.get("originSystem") ?? ""} />
+            </label>
+            {["receivedFrom", "receivedTo"].map((key) => (
+              <InstantFilter
+                key={key}
+                name={key}
+                label={label(key)}
+                value={params.get(key) ?? ""}
+              />
+            ))}
+          </div>
+        </details>
+        {hasFilters && (
+          <button type="reset" className="maintenance-clear-filters">
+            Clear filters
+          </button>
+        )}
       </DynamicFilterForm>
       {loaded.isPending && <p role="status">Loading retained sources…</p>}
       {loaded.error && (
@@ -164,33 +248,42 @@ function SourceDirectory() {
       )}
       {!loaded.error && loaded.data && (
         <>
-          <p>
+          <p className="field-hint">
             {loaded.data.items.length} retained{" "}
             {loaded.data.items.length === 1 ? "source" : "sources"} on this page.
           </p>
           {!loaded.data.items.length && <p>No sources match these filters.</p>}
-          <ul className="work-directory-grid">
+          <ul className="maintenance-issue-grid">
             {loaded.data.items.map((item) => (
-              <li className="work-directory-card" key={item.sourceId}>
-                <h3>
-                  <Link to={`/conversations?${params.toString()}&source=${item.sourceId}`}>
-                    {label(item.sourceKind.replaceAll("_", " "))} ·{" "}
-                    {formatHomeTime(item.occurredAtUtc)}
-                  </Link>
-                </h3>
-                <ReadableFacts
-                  value={{ ...item, ...item.provenance }}
-                  fields={[
-                    "channel",
-                    "technicalStatus",
-                    "attentionStatus",
-                    "attachmentCount",
-                    "receivedAtUtc",
-                    "originSystem",
-                    "accountIdentityState",
-                    "submitterKind",
-                  ]}
-                />
+              <li key={item.sourceId}>
+                <Link
+                  className="maintenance-issue-card conversation-card"
+                  to={`/conversations?${params.toString()}&source=${item.sourceId}`}
+                >
+                  <div className="maintenance-issue-card-heading">
+                    <h3>{label(item.sourceKind.replaceAll("_", " "))}</h3>
+                    <span className="maintenance-issue-status">
+                      {formatAttentionStatus(item.attentionStatus)}
+                    </span>
+                  </div>
+                  <div className="maintenance-issue-tags">
+                    <span>{formatOption(item.channel)}</span>
+                    {item.technicalStatus !== "ready" && (
+                      <span>{formatOption(item.technicalStatus)}</span>
+                    )}
+                    {item.attachmentCount > 0 && (
+                      <span>
+                        {item.attachmentCount}{" "}
+                        {item.attachmentCount === 1 ? "attachment" : "attachments"}
+                      </span>
+                    )}
+                    {item.provenance?.originSystem && <span>{item.provenance.originSystem}</span>}
+                  </div>
+                  <p className="maintenance-issue-reported">
+                    Occurred {formatHomeTime(item.occurredAtUtc)}
+                    {item.receivedAtUtc ? ` · Received ${formatHomeTime(item.receivedAtUtc)}` : ""}
+                  </p>
+                </Link>
               </li>
             ))}
           </ul>
@@ -224,12 +317,43 @@ function SourceDirectory() {
 
 function SourceDetail({ id }: { id: string }) {
   const { scope } = useWorkspace();
+  const queryClient = useQueryClient();
   const [revisionId, setRevisionId] = useState<string | null>(null);
   const loaded = useQuery({
     queryKey: scope.key("intake-sensitive-detail", id),
     queryFn: ({ signal }) => detail(id, signal),
     retry: false,
     gcTime: 0,
+  });
+  const linkedConversations = useQuery({
+    queryKey: scope.key("intake-linked-conversations", id),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/communications", {
+          signal,
+          params: { query: { entityType: "intake_source", entityId: id, pageSize: 25 } },
+        }),
+      ),
+    retry: false,
+  });
+  const markProcessed = useMutation({
+    mutationFn: async (current: Source) =>
+      readResult(
+        await api.POST("/api/intake/sources/{source_id}/resolve", {
+          params: { path: { source_id: current.sourceId } },
+          body: {
+            reason: "Marked processed by operator",
+            idempotencyKey: crypto.randomUUID(),
+            expectedRevision: current.evidenceRevisionId,
+            expectedSourceRevision: current.sourceRevision,
+            expectedStatus: current.attentionStatus,
+          },
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: scope.key("intake-sensitive-detail", id) });
+      void queryClient.invalidateQueries({ queryKey: scope.key("intake-directory") });
+    },
   });
   if (loaded.isPending) return <p role="status">Authorizing audited evidence read…</p>;
   if (loaded.error)
@@ -243,27 +367,80 @@ function SourceDetail({ id }: { id: string }) {
       </>
     );
   const item = loaded.data;
+  const linkedItems = linkedConversations.data?.items ?? [];
+  const hasLinkedConversation = linkedItems.length > 0;
   return (
     <section className="imported-record-detail" aria-label="Retained source detail">
-      <ReadableFacts value={item} fields={["technicalStatus", "failureCode", "attentionStatus"]} />
-      <CommandLinks
-        asButtons
-        collapsible={false}
-        target={id}
-        keys={
-          item.technicalStatus === "ready"
-            ? [
-                "intake.source.correct",
-                "intake.source.supersede",
-                ...(item.attentionStatus === "dismissed"
-                  ? ["intake.source.reopen"]
-                  : ["unprocessed", "in_review"].includes(item.attentionStatus)
-                    ? ["intake.source.dismiss"]
-                    : []),
-              ]
-            : []
-        }
+      <ReadableFacts
+        value={{ ...item, attentionStatus: formatAttentionStatus(item.attentionStatus) }}
+        fields={["technicalStatus", "failureCode", "attentionStatus"]}
       />
+      {markProcessed.error && <p role="alert">{markProcessed.error.message}</p>}
+      <div className="conversation-record-actions">
+        {item.technicalStatus === "ready" &&
+          scope.canWrite &&
+          ["unprocessed", "in_review"].includes(item.attentionStatus) && (
+            <button
+              type="button"
+              disabled={markProcessed.isPending}
+              onClick={() => markProcessed.mutate(item)}
+            >
+              {markProcessed.isPending ? "Saving…" : "Mark processed"}
+            </button>
+          )}
+        <CommandLinks
+          asButtons
+          collapsible={false}
+          target={id}
+          keys={
+            item.technicalStatus === "ready"
+              ? [
+                  "intake.source.correct",
+                  "intake.source.supersede",
+                  ...(item.attentionStatus === "dismissed"
+                    ? ["intake.source.reopen"]
+                    : ["unprocessed", "in_review"].includes(item.attentionStatus)
+                      ? ["intake.source.dismiss"]
+                      : []),
+                ]
+              : []
+          }
+        />
+        {item.technicalStatus === "ready" &&
+          scope.canWrite &&
+          !linkedConversations.isPending &&
+          !hasLinkedConversation && (
+            <Link
+              className="button-link"
+              to={`/conversations?workflow=communication.create&entityType=intake_source&entityId=${id}`}
+            >
+              Record conversation from this source
+            </Link>
+          )}
+      </div>
+      {hasLinkedConversation && (
+        <section className="record-detail-block" aria-label="Linked conversations">
+          <h3>Linked conversations</h3>
+          <ul>
+            {linkedItems.map((comm) => (
+              <li key={comm.id}>
+                <Link to={`/conversations?record=communication&id=${comm.id}`}>{comm.subject}</Link>{" "}
+                · {comm.status.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())} ·{" "}
+                {formatHomeTime(comm.occurredAtUtc)}
+              </li>
+            ))}
+          </ul>
+          {item.technicalStatus === "ready" && scope.canWrite && (
+            <p className="field-hint">
+              <Link
+                to={`/conversations?workflow=communication.create&entityType=intake_source&entityId=${id}`}
+              >
+                Record another conversation from this source
+              </Link>
+            </p>
+          )}
+        </section>
+      )}
       {item.supersededBySourceId && (
         <Link to={`/conversations?intake=true&source=${item.supersededBySourceId}`}>
           Open replacement source
@@ -424,18 +601,37 @@ function IntakeCommand() {
         expectedStatus: current.attentionStatus,
       }
     : {
-        sourceKind: "operator_note",
-        channel: "internal",
+        sourceKind: "email_message",
+        channel: "email",
+        occurredAtUtc: new Date().toISOString(),
         originSystem: "local_operator",
         participants: [],
         attachments: [],
       };
+  const useStructuredFields = [
+    "intake.source.import",
+    "intake.source.admit",
+    "intake.source.correct",
+    "intake.source.supersede",
+  ].includes(definition.formKey);
   return (
     <CommandLoader
       definition={definition}
       sourceId={target}
       revision={current?.sourceRevision ?? 0}
       initial={initial}
+      renderFields={
+        useStructuredFields
+          ? (values, locked, onChange) => (
+              <IntakeSourceFields
+                formKey={definition.formKey}
+                values={values}
+                disabled={locked}
+                onChange={(next) => onChange(record(next))}
+              />
+            )
+          : undefined
+      }
       returnTo={
         target ? `/conversations?intake=true&source=${target}` : "/conversations?intake=true"
       }

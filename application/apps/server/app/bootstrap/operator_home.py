@@ -3,6 +3,9 @@
 from app.bootstrap.operator_coverage import compose_coverage_sources
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.finance.infrastructure.attention_reader import SQLiteRentAttentionReader
+from app.modules.finance.infrastructure.late_fee_attention_reader import (
+    SQLiteLateFeeAttentionReader,
+)
 from app.modules.finance.infrastructure.money_context_reader import SQLiteMoneyContextReader
 from app.modules.finance.infrastructure.task_attention_locations import SQLiteFinanceTaskLocations
 from app.modules.communications.infrastructure.task_attention_locations import (
@@ -54,14 +57,16 @@ def compose_home_sources():
     )
     issues = SQLiteMaintenanceAttentionReader(locations, tasks)
     concerns = SQLiteOwnerConcernAttentionReader(locations, tasks)
+    rent = SQLiteRentAttentionReader(leases)
     return HomeSources(
         tasks,
         issues,
-        SQLiteRentAttentionReader(leases),
+        rent,
         SQLiteLeaseAttentionReader(leases, portfolio),
         SQLiteOwnerReportAttentionReader(locations),
         concerns,
         SQLiteCoverageAttentionReader(compose_coverage_sources()),
         portfolio,
         SQLiteMoneyContextReader(locations, leases, SQLiteAuditReadMarker()),
+        SQLiteLateFeeAttentionReader(leases, rent),
     )

@@ -1,0 +1,207 @@
+import { useState } from "react";
+import { record, scalar } from "@epm/contracts/workflows";
+import { formatDate } from "../shared/presentation";
+import { formatScheduledTime } from "../shared/home-time";
+import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { label } from "./fields";
+import { depositDraftTotals, depositSettlementState } from "./deposit-settlement-state";
+import { cents, MoneyFacts } from "./money-presentation";
+
+export function DepositStatement({ settlement }: { settlement: Record<string, unknown> }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const lines = (key: string) =>
+    Array.isArray(settlement[key]) ? settlement[key].map(record) : [];
+  const draft = settlement.status === "draft";
+  const deductions = lines("deductions");
+  const evidenceFor = (deduction: Record<string, unknown>) => [
+    ...(Array.isArray(deduction.sources)
+      ? deduction.sources.map(record).map((source) => ({
+          id: scalar(source.id),
+          name: scalar(source.sourceSummary),
+        }))
+      : []),
+    ...(Array.isArray(deduction.evidence)
+      ? deduction.evidence
+          .map(record)
+          .filter((file) => !file.archivedAt)
+          .map((file) => ({ id: scalar(file.linkId), name: scalar(file.originalName) }))
+      : []),
+  ];
+  const evidence = deductions.flatMap((deduction) =>
+    evidenceFor(deduction).map((item) => ({ ...item, deduction: scalar(deduction.description) })),
+  );
+  const { remaining, refunded } = depositSettlementState(settlement);
+  const draftTotals = draft ? depositDraftTotals(settlement) : undefined;
+  const balance =
+    draftTotals?.proposed !== undefined && refunded !== undefined
+      ? draftTotals.proposed - refunded
+      : remaining;
+  const proposed = draftTotals?.proposed === undefined ? undefined : cents(draftTotals.proposed);
+  const leaseEnd = leaseLastCoveredOn(scalar(settlement.leaseEndsOn) || null);
+  const versionDate = scalar(settlement.approvedAt || settlement.updatedAt);
+  const outsideApproval = lines("receiptsOutsideApproval");
+  return (
+    <details className="record-detail-panel">
+      <summary>Preview deposit statement</summary>
+      {evidence.length > 0 && (
+        <fieldset>
+          <legend>Evidence references to include</legend>
+          {evidence.map((item) => (
+            <label key={item.id}>
+              <input
+                type="checkbox"
+                checked={selected.includes(item.id)}
+                onChange={(event) =>
+                  setSelected((current) =>
+                    event.target.checked
+                      ? [...current, item.id]
+                      : current.filter((id) => id !== item.id),
+                  )
+                }
+              />
+              {item.name} · {item.deduction}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <section className="deposit-print-sheet" aria-label="Deposit statement preview">
+        <h3>Security deposit statement</h3>
+        <p>{[settlement.propertyName, settlement.rentalName].filter(Boolean).join(" · ")}</p>
+        <p>
+          {label(scalar(settlement.status))} settlement
+          {settlement.replacesSettlementId ? " · Replacement" : ""}
+        </p>
+        <dl className="ui-facts">
+          <div>
+            <dt>Lease dates</dt>
+            <dd>
+              {formatDate(scalar(settlement.leaseStartsOn))} –{" "}
+              {leaseEnd ? formatDate(leaseEnd) : "Month-to-month"}
+            </dd>
+          </div>
+          <div>
+            <dt>Move-out date</dt>
+            <dd>
+              {settlement.actualMoveOutOn
+                ? formatDate(scalar(settlement.actualMoveOutOn))
+                : "Not recorded"}
+            </dd>
+          </div>
+          <div>
+            <dt>{settlement.approvedAt ? "Version approved" : "Version last updated"}</dt>
+            <dd>
+              <time dateTime={versionDate}>
+                {formatScheduledTime(versionDate, scalar(settlement.propertyTimeZone) || undefined)}
+              </time>
+            </dd>
+          </div>
+          <div>
+            <dt>Settlement deadline</dt>
+            <dd>{formatDate(scalar(settlement.settlementDueOn))}</dd>
+          </div>
+        </dl>
+        <MoneyFacts
+          value={{ ...settlement, proposed }}
+          fields={
+            draft
+              ? ["proposedReceiptTotal", "proposed"]
+              : ["receiptTotal", "creditTotal", "deductionTotal", "refundDue"]
+          }
+          labels={{
+            proposedReceiptTotal: "Deposit received",
+            proposed: "Proposed refund",
+            receiptTotal: "Deposit received",
+            refundDue: "Approved refund",
+          }}
+        />
+        {balance !== undefined && settlement.status !== "voided" && (
+          <MoneyFacts
+            value={{ balance: cents(draft || balance >= 0n ? balance : -balance) }}
+            fields={["balance"]}
+            labels={{
+              balance: draft
+                ? "Proposed balance after recorded refunds"
+                : balance >= 0n
+                  ? "Refund still due"
+                  : "Refunded over approval",
+            }}
+          />
+        )}
+        {lines("includedReceipts").length > 0 && (
+          <>
+            <h4>
+              {draft
+                ? "Deposit receipts in this proposal"
+                : "Deposit receipts captured at approval"}
+            </h4>
+            {lines("includedReceipts").map((receipt) => (
+              <MoneyFacts
+                key={scalar(receipt.id)}
+                value={receipt}
+                fields={["receivedOn", "payer", "amount"]}
+              />
+            ))}
+          </>
+        )}
+        {[
+          ["credits", "Credits"],
+          ["deductions", "Deductions"],
+          ["refunds", "Recorded refunds"],
+        ].map(([key, heading]) => {
+          const entries = lines(key).filter((item) => !item.voidedAt);
+          if (!entries.length) return null;
+          return (
+            <section key={key}>
+              <h4>{heading}</h4>
+              {entries.map((item) => {
+                const references =
+                  key === "deductions"
+                    ? evidenceFor(item).filter(({ id }) => selected.includes(id))
+                    : [];
+                return (
+                  <div key={scalar(item.id)}>
+                    <MoneyFacts
+                      value={item}
+                      fields={key === "refunds" ? ["paidOn", "amount"] : ["description", "amount"]}
+                    />
+                    {references.length > 0 && (
+                      <>
+                        <p>Evidence references for {scalar(item.description)}</p>
+                        <ul>
+                          {references.map(({ id, name }) => (
+                            <li key={id}>{name}</li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+        {outsideApproval.length > 0 && (
+          <section aria-label="Receipts outside this approval">
+            <h4>Receipts outside this approval</h4>
+            <p>These recorded receipts are separate from the approved refund calculation.</p>
+            <MoneyFacts
+              value={{ receiptsOutsideApprovalTotal: settlement.unsettledReceiptAmount }}
+              fields={["receiptsOutsideApprovalTotal"]}
+              labels={{ receiptsOutsideApprovalTotal: "Total outside this approval" }}
+            />
+            {outsideApproval.map((receipt) => (
+              <MoneyFacts
+                key={scalar(receipt.id)}
+                value={receipt}
+                fields={["receivedOn", "payer", "amount"]}
+              />
+            ))}
+          </section>
+        )}
+      </section>
+      <button type="button" onClick={() => window.print()}>
+        Print deposit statement
+      </button>
+    </details>
+  );
+}

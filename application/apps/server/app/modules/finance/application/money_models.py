@@ -44,6 +44,8 @@ class MoneyWorkspaceUnavailable(MoneyError):
 class Metric(StrEnum):
     RENT = "rentReceived"
     LATE_FEES = "lateFeesReceived"
+    OPERATING_RECEIPTS = "operatingReceipts"
+    OPERATING_NET = "operatingReceiptsLessNetExpenses"
     EXPENSES = "expensesPaid"
     REFUNDS = "expenseRefundsReceived"
     NET_EXPENSES = "netRecordedExpenses"
@@ -135,6 +137,8 @@ class Operating:
     available: bool = True
     late_fees_received: str = "0.00"
     late_fee_receipt_count: int = 0
+    operating_receipts: str = "0.00"
+    operating_receipts_less_net_expenses: str = "0.00"
 
 
 @dataclass(frozen=True)
@@ -258,6 +262,10 @@ class DepositAccountMoney:
     unresolved: bool
     requires_review: bool
     detail_route: str
+    property_name: str | None
+    rental_name: str | None
+    lease_starts_on: str
+    lease_ends_on: str | None
 
 
 @dataclass(frozen=True)

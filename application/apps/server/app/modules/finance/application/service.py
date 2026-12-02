@@ -147,6 +147,7 @@ class FinanceService:
         )
         _validate_page_size(page_size)
         voided_only = status == "voided"
+        instant = self.now()
 
         def operation(tx):
             # Settlement, timeliness, and property ownership are derived from
@@ -185,8 +186,19 @@ class FinanceService:
                         item,
                         projection[item.id],
                         context_cache,
+                        instant=instant,
                     )
-                    if (status is None or voided_only or view["settlementStatus"] == status) and (
+                    matches_status = (
+                        status is None
+                        or voided_only
+                        or status == view["settlementStatus"]
+                        or (
+                            status == "open"
+                            and view["outstandingAmountMinor"] > 0
+                            and view["timelinessStatus"] != "upcoming"
+                        )
+                    )
+                    if matches_status and (
                         timeliness is None or view["timelinessStatus"] == timeliness
                     ):
                         matched.append(view)
@@ -199,6 +211,7 @@ class FinanceService:
             page = matched[:page_size]
             return {
                 "items": page,
+                "asOf": instant.isoformat(),
                 "nextCursor": encode_date_cursor(
                     "expectation", newest_first, page[-1]["dueOn"], page[-1]["id"]
                 )
@@ -576,11 +589,17 @@ class FinanceService:
         context = context_cache[context_key]
         if context is None:
             raise FinanceConflictError("Expectation lease context is unavailable.")
+        identity = {
+            "propertyId": context.property_id,
+            "spaceId": context.space_id,
+            "propertyName": context.property_name,
+            "rentalName": context.rental_name,
+            "rentalKind": context.rental_kind,
+        }
         if item.voided_at:
             return {
                 **item.to_dict(),
-                "propertyId": context.property_id,
-                "spaceId": context.space_id,
+                **identity,
                 "lifecycleStatus": "voided",
                 "settlementStatus": None,
                 "timelinessStatus": None,
@@ -621,17 +640,20 @@ class FinanceService:
             timeliness = "missed" if missed else "late"
         return {
             **item.to_dict(),
-            "propertyId": context.property_id,
-            "spaceId": context.space_id,
+            **identity,
             "lifecycleStatus": "active",
             "settlementStatus": settlement,
             "timelinessStatus": timeliness,
             "receivedAmountMinor": received,
             "outstandingAmountMinor": outstanding,
+            "daysOverdue": max(0, (today - due).days) if outstanding > 0 else 0,
             "effectiveMissedReview": timeliness == "missed",
             "timelinessReviews": [_camel(row) for row in projection["reviews"]],
             "allocationCount": len(summaries),
             "allocationSummaries": summaries,
+            "prepaidCheck": _camel(projection["prepaid_check"])
+            if "prepaid_check" in projection
+            else None,
         }
 
     def _receipt_view(self, item, allocations):

@@ -52,7 +52,7 @@ def packaged_web(root: Path) -> Path:
 
 
 class LeaseClock(BaseModel):
-    days: int = Field(ge=0, le=2)
+    days: int = Field(ge=-400, le=400)
 
 
 class LeaseDateType(type):

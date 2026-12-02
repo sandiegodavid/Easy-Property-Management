@@ -17,8 +17,21 @@ export function formStatus(draft: string, command: string): string {
   if (command === "submitting") return "Saving your changes…";
   if (command === "committed") return "Changes saved";
   if (draft === "failed") return "Your form could not be saved. Try saving it again.";
-  if (draft === "conflicted") return "Your form changed elsewhere. Review the latest saved copy.";
+  if (draft === "conflicted") return "Saving paused. Review the conflict to continue.";
   if (draft === "dirty") return "Unsaved changes";
   if (draft === "saving") return "Saving unfinished form…";
   return "Unfinished form saved";
+}
+
+export function moneyPeriod(instant: Date, preset = "month") {
+  const year = instant.getFullYear();
+  const month = instant.getMonth();
+  const iso = (date: Date) =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  if (preset === "last")
+    return { fromOn: iso(new Date(year, month - 1, 1)), throughOn: iso(new Date(year, month, 0)) };
+  return {
+    fromOn: iso(new Date(year, preset === "year" ? 0 : month, 1)),
+    throughOn: iso(instant),
+  };
 }

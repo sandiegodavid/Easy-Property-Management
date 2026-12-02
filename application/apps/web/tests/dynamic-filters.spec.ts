@@ -109,16 +109,18 @@ test("invalid money ranges retain input without sending a request, then apply wh
     if (new URL(request.url()).pathname === "/api/money/properties") requested.push(request.url());
   });
   await page.goto("/money?tab=reporting");
+  await expect.poll(() => requested.length).toBe(1);
+  await page.getByRole("combobox", { name: "Period", exact: true }).selectOption("custom");
   await page.getByLabel("Reporting from (required)").fill("2026-03-01");
   await page.getByLabel("Reporting through (required)").fill("2026-02-28");
   await expect(page.getByRole("alert")).toHaveText(
     "The start date must be on or before the end date.",
   );
-  expect(requested).toHaveLength(0);
+  expect(requested).toHaveLength(1);
   await expect(page.getByLabel("Reporting from (required)")).toHaveValue("2026-03-01");
   await page.getByLabel("Reporting through (required)").fill("2026-03-31");
   await expect(page).toHaveURL(/fromOn=2026-03-01&throughOn=2026-03-31/);
-  await expect.poll(() => requested.length).toBe(1);
+  await expect.poll(() => requested.length).toBe(2);
   await expect(page.getByText("The start date must be on or before the end date.")).toHaveCount(0);
 });
 

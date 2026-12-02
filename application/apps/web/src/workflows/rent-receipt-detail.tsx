@@ -5,8 +5,37 @@ import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
-import { cents, MoneyFacts } from "./money-presentation";
+import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { readResult } from "./reads";
+
+export function RentReceiptVoidImpact({ receipt }: { receipt?: Record<string, unknown> }) {
+  if (!receipt || !Array.isArray(receipt.allocations) || !receipt.allocations.length) return null;
+  return (
+    <section aria-label="Effect of voiding this payment">
+      <h3>Effect of voiding this payment</h3>
+      <p>
+        These amounts will be removed from the payments applied to rent. The original receipt stays
+        in history.
+      </p>
+      <ul className="rent-payment-rows">
+        {receipt.allocations.map((value) => {
+          const allocation = record(value);
+          return (
+            <li key={scalar(allocation.id)} className="record-title-line">
+              <strong>
+                {rentPeriodLabel({
+                  periodStartsOn: scalar(allocation.expectationPeriodStartsOn),
+                  periodEndsOn: scalar(allocation.expectationPeriodEndsOn),
+                })}
+              </strong>
+              <span>{formatUsd(cents(scalar(allocation.amountMinor)))} removed</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 
 export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
   const { scope } = useWorkspace();

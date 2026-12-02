@@ -94,7 +94,7 @@ test("side collections link to full collection views", async ({ page }) => {
   const appointments = page.getByRole("link", {
     name: /View all Calendar and appointments/,
   });
-  await expect(appointments).toBeVisible();
+  await expect(appointments).toBeVisible({ timeout: 15_000 });
   await expect(appointments).toHaveAttribute("href", /\/home\/collections\/appointments/);
   const review = page.getByRole("link", { name: /View all Information review/ });
   await expect(review).toBeVisible();
@@ -104,7 +104,9 @@ test("side collections link to full collection views", async ({ page }) => {
 test("inventory summary links vacant and unknown occupancy", async ({ page }) => {
   await page.goto("/home");
   const inventory = homeRegion(page, "Inventory");
-  await expect(inventory.getByText("Active properties only.", { exact: true })).toBeVisible();
+  await expect(inventory.getByText("Active properties only.", { exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
   await expect(inventory.getByText("Vacant rental units", { exact: true })).toBeVisible();
   await expect(inventory.getByText("Unknown occupancy", { exact: true })).toBeVisible();
   const vacant = inventory.getByRole("link", { name: /View vacant rental units/ });

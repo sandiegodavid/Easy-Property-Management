@@ -42,6 +42,12 @@ SOURCE_REGISTRY = MappingProxyType(
             (Collection.NEEDS_ACTION, Collection.UPCOMING),
             ("overdue", "due_today", "scheduled"),
         ),
+        SourceKind.LATE_FEE: _definition(
+            "finance",
+            "review_late_fee",
+            (Collection.NEEDS_ACTION,),
+            ("unpaid_late_fee",),
+        ),
         SourceKind.ISSUE: _definition(
             "maintenance",
             "review_issue",
@@ -134,6 +140,7 @@ REASON_PRIORITIES = MappingProxyType(
         "emergency": {"urgent"},
         "urgent": {"urgent"},
         "overdue": {"overdue"},
+        "unpaid_late_fee": {"review"},
         "due_today": {"today"},
         "follow_up_due": {"today"},
         "reminder_due": {"today", "overdue"},
@@ -248,11 +255,17 @@ def validate_item(item):
             and (child.target.source.kind != SourceKind.TASK or child.target.source.id != child.id)
         ):
             raise ValueError("Child target does not identify its owning action.")
-    if item.source.kind == SourceKind.RENT:
+    if item.late_fees is not None and (
+        item.source.kind != SourceKind.RENT
+        or item.collection != Collection.NEEDS_ACTION
+        or not any(reason.code == "overdue" for reason in item.reasons)
+    ):
+        raise ValueError("Only overdue rent may group late fees.")
+    if item.source.kind in (SourceKind.RENT, SourceKind.LATE_FEE):
         if item.outstanding_minor is None or item.currency is None:
-            raise ValueError("Rent attention requires exact outstanding USD cents.")
+            raise ValueError("Financial attention requires exact outstanding USD cents.")
     elif item.outstanding_minor is not None or item.currency is not None:
-        raise ValueError("Only rent attention carries outstanding money.")
+        raise ValueError("Only rent and late-fee attention carry outstanding money.")
 
 
 def home_ready(adapters):

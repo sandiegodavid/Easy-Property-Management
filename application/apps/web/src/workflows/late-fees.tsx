@@ -1,17 +1,23 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { scalar } from "@epm/contracts/workflows";
-import { SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { managedHostedMode } from "../app/hosted-session-state";
 import { useWorkspace } from "../app/workspace-gate";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { MutationFailure } from "../shared/mutations";
 import { recoveryApi } from "../shared/recovery";
-import { cents, comparePropertyNames, rentPeriodLabel } from "./money-presentation";
+import { cents, comparePropertyNames, MoneyFacts, rentPeriodLabel } from "./money-presentation";
+import { SavedItem } from "./saved-item";
 import {
   MONEY_DIRECTORY_PAGE_SIZE,
   MoneyPropertyPages,
@@ -103,11 +109,20 @@ async function fetchAllRecoveryRecords(
   return all;
 }
 
+function invalidateLateFeeBalances(
+  queryClient: QueryClient,
+  scope: ReturnType<typeof useWorkspace>["scope"],
+) {
+  for (const view of ["home", "home-attention", "home-items", "outstanding-late-fees"]) {
+    void queryClient.invalidateQueries({ queryKey: scope.key(view) });
+  }
+}
+
 function useOpsRecoveryCommand(
   leaseId: string,
   formKey: components["schemas"]["RecoveryInput"]["formKey"],
   label: string,
-  onRecovered: () => void,
+  onRecovered: (recovery: components["schemas"]["RecoveryResponse"]) => void,
 ) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
@@ -143,7 +158,7 @@ function useOpsRecoveryCommand(
     expectedRevision: number;
     recoveryPayload: Record<string, unknown>;
     dispatch: (idempotencyKey: string) => Promise<{ data?: T; error?: unknown }>;
-  }): Promise<{ ok: true; data?: T } | { ok: false; error?: unknown }> {
+  }): Promise<{ ok: true; data?: T; attemptKey: string } | { ok: false; error?: unknown }> {
     if (status === "outcome_unknown" || activeAttemptRef.current !== null || unresolvedAttempt) {
       setErrorMessage(
         `A previous "${label}" submission has an unknown outcome. Check the committed outcome before submitting again.`,
@@ -249,7 +264,8 @@ function useOpsRecoveryCommand(
       });
       setStatus("editing");
       setErrorMessage(null);
-      return { ok: true, data: response.data };
+      invalidateLateFeeBalances(queryClient, scope);
+      return { ok: true, data: response.data, attemptKey: dispatchedKey };
     } catch {
       setStatus("outcome_unknown");
       setErrorMessage(
@@ -285,7 +301,8 @@ function useOpsRecoveryCommand(
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
-        onRecovered();
+        invalidateLateFeeBalances(queryClient, scope);
+        onRecovered(reconciled);
         return;
       }
       if (reconciled.status === "active" || reconciled.status === "outcome_unknown") {
@@ -377,6 +394,7 @@ function useAutoLateFeeSync({
   onCreated: () => void;
 }) {
   const { scope } = useWorkspace();
+  const queryClient = useQueryClient();
   const onCreatedRef = useRef(onCreated);
   const lastKeyRef = useRef<string | null>(null);
 
@@ -401,6 +419,7 @@ function useAutoLateFeeSync({
       })
       .then((res) => {
         if (res.data && res.data.createdCount > 0) {
+          invalidateLateFeeBalances(queryClient, scope);
           onCreatedRef.current();
         }
       })
@@ -408,7 +427,7 @@ function useAutoLateFeeSync({
         // Non-fatal catch-up; explicit reads and retries remain available.
       });
     return () => controller.abort();
-  }, [enabled, scope.canWrite, leaseId, propertyId, rentExpectationId, triggerKey]);
+  }, [enabled, scope, queryClient, leaseId, propertyId, rentExpectationId, triggerKey]);
 }
 
 function usd(minor: number): string {
@@ -691,7 +710,7 @@ export function LeasePendingRecoveryBanner({
   onRecovered,
 }: {
   leaseId: string;
-  onRecovered: () => void;
+  onRecovered: (recovery: components["schemas"]["RecoveryResponse"]) => void;
 }) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
@@ -741,7 +760,7 @@ export function LeasePendingRecoveryBanner({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
         setMessage("The previous submission saved successfully.");
-        onRecovered();
+        onRecovered(reconciled);
       } else if (reconciled.status === "active" || reconciled.status === "outcome_unknown") {
         const editable =
           reconciled.status === "outcome_unknown"
@@ -1582,7 +1601,74 @@ function VoidPolicyControl({
   );
 }
 
-function AssessedLateFeeRow({
+function lateFeeDetailOptions(scope: ReturnType<typeof useWorkspace>["scope"], id: string) {
+  return {
+    queryKey: scope.key("late-fee-assessment-detail", id),
+    retry: false,
+    queryFn: async ({ signal }: { signal: AbortSignal }) =>
+      readResult(
+        await api.GET("/api/late-fee-assessments/{assessment_id}", {
+          signal,
+          params: { path: { assessment_id: id } },
+        }),
+      ),
+  } as const;
+}
+
+export function LateFeeAssessmentRecord({ id }: { id: string }) {
+  const { scope } = useWorkspace();
+  const queryClient = useQueryClient();
+  const detail = useQuery(lateFeeDetailOptions(scope, id));
+  return (
+    <section aria-label="Money record" className="rent-detail">
+      <ParentBackLink to="/money?tab=late_fees">← Back to Late fees</ParentBackLink>
+      <h2>Late-fee assessment</h2>
+      {detail.isPending && <p role="status">Loading assessment…</p>}
+      {detail.isError && (
+        <p role="alert">
+          {detail.error.message}{" "}
+          <button type="button" onClick={() => void detail.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {!detail.isError && detail.data && (
+        <>
+          <AssessedLateFeeRow
+            key={id}
+            item={detail.data}
+            expectedRevision={detail.data.rentLedgerRevision}
+            defaultExpanded
+            showLeaseLink
+            onMutated={() => {
+              for (const view of [
+                "portfolio-late-fee-assessments",
+                "lease-late-fee-assessments",
+                "expectation-late-fee-assessments",
+              ]) {
+                void queryClient.invalidateQueries({ queryKey: scope.key(view) });
+              }
+            }}
+          />
+          <MoneyFacts
+            value={detail.data}
+            fields={[
+              "timeZone",
+              "accrualEndsOn",
+              "accrualDays",
+              "internalNotes",
+              "assessedAt",
+              "voidedAt",
+              "voidReason",
+            ]}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentListItem>>({
   item,
   showLeaseLink = false,
   expectedRevision,
@@ -1590,10 +1676,10 @@ function AssessedLateFeeRow({
   onStartReplacement,
   defaultExpanded = false,
 }: {
-  item: AssessmentListItem;
+  item: T;
   showLeaseLink?: boolean;
   expectedRevision: number;
-  onMutated: (updatedItem?: AssessmentListItem) => void;
+  onMutated: (updatedItem?: T) => void;
   onStartReplacement?: (target: {
     id: string;
     rentExpectationId: string;
@@ -1611,7 +1697,7 @@ function AssessedLateFeeRow({
   const [confirmation, setConfirmation] = useState<{
     message: string;
     refreshed: boolean;
-    previousItem: AssessmentListItem;
+    previousItem: T;
     target: "balance" | "status";
   } | null>(null);
   const [activeAction, setActiveAction] = useState<{
@@ -1643,18 +1729,12 @@ function AssessedLateFeeRow({
     setActiveAction(null);
   }
 
-  const detailKey = scope.key("late-fee-assessment-detail", item.id);
+  const detailOptions = lateFeeDetailOptions(scope, item.id);
+  const detailKey = detailOptions.queryKey;
   const detailQuery = useQuery({
-    queryKey: detailKey,
+    ...detailOptions,
     enabled: expanded,
-    retry: false,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/late-fee-assessments/{assessment_id}", {
-          signal,
-          params: { path: { assessment_id: item.id } },
-        }),
-      ),
+    refetchOnMount: !defaultExpanded,
   });
 
   const detail: AssessmentDetail | undefined = detailQuery.data;
@@ -1691,7 +1771,11 @@ function AssessedLateFeeRow({
         <span className="late-fee-assessment-summary">
           <span>
             <span className="late-fee-assessment-heading">
-              <strong>Rent period {rentPeriodLabel(item)}</strong>
+              <strong>
+                {item.periodStartsOn && item.periodEndsOn
+                  ? `Rent period ${rentPeriodLabel({ periodStartsOn: item.periodStartsOn, periodEndsOn: item.periodEndsOn })}`
+                  : `Assessment for ${formatDate(item.asOfDate)}`}
+              </strong>
               <span className="record-pill">
                 {PAYMENT_STATUS_LABELS[assessment.settlementStatus]}
               </span>
@@ -2330,6 +2414,64 @@ function VoidAssessmentForm({
   );
 }
 
+type CombinedReceipt = components["schemas"]["CombinedReceiptMutationResponse"];
+export type CombinedPaymentResult = { receipt: CombinedReceipt } | { attemptKey: string };
+
+export function SavedCombinedPayment({ result }: { result: CombinedPaymentResult }) {
+  const { scope } = useWorkspace();
+  const attemptKey = "attemptKey" in result ? result.attemptKey : undefined;
+  const recovered = useQuery({
+    queryKey: scope.key("saved-combined-payment", attemptKey),
+    enabled: !!attemptKey,
+    retry: false,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const { result } = readResult(
+        await api.GET("/api/finance/command-operations/{idempotency_key}", {
+          signal,
+          params: { path: { idempotency_key: attemptKey! } },
+        }),
+      );
+      if (!("rentReceipt" in result && "lateFeeReceipt" in result))
+        throw new Error("The saved payment details are unavailable.");
+      return result;
+    },
+  });
+  const receipt = "receipt" in result ? result.receipt : recovered.data;
+  return (
+    <SavedItem title="Combined payment saved">
+      {receipt ? (
+        <>
+          <MoneyFacts
+            value={receipt}
+            fields={["rentAmountMinor", "lateFeeAmountMinor", "totalAmountMinor"]}
+            labels={{
+              rentAmountMinor: "Applied to rent",
+              lateFeeAmountMinor: "Applied to late fees",
+              totalAmountMinor: "Total received",
+            }}
+          />
+          <nav className="record-title-line" aria-label="Payment receipts">
+            <Link to={`/money?record=receipt&id=${receipt.rentReceipt.id}`}>View rent receipt</Link>
+            <Link to={`/money?record=late_fee_receipt&id=${receipt.lateFeeReceipt.id}`}>
+              View late-fee receipt
+            </Link>
+          </nav>
+        </>
+      ) : recovered.isError ? (
+        <div role="alert">
+          <p>The payment is saved. Receipt details could not be loaded.</p>
+          <button type="button" onClick={() => void recovered.refetch()}>
+            Retry receipt details
+          </button>
+        </div>
+      ) : (
+        <p role="status">Loading receipt details…</p>
+      )}
+    </SavedItem>
+  );
+}
+
 export function CombinedReceiptForm({
   leaseId,
   expectedRevision,
@@ -2349,7 +2491,7 @@ export function CombinedReceiptForm({
   initialMaskedReference?: string;
   initialOtherNote?: string;
   onCancel: () => void;
-  onCommitted: () => void;
+  onCommitted: (result: CombinedPaymentResult) => void;
 }) {
   const { scope } = useWorkspace();
   const [receivedOn, setReceivedOn] = useState(initialReceivedOn);
@@ -2360,6 +2502,8 @@ export function CombinedReceiptForm({
   const [method, setMethod] = useState<PaymentMethodKind>(initialMethod);
   const [maskedReference, setMaskedReference] = useState(initialMaskedReference);
   const [otherNote, setOtherNote] = useState(initialOtherNote);
+  const [reviewedSplit, setReviewedSplit] = useState<string>();
+  const splitHintId = useId();
   const [duplicateMatchSig, setDuplicateMatchSig] = useState<string | null>(null);
   const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
   const [duplicateReason, setDuplicateReason] = useState("");
@@ -2367,7 +2511,9 @@ export function CombinedReceiptForm({
     leaseId,
     "finance.combined_receipt.create",
     "Record combined rent + late-fee payment",
-    onCommitted,
+    (reconciled) => {
+      if (reconciled.attemptKey) onCommitted({ attemptKey: reconciled.attemptKey });
+    },
   );
 
   function clearDuplicateState() {
@@ -2431,10 +2577,19 @@ export function CombinedReceiptForm({
 
   const rentMinor = dollarCents(effectiveRentDollars) ?? 0;
   const feeMinor = dollarCents(effectiveFeeDollars) ?? 0;
+  const splitKey = JSON.stringify([
+    expectedRevision,
+    selectedExpId,
+    rentMinor,
+    effectiveFeeId,
+    feeMinor,
+  ]);
+  const splitConfirmed = reviewedSplit === splitKey;
   const duplicateSignature = `${effectiveReceivedOn}|${selectedExpId}|${rentMinor}`;
   const needsDuplicateConfirm =
     duplicateMatchSig !== null && duplicateMatchSig === duplicateSignature;
   const inputsLocked = recovery.status === "submitting" || recovery.status === "outcome_unknown";
+  const showSplitHint = !splitConfirmed && !inputsLocked && !recovery.recoveryCheckFailed;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -2443,6 +2598,10 @@ export function CombinedReceiptForm({
       recovery.setErrorMessage(
         "Select an open rent period, an unpaid late fee, and positive USD amounts.",
       );
+      return;
+    }
+    if (!splitConfirmed) {
+      recovery.setErrorMessage("Confirm how the payment is split between rent and late fees.");
       return;
     }
     if (method === "other" && !otherNote.trim()) {
@@ -2491,7 +2650,7 @@ export function CombinedReceiptForm({
       }
       return;
     }
-    onCommitted();
+    onCommitted(result.data ? { receipt: result.data } : { attemptKey: result.attemptKey });
   }
 
   return (
@@ -2561,6 +2720,7 @@ export function CombinedReceiptForm({
               value={selectedExpId}
               onChange={(e) => {
                 setSelectedExpId(e.target.value);
+                setReviewedSplit(undefined);
                 const found = openRent.find((x) => x.id === e.target.value);
                 if (found) setRentDollars(cents(found.outstandingAmountMinor));
                 clearDuplicateState();
@@ -2594,6 +2754,7 @@ export function CombinedReceiptForm({
             value={effectiveRentDollars}
             onChange={(e) => {
               setRentDollars(e.target.value);
+              setReviewedSplit(undefined);
               clearDuplicateState();
             }}
           />
@@ -2603,9 +2764,11 @@ export function CombinedReceiptForm({
             Assessed late fee (required)
             <select
               required
+              disabled={inputsLocked}
               value={effectiveFeeId}
               onChange={(e) => {
                 setSelectedFeeId(e.target.value);
+                setReviewedSplit(undefined);
                 const found = unpaidAssessments.find((x) => x.id === e.target.value);
                 if (found) setFeeDollars(cents(found.remainingBalanceMinor));
               }}
@@ -2634,8 +2797,12 @@ export function CombinedReceiptForm({
             type="text"
             inputMode="decimal"
             required
+            disabled={inputsLocked}
             value={effectiveFeeDollars}
-            onChange={(e) => setFeeDollars(e.target.value)}
+            onChange={(e) => {
+              setFeeDollars(e.target.value);
+              setReviewedSplit(undefined);
+            }}
           />
         </label>
         <label className="combined-receipt-wide">
@@ -2679,19 +2846,31 @@ export function CombinedReceiptForm({
           </label>
         </div>
       )}
+      <label className="combined-receipt-confirmation">
+        <input
+          type="checkbox"
+          required
+          disabled={inputsLocked}
+          checked={splitConfirmed}
+          onChange={(e) => setReviewedSplit(e.target.checked ? splitKey : undefined)}
+        />
+        I confirm the split between rent and late fees (required)
+      </label>
       <div className="form-actions">
         <button
           type="submit"
-          disabled={
-            recovery.status === "submitting" ||
-            recovery.status === "outcome_unknown" ||
-            recovery.recoveryCheckFailed
-          }
+          aria-describedby={showSplitHint ? splitHintId : undefined}
+          disabled={inputsLocked || recovery.recoveryCheckFailed || !splitConfirmed}
         >
           {recovery.status === "submitting"
             ? "Recording combined payment…"
             : "Save combined payment"}
         </button>
+        {showSplitHint && (
+          <span id={splitHintId} className="command-submit-hint">
+            Confirm the split before saving.
+          </span>
+        )}
         {recovery.recoveryCheckFailed && (
           <button type="button" onClick={recovery.retryRecoveryCheck}>
             Retry recovery check
@@ -3506,6 +3685,13 @@ export function ExpectationLateFeesPanel({
 }) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
+  const { hash } = useLocation();
+  const sectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (hash !== "#rent-period-late-fees") return;
+    sectionRef.current?.scrollIntoView();
+    sectionRef.current?.focus({ preventScroll: true });
+  }, [hash, expectationId]);
 
   useAutoLateFeeSync({
     leaseId,
@@ -3564,7 +3750,13 @@ export function ExpectationLateFeesPanel({
   const activeWaiver = waiverQuery.data?.activeWaiver ?? null;
 
   return (
-    <section className="record-detail-panel" aria-label="Late fees for this rent period">
+    <section
+      id="rent-period-late-fees"
+      ref={sectionRef}
+      tabIndex={-1}
+      className="record-detail-panel"
+      aria-label="Late fees for this rent period"
+    >
       <div className="child-record-heading">
         <h4>Late fees</h4>
         <Link to={`/leases/${leaseId}`}>Manage late fees on lease →</Link>

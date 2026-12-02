@@ -32,6 +32,7 @@ from app.modules.finance.domain.late_fee_models import (
 )
 from app.modules.finance.domain.models import PrepaidCheck, RentExpectation, RentReceipt
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
+from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeAssessmentModel,
     LateFeeLeaseWaiverModel,
@@ -195,6 +196,9 @@ class _Tx:
     def participant_active(self, lease_id, party_id, on):
         return self.lease_operations.participant_active(self.connection, lease_id, party_id, on)
 
+    def participant_periods(self, pairs):
+        return self.lease_operations.participant_periods(self.connection, pairs)
+
     def _finance_snapshot(
         self, context, *, current_only, portfolio_context=_PORTFOLIO_CONTEXT_UNSET
     ):
@@ -227,6 +231,9 @@ class _Tx:
             context.get("rent_responsibility_ends_on")
             if "rent_responsibility_ends_on" in context
             else self.lease_operations.rent_responsibility_ends_on(self.connection, lease["id"]),
+            property_name=portfolio_context.get("property_name"),
+            rental_name=portfolio_context.get("rental_name"),
+            rental_kind=portfolio_context.get("rental_kind"),
         )
 
     def expectation(self, record_id):
@@ -576,6 +583,7 @@ class _Tx:
                 RentReceiptAllocationModel.receipt_id.label("receiptId"),
                 RentReceiptAllocationModel.amount_minor.label("amountMinor"),
                 RentReceiptModel.received_on.label("receivedOn"),
+                RentReceiptModel.payment_method_kind.label("paymentMethodKind"),
                 RentReceiptModel.created_at.label("createdAt"),
                 RentReceiptModel.voided_at.label("voidedAt"),
             )
@@ -595,6 +603,7 @@ class _Tx:
                     "allocationId": value["allocationId"],
                     "receiptId": value["receiptId"],
                     "receivedOn": value["receivedOn"],
+                    "paymentMethodKind": value["paymentMethodKind"],
                     "amountMinor": value["amountMinor"],
                     "receiptLifecycleStatus": "voided" if value["voidedAt"] else "active",
                 }
@@ -620,6 +629,21 @@ class _Tx:
         for row in self.connection.execute(reviews).mappings():
             value = dict(row)
             projection[value["expectation_id"]]["reviews"].append(value)
+        checks = select(
+            PrepaidCheckModel.expectation_id,
+            PrepaidCheckModel.id,
+            PrepaidCheckModel.status,
+            PrepaidCheckModel.check_dated_on,
+            PrepaidCheckModel.deposited_on,
+            PrepaidCheckModel.returned_on,
+            PrepaidCheckModel.voided_at,
+        ).where(
+            PrepaidCheckModel.expectation_id.in_(projection),
+            PrepaidCheckModel.status != "replaced",
+        )
+        for row in self.connection.execute(checks).mappings():
+            check = dict(row)
+            projection[check.pop("expectation_id")]["prepaid_check"] = check
         return projection
 
     def allocated_amount(self, expectation_id):
@@ -786,6 +810,17 @@ class _Tx:
             .first()
         )
         return PrepaidCheck(**dict(row)) if row else None
+
+    def prepaid_check_linked_receipt_ids(self, receipt_ids):
+        if not receipt_ids:
+            return set()
+        return set(
+            self.connection.execute(
+                select(PrepaidCheckModel.receipt_id).where(
+                    PrepaidCheckModel.receipt_id.in_(receipt_ids)
+                )
+            ).scalars()
+        )
 
     def insert_prepaid_check(self, item):
         self.connection.execute(PrepaidCheckModel.__table__.insert().values(**item.__dict__))
@@ -1599,38 +1634,11 @@ class _Tx:
         if settlement_status == "voided":
             query = query.where(LateFeeAssessmentModel.voided_at.is_not(None))
         elif settlement_status is not None:
-            waived_subq = (
-                select(
-                    LateFeeWaiverModel.assessment_id.label("assessment_id"),
-                    func.sum(LateFeeWaiverModel.waived_amount_minor).label("waived_minor"),
-                )
-                .group_by(LateFeeWaiverModel.assessment_id)
-                .subquery()
-            )
-            paid_subq = (
-                select(
-                    LateFeeReceiptAllocationModel.assessment_id.label("assessment_id"),
-                    func.sum(LateFeeReceiptAllocationModel.amount_minor).label("paid_minor"),
-                )
-                .join(
-                    LateFeeReceiptModel,
-                    LateFeeReceiptModel.id == LateFeeReceiptAllocationModel.receipt_id,
-                )
-                .where(LateFeeReceiptModel.voided_at.is_(None))
-                .group_by(LateFeeReceiptAllocationModel.assessment_id)
-                .subquery()
-            )
-            waived_expr = func.coalesce(waived_subq.c.waived_minor, 0)
-            paid_expr = func.coalesce(paid_subq.c.paid_minor, 0)
-            remaining_expr = LateFeeAssessmentModel.assessed_amount_minor - waived_expr - paid_expr
-            query = (
-                query.outerjoin(
-                    waived_subq, waived_subq.c.assessment_id == LateFeeAssessmentModel.id
-                )
-                .outerjoin(paid_subq, paid_subq.c.assessment_id == LateFeeAssessmentModel.id)
-                .where(LateFeeAssessmentModel.voided_at.is_(None))
-            )
-            if settlement_status == "waived":
+            query, waived_expr, paid_expr, remaining_expr = with_late_fee_balance(query)
+            query = query.where(LateFeeAssessmentModel.voided_at.is_(None))
+            if settlement_status == "open":
+                query = query.where(remaining_expr > 0)
+            elif settlement_status == "waived":
                 query = query.where(remaining_expr <= 0, paid_expr == 0, waived_expr > 0)
             elif settlement_status == "paid":
                 query = query.where(remaining_expr <= 0, paid_expr > 0)

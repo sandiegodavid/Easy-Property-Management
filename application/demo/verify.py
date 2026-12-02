@@ -276,8 +276,7 @@ def api_checks(client, catalog):
         == {"not_available": 7, "available_on": 2, "available_now": 5, "unknown": 1},
         f"Unexpected leasing mix: {dict(leasing_statuses)}",
     )
-    late = read(client, "/api/rent-expectations", timelinessStatus="late")["items"]
-    require(len(late) >= 1, f"Expected at least one unpaid late rent, found {len(late)}")
+    birch_rent_timing_check(client, catalog)
     prepaid = next(row for row in catalog["properties"] if row.get("prepaid"))
     expectations = read(client, "/api/rent-expectations", leaseId=prepaid["leaseId"])["items"]
     require(
@@ -287,18 +286,36 @@ def api_checks(client, catalog):
         ),
         "Missing prepaid future rent",
     )
+    money_filters = money_filter_checks(client)
     return {
         "vacancies": vacant,
         "leasingStatuses": dict(leasing_statuses),
-        "lateUnpaidRent": len(late),
+        "lateUnpaidRent": money_filters["rent:timeliness=late"],
         "prepaidRent": True,
         "lateFees": late_fee_checks(client, catalog),
-        "moneyFilters": money_filter_checks(client),
+        "moneyFilters": money_filters,
     }
 
 
+def birch_rent_timing_check(client, catalog):
+    birch = next(row for row in catalog["properties"] if row.get("late"))
+    birch_rent = read(client, "/api/rent-expectations", leaseId=birch["leaseId"])["items"]
+    due_on = date.fromisoformat(catalog["asOf"]).replace(day=1)
+    current_rent = next((row for row in birch_rent if row["dueOn"] == due_on.isoformat()), None)
+    today = date.fromisoformat(
+        read(client, f"/api/spaces/{birch['spaceId']}/status")["effectiveLocalDate"]
+    )
+    timing = "upcoming" if today < due_on else "due" if today == due_on else "late"
+    require(
+        current_rent is not None
+        and current_rent["settlementStatus"] == "unpaid"
+        and current_rent["timelinessStatus"] == timing,
+        f"Expected Birch's unpaid rent dated {due_on} to be {timing} on {today}",
+    )
+
+
 def money_filter_checks(client):
-    """Verify every non-date, non-voided Money filter returns at least one card."""
+    """Verify fixture coverage and compare date-sensitive filters to their current ledger."""
     filter_queries = [
         ("rent:status=paid", "/api/rent-expectations", {"status": "paid"}),
         ("rent:status=partial", "/api/rent-expectations", {"status": "partial"}),
@@ -382,11 +399,26 @@ def money_filter_checks(client):
         ("reports:status=verified", "/api/owner-rent-reports", {"status": "verified"}),
         ("reports:status=rejected", "/api/owner-rent-reports", {"status": "rejected"}),
     ]
+    date_sensitive = {
+        "rent:timeliness=due": "timelinessStatus",
+        "rent:timeliness=late": "timelinessStatus",
+        "deposits:deadlineState=due": "deadlineState",
+        "deposits:deadlineState=due_today": "deadlineState",
+        "checks:eligibility=not_yet_eligible": "depositEligibility",
+    }
+    ledgers = {}
     counts = {}
     for name, path, params in filter_queries:
-        count = len(read(client, path, **params)["items"])
-        require(count >= 1, f"Money filter {name} returned no cards")
-        counts[name] = count
+        items = read(client, path, **params)["items"]
+        if field := date_sensitive.get(name):
+            if path not in ledgers:
+                ledgers[path] = read(client, path)["items"]
+            value = next(iter(params.values()))
+            expected_ids = {item["id"] for item in ledgers[path] if item[field] == value}
+            require({item["id"] for item in items} == expected_ids, f"Money filter {name} mismatch")
+        else:
+            require(items, f"Money filter {name} returned no cards")
+        counts[name] = len(items)
     return counts
 
 

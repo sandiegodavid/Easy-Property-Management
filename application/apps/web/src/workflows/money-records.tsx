@@ -1,3 +1,6 @@
+import { DepositStatement } from "./deposit-statement";
+import { DeductionEvidenceStatus, deductionsBlockApproval } from "./deduction-evidence";
+import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
@@ -7,8 +10,11 @@ import { CommandLinks, workflowUrl } from "./command";
 import { label } from "./fields";
 import { readResult } from "./reads";
 export { MoneyFacts } from "./money-presentation";
-import { MoneyFacts } from "./money-presentation";
+import { MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { CheckContext } from "./check-context";
+import { depositSettlementState } from "./deposit-settlement-state";
+import { DepositDetailContext, DepositSettlementBalance } from "./deposit-context";
+import { OwnerReportDetailContext } from "./owner-report-context";
 import { RentExpectationDetail } from "./rent-expectation-detail";
 import { RentReceiptDetail } from "./rent-receipt-detail";
 import { ExpenseDetail, ExpenseCategoryDetail } from "./expense-detail";
@@ -138,7 +144,13 @@ export async function loadMoneyRecord(
   }
 }
 
-export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
+export function MoneyRecord({
+  kind,
+  id,
+}: {
+  kind: Exclude<MoneyKind, "late_fee_assessment">;
+  id: string;
+}) {
   const { scope } = useWorkspace();
   const query = useQuery({
     queryKey: scope.key("money-record", kind, id),
@@ -149,7 +161,14 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
       <>
         <ParentBackLink to="/money">← Back to Money</ParentBackLink>
         {query.error ? (
-          <p role="alert">{query.error.message}</p>
+          <div role="alert">
+            <p>{query.error.message}</p>
+            {kind === "settlement" && (
+              <button type="button" onClick={() => void query.refetch()}>
+                Retry settlement
+              </button>
+            )}
+          </div>
         ) : (
           <p role="status">Loading money record…</p>
         )}
@@ -159,44 +178,61 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
     leaseId = scalar(item.leaseId),
     accountId = kind === "deposit" ? id : scalar(item.accountId);
   const rentActions =
-    kind === "expectation"
-      ? [
-          "finance.rent_receipt.create",
-          "finance.prepaid_check.create",
-          "finance.rent_expectation.void",
-          "finance.rent_expectation.timeliness_review",
-        ]
-      : kind === "receipt"
-        ? ["finance.rent_receipt.void"]
-        : kind === "check"
-          ? item.status === "scheduled"
-            ? [
-                ...(item.depositEligibility === "eligible"
-                  ? ["finance.prepaid_check.deposit"]
-                  : []),
-                "finance.prepaid_check.void",
-              ]
-            : item.status === "deposited"
-              ? ["finance.prepaid_check.return"]
-              : (item.status === "returned" || item.status === "voided") &&
-                  !item.replacedByPrepaidCheckId
-                ? ["finance.prepaid_check.replace"]
-                : []
-          : [];
+    kind === "receipt"
+      ? ["finance.rent_receipt.void"]
+      : kind === "check"
+        ? item.status === "scheduled"
+          ? [
+              ...(item.canDeposit === true ? ["finance.prepaid_check.deposit"] : []),
+              "finance.prepaid_check.void",
+            ]
+          : item.status === "deposited"
+            ? ["finance.prepaid_check.return"]
+            : (item.status === "returned" || item.status === "voided") &&
+                !item.replacedByPrepaidCheckId
+              ? ["finance.prepaid_check.replace"]
+              : []
+        : [];
   return (
     <section
       aria-label="Money record"
       className={
-        ["expectation", "receipt", "expense", "category"].includes(kind) ? "rent-detail" : undefined
+        ["expectation", "receipt", "expense", "category", "report", "deposit"].includes(kind)
+          ? "rent-detail"
+          : undefined
       }
     >
-      <ParentBackLink to={kind === "category" ? "/money?tab=categories" : "/money"}>
-        ← Back to {kind === "category" ? "Expense categories" : "Money"}
+      <ParentBackLink
+        to={
+          kind === "expectation" && leaseId
+            ? `/money?tab=rent&leaseId=${leaseId}`
+            : kind === "deposit"
+              ? `/money?tab=deposits&leaseId=${leaseId}`
+              : kind === "settlement" && accountId
+                ? moneyRecordUrl("deposit", accountId)
+                : kind === "category"
+                  ? "/money?tab=categories"
+                  : "/money"
+        }
+      >
+        ← Back to{" "}
+        {kind === "expectation"
+          ? "rent"
+          : kind === "category"
+            ? "Expense categories"
+            : kind === "deposit"
+              ? "deposits"
+              : kind === "settlement"
+                ? "deposit account"
+                : "Money"}
       </ParentBackLink>
       <header className="record-detail-heading">
         <h2>
           {kind === "expectation"
-            ? "Rent due"
+            ? rentPeriodLabel({
+                periodStartsOn: scalar(item.periodStartsOn),
+                periodEndsOn: scalar(item.periodEndsOn),
+              })
             : kind === "category"
               ? scalar(item.displayName, "Expense category")
               : kind === "expense"
@@ -205,16 +241,14 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
                   ? "Rent payment"
                   : kind === "late_fee_receipt"
                     ? "Late-fee payment"
-                    : kind === "late_fee_assessment"
-                      ? "Late-fee assessment"
-                      : ({
-                          check: "Scheduled check",
-                          report: "Owner report",
-                          deposit: "Deposit account",
-                          settlement: "Settlement",
-                        }[kind] ?? label(kind))}
+                    : ({
+                        check: "Scheduled check",
+                        report: "Owner report",
+                        deposit: "Deposit account",
+                        settlement: "Settlement",
+                      }[kind] ?? label(kind))}
         </h2>
-        {rentActions.length > 0 && !item.voidedAt && (
+        {rentActions.length > 0 && (!item.voidedAt || kind === "check") && (
           <CommandLinks
             keys={rentActions}
             target={leaseId}
@@ -223,11 +257,11 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
             collapsible={false}
             asButtons
             labels={{
-              "finance.rent_receipt.create": "Record payment",
-              "finance.prepaid_check.create": "Record prepaid check",
-              "finance.rent_expectation.void": "Void rent expectation",
-              "finance.rent_expectation.timeliness_review": "Review payment timing",
-              "finance.rent_receipt.void": "Void payment",
+              "finance.prepaid_check.deposit":
+                item.rentPaid === true && item.linkableReceipt
+                  ? "Link existing receipt"
+                  : "Deposit prepaid check",
+              "finance.rent_receipt.void": "Correct payment",
             }}
           />
         )}
@@ -240,52 +274,73 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
         <ExpenseDetail item={item} />
       ) : kind === "category" ? (
         <ExpenseCategoryDetail item={item} />
+      ) : kind === "deposit" ? (
+        <DepositDetailContext account={item} />
       ) : (
-        <MoneyFacts
-          value={item}
-          fields={moneyDetailFields[kind]}
-          labels={{
-            ownerDisplayNameSnapshot: "Owner",
-            currentOwnerState: "Current owner status",
-            reportedAtUtc: "Recorded",
-            propertyTimezoneSnapshot: "Property time zone",
-            ...receiptLabels,
-            agreedAmount: "Agreed deposit",
-            activeReceivedAmount: "Deposits received",
-            activeRefundedAmount: "Deposits refunded",
-          }}
-        />
+        <>
+          {kind === "report" && <OwnerReportDetailContext report={item} />}
+          {kind === "settlement" && <DepositSettlementBalance settlement={item} />}
+          <MoneyFacts
+            value={item}
+            fields={moneyDetailFields[kind].filter(
+              (field) =>
+                !(kind === "settlement" && item.status === "draft" && field === "sourceWarnings"),
+            )}
+            labels={{
+              ownerDisplayNameSnapshot: "Owner",
+              currentOwnerState: "Current owner status",
+              reportedAtUtc: "Recorded",
+              propertyTimezoneSnapshot: "Property time zone",
+              ...receiptLabels,
+              agreedAmount: "Agreed deposit",
+              activeReceivedAmount: "Deposits received",
+              activeRefundedAmount: "Deposits refunded",
+            }}
+          />
+        </>
       )}
-      {kind === "check" && <CheckContext check={item} />}
-      {(kind === "check" || kind === "settlement" || kind === "late_fee_assessment") && (
+      {kind === "check" && <CheckContext check={item} showNextStep />}
+      {(kind === "check" || kind === "settlement") && (
         <nav aria-label="Correction history">
           {(kind === "check"
             ? ["replacesPrepaidCheckId", "replacedByPrepaidCheckId"]
-            : kind === "settlement"
-              ? ["replacesSettlementId", "replacedBySettlementId"]
-              : ["replacesAssessmentId", "replacedByAssessmentId"]
+            : ["replacesSettlementId", "replacedBySettlementId"]
           ).map((key, index) =>
             item[key] ? (
               <Link key={key} to={moneyRecordUrl(kind, scalar(item[key]))}>
                 {index === 0 ? "Previous" : "Replacement"}{" "}
-                {kind === "check" ? "check" : kind === "settlement" ? "settlement" : "assessment"}
+                {kind === "check" ? "check" : "settlement"}
               </Link>
             ) : null,
           )}
         </nav>
       )}
       {kind === "expense" && !item.voidedAt && (
-        <CommandLinks
-          keys={["finance.expense.patch", "finance.expense.void", "finance.expense_refund.create"]}
-          target={id}
-          asButtons
-          collapsible={false}
-          labels={{
-            "finance.expense.patch": "Edit expense notes",
-            "finance.expense.void": "Void expense",
-            "finance.expense_refund.create": "Record refund",
-          }}
-        />
+        <>
+          <CommandLinks
+            keys={[
+              "finance.expense.patch",
+              "finance.expense.void",
+              "finance.expense_refund.create",
+            ]}
+            target={id}
+            asButtons
+            collapsible={false}
+            labels={{
+              "finance.expense.patch": "Edit expense context",
+              "finance.expense.void": "Void expense",
+              "finance.expense_refund.create": "Record refund",
+            }}
+          />
+          <p>
+            <Link
+              className="button-link"
+              to={`/tasks?workflow=task.create&relatedEntityType=expense&relatedEntityId=${id}`}
+            >
+              Add task
+            </Link>
+          </p>
+        </>
       )}
       {kind === "expense" && !!item.voidedAt && (
         <Link
@@ -364,63 +419,17 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
         </>
       )}
       {kind === "deposit" && (
-        <>
-          <CommandLinks
-            asButtons
-            collapsible={false}
-            keys={["finance.deposit_receipt.create", "finance.deposit_settlement.create"]}
-            target={id}
-          />
-          <DepositHistory id={id} />
-          {item.settlementId && (
-            <Link to={moneyRecordUrl("settlement", scalar(item.settlementId))}>
-              Current settlement
-            </Link>
-          )}
-        </>
+        <DepositHistory
+          id={id}
+          settlements={item.settlementHistory}
+          currentSettlementId={scalar(item.settlementId)}
+        />
       )}
-      {kind === "settlement" && (
-        <>
-          <Link to={moneyRecordUrl("deposit", accountId)}>Deposit account</Link>
-          <CommandLinks
-            asButtons
-            collapsible={false}
-            target={accountId}
-            child={id}
-            keys={
-              item.status === "draft"
-                ? [
-                    "finance.deposit_settlement.patch",
-                    "finance.deposit_deduction.create",
-                    "finance.deposit_credit.create",
-                    "finance.deposit_settlement.approve",
-                    "finance.deposit_settlement.void",
-                  ]
-                : item.status === "approved"
-                  ? [
-                      "finance.deposit_refund.create",
-                      "finance.deposit_settlement.complete",
-                      "finance.deposit_settlement.void",
-                    ]
-                  : item.status === "completed"
-                    ? ["finance.deposit_settlement.void"]
-                    : []
-            }
-          />
-          {item.status === "voided" && (
-            <Link
-              to={`${workflowUrl("finance.deposit_settlement.create", accountId)}&replacesSettlementId=${id}`}
-            >
-              Prepare replacement settlement
-            </Link>
-          )}
-        </>
-      )}
+      {kind === "settlement" && <SettlementActions settlement={item} accountId={accountId} />}
+      {kind === "settlement" && <DepositStatement key={id} settlement={item} />}
       {[
         "allocations",
-        "allocationSummaries",
         "receiptAllocations",
-        "timelinessReviews",
         "refunds",
         "deductions",
         "credits",
@@ -428,15 +437,35 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
       ].map(
         (name) =>
           !(kind === "receipt" && name === "allocations") &&
-          Array.isArray(item[name]) &&
-          !(name === "timelinessReviews" && (item[name] as unknown[]).length === 0) && (
+          Array.isArray(item[name]) && (
             <section key={name} aria-label={label(name)}>
-              <h3>{label(name)}</h3>
+              <div className="record-title-line">
+                <h3>{label(name)}</h3>
+                {kind === "settlement" &&
+                  item.status === "draft" &&
+                  (name === "deductions" || name === "credits") && (
+                    <CommandLinks
+                      keys={[
+                        name === "deductions"
+                          ? "finance.deposit_deduction.create"
+                          : "finance.deposit_credit.create",
+                      ]}
+                      target={accountId}
+                      child={id}
+                      asButtons
+                      collapsible={false}
+                    />
+                  )}
+              </div>
               {(item[name] as unknown[]).map((entry) => {
                 const child = record(entry),
                   childId = scalar(child.id ?? child.receiptId ?? child.allocationId);
                 return (
-                  <article key={childId}>
+                  <article
+                    key={childId}
+                    id={name === "deductions" ? `deduction-${childId}` : undefined}
+                  >
+                    {name === "deductions" && <h4>{scalar(child.description)}</h4>}
                     <MoneyFacts
                       value={child}
                       fields={moneyChildFields[name]}
@@ -522,19 +551,34 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
                           child={childId}
                         />
                       )}
-                    {kind === "settlement" && name === "refunds" && !child.voidedAt && (
-                      <CommandLinks
-                        asButtons
-                        collapsible={false}
-                        keys={["finance.deposit_refund.void"]}
-                        target={accountId}
-                        child={childId}
-                      />
-                    )}
+                    {kind === "settlement" &&
+                      name === "refunds" &&
+                      !child.voidedAt &&
+                      (child.authorizedBySettlementId !== id ? (
+                        <Link
+                          to={moneyRecordUrl("settlement", scalar(child.authorizedBySettlementId))}
+                        >
+                          View settlement that authorized this refund
+                        </Link>
+                      ) : item.status === "completed" ? (
+                        <p>
+                          To correct this refund, start by voiding its completed settlement under
+                          Settlement corrections.
+                        </p>
+                      ) : (
+                        <CommandLinks
+                          asButtons
+                          collapsible={false}
+                          keys={["finance.deposit_refund.void"]}
+                          target={accountId}
+                          child={childId}
+                        />
+                      ))}
                     {kind === "settlement" &&
                       name === "refunds" &&
                       !!child.voidedAt &&
-                      item.status === "approved" && (
+                      depositSettlementState(item).action === "finance.deposit_refund.create" &&
+                      !child.replacedByRefundId && (
                         <Link
                           to={`${workflowUrl("finance.deposit_refund.create", accountId, id)}&replacesRefundId=${childId}`}
                         >
@@ -543,6 +587,7 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
                       )}
                     {name === "deductions" && (
                       <>
+                        {item.status === "draft" && <DeductionEvidenceStatus deduction={child} />}
                         <MoneyEvidence
                           value={child.evidence}
                           archiveContext={
@@ -578,6 +623,9 @@ export function MoneyRecord({ kind, id }: { kind: MoneyKind; id: string }) {
                                     "historicalReason",
                                   ]}
                                 />
+                                {typeof fact.sourceHref === "string" && (
+                                  <Link to={fact.sourceHref}>View evidence record</Link>
+                                )}
                                 {item.status === "draft" && (
                                   <CommandLinks
                                     asButtons
@@ -688,7 +736,109 @@ function MoneyEvidence({
     </section>
   );
 }
-function DepositHistory({ id }: { id: string }) {
+function SettlementActions({
+  settlement,
+  accountId,
+}: {
+  settlement: Record<string, unknown>;
+  accountId: string;
+}) {
+  const { scope } = useWorkspace();
+  const id = scalar(settlement.id);
+  const { action, remaining, unsettled } = depositSettlementState(settlement);
+  const evidenceBlocked = settlement.status === "draft" && deductionsBlockApproval(settlement);
+  const voided = settlement.status === "voided";
+  const checkReplacement = voided && !settlement.replacedBySettlementId && scope.canWrite;
+  const account = useQuery({
+    queryKey: scope.key("money-record", "deposit", accountId),
+    enabled: checkReplacement,
+    retry: false,
+    queryFn: ({ signal }) => loadMoneyRecord("deposit", accountId, signal),
+  });
+  if (!scope.canWrite) return null;
+  return (
+    <section aria-label="Settlement actions">
+      {settlement.status === "draft" && (
+        <>
+          <CommandLinks
+            asButtons
+            collapsible={false}
+            target={accountId}
+            child={id}
+            keys={
+              evidenceBlocked
+                ? ["finance.deposit_settlement.patch"]
+                : ["finance.deposit_settlement.patch", "finance.deposit_settlement.approve"]
+            }
+          />
+          {evidenceBlocked && <p>Resolve the issues listed under Before approval.</p>}
+        </>
+      )}
+      {action && (
+        <CommandLinks asButtons collapsible={false} target={accountId} child={id} keys={[action]} />
+      )}
+      {settlement.status === "approved" &&
+        !action &&
+        (remaining === undefined || unsettled === undefined) && (
+          <p role="alert">
+            Settlement payment readiness is unavailable. Reload the settlement to check its current
+            balance.
+          </p>
+        )}
+      {settlement.status === "approved" && remaining !== undefined && remaining < 0n && (
+        <p>
+          Recorded refunds exceed the approved refund. Review the refund records before completing
+          this settlement.
+        </p>
+      )}
+      {!voided && (
+        <CommandLinks
+          asButtons
+          target={accountId}
+          child={id}
+          title="Settlement corrections"
+          keys={["finance.deposit_settlement.void"]}
+        />
+      )}
+      {checkReplacement && account.isPending && (
+        <p role="status">Checking replacement availability…</p>
+      )}
+      {checkReplacement && account.isError && (
+        <div role="alert">
+          <p>Replacement availability could not be checked.</p>
+          <button type="button" onClick={() => void account.refetch()}>
+            Retry deposit account
+          </button>
+        </div>
+      )}
+      {checkReplacement &&
+        account.isSuccess &&
+        (account.data.settlementId ? (
+          <Link to={moneyRecordUrl("settlement", scalar(account.data.settlementId))}>
+            View current settlement
+          </Link>
+        ) : (
+          <Link
+            className="button-link"
+            to={`${workflowUrl("finance.deposit_settlement.create", accountId)}&replacesSettlementId=${id}`}
+          >
+            Prepare replacement settlement
+          </Link>
+        ))}
+    </section>
+  );
+}
+
+function DepositHistory({
+  id,
+  settlements,
+  currentSettlementId,
+}: {
+  id: string;
+  settlements: unknown;
+  currentSettlementId: string;
+}) {
+  const { hash } = useLocation();
   const { scope } = useWorkspace();
   const receipts = useQuery({
     queryKey: scope.key("deposit-receipt-history", id),
@@ -710,54 +860,180 @@ function DepositHistory({ id }: { id: string }) {
         }),
       ),
   });
+  const payments = [
+    ...(receipts.data ?? []).map((receipt) => ({
+      kind: "receipt" as const,
+      date: receipt.receivedOn,
+      person: receipt.receivedFromName,
+      replacement: receipt.replacedByReceiptId,
+      ...receipt,
+    })),
+    ...(refunds.data ?? []).map((refund) => ({
+      kind: "refund" as const,
+      date: refund.paidOn,
+      person: refund.recipientName,
+      replacement: refund.replacedByRefundId,
+      ...refund,
+    })),
+  ].sort((left, right) => right.date.localeCompare(left.date) || left.id.localeCompare(right.id));
+  const renderPayment = (payment: (typeof payments)[number]) => (
+    <article key={payment.id} className="record-detail-panel" id={`deposit-payment-${payment.id}`}>
+      <h4>{payment.kind === "receipt" ? "Deposit received" : "Refund paid"}</h4>
+      <MoneyFacts
+        value={{ ...payment, status: payment.voidedAt ? "voided" : "recorded" }}
+        fields={["date", "amount", "person", "status", "voidReason"]}
+        labels={{ person: payment.kind === "receipt" ? "Paid by" : "Refunded to" }}
+      />
+      {payment.kind === "receipt" && payment.capturedBySettlementId && (
+        <p>
+          This receipt is included in the settlement. Void the settlement before correcting the
+          receipt.{" "}
+          <Link to={moneyRecordUrl("settlement", payment.capturedBySettlementId)}>
+            Review settlement correction
+          </Link>
+        </p>
+      )}
+      {payment.kind === "receipt" &&
+        !payment.capturedBySettlementId &&
+        payment.lifecycleStatus === "active" && (
+          <CommandLinks
+            asButtons
+            collapsible={false}
+            keys={["finance.deposit_receipt.void"]}
+            target={id}
+            child={payment.id}
+          />
+        )}
+      {payment.kind === "receipt" && payment.voidedAt && !payment.replacement && (
+        <Link
+          to={`${workflowUrl("finance.deposit_receipt.create", id)}&replacesReceiptId=${payment.id}`}
+        >
+          Record replacement deposit receipt
+        </Link>
+      )}
+      {payment.kind === "refund" && (
+        <Link to={moneyRecordUrl("settlement", payment.authorizedBySettlementId)}>
+          View settlement for this refund
+        </Link>
+      )}
+      {payment.replacement && (
+        <Link to={`${moneyRecordUrl("deposit", id)}#deposit-payment-${payment.replacement}`}>
+          View replacement payment
+        </Link>
+      )}
+      {(payment.kind === "receipt" ? payment.replacesReceiptId : payment.replacesRefundId) && (
+        <Link
+          to={`${moneyRecordUrl("deposit", id)}#deposit-payment-${payment.kind === "receipt" ? payment.replacesReceiptId : payment.replacesRefundId}`}
+        >
+          View original payment
+        </Link>
+      )}
+    </article>
+  );
+  const current = payments.filter((payment) => !payment.voidedAt);
+  const voided = payments.filter((payment) => !!payment.voidedAt);
   return (
-    <>
+    <section className="record-detail-panel" aria-label="Deposit activity">
+      <h3>Deposit activity</h3>
       {receipts.error && (
         <p role="alert">Deposit receipt history unavailable: {receipts.error.message}</p>
       )}
       {refunds.error && (
         <p role="alert">Deposit refund history unavailable: {refunds.error.message}</p>
       )}
-      {receipts.isPending && <p role="status">Loading deposit receipts…</p>}
-      {receipts.data?.map((receipt) => (
-        <article key={receipt.id}>
-          <MoneyFacts
-            value={receipt}
-            fields={[
-              "receivedOn",
-              "amount",
-              "receivedFromName",
-              "receivedByName",
-              "lifecycleStatus",
-              "voidReason",
-            ]}
-          />
-          {receipt.lifecycleStatus === "active" && (
-            <CommandLinks
-              asButtons
-              collapsible={false}
-              keys={["finance.deposit_receipt.void"]}
-              target={id}
-              child={receipt.id}
-            />
-          )}
-          {receipt.lifecycleStatus === "voided" && !receipt.replacedByReceiptId && (
-            <Link
-              to={`${workflowUrl("finance.deposit_receipt.create", id)}&replacesReceiptId=${receipt.id}`}
-            >
-              Record replacement deposit receipt
-            </Link>
-          )}
-        </article>
-      ))}
-      {refunds.data?.map((refund) => (
-        <MoneyFacts
-          key={refund.id}
-          value={refund}
-          fields={["paidOn", "amount", "recipientName", "lifecycleStatus", "voidReason"]}
-        />
-      ))}
-    </>
+      {(receipts.isPending || refunds.isPending) && <p role="status">Loading deposit activity…</p>}
+      {receipts.isSuccess && refunds.isSuccess && current.length === 0 && (
+        <p>No current deposit receipts or refunds.</p>
+      )}
+      <DepositTimeline
+        accountId={id}
+        settlements={settlements}
+        currentSettlementId={currentSettlementId}
+        payments={payments}
+      />
+      {current.map(renderPayment)}
+      {voided.length > 0 && (
+        <details
+          open={voided.some((payment) => hash === `#deposit-payment-${payment.id}`) || undefined}
+        >
+          <summary>Voided payment history ({voided.length})</summary>
+          {voided.map(renderPayment)}
+        </details>
+      )}
+    </section>
   );
 }
+
+function DepositTimeline({
+  accountId,
+  settlements,
+  currentSettlementId,
+  payments,
+}: {
+  accountId: string;
+  settlements: unknown;
+  currentSettlementId: string;
+  payments: {
+    id: string;
+    kind: "receipt" | "refund";
+    date: string;
+    voidedAt?: string | null;
+    voidReason?: string | null;
+  }[];
+}) {
+  const events = [
+    ...payments.flatMap((payment) => {
+      const url = `${moneyRecordUrl("deposit", accountId)}#deposit-payment-${payment.id}`;
+      const recorded = payment.kind === "receipt" ? "Deposit received" : "Refund recorded";
+      return [
+        { key: payment.id, date: payment.date, label: recorded, url, reason: null },
+        ...(payment.voidedAt
+          ? [
+              {
+                key: `${payment.id}-voided`,
+                date: payment.voidedAt,
+                label: payment.kind === "receipt" ? "Receipt voided" : "Refund voided",
+                url,
+                reason: payment.voidReason,
+              },
+            ]
+          : []),
+      ];
+    }),
+    ...(Array.isArray(settlements)
+      ? settlements.map(record).flatMap((item) => {
+          const id = scalar(item.id),
+            url = moneyRecordUrl("settlement", id);
+          return [
+            ["createdAt", "Settlement prepared"],
+            ["approvedAt", "Settlement approved"],
+            ["completedAt", "Settlement completed"],
+            ["voidedAt", "Settlement voided"],
+          ]
+            .filter(([field]) => item[field])
+            .map(([field, event]) => ({
+              key: `${id}-${field}`,
+              date: scalar(item[field]),
+              url,
+              label: id === currentSettlementId ? `${event} · Current settlement` : event,
+              reason: field === "voidedAt" ? scalar(item.reason) : null,
+            }));
+        })
+      : []),
+  ].sort((left, right) => right.date.localeCompare(left.date) || right.key.localeCompare(left.key));
+  return events.length ? (
+    <details>
+      <summary>Deposit timeline</summary>
+      <ol>
+        {events.map((event) => (
+          <li key={event.key}>
+            <Link to={event.url}>{event.label}</Link>
+            <MoneyFacts value={event} fields={["date", "reason"]} />
+          </li>
+        ))}
+      </ol>
+    </details>
+  ) : null;
+}
+
 import { FileDownload } from "../shared/file-download";

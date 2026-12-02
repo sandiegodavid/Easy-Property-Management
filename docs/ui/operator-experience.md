@@ -13,7 +13,7 @@ Core experience terms and domain UI invariants:
 - **Property / Owner workspace:** Contextual views composing authoritative records rather than copying them. Owner workspaces distinguish property-level facts from amounts attributable to that owner; multiple owners do not imply known financial shares.
 - **Distinct lifecycles and money categories:** Unknown occupancy/availability is never vacant/available. Task completion, reminder dismissal, appointment completion and issue/concern resolution remain distinct actions. Scheduled checks, received rent, held deposits, quotes and paid expenses remain distinct financial concepts.
 
-Core browser workflows are delivered. Home provides live Needs action, Waiting, Upcoming, appointments, information review, recorded-money totals and active vacant/unknown Space drill-downs. [DASH-001](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md) records completed aggregation; [functional intake/review backlogs](../active/DATA-002_DESIGN.md) owns legal/HOA, spreadsheet imports, issue-proposal review and connected assistants. Configurable AI controls do not imply registered production models/actions.
+Core browser workflows are delivered. Home provides live Needs action, Waiting, Upcoming, appointments, information review, the Money snapshot and active vacant/unknown Space drill-downs. [DASH-001](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md) records completed aggregation; [functional intake/review backlogs](../active/DATA-002_DESIGN.md) owns legal/HOA, spreadsheet imports, issue-proposal review and connected assistants. Configurable AI controls do not imply registered production models/actions.
 
 ## Navigation and scope
 
@@ -33,6 +33,8 @@ The entire non-editable item summary bar toggles details immediately beneath it.
 
 Forms, actions and navigation sit inside the expansion. Collapse preserves unfinished input and makes no domain transition. Short actions stay contextual; substantial Lease, Inspection and settlement work uses dedicated workflows. Consequential changes require owning-source review and explicit confirmation where required. Current records, original operation receipts, source evidence, saved incomplete forms and official drafts remain visibly distinct.
 
+Home work queue rows are direct links to the owning record or action. Activate a row with Enter and use the Home return link to get back to the original filter scope.
+
 Workflow forms keep labels visible (placeholders are examples, never labels) and mark required/optional state explicitly. They use one bottom action row with the primary action first, alongside automatic draft-save status (offering **Retry saving unfinished form** only when a draft save fails) and **Save and close** / **Discard…** controls, wrapping on narrow screens. Create labels name the action directly, such as “Create property”, “Create task”, “Record rent receipt” or “Add contact details”. Edit labels name the change, such as “Save property changes”, “Save task changes”, “Save contact details” or “Save ownership change”. Source-review controls sit with form status, and create/edit return navigation appears above the form. AI draft review uses the same action styling with its own “Save draft edits” and “Dismiss draft” actions; connection setup uses a “Create connection” action and does not offer an unfinished-form save.
 
 Reserve confirmation dialogs for consequential lifecycle actions (void, archive with impact, lease execution/termination, settlement approval and explicit source-record closure); each confirmation names the record and irreversible consequence without repeating routine form fields. After a successful command, update the authoritative result in place, announce it and expose the next relevant step—do not auto-navigate away when the operator needs to inspect the result or retry a secondary operation. Toasts supplement the updated page and are never the sole evidence that an official write occurred.
@@ -42,6 +44,16 @@ Autosave exposes acknowledged saving/saved/failed/conflicted states (`Unsaved ch
 ### Correction history
 
 Show the current effective record first, paired with a compact **History** link and relevant correction labels. Financial and authoritative corrections use explicit void-and-replace flows that explain impact and preserve original records. Everyday history exposes what happened, when, the recorded actor, reasons and evidence; technical audit metadata stays secondary, and aggregates retain source-record drill-down.
+
+## Money snapshot and Reports
+
+Home shows period operating receipts and net expenses alongside current security
+deposit obligations. Each figure opens the corresponding Finance source view.
+Money → Reports defaults to month-to-date Income & expenses and also offers
+Security deposits and Outstanding balances. Property and date filters carry into
+record drill-downs. Current deposit obligations and outstanding balances each
+show their capture time. For detailed workflow and acceptance, see
+[Money reports](../active/OWNER-005_AND_MONEY_REPORTS_DESIGN.md#money--reports).
 
 ## Availability, progressive setup and information review
 

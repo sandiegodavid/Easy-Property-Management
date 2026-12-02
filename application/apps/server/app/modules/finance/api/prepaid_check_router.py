@@ -111,8 +111,26 @@ class PrepaidCheckResponse(Contract):
     createdAt: str
     updatedAt: str
     depositEligibility: Literal["not_yet_eligible", "eligible", "not_applicable"]
+    nextDepositAction: (
+        Literal[
+            "deposit",
+            "link_receipt",
+            "upcoming",
+            "rent_paid",
+            "rent_partially_paid",
+            "payer_inactive",
+            "rent_unavailable",
+        ]
+        | None
+    ) = None
     expectation: ExpectationSummary
     receipt: ReceiptSummary | None
+
+
+class PrepaidCheckDetailResponse(PrepaidCheckResponse):
+    canDeposit: bool
+    linkableReceipt: ReceiptSummary | None
+    rentPaid: bool
 
 
 class PrepaidCheckPageResponse(Contract):
@@ -197,6 +215,7 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
         expectationId: UUID | None = None,
         status: Literal["scheduled", "deposited", "returned", "voided", "replaced"] | None = None,
         eligibility: Literal["not_yet_eligible", "eligible", "not_applicable"] | None = None,
+        includeActionContext: bool = False,
         newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = 100,
@@ -211,13 +230,16 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
                 expectation_id=str(expectationId) if expectationId else None,
                 status=status,
                 eligibility=eligibility,
+                include_action_context=includeActionContext,
                 cursor=cursor,
                 newest_first=newestFirst,
                 page_size=pageSize,
             )
         )
 
-    @router.get("/{check_id}", response_model=PrepaidCheckResponse, operation_id="getPrepaidCheck")
+    @router.get(
+        "/{check_id}", response_model=PrepaidCheckDetailResponse, operation_id="getPrepaidCheck"
+    )
     def get(check_id: UUID):
         ready()
         return invoke(lambda: service.get(str(check_id)))

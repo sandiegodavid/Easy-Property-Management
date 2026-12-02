@@ -39,6 +39,9 @@ class LeaseContextReader(Protocol):
     def participant_active(
         self, connection: Any, lease_id: str, party_id: str, on: str
     ) -> bool: ...
+    def participant_periods(
+        self, connection: Any, pairs: Collection[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[tuple[str, str | None]]]: ...
     def participant_ids(self, connection: Any, lease_id: str) -> set[str]: ...
     def participant_active_for_property(
         self, connection: Any, party_id: str, property_id: str, space_id: str | None, on: str

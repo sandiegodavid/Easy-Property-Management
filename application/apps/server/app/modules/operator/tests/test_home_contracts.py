@@ -51,6 +51,7 @@ REASONS = (
     "lease_review",
     "outcome_review",
     "missing_required",
+    "unpaid_late_fee",
 )
 
 
@@ -78,7 +79,7 @@ def example(kind):
         "nextAction": {"kind": definition.action, "target": {"kind": "source", "source": source}},
         "provenance": {"owner": definition.owner, "sourceRevision": "1"},
     }
-    if kind == SourceKind.RENT:
+    if kind in (SourceKind.RENT, SourceKind.LATE_FEE):
         payload.update(outstandingMinor=12345, currency="USD")
     return payload
 
@@ -352,13 +353,15 @@ def test_readiness_requires_scope_inventory_and_money_in_addition_to_attention()
             return None
 
     reader = Reader()
-    sources = HomeSources(reader, reader, reader, reader, reader, reader, reader, reader, reader)
+    sources = HomeSources(
+        reader, reader, reader, reader, reader, reader, reader, reader, reader, reader
+    )
     assert sources.ready
     assert not HomeSources(
-        reader, reader, reader, reader, reader, reader, reader, None, reader
+        reader, reader, reader, reader, reader, reader, reader, None, reader, reader
     ).ready
     assert not HomeSources(
-        reader, reader, reader, reader, reader, reader, reader, reader, None
+        reader, reader, reader, reader, reader, reader, reader, reader, None, reader
     ).ready
 
 

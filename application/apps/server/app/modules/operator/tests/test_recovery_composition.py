@@ -49,7 +49,12 @@ from app.modules.operator.application.recovery_schemas import (
     validate_payload,
 )
 from app.modules.operator.application.service import OperatorService
-from app.modules.operator.domain.models import OperatorConflict, OperatorError, OperatorTooLarge
+from app.modules.operator.domain.models import (
+    OperatorConflict,
+    OperatorError,
+    OperatorTooLarge,
+    RecoverySourceChanged,
+)
 from app.modules.operator.infrastructure.schema_validation import validate_command_recovery
 from app.modules.operator.infrastructure.unit_of_work import SQLiteOperatorUnitOfWork
 from app.modules.parties.application.service import PartyCreateCommand
@@ -903,7 +908,7 @@ def test_stale_saved_source_and_conflicting_supplied_fingerprint_do_not_begin_at
     mutations.mutate(
         TaskMutationCommand(task["id"], "edit", 1, str(uuid4()), changes=(("title", "Changed"),))
     )
-    with pytest.raises(OperatorConflict, match="Refresh"):
+    with pytest.raises(RecoverySourceChanged, match="Review the current record"):
         support.prepare_attempt(
             saved["id"], attempt_key=str(uuid4()), expected_revision=1, idempotency_key=str(uuid4())
         )

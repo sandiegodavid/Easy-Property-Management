@@ -291,6 +291,9 @@ class _Transaction:
             ConditionObservationModel.sort_order,
         )
 
+    def observation(self, item_id):
+        return _domain(self.connection, ConditionObservationModel, ConditionObservation, item_id)
+
     def observation_context(self, observation_id):
         return (
             self.connection.execute(
@@ -427,6 +430,9 @@ class _Transaction:
 
     def insert_observation(self, item):
         self.insert(ConditionObservationModel, item)
+
+    def replace_observation(self, item):
+        self.replace(ConditionObservationModel, item)
 
     def insert_acknowledgment(self, item):
         self.insert(ConditionAcknowledgmentModel, item)

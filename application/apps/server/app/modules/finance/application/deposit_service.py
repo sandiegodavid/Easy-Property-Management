@@ -7,7 +7,7 @@ transaction; this keeps account aggregates and audit records coherent.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -37,6 +37,39 @@ from app.modules.finance.domain.models import (
     FinanceNotFoundError,
     VoidCommand,
 )
+
+
+_QUEUE_ORDER = {
+    stage: index
+    for index, stage in enumerate(
+        (
+            "needs_review",
+            "refund_due",
+            "ready_to_complete",
+            "ready_for_settlement",
+            "to_collect",
+            "holding",
+            "completed",
+        )
+    )
+}
+
+
+def _deadline_in_window(row, days):
+    if row["deadlineState"] not in {"due", "due_today", "overdue"}:
+        return False
+    due = date.fromisoformat(row["settlementDueOn"])
+    today = date.fromisoformat(row["propertyLocalDate"])
+    return due - today <= timedelta(days=days)
+
+
+def _queue_order(row):
+    return (
+        _QUEUE_ORDER[row["queueStage"]],
+        row["settlementDueOn"] or "9999-12-31",
+        row["createdAt"],
+        row["id"],
+    )
 
 
 class PossibleDuplicateDepositReceiptError(FinanceConflictError):
@@ -228,10 +261,17 @@ class DepositService:
     def receipt_history(self, account_id: str):
         def operation(tx):
             _required(tx.account(account_id), "Security-deposit account was not found.")
+            current = next(
+                (row for row in tx.settlements(account_id) if row["status"] != "voided"), None
+            )
+            captured = tx.settlement_receipt_ids(current["id"]) if current else set()
             return [
-                _receipt_view(
-                    {**item, "replaced_by_receipt_id": tx.receipt_replacement(item["id"])}
-                )
+                {
+                    **_receipt_view(
+                        {**item, "replaced_by_receipt_id": tx.receipt_replacement(item["id"])}
+                    ),
+                    "capturedBySettlementId": current["id"] if item["id"] in captured else None,
+                }
                 for item in tx.receipts(account_id)
             ]
 
@@ -256,6 +296,9 @@ class DepositService:
         settlement_state=None,
         deadline_state=None,
         unresolved_balance=None,
+        queue_stage=None,
+        due_within_days=None,
+        attention_horizon_days=None,
         cursor=None,
         page_size=100,
     ):
@@ -277,7 +320,10 @@ class DepositService:
                 )
             for item in accounts:
                 view = self._account_view(
-                    tx, item, revision=revisions[FinanceScope("deposit_account", item["id"])]
+                    tx,
+                    item,
+                    revision=revisions[FinanceScope("deposit_account", item["id"])],
+                    include_lease_details=True,
                 )
                 if settlement_state is not None and view["settlementStatus"] != settlement_state:
                     continue
@@ -288,19 +334,34 @@ class DepositService:
                     and view["unresolvedBalance"] != unresolved_balance
                 ):
                     continue
+                if due_within_days is not None and not _deadline_in_window(view, due_within_days):
+                    continue
+                if attention_horizon_days is not None and not (
+                    view["queueStage"] in {"needs_review", "refund_due", "ready_to_complete"}
+                    or view["queueReason"] == "prepare_settlement"
+                    or _deadline_in_window(view, attention_horizon_days)
+                ):
+                    continue
                 rows.append(view)
-            rows.sort(key=lambda value: (value["createdAt"], value["id"]), reverse=True)
+            queue_counts = dict.fromkeys(_QUEUE_ORDER, 0)
+            for row in rows:
+                queue_counts[row["queueStage"]] += 1
+            if queue_stage is not None:
+                rows = [row for row in rows if row["queueStage"] == queue_stage]
+            rows.sort(key=_queue_order)
             if cursor:
                 try:
-                    stamp, record_id = cursor.split("|", 1)
-                except ValueError as error:
+                    stage, due, stamp, record_id = cursor.split("|")
+                    after = (_QUEUE_ORDER[stage], due, stamp, record_id)
+                except (ValueError, KeyError) as error:
                     raise FinanceError("Cursor is invalid.") from error
-                rows = [row for row in rows if (row["createdAt"], row["id"]) < (stamp, record_id)]
+                rows = [row for row in rows if _queue_order(row) > after]
             page = rows[:page_size]
-            next_cursor = (
-                None if len(rows) <= page_size else f"{page[-1]['createdAt']}|{page[-1]['id']}"
-            )
-            return {"items": page, "nextCursor": next_cursor}
+            next_cursor = None
+            if len(rows) > page_size:
+                last = page[-1]
+                next_cursor = "|".join((last["queueStage"], *_queue_order(last)[1:]))
+            return {"items": page, "nextCursor": next_cursor, "queueCounts": queue_counts}
 
         return self.unit_of_work.read(operation)
 
@@ -1160,16 +1221,12 @@ class DepositService:
                     )
                 for source in sources:
                     current = tx.source_context(source["source_kind"], source["source_id"])
-                    if current is None:
-                        raise FinanceConflictError("A deduction source no longer exists.")
-                    if (
-                        current.get("leaseId") not in {None, account["lease_id"]}
-                        or current.get("propertyId") not in {None, account["property_id"]}
-                        or current.get("spaceId") not in {None, account["space_id"]}
-                    ):
-                        raise FinanceConflictError(
-                            "A deduction source no longer belongs to this account."
-                        )
+                    problem = _deduction_source_problem(
+                        tx, account, deduction["id"], source, current
+                    )
+                    if problem:
+                        _, message = problem
+                        raise FinanceConflictError(message)
                     if source["source_kind"] == "rent_expectation":
                         refreshed = {
                             **source,
@@ -1186,18 +1243,6 @@ class DepositService:
                                 _source_view(refreshed),
                                 command_context.correlation_id,
                             )
-                    if not current["active"] and not source["historical_confirmed"]:
-                        raise FinanceConflictError(
-                            "A changed deduction source requires historical confirmation."
-                        )
-                    if (
-                        source["source_kind"] == "expense"
-                        and tx.expense_source_used_elsewhere(source["source_id"], deduction["id"])
-                        and not source["duplicate_use_confirmed"]
-                    ):
-                        raise FinanceConflictError(
-                            "Duplicate expense use requires explicit confirmation."
-                        )
             receipt_total = sum(row["amount_minor"] for row in receipts)
             credit_total = sum(row["amount_minor"] for row in credits)
             deduction_total = sum(row["amount_minor"] for row in deductions)
@@ -1546,26 +1591,23 @@ class DepositService:
             tx.lease_context(account["lease_id"], account["lease_term_id"]),
             "Lease context was not found.",
         )
-        early = context["status"] not in {"ended", "terminated", "void"} or (
-            context["status"] != "void" and not context["actualMoveOutOn"]
-        )
-        if early != (settlement["eligibility_override_reason"] is not None):
-            raise FinanceConflictError(
-                "This settlement timing requires explicit eligibility confirmation and reason."
-            )
-        if (
-            context["actualMoveOutOn"]
-            and settlement["settlement_due_on"] < context["actualMoveOutOn"]
-            and settlement["deadline_override_reason"] is None
-        ):
-            raise FinanceConflictError("An early deadline requires confirmation and reason.")
+        if problem := _settlement_timing_problem(context, settlement):
+            raise FinanceConflictError(problem)
 
-    def _account_view(self, tx, item, *, instant=None, revision=None):
+    def _account_view(self, tx, item, *, instant=None, revision=None, include_lease_details=False):
         view = _account_view(item)
         receipts = tx.receipts(item["id"], active_only=True)
         refunds = tx.refunds(item["id"], active_only=True)
-        settlements = [row for row in tx.settlements(item["id"]) if row["status"] != "voided"]
-        settlement = settlements[0] if settlements else None
+        settlements = tx.settlements(item["id"])
+        settlement = next((row for row in settlements if row["status"] != "voided"), None)
+        replacement_source = None
+        if settlement is None:
+            predecessors = {row["replaces_settlement_id"] for row in settlements}
+            replacement_source = max(
+                (row for row in settlements if row["id"] not in predecessors),
+                key=lambda row: (row["voided_at"], row["id"]),
+                default=None,
+            )
         context = _required(
             tx.lease_context(item["lease_id"], item["lease_term_id"]),
             "Lease context was not found.",
@@ -1587,26 +1629,89 @@ class DepositService:
                 if settlement["settlement_due_on"] == today
                 else "due"
             )
-        view.update(
-            {
-                "activeReceivedAmount": money(sum(x["amount_minor"] for x in receipts)),
-                "activeRefundedAmount": money(sum(x["amount_minor"] for x in refunds)),
-                "varianceAmount": signed_money(
-                    sum(x["amount_minor"] for x in receipts) - item["agreed_amount_minor"]
-                ),
-                "settlementId": settlement["id"] if settlement else None,
-                "settlementStatus": settlement["status"] if settlement else None,
-                "deadlineState": deadline_state,
-                "unresolvedBalance": self._account_is_unresolved(tx, item, settlement),
-            }
+        received = sum(row["amount_minor"] for row in receipts)
+        refunded = sum(row["amount_minor"] for row in refunds)
+        variance = received - item["agreed_amount_minor"]
+        captured = tx.settlement_receipt_ids(settlement["id"]) if settlement else set()
+        unsettled = sum(row["amount_minor"] for row in receipts if row["id"] not in captured)
+        remaining = (
+            settlement["refund_due_minor"] - refunded
+            if settlement and settlement["refund_due_minor"] is not None
+            else None
         )
+        view.update(
+            activeReceivedAmount=money(received),
+            activeRefundedAmount=money(refunded),
+            varianceAmount=signed_money(variance),
+            settlementId=settlement["id"] if settlement else None,
+            settlementStatus=settlement["status"] if settlement else None,
+            replacementSourceSettlementId=replacement_source["id"] if replacement_source else None,
+            deadlineState=deadline_state,
+            actualMoveOutOn=context["actualMoveOutOn"],
+            leaseStatus=context["status"],
+            unresolvedBalance=(
+                bool(receipts or refunds)
+                if settlement is None
+                else settlement["status"] != "completed" or unsettled > 0 or remaining != 0
+            ),
+        )
+        if not include_lease_details:
+            view["settlementHistory"] = [
+                {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "updatedAt": row["updated_at"],
+                    "reason": row["void_reason"],
+                    "createdAt": row["created_at"],
+                    "approvedAt": row["approved_at"],
+                    "completedAt": row["completed_at"],
+                    "voidedAt": row["voided_at"],
+                }
+                for row in sorted(
+                    settlements, key=lambda row: (row["updated_at"], row["id"]), reverse=True
+                )
+            ]
+        if include_lease_details:
+            draft_blockers = []
+            if settlement and settlement["status"] == "draft":
+                deductions, _ = self._deduction_reviews(tx, account=item, settlement=settlement)
+                draft_blockers = _draft_approval_blockers(
+                    context,
+                    settlement,
+                    deductions,
+                    tx.credits(settlement["id"]),
+                    received,
+                    refunded,
+                )
+            stage, reason, amount = _deposit_queue_step(
+                context,
+                settlement,
+                replacement_source,
+                variance,
+                received,
+                refunded,
+                unsettled,
+                remaining,
+                draft_blockers,
+            )
+            deadline = settlement or replacement_source
+            view.update(
+                propertyName=context["propertyName"],
+                rentalName=context["rentalName"],
+                leaseStartsOn=context["leaseStartsOn"],
+                leaseEndsOn=context["leaseEndsOn"],
+                settlementDueOn=deadline["settlement_due_on"] if deadline else None,
+                propertyLocalDate=today,
+                queueStage=stage,
+                queueReason=reason,
+                queueAmount=money(amount) if amount is not None else None,
+            )
         return view
 
-    def _settlement_view(self, tx, item):
-        view = _settlement_view(item)
-        view["replacedBySettlementId"] = tx.settlement_replacement(item["id"])
+    def _deduction_reviews(self, tx, *, account, settlement):
+        item = settlement
         source_warnings = []
-        view["deductions"] = [
+        deductions = [
             {
                 **_line_view(row),
                 "sources": [_source_view(source) for source in tx.deduction_sources(row["id"])],
@@ -1617,14 +1722,78 @@ class DepositService:
             }
             for row in tx.deductions(item["id"])
         ]
-        for deduction in view["deductions"]:
-            for source in deduction["sources"]:
+        for deduction in deductions:
+            issues = []
+            sources = deduction["sources"]
+            files = [link for link in deduction["evidence"] if not link["archivedAt"]]
+            draft = item["status"] == "draft"
+            for source in sources:
                 current = tx.source_context(source["sourceKind"], source["sourceId"])
+                source["sourceHref"] = _deduction_source_href(source, current)
                 if current is None:
                     source_warnings.append(f"missing_source:{source['id']}")
                 elif not current["active"]:
                     source_warnings.append(f"historical_source:{source['id']}")
-        view["credits"] = [_line_view(x) for x in tx.credits(item["id"])]
+                if draft:
+                    if current is not None and source["sourceKind"] == "rent_expectation":
+                        source["outstandingAmount"] = money(current["outstandingAmountMinor"])
+                    problem = _deduction_source_problem(
+                        tx,
+                        account,
+                        deduction["id"],
+                        {
+                            "source_kind": source["sourceKind"],
+                            "source_id": source["sourceId"],
+                            "historical_confirmed": source["historicalConfirmed"],
+                            "duplicate_use_confirmed": source["duplicateUseConfirmed"],
+                        },
+                        current,
+                    )
+                    if problem:
+                        code, message = problem
+                        issues.append(
+                            {
+                                "code": code,
+                                "label": source["sourceSummary"],
+                                "message": message,
+                                "blocking": True,
+                            }
+                        )
+            if draft:
+                if not sources and not files:
+                    issues.append(
+                        {
+                            "code": "missing",
+                            "label": None,
+                            "message": "Add supporting evidence before approval.",
+                            "blocking": True,
+                        }
+                    )
+                has_available_file = any(link["available"] for link in files)
+                for link in files:
+                    if not link["available"]:
+                        issues.append(
+                            {
+                                "code": "file_unavailable",
+                                "label": link["originalName"],
+                                "message": "The attached file is unavailable.",
+                                "blocking": not sources and not has_available_file,
+                            }
+                        )
+            deduction["evidenceIssues"] = issues
+        return deductions, source_warnings
+
+    def _settlement_view(self, tx, item):
+        view = _settlement_view(item)
+        view["replacedBySettlementId"] = tx.settlement_replacement(item["id"])
+        account = _required(
+            tx.account(item["account_id"]), "Security-deposit account was not found."
+        )
+        view["deductions"], source_warnings = self._deduction_reviews(
+            tx, account=account, settlement=item
+        )
+        credits = tx.credits(item["id"])
+        view["credits"] = [_line_view(x) for x in credits]
         view["refunds"] = [
             _refund_view({**x, "replaced_by_refund_id": tx.refund_replacement(x["id"])})
             for x in tx.refunds(item["account_id"], active_only=False)
@@ -1632,33 +1801,57 @@ class DepositService:
         view["evidence"] = [
             _evidence_view(link) for link in tx.evidence("security_deposit_settlement", item["id"])
         ]
-        account = _required(
-            tx.account(item["account_id"]), "Security-deposit account was not found."
-        )
         view["sourceWarnings"] = source_warnings
         view["inspectionWarnings"] = tx.inspection_warnings(account["lease_id"])
         captured = tx.settlement_receipt_ids(item["id"])
-        unsettled = sum(
-            row["amount_minor"]
-            for row in tx.receipts(item["account_id"], active_only=True)
-            if row["id"] not in captured
+        all_receipts = tx.receipts(item["account_id"])
+        receipts = [row for row in all_receipts if not row["voided_at"]]
+        unsettled = sum(row["amount_minor"] for row in receipts if row["id"] not in captured)
+        context = _required(
+            tx.lease_context(account["lease_id"], account["lease_term_id"]),
+            "Lease context was not found.",
         )
-        view["unsettledReceiptAmount"] = money(unsettled)
-        return view
+        draft = item["status"] == "draft"
+        received = sum(row["amount_minor"] for row in receipts)
+        refunded = sum(
+            int(row["amount"].replace(".", "")) for row in view["refunds"] if not row["voidedAt"]
+        )
 
-    def _account_is_unresolved(self, tx, account, settlement):
-        receipts = tx.receipts(account["id"], active_only=True)
-        refunds = tx.refunds(account["id"], active_only=True)
-        if settlement is None:
-            return bool(receipts or refunds)
-        captured = tx.settlement_receipt_ids(settlement["id"])
-        if any(receipt["id"] not in captured for receipt in receipts):
-            return True
-        if settlement["status"] == "completed":
-            return (
-                sum(refund["amount_minor"] for refund in refunds) != settlement["refund_due_minor"]
+        def receipt_summary(row):
+            return {
+                "id": row["id"],
+                "receivedOn": row["received_on"],
+                "amount": money(row["amount_minor"]),
+                "payer": row["received_from_name"],
+            }
+
+        view.update(
+            unsettledReceiptAmount=money(unsettled),
+            leaseId=account["lease_id"],
+            propertyName=context["propertyName"],
+            rentalName=context["rentalName"],
+            actualMoveOutOn=context["actualMoveOutOn"],
+            leaseStartsOn=context["leaseStartsOn"],
+            leaseEndsOn=context["leaseEndsOn"],
+            propertyTimeZone=context["timeZone"],
+            proposedReceiptTotal=money(received) if draft else None,
+            approvalBlockers=_draft_approval_blockers(
+                context, item, view["deductions"], credits, received, refunded
             )
-        return True
+            if draft
+            else [],
+            includedReceipts=[
+                receipt_summary(row)
+                for row in (receipts if draft else all_receipts)
+                if draft or row["id"] in captured
+            ],
+            receiptsOutsideApproval=[
+                receipt_summary(row)
+                for row in receipts
+                if item["approved_at"] and row["id"] not in captured
+            ],
+        )
+        return view
 
     def _audit(self, tx, entity_type, entity_id, action, before, after, correlation):
         tx.record_change(
@@ -1670,6 +1863,29 @@ class DepositService:
             reason=None,
             correlation_id=correlation,
         )
+
+
+def _deduction_source_problem(tx, account, deduction_id, source, current):
+    if current is None:
+        return "source_unavailable", "The linked source is unavailable."
+    if any(
+        current.get(key) not in {None, account[field]}
+        for key, field in (
+            ("leaseId", "lease_id"),
+            ("propertyId", "property_id"),
+            ("spaceId", "space_id"),
+        )
+    ):
+        return "source_ineligible", "This source no longer belongs to this deposit account."
+    if not current["active"] and not source["historical_confirmed"]:
+        return "source_ineligible", "This source is now historical. Review it again or replace it."
+    if (
+        source["source_kind"] == "expense"
+        and not source["duplicate_use_confirmed"]
+        and tx.expense_source_used_elsewhere(source["source_id"], deduction_id)
+    ):
+        return "source_ineligible", "This expense is used on another deduction. Review its reuse."
+    return None
 
 
 def _required(item, message):
@@ -1692,6 +1908,126 @@ def _camel(values):
         for key, value in values.items()
         if key not in {"request_fingerprint"}
     }
+
+
+def _deduction_source_href(source, current):
+    if current is None:
+        return None
+    kind = source["sourceKind"]
+    if kind == "expense":
+        return f"/money?record=expense&id={source['sourceId']}"
+    if kind == "rent_expectation":
+        return f"/money?record=expectation&id={source['sourceId']}"
+    if kind == "inspection_observation":
+        return f"/inspections/{current['reportId']}"
+    return f"/leases/{current['leaseId']}#condition-reports"
+
+
+def _settlement_timing_problem(context, settlement):
+    early = context["status"] not in {"ended", "terminated", "void"} or (
+        context["status"] != "void" and not context["actualMoveOutOn"]
+    )
+    if early != (settlement["eligibility_override_reason"] is not None):
+        return "This settlement timing requires explicit eligibility confirmation and reason."
+    if (
+        context["actualMoveOutOn"]
+        and settlement["settlement_due_on"] < context["actualMoveOutOn"]
+        and settlement["deadline_override_reason"] is None
+    ):
+        return "An early deadline requires confirmation and reason."
+    return None
+
+
+def _draft_approval_blockers(context, settlement, deductions, credits, received, refunded):
+    blockers = [
+        {
+            "description": line["description"],
+            "deductionId": line["id"],
+            "message": "Review supporting evidence for this deduction.",
+        }
+        for line in deductions
+        if any(issue["blocking"] for issue in line["evidenceIssues"])
+    ]
+    timing = _settlement_timing_problem(context, settlement)
+    credit_total = sum(line["amount_minor"] for line in credits)
+    deduction_total = sum(int(line["amount"].replace(".", "")) for line in deductions)
+    proposed = received + credit_total - deduction_total
+    if timing:
+        blockers.append(
+            {"description": "Settlement timing", "deductionId": None, "message": timing}
+        )
+    if proposed < 0:
+        blockers.append(
+            {
+                "description": "Proposed refund",
+                "deductionId": None,
+                "message": "Deductions exceed the deposit received and credits.",
+            }
+        )
+    elif refunded > proposed:
+        blockers.append(
+            {
+                "description": "Proposed refund",
+                "deductionId": None,
+                "message": "The proposed refund is less than the refunds already recorded.",
+            }
+        )
+    if max(received, credit_total, deduction_total, proposed) > 9_999_999_999:
+        blockers.append(
+            {
+                "description": "Settlement totals",
+                "deductionId": None,
+                "message": "The settlement totals exceed the supported amount.",
+            }
+        )
+    return blockers
+
+
+def _deposit_queue_step(
+    context,
+    settlement,
+    replacement,
+    variance,
+    received,
+    refunded,
+    unsettled,
+    remaining,
+    draft_blockers,
+):
+    if settlement:
+        status = settlement["status"]
+        if status == "draft":
+            if draft_blockers:
+                reason = (
+                    "review_evidence"
+                    if any(issue["deductionId"] for issue in draft_blockers)
+                    else "review_draft"
+                )
+                return "needs_review", reason, received
+            return "ready_for_settlement", "continue_settlement", received
+        if unsettled:
+            return "needs_review", "additional_receipts", unsettled
+        if remaining < 0:
+            return "needs_review", "excess_refunds", -remaining
+        if status == "completed":
+            if remaining:
+                return "needs_review", "completed_balance", remaining
+            return "completed", "view_completed", refunded
+        if remaining:
+            return "refund_due", "record_refund", remaining
+        return "ready_to_complete", "complete_settlement", refunded
+    if replacement:
+        return "needs_review", "replace_settlement", refunded
+    eligible = context["status"] == "void" or (
+        context["status"] in {"ended", "terminated"} and context["actualMoveOutOn"]
+    )
+    if eligible:
+        return "ready_for_settlement", "prepare_settlement", received
+    if variance > 0:
+        return "needs_review", "received_overage", variance
+    if context["status"] == "executed" and variance < 0:
+        return "to_collect", "record_payment", -variance
+    return "holding", "view_account", received
 
 
 def _account_view(item):
