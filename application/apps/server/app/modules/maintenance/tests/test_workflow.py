@@ -1772,6 +1772,49 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         finally:
             engine.dispose()
 
+    def test_currently_assigned_quote_cannot_be_withdrawn_until_assignment_ends(self) -> None:
+        issue = self.issue()
+        provider = self.provider()
+        today = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+        quote = self.service.create_quote(
+            issue["id"],
+            QuoteCreate(provider, "Assigned", "Assigned scope.", "150.00", today),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        assignment = self.service.create_assignment(
+            issue["id"],
+            AssignmentCreate(provider, quote["id"]),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        with self.assertRaisesRegex(
+            MaintenanceConflictError, "End or replace the current assignment"
+        ) as error:
+            self.service.withdraw_quote(
+                quote["id"],
+                "Provider withdrew offer.",
+                True,
+                expected_revision=self.issue_revision(quote["id"], kind="quote"),
+                idempotency_key=str(uuid4()),
+            )
+        self.assertEqual("quote_assigned", error.exception.code)
+        self.service.end_assignment(
+            assignment["id"],
+            "Switching providers.",
+            True,
+            expected_revision=self.issue_revision(assignment["id"], kind="assignment"),
+            idempotency_key=str(uuid4()),
+        )
+        withdrawn = self.service.withdraw_quote(
+            quote["id"],
+            "Provider withdrew offer.",
+            True,
+            expected_revision=self.issue_revision(quote["id"], kind="quote"),
+            idempotency_key=str(uuid4()),
+        )
+        self.assertIsNotNone(withdrawn["withdrawnAt"])
+
     def test_quote_comparison_orders_active_nonexpired_before_expired_and_withdrawn_and_surfaces_current_state(
         self,
     ) -> None:

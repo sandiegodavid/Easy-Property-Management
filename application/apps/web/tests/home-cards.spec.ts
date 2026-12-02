@@ -98,13 +98,13 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
   await expect(page.getByRole("form", { name: "Home filters", exact: true })).toBeHidden();
   await filters.click();
   await expect(page.locator("#home-money-filter-hint")).toBeVisible();
-  await expect(page.getByLabel("Money from", { exact: true })).toHaveAccessibleDescription(
+  await expect(page.getByLabel("Money period from", { exact: true })).toHaveAccessibleDescription(
     "Money dates apply only to Recorded money. They do not hide overdue or unresolved work.",
   );
-  await page.getByLabel("Money from", { exact: true }).fill("2026-09-01");
+  await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
   await filters.click();
   await filters.click();
-  await expect(page.getByLabel("Money from", { exact: true })).toHaveValue("2026-09-01");
+  await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-09-01");
   await expect(page.getByRole("region", { name: "Recorded money", exact: true })).toContainText(
     "Recorded money period:",
   );

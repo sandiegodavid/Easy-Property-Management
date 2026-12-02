@@ -921,6 +921,12 @@ class MaintenanceService:
             old = self._require(tx.quote, quote_id, "Quote")
             if old["withdrawn_at"]:
                 raise MaintenanceConflictError("Quote is already withdrawn.", "quote_withdrawn")
+            current = tx.current_assignment(old["issue_id"])
+            if current and current["quote_id"] == quote_id:
+                raise MaintenanceConflictError(
+                    "End or replace the current assignment before withdrawing its quote.",
+                    "quote_assigned",
+                )
             new = {**old, "withdrawn_at": _stamp(), "withdrawal_reason": reason}
             tx.replace_quote(quote_id, new)
             self._audit(

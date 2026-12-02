@@ -232,6 +232,6 @@ export function paymentMethodProblem(values: Record<string, unknown>, schema: Re
   const reference = scalar(values.maskedReference, "").trim();
   const pattern = fieldSchema(schema.properties?.maskedReference ?? {}).pattern;
   if (reference && (reference.length > 80 || !pattern || !new RegExp(pattern).test(reference)))
-    return "Use a safe masked reference, such as Check •••• 9182; never enter raw account, routing or card numbers.";
+    return "Masked reference must use * or • masking with at most 4 trailing digits (for example, Check **** 9182). Never enter raw account, routing or card numbers.";
   return undefined;
 }

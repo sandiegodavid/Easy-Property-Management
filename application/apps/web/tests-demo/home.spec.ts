@@ -81,8 +81,8 @@ test("filters button discloses the home filter form", async ({ page }) => {
   await expect(property).toHaveValue("");
   await expect(property.locator("option:checked")).toHaveText("All properties");
   await expect(filters.getByLabel("Upcoming horizon")).toBeVisible();
-  await expect(filters.getByLabel("Money from")).toBeVisible();
-  await expect(filters.getByLabel("Money through")).toBeVisible();
+  await expect(filters.getByLabel("Money period from")).toBeVisible();
+  await expect(filters.getByLabel("Money period through")).toBeVisible();
   await expect(filters.getByText("Money dates apply only to Recorded money.")).toBeVisible();
   await expect(filters.getByRole("button", { name: "Clear filters", exact: true })).toBeVisible();
   await toggle.click();

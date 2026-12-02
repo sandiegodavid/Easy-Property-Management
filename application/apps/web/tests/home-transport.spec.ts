@@ -83,8 +83,10 @@ test("live attention starts independently, defaults use server month and navigat
     await expect(page.getByRole("region", { name: "Home action list" })).toContainText("As of");
     await expect(page.getByText("Loading Home summary…", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Filters", exact: true }).click();
-    await expect(page.getByLabel("Money from", { exact: true })).toHaveValue("2028-02-01");
-    await expect(page.getByLabel("Money through", { exact: true })).toHaveValue("2028-02-29");
+    await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2028-02-01");
+    await expect(page.getByLabel("Money period through", { exact: true })).toHaveValue(
+      "2028-02-29",
+    );
     expect(fullRequests).toHaveLength(1);
     expect(liveRequests).toHaveLength(1);
     expect(fullRequests[0].searchParams.get("fromOn")).toBe("2028-02-01");
@@ -129,7 +131,7 @@ test("scope changes cancel old reads and discard a late summary", async ({ page,
   try {
     await page.goto(`/home?propertyId=${first.id}`);
     await expect.poll(() => oldStarted).toBe(true);
-    await page.getByRole("button", { name: "Filters", exact: true }).click();
+    await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
     await page
       .getByRole("combobox", { name: "Property", exact: true })
       .selectOption({ label: second.displayName });
@@ -242,7 +244,7 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   );
   await expect(page.locator(".home-scope")).toContainText(first.displayName);
   expect(selections).toHaveLength(0);
-  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("button", { name: "Filters (3)", exact: true }).click();
   const picker = page.getByRole("combobox", { name: "Property", exact: true });
   await expect(picker.getByRole("option", { name: first.displayName, exact: true })).toHaveCount(1);
   await expect(
@@ -279,8 +281,8 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   const controls = [
     picker,
     page.getByLabel("Upcoming horizon"),
-    page.getByLabel("Money from"),
-    page.getByLabel("Money through"),
+    page.getByLabel("Money period from"),
+    page.getByLabel("Money period through"),
     page.getByRole("button", { name: "Clear filters", exact: true }),
   ];
   const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
@@ -294,8 +296,8 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   await expect(page.locator(".home-scope")).toContainText("Scope: All properties.");
   await expect(page).not.toHaveURL(/propertyId=/);
   await expect(page.getByLabel("Upcoming horizon")).toHaveValue("7");
-  await expect(page.getByLabel("Money from")).toHaveValue(defaults.fromOn);
-  await expect(page.getByLabel("Money through")).toHaveValue(defaults.throughOn);
+  await expect(page.getByLabel("Money period from")).toHaveValue(defaults.fromOn);
+  await expect(page.getByLabel("Money period through")).toHaveValue(defaults.throughOn);
   await expect(
     picker.getByRole("option", { name: upcomingOnly.displayName, exact: true }),
   ).toHaveCount(0);
@@ -336,7 +338,7 @@ test("Home property choices do not use partial lists when a source fails and can
       : route.continue();
   });
   await page.goto(`/home?propertyId=${selected.id}`);
-  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
   const picker = page.getByRole("combobox", { name: "Property", exact: true });
   await expect(
     page.getByText("Property choices unavailable. Try again.", { exact: true }),
@@ -430,8 +432,8 @@ test("money and horizon changes restart only full Home while retaining live capt
   await expect(live).toContainText("As of");
   const capture = await live.textContent();
   await page.getByRole("button", { name: "Filters", exact: true }).click();
-  await page.getByLabel("Money from", { exact: true }).fill("2026-01-01");
-  await page.getByLabel("Money through", { exact: true }).fill("2026-01-31");
+  await page.getByLabel("Money period from", { exact: true }).fill("2026-01-01");
+  await page.getByLabel("Money period through", { exact: true }).fill("2026-01-31");
   const refreshed = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return url.pathname === "/api/operator/home" && url.searchParams.get("horizonDays") === "30";

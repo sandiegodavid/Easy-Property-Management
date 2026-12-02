@@ -23,8 +23,6 @@ import { dollarCents } from "./receipt-fields";
 import { readResult } from "./reads";
 
 type Policy = components["schemas"]["LateFeePolicyListItemResponse"];
-type PreviewResponse = components["schemas"]["LateFeePreviewResponse"];
-type PreviewItem = components["schemas"]["LateFeePreviewItemResponse"];
 type AssessmentListItem = components["schemas"]["LateFeeAssessmentListItemResponse"];
 type AssessmentSummary = Omit<AssessmentListItem, "periodStartsOn" | "periodEndsOn">;
 type AssessmentDetail = components["schemas"]["LateFeeAssessmentDetailResponse"];
@@ -54,20 +52,6 @@ const BASIS_LABELS: Record<CalculationBasis, string> = {
   scheduled_rent: "Scheduled rent",
 };
 
-const ELIGIBILITY_LABELS: Record<PreviewItem["eligibilityStatus"], string> = {
-  eligible: "Eligible",
-  no_applicable_policy: "No applicable policy",
-  excluded_prorated_period: "Prorated period excluded",
-  within_grace_period: "Within grace period",
-  paid_in_full: "Paid in full",
-  below_minimum_threshold: "Below minimum threshold",
-  already_assessed: "Already assessed",
-  already_assessed_through_date: "Already assessed through date",
-  max_accrual_days_reached: "Max accrual days reached",
-  period_cap_reached: "Period cap reached",
-  calculated_zero: "Calculated $0.00",
-};
-
 const PAYMENT_METHODS: { value: PaymentMethodKind; label: string }[] = [
   { value: "check", label: "Check" },
   { value: "bank_transfer", label: "Bank transfer" },
@@ -76,6 +60,10 @@ const PAYMENT_METHODS: { value: PaymentMethodKind; label: string }[] = [
   { value: "cash", label: "Cash" },
   { value: "other", label: "Other" },
 ];
+
+const SAFE_MASKED_REFERENCE_PATTERN = /^(?:[A-Za-z][A-Za-z ]{0,59} )?[•*]{2,}(?:[ -]?[0-9]{1,4})?$/;
+const MASKED_REFERENCE_ERROR =
+  "Masked reference must use * or • masking with at most 4 trailing digits (for example, Check **** 9182 or •••• 9182).";
 
 const lateFeeSubmissionTitles: Partial<Record<string, string>> = {
   "finance.late_fee_policy.create": "Save late-fee policy",
@@ -883,7 +871,9 @@ function LeaseLateFeeTerms({
       )}
       {policies.isSuccess && !current && (
         <p>
-          {versions.length ? "No late-fee policy in effect today." : "No late-fee policy recorded."}
+          {versions.length
+            ? "No late-fee policy in effect today. Late fees will not be assessed until a policy is in effect."
+            : "No late-fee policy recorded. Late fees will not be assessed until a policy is set up."}
         </p>
       )}
       {current && <LateFeePolicyTerms policy={current} />}
@@ -948,11 +938,15 @@ export function LeaseLateFeesSection({
   leaseId,
   leaseStatus,
   localDate,
+  defaultEffectiveOn,
+  defaultEndsOn,
   children,
 }: {
   leaseId: string;
   leaseStatus: string;
   localDate?: string;
+  defaultEffectiveOn?: string;
+  defaultEndsOn?: string;
   children: (policyCard: ReactNode) => ReactNode;
 }) {
   const { scope } = useWorkspace();
@@ -961,62 +955,10 @@ export function LeaseLateFeesSection({
   const [supersedePolicyId, setSupersedePolicyId] = useState<string | null>(null);
   const policyButton = useRef<HTMLButtonElement>(null);
   const policyFormId = useId();
-  const [asOfDate, setAsOfDate] = useState("");
-  const [selectedExpectationId, setSelectedExpectationId] = useState("");
-  const [preview, setPreview] = useState<PreviewResponse | null>(null);
-  const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [previewPending, setPreviewPending] = useState(false);
-  const [showCombinedForm, setShowCombinedForm] = useState(false);
-  const [replacingAssessment, setReplacingAssessment] = useState<{
-    id: string;
-    rentExpectationId: string;
-    asOfDate: string;
-  } | null>(null);
-
-  const previewSeqRef = useRef(0);
-  const previewAbortRef = useRef<AbortController | null>(null);
 
   const policiesQuery = useLeaseLateFeePolicies(leaseId);
 
-  const assessmentsQuery = useQuery({
-    queryKey: scope.key("lease-late-fee-assessments", leaseId),
-    retry: false,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/leases/{lease_id}/late-fee-assessments", {
-          signal,
-          params: { path: { lease_id: leaseId }, query: { includeVoided: true, pageSize: 50 } },
-        }),
-      ),
-  });
-
-  const expectationsQuery = useInfiniteQuery({
-    queryKey: scope.key("lease-late-fee-preview-periods", leaseId),
-    initialPageParam: null as string | null,
-    retry: false,
-    queryFn: async ({ pageParam, signal }) =>
-      readResult(
-        await api.GET("/api/rent-expectations", {
-          signal,
-          params: { query: { leaseId, pageSize: 50, cursor: pageParam ?? undefined } },
-        }),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-  });
-
-  const invalidatePreview = () => {
-    previewSeqRef.current += 1;
-    previewAbortRef.current?.abort();
-    previewAbortRef.current = null;
-    setPreview(null);
-    setPreviewItems([]);
-    setPreviewPending(false);
-  };
-
   const invalidateAll = () => {
-    invalidatePreview();
-    setReplacingAssessment(null);
     void queryClient.invalidateQueries({ queryKey: scope.key("lease-late-fee-policies", leaseId) });
     void queryClient.invalidateQueries({
       queryKey: scope.key("lease-late-fee-assessments", leaseId),
@@ -1029,6 +971,18 @@ export function LeaseLateFeesSection({
 
   const policies = policiesQuery.data?.items ?? [];
   const activePolicy = policies.find((item) => item.status === "active") ?? null;
+  const waiverQuery = useQuery({
+    queryKey: scope.key("lease-late-fee-waiver", leaseId),
+    enabled: leaseStatus !== "void",
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}/late-fee-waiver", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+        }),
+      ),
+  });
 
   useAutoLateFeeSync({
     leaseId,
@@ -1037,92 +991,6 @@ export function LeaseLateFeesSection({
     onCreated: invalidateAll,
   });
   const revision = policiesQuery.data?.rentLedgerRevision ?? 0;
-  const assessments = assessmentsQuery.data?.items ?? [];
-  const unpaidAssessments = assessments.filter(
-    (item) => item.remainingBalanceMinor > 0 && item.settlementStatus !== "voided",
-  );
-  const allPeriods = (expectationsQuery.data?.pages ?? [])
-    .flatMap((page) => page.items)
-    .filter((period) => !period.voidedAt);
-
-  async function runPreview(options?: {
-    cursor?: string | null;
-    overrideAsOfDate?: string;
-    overrideExpectationId?: string;
-    append?: boolean;
-  }) {
-    previewAbortRef.current?.abort();
-    const controller = new AbortController();
-    previewAbortRef.current = controller;
-    const seq = ++previewSeqRef.current;
-
-    const targetDate = options?.overrideAsOfDate ?? asOfDate;
-    const targetExp = options?.overrideExpectationId ?? selectedExpectationId;
-    setPreviewPending(true);
-    setPreviewError(null);
-    try {
-      const response = await api.POST("/api/leases/{lease_id}/late-fees/preview", {
-        signal: controller.signal,
-        params: { path: { lease_id: leaseId } },
-        body: {
-          asOfDate: targetDate || null,
-          rentExpectationId: targetExp || null,
-          cursor: options?.cursor ?? null,
-        },
-      });
-      if (seq !== previewSeqRef.current) return;
-      if (response.error || !response.data) {
-        if (!options?.append) {
-          setPreview(null);
-          setPreviewItems([]);
-        }
-        setPreviewError(extractApiError(response.error));
-      } else {
-        if (
-          options?.append &&
-          preview &&
-          response.data.rentLedgerRevision !== preview.rentLedgerRevision
-        ) {
-          setPreview(null);
-          setPreviewItems([]);
-          setPreviewError(
-            "The rent ledger changed while loading more preview periods. Run Preview eligible late fees again to refresh all periods.",
-          );
-          return;
-        }
-        setPreview(response.data);
-        setPreviewItems((prev) =>
-          options?.append ? [...prev, ...response.data.items] : response.data.items,
-        );
-        if (!targetDate) setAsOfDate(response.data.asOfDate);
-      }
-    } catch (error) {
-      if (seq !== previewSeqRef.current) return;
-      if (!options?.append) {
-        setPreview(null);
-        setPreviewItems([]);
-      }
-      setPreviewError(extractApiError(error));
-    } finally {
-      if (seq === previewSeqRef.current) {
-        setPreviewPending(false);
-      }
-    }
-  }
-
-  function startReplacementPreview(target: {
-    id: string;
-    rentExpectationId: string;
-    asOfDate: string;
-  }) {
-    setReplacingAssessment(target);
-    setAsOfDate(target.asOfDate);
-    setSelectedExpectationId(target.rentExpectationId);
-    void runPreview({
-      overrideAsOfDate: target.asOfDate,
-      overrideExpectationId: target.rentExpectationId,
-    });
-  }
 
   const closePolicyForm = () => {
     setShowPolicyForm(false);
@@ -1164,6 +1032,8 @@ export function LeaseLateFeesSection({
                 leaseId={leaseId}
                 expectedRevision={revision}
                 supersedesPolicyVersionId={supersedePolicyId}
+                defaultEffectiveOn={defaultEffectiveOn}
+                defaultEndsOn={defaultEndsOn}
                 onCancel={closePolicyForm}
                 onCommitted={() => {
                   closePolicyForm();
@@ -1190,171 +1060,13 @@ export function LeaseLateFeesSection({
           )}
         </LeaseLateFeeTerms>,
       )}
-      <section className="lease-detail-section" aria-label="Manage late fees">
-        <h3>Manage late fees</h3>
-        <LeasePendingRecoveryBanner leaseId={leaseId} onRecovered={invalidateAll} />
-
-        {/* Lease-level auto-assessment & waiver panel */}
-        {leaseStatus !== "void" && (
+      <LeasePendingRecoveryBanner leaseId={leaseId} onRecovered={invalidateAll} />
+      {leaseStatus !== "void" && (activePolicy || waiverQuery.data?.activeWaiver) && (
+        <section className="lease-detail-section" aria-label="Manage late fees">
+          <h3>Manage late fees</h3>
           <LeaseLevelWaiverPanel leaseId={leaseId} onMutated={invalidateAll} />
-        )}
-
-        {/* Calculation preview & review panel */}
-        <div className="record-detail-panel" aria-label="Late-fee preview">
-          <h4>Calculation preview &amp; review</h4>
-          <p>Preview the fee before assessing it. Refresh the preview after changing the date.</p>
-          {replacingAssessment && (
-            <div className="child-record-card" role="status">
-              <p>
-                <strong>Replacing voided assessment</strong> for rent period{" "}
-                <code>{replacingAssessment.rentExpectationId.slice(0, 8)}</code>. Review the fresh
-                preview and confirm assessment below to link the replacement.
-              </p>
-              <button type="button" onClick={() => setReplacingAssessment(null)}>
-                Cancel replacement link
-              </button>
-            </div>
-          )}
-          <div className="late-fee-preview-controls">
-            <label>
-              Review as-of date (property-local, optional)
-              <input
-                type="date"
-                value={asOfDate}
-                onChange={(event) => {
-                  setAsOfDate(event.target.value);
-                  invalidatePreview();
-                }}
-              />
-            </label>
-            <label>
-              Specific rent period (optional)
-              <select
-                value={selectedExpectationId}
-                onChange={(event) => {
-                  setSelectedExpectationId(event.target.value);
-                  invalidatePreview();
-                }}
-              >
-                <option value="">All open or late-paid candidate periods</option>
-                {allPeriods.map((period) => (
-                  <option key={period.id} value={period.id}>
-                    Due {formatDate(period.dueOn)} ({formatDate(period.periodStartsOn)} –{" "}
-                    {formatDate(period.periodEndsOn)})
-                  </option>
-                ))}
-              </select>
-            </label>
-            {expectationsQuery.hasNextPage && (
-              <button
-                type="button"
-                disabled={expectationsQuery.isFetchingNextPage}
-                onClick={() => void expectationsQuery.fetchNextPage()}
-              >
-                {expectationsQuery.isFetchingNextPage
-                  ? "Loading periods…"
-                  : "Load more rent periods"}
-              </button>
-            )}
-            <button type="button" disabled={previewPending} onClick={() => void runPreview()}>
-              {previewPending ? "Calculating preview…" : "Preview eligible late fees"}
-            </button>
-          </div>
-          {previewError && <p role="alert">Preview unavailable: {previewError}</p>}
-          {preview && (
-            <div className="late-fee-preview-results">
-              <p>
-                Property time zone: <strong>{preview.timeZone}</strong> · As-of date:{" "}
-                <strong>{formatDate(preview.asOfDate)}</strong>
-                {preview.futureProjection ? " · Future projection (preview only)" : ""}
-              </p>
-              {preview.rentLedgerRevision !== revision && (
-                <p role="alert">
-                  The rent ledger changed after this preview was captured. Refresh the preview
-                  before assessing.
-                </p>
-              )}
-              {previewItems.length === 0 && (
-                <p>No open or late-paid candidate rent periods found for this lease.</p>
-              )}
-              {previewItems.map((item) => (
-                <PreviewPeriodRow
-                  key={item.rentExpectationId}
-                  leaseId={leaseId}
-                  preview={preview}
-                  currentRevision={revision}
-                  item={item}
-                  replacesAssessmentId={
-                    replacingAssessment &&
-                    replacingAssessment.rentExpectationId === item.rentExpectationId
-                      ? replacingAssessment.id
-                      : null
-                  }
-                  onAssessed={invalidateAll}
-                />
-              ))}
-              {preview.nextCursor && (
-                <button
-                  type="button"
-                  disabled={previewPending}
-                  onClick={() => void runPreview({ cursor: preview.nextCursor, append: true })}
-                >
-                  {previewPending ? "Loading more…" : "Load next preview periods"}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Assessed late fees list */}
-        <div className="record-detail-panel" aria-label="Assessed late fees">
-          <div className="child-record-heading">
-            <h4>Assessed late fees</h4>
-            {unpaidAssessments.length > 0 && !showCombinedForm && (
-              <button type="button" onClick={() => setShowCombinedForm(true)}>
-                Record combined rent + late-fee payment
-              </button>
-            )}
-          </div>
-          {showCombinedForm && (
-            <CombinedReceiptForm
-              leaseId={leaseId}
-              expectedRevision={revision}
-              onCancel={() => setShowCombinedForm(false)}
-              onCommitted={() => {
-                setShowCombinedForm(false);
-                invalidateAll();
-              }}
-            />
-          )}
-          {assessmentsQuery.isPending && <p role="status">Loading assessed late fees…</p>}
-          {assessmentsQuery.error && (
-            <div role="alert">
-              <p>Assessed late fees are unavailable: {assessmentsQuery.error.message}</p>
-              <button type="button" onClick={() => void assessmentsQuery.refetch()}>
-                Retry
-              </button>
-            </div>
-          )}
-          {assessmentsQuery.data && assessments.length === 0 && (
-            <p>No late fees have been assessed for this lease.</p>
-          )}
-          {assessments.length > 0 && (
-            <p className="record-detail-note">
-              Click anywhere on an item’s summary bar to expand or collapse its details.
-            </p>
-          )}
-          {assessments.map((item) => (
-            <AssessedLateFeeRow
-              key={item.id}
-              item={item}
-              expectedRevision={revision}
-              onMutated={invalidateAll}
-              onStartReplacement={startReplacementPreview}
-            />
-          ))}
-        </div>
-      </section>
+        </section>
+      )}
     </>
   );
 }
@@ -1363,12 +1075,16 @@ function ConfigurePolicyForm({
   leaseId,
   expectedRevision,
   supersedesPolicyVersionId,
+  defaultEffectiveOn = "",
+  defaultEndsOn = "",
   onCancel,
   onCommitted,
 }: {
   leaseId: string;
   expectedRevision: number;
   supersedesPolicyVersionId: string | null;
+  defaultEffectiveOn?: string;
+  defaultEndsOn?: string;
   onCancel: () => void;
   onCommitted: () => void;
 }) {
@@ -1379,9 +1095,13 @@ function ConfigurePolicyForm({
     "Configure late-fee policy",
     onCommitted,
   );
-  const [effectiveOn, setEffectiveOn] = useState("");
-  const [endsOn, setEndsOn] = useState("");
+  const [effectiveOn, setEffectiveOn] = useState(defaultEffectiveOn);
+  const [endsOn, setEndsOn] = useState(defaultEndsOn);
   const [ruleBasis, setRuleBasis] = useState("");
+  const ruleBasisSuggestion =
+    effectiveOn || defaultEffectiveOn
+      ? `Lease late-fee clause, effective ${effectiveOn || defaultEffectiveOn}`
+      : "Lease Section 5(b)";
   const [gracePeriodDays, setGracePeriodDays] = useState("5");
   const [calculationBasis, setCalculationBasis] = useState<CalculationBasis>(
     "unpaid_rent_at_grace_end",
@@ -1398,10 +1118,13 @@ function ConfigurePolicyForm({
   const [appliesToProrated, setAppliesToProrated] = useState(false);
   const [notes, setNotes] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [confirmError, setConfirmError] = useState(false);
+  const confirmRef = useRef<HTMLInputElement>(null);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     recovery.setErrorMessage(null);
+    setConfirmError(false);
     if (!effectiveOn || !ruleBasis.trim()) {
       recovery.setErrorMessage("Effective date and contractual rule basis are required.");
       return;
@@ -1411,7 +1134,9 @@ function ConfigurePolicyForm({
       return;
     }
     if (!confirmed) {
-      recovery.setErrorMessage("Explicit operator confirmation is required before saving.");
+      setConfirmError(true);
+      recovery.setErrorMessage("Check the confirmation box below before saving.");
+      confirmRef.current?.focus();
       return;
     }
     const flatMinor =
@@ -1529,9 +1254,21 @@ function ConfigurePolicyForm({
               type="text"
               required
               maxLength={500}
-              placeholder="e.g. Lease Section 5(b), signed 2026-01-15"
+              placeholder={`${ruleBasisSuggestion} (Tab to fill)`}
               value={ruleBasis}
               onChange={(e) => setRuleBasis(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Tab" &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  !ruleBasis.trim()
+                ) {
+                  setRuleBasis(ruleBasisSuggestion);
+                }
+              }}
             />
           </label>
         </div>
@@ -1685,14 +1422,26 @@ function ConfigurePolicyForm({
           </label>
         </div>
       </details>
-      <label className="late-fee-policy-check">
+      <label
+        className={`late-fee-policy-check${confirmError && !confirmed ? " late-fee-policy-check-error" : ""}`}
+      >
         <input
+          ref={confirmRef}
           type="checkbox"
           checked={confirmed}
-          onChange={(e) => setConfirmed(e.target.checked)}
+          aria-invalid={confirmError && !confirmed ? true : undefined}
+          onChange={(e) => {
+            setConfirmed(e.target.checked);
+            if (e.target.checked) setConfirmError(false);
+          }}
         />{" "}
         I confirm this policy matches the signed lease terms (required)
       </label>
+      {confirmError && !confirmed && (
+        <p role="alert" className="late-fee-confirm-callout">
+          Check this box to confirm the policy matches the signed lease terms before saving.
+        </p>
+      )}
       <div className="form-actions">
         <button type="submit" disabled={recovery.status === "submitting"}>
           {recovery.status === "submitting" ? "Saving policy…" : "Save late-fee policy"}
@@ -1830,193 +1579,6 @@ function VoidPolicyControl({
         </button>
       </div>
     </form>
-  );
-}
-
-function PreviewPeriodRow({
-  leaseId,
-  preview,
-  currentRevision,
-  item,
-  replacesAssessmentId,
-  onAssessed,
-}: {
-  leaseId: string;
-  preview: PreviewResponse;
-  currentRevision: number;
-  item: PreviewItem;
-  replacesAssessmentId: string | null;
-  onAssessed: () => void;
-}) {
-  const [assessing, setAssessing] = useState(Boolean(replacesAssessmentId));
-  const [confirmed, setConfirmed] = useState(false);
-  const [ackProcessing, setAckProcessing] = useState(false);
-  const [ackReason, setAckReason] = useState("");
-  const [notes, setNotes] = useState("");
-  const recovery = useOpsRecoveryCommand(
-    leaseId,
-    "finance.late_fee_assessment.create",
-    `Assess late fee for due ${item.dueOn}`,
-    () => {
-      setAssessing(false);
-      onAssessed();
-    },
-  );
-
-  const revisionStale = preview.rentLedgerRevision !== currentRevision;
-  const canAssess =
-    item.eligibilityStatus === "eligible" &&
-    !!item.previewFingerprint &&
-    !preview.futureProjection &&
-    !revisionStale;
-
-  async function submitAssess(event: React.FormEvent) {
-    event.preventDefault();
-    recovery.setErrorMessage(null);
-    if (revisionStale) {
-      recovery.setErrorMessage(
-        "The rent ledger changed after this preview. Refresh the preview before assessing.",
-      );
-      return;
-    }
-    if (!confirmed) {
-      recovery.setErrorMessage("Explicit confirmation is required to assess a late fee.");
-      return;
-    }
-    if (item.requiresProcessingAcknowledgment && (!ackProcessing || !ackReason.trim())) {
-      recovery.setErrorMessage("Acknowledge processing payments with a reason before assessing.");
-      return;
-    }
-    const payloadBody = {
-      expectedRevision: preview.rentLedgerRevision,
-      rentExpectationId: item.rentExpectationId,
-      asOfDate: preview.asOfDate,
-      previewFingerprint: item.previewFingerprint!,
-      operatorConfirmed: true,
-      acknowledgeProcessingPayments: ackProcessing,
-      processingAcknowledgmentReason: ackProcessing ? ackReason.trim() : null,
-      internalNotes: notes.trim() || null,
-      replacesAssessmentId,
-    };
-    const result = await recovery.execute({
-      expectedRevision: preview.rentLedgerRevision,
-      recoveryPayload: payloadBody,
-      dispatch: (idempotencyKey) =>
-        api.POST("/api/leases/{lease_id}/late-fee-assessments", {
-          params: { path: { lease_id: leaseId } },
-          body: { ...payloadBody, idempotencyKey },
-        }),
-    });
-    if (result.ok) {
-      setAssessing(false);
-      onAssessed();
-    }
-  }
-
-  return (
-    <details className="child-record-card" open={Boolean(replacesAssessmentId) || undefined}>
-      <summary>
-        Due {formatDate(item.dueOn)} ({formatDate(item.periodStartsOn)} –{" "}
-        {formatDate(item.periodEndsOn)}) ·{" "}
-        <strong>{ELIGIBILITY_LABELS[item.eligibilityStatus]}</strong> ·{" "}
-        {usd(item.calculatedAmountMinor)}
-      </summary>
-      <p>
-        Expected rent: {usd(item.expectedAmountMinor)} · Paid through grace:{" "}
-        {usd(item.paidThroughGraceMinor)} · Paid after grace:{" "}
-        {usd(item.paidAfterGraceThroughAsOfMinor)}
-      </p>
-      {item.scheduledPrepaidChecks.count > 0 && (
-        <p role="note">
-          Warning: {item.scheduledPrepaidChecks.count} scheduled prepaid check(s) totaling{" "}
-          {usd(item.scheduledPrepaidChecks.totalMinor)} (not counted as received rent).
-        </p>
-      )}
-      {item.processingPayments.count > 0 && (
-        <p role="note">
-          Warning: {item.processingPayments.count} processing payment(s) totaling{" "}
-          {usd(item.processingPayments.totalMinor)}. Explicit acknowledgment required to assess.
-        </p>
-      )}
-      <ol aria-label="Calculation steps">
-        {item.calculationSteps.map((step, idx) => {
-          const description = describeCalculationStep(step);
-          return (
-            <li key={`${step.stepCode}-${idx}`}>
-              {step.label} —{" "}
-              <strong>{typeof description === "string" ? description : description.text}</strong>
-            </li>
-          );
-        })}
-      </ol>
-      {canAssess && !assessing && (
-        <button type="button" onClick={() => setAssessing(true)}>
-          {replacesAssessmentId
-            ? `Assess replacement late fee (${usd(item.calculatedAmountMinor)})`
-            : `Assess late fee (${usd(item.calculatedAmountMinor)})`}
-        </button>
-      )}
-      {assessing && (
-        <form onSubmit={(e) => void submitAssess(e)} aria-label="Confirm late-fee assessment">
-          <p>
-            Confirm assessing <strong>{usd(item.calculatedAmountMinor)}</strong> for rent due{" "}
-            {formatDate(item.dueOn)} under policy version {item.policyVersionNumber} (
-            {item.ruleBasis})
-            {replacesAssessmentId
-              ? ` as a replacement for voided assessment ${replacesAssessmentId.slice(0, 8)}`
-              : ""}
-            .
-          </p>
-          {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
-          {item.requiresProcessingAcknowledgment && (
-            <>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={ackProcessing}
-                  onChange={(e) => setAckProcessing(e.target.checked)}
-                />{" "}
-                Acknowledge processing payments exist for this period
-              </label>
-              <label>
-                Acknowledgment reason (required)
-                <input
-                  type="text"
-                  required
-                  value={ackReason}
-                  onChange={(e) => setAckReason(e.target.value)}
-                />
-              </label>
-            </>
-          )}
-          <label>
-            Internal notes (optional, operator-only)
-            <input type="text" value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(e) => setConfirmed(e.target.checked)}
-            />{" "}
-            Confirm assessing this late fee (required)
-          </label>
-          <div className="form-actions">
-            <button type="submit" disabled={recovery.status === "submitting" || revisionStale}>
-              {recovery.status === "submitting" ? "Assessing…" : "Confirm assess late fee"}
-            </button>
-            {recovery.status === "outcome_unknown" && (
-              <button type="button" onClick={() => void recovery.checkOutcome()}>
-                Check committed outcome
-              </button>
-            )}
-            <button type="button" onClick={() => setAssessing(false)}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
-    </details>
   );
 }
 
@@ -2434,6 +1996,11 @@ function RecordStandaloneFeePaymentForm({
       recovery.setErrorMessage("Other payment method note is required.");
       return;
     }
+    const trimmedReference = maskedReference.trim();
+    if (trimmedReference && !SAFE_MASKED_REFERENCE_PATTERN.test(trimmedReference)) {
+      recovery.setErrorMessage(MASKED_REFERENCE_ERROR);
+      return;
+    }
     const payloadBody = {
       expectedRevision,
       receivedOn,
@@ -2442,7 +2009,7 @@ function RecordStandaloneFeePaymentForm({
       allocations: [{ assessmentId: assessment.id, amountMinor: minor }],
       paymentMethodKind: method,
       paymentMethodLabel: null,
-      maskedReference: maskedReference.trim() || null,
+      maskedReference: trimmedReference || null,
       otherPaymentMethodNote: method === "other" ? otherNote.trim() : null,
       receivedByPartyId: null,
       replacesReceiptId,
@@ -2504,11 +2071,16 @@ function RecordStandaloneFeePaymentForm({
         <input
           type="text"
           maxLength={80}
-          placeholder="Check •••• 9182"
+          placeholder="Check **** 9182"
+          aria-describedby={`late-fee-ref-hint-${assessment.id}`}
           value={maskedReference}
           onChange={(e) => setMaskedReference(e.target.value)}
         />
       </label>
+      <p id={`late-fee-ref-hint-${assessment.id}`} className="field-hint">
+        Optional masked reference: use * or • masking with up to 4 trailing digits (e.g. Check ****
+        9182).
+      </p>
       {method === "other" && (
         <label className="late-fee-action-wide">
           Other payment method note (required)
@@ -2877,6 +2449,11 @@ export function CombinedReceiptForm({
       recovery.setErrorMessage("Other payment method note is required.");
       return;
     }
+    const trimmedReference = maskedReference.trim();
+    if (trimmedReference && !SAFE_MASKED_REFERENCE_PATTERN.test(trimmedReference)) {
+      recovery.setErrorMessage(MASKED_REFERENCE_ERROR);
+      return;
+    }
     if (needsDuplicateConfirm && (!duplicateConfirmed || !duplicateReason.trim())) {
       recovery.setErrorMessage(
         "Confirm recording a separate rent payment and provide a duplicate confirmation reason.",
@@ -2892,7 +2469,7 @@ export function CombinedReceiptForm({
       lateFeeAllocations: [{ assessmentId: effectiveFeeId, amountMinor: feeMinor }],
       paymentMethodKind: method,
       paymentMethodLabel: null,
-      maskedReference: maskedReference.trim() || null,
+      maskedReference: trimmedReference || null,
       otherPaymentMethodNote: method === "other" ? otherNote.trim() : null,
       receivedByPartyId: null,
       notes: null,
@@ -3066,9 +2643,14 @@ export function CombinedReceiptForm({
           <input
             type="text"
             maxLength={80}
+            placeholder="Check **** 8888"
             value={maskedReference}
             onChange={(e) => setMaskedReference(e.target.value)}
           />
+          <small className="field-hint">
+            Use * or • masking with up to 4 trailing digits (e.g. Check **** 8888); leave blank if
+            none.
+          </small>
         </label>
       </div>
       {needsDuplicateConfirm && (

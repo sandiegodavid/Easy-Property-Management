@@ -744,27 +744,10 @@
 }
 .home-heading-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 1.5rem;
   margin-bottom: 1.5rem;
-}
-.home-heading-bar > section p {
-  margin-top: 0;
-  font-size: var(--type-small);
-}
-.home-heading-bar > section {
-  align-self: start;
-  justify-self: end;
-  grid-column: -2 / -1;
-  text-align: left;
-  font-size: var(--type-small);
-  width: 40ch;
-  max-width: 100%;
-  min-width: 0;
-}
-.home-heading-bar > section p:last-child {
-  margin-bottom: 0;
 }
 .home-item-list {
   list-style: none;
@@ -854,6 +837,10 @@ a.home-item-card:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
+.home-filters-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .home-filter-control {
   display: flex;
   flex-direction: column;
@@ -868,6 +855,7 @@ a.home-item-card:hover {
 }
 .home-filter-fields {
   display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 0.75rem 1rem;
@@ -882,10 +870,10 @@ a.home-item-card:hover {
   margin: 0;
 }
 .home-filter-fields > label {
-  flex: 1 1 9rem;
+  flex: 1 1 8.5rem;
 }
 .home-filter-fields > .home-property-filter {
-  flex: 2 1 14rem;
+  flex: 1.5 1 12rem;
 }
 .home-property-filter label {
   margin: 0;
@@ -894,6 +882,8 @@ a.home-item-card:hover {
   min-block-size: 3rem;
 }
 .home-filter-fields > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
   margin: 0;
 }
 @media (max-width: 40rem) {
@@ -980,13 +970,16 @@ a.home-item-card:hover {
 @media (min-width: 801px) {
   .home-grid {
     grid-template-rows: auto auto;
-    align-items: start;
+    align-items: stretch;
   }
   .home-work,
   .home-side {
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  .home-work {
+    max-height: 53rem;
   }
   .home-tabs {
     flex-shrink: 0;
@@ -1008,14 +1001,12 @@ a.home-item-card:hover {
     max-height: 36rem;
     margin-bottom: 0;
   }
+  .home-side .home-section {
+    max-height: 26rem;
+  }
   .home-work .home-section {
     min-height: 42rem;
-    max-height: 52rem;
-  }
-}
-@media (max-width: 1199px) {
-  .home-heading-bar {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    max-height: none;
   }
 }
 @media (max-width: 767px) {
@@ -3363,6 +3354,15 @@ a.directory-coverage-card:focus-visible {
 .late-fee-policy-check input {
   flex: none;
 }
+.late-fee-policy-check-error {
+  color: var(--danger, #b42318);
+  font-weight: 600;
+}
+.late-fee-confirm-callout {
+  margin: -0.25rem 0 0;
+  color: var(--danger, #b42318);
+  font-size: var(--type-small);
+}
 .home-grid .home-metric-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
@@ -3628,8 +3628,14 @@ a.directory-coverage-card:focus-visible {
   flex-wrap: wrap;
   gap: 0.75rem 1.5rem;
 }
-.lease-detail-heading {
-  justify-content: flex-start;
+.lease-detail-heading-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.lease-money-links {
+  margin-block: 0 1.25rem;
 }
 .lease-detail-heading h2,
 .lease-detail-section-heading h3 {
@@ -4779,7 +4785,7 @@ form[aria-label="Home filters"] {
 }
 form[aria-label="Home filters"] .home-filter-fields > label {
   display: grid;
-  flex: 1 1 10rem;
+  flex: 1 1 8.5rem;
   gap: 0.3125rem;
   margin: 0;
   color: var(--muted);
@@ -4904,6 +4910,15 @@ form[aria-label="Home filters"] select {
 .tidy-form-grid textarea {
   width: 100%;
   min-height: 7rem;
+}
+.receipt-additional-grid {
+  align-items: start;
+}
+.receipt-masked-reference-field {
+  min-width: 0;
+}
+.receipt-masked-reference-field .field-hint {
+  margin: 0.35rem 0 0;
 }
 .receipt-periods {
   display: grid;

@@ -5,7 +5,7 @@ import { AsyncRegion } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { homeFilters, homeParams, useHomeReads } from "./home-transport";
 import { HomeCollection, HomeSummaries, LiveAttention } from "./home-sections";
-import { HomePropertyFilter, HomePropertyName } from "./home-property-filter";
+import { HomePropertyFilter } from "./home-property-filter";
 import { useHomeScroll } from "./home-navigation";
 import type { components } from "@epm/contracts/generated";
 
@@ -58,7 +58,12 @@ function DayHeading({
 function HomeTransport() {
   const { bootstrap } = useWorkspace();
   const [params, setParams] = useSearchParams();
+  const defaults = homeFilters(new URLSearchParams(), bootstrap.serverTimeUtc);
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
+  const activeFilterCount =
+    (filters.propertyId ? 1 : 0) +
+    (filters.horizonDays !== defaults.horizonDays ? 1 : 0) +
+    (filters.fromOn !== defaults.fromOn || filters.throughOn !== defaults.throughOn ? 1 : 0);
   const normalized = homeParams(filters).toString();
   const reads = useHomeReads(filters);
   const [showFilters, setShowFilters] = useState(false);
@@ -82,25 +87,20 @@ function HomeTransport() {
           </Link>
           <button
             type="button"
+            className={activeFilterCount > 0 ? "home-filters-active" : undefined}
             aria-expanded={showFilters}
             aria-controls="home-filters"
             onClick={() => setShowFilters(!showFilters)}
           >
-            Filters
+            {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : "Filters"}
           </button>
         </div>
-        <section aria-label="Home summary" className="ui-muted">
-          {reads.full.kind === "loading" ? (
-            <p role="status">Loading Home summary…</p>
-          ) : reads.full.kind === "failed" ? (
-            <p role="alert">Home summary unavailable: {reads.full.message}</p>
-          ) : null}
-          <p className="home-scope">
-            Scope: <HomePropertyName propertyId={filters.propertyId} />. Unresolved obligations can
-            include archived properties; unlinked tasks appear only in All properties.
-          </p>
-        </section>
       </div>
+      {reads.full.kind === "failed" && (
+        <p role="alert" className="ui-muted">
+          Home summary unavailable: {reads.full.message}
+        </p>
+      )}
       <div id="home-filters" hidden={!showFilters}>
         <DynamicFilterForm
           aria-label="Home filters"
@@ -133,7 +133,7 @@ function HomeTransport() {
               </select>
             </label>
             <label>
-              Money from
+              Money period from
               <input
                 type="date"
                 name="fromOn"
@@ -142,7 +142,7 @@ function HomeTransport() {
               />
             </label>
             <label>
-              Money through
+              Money period through
               <input
                 type="date"
                 name="throughOn"

@@ -358,6 +358,15 @@ function LeaseRecord({ id }: { id: string }) {
   const canVoidSigned =
     item.occupancyState === "scheduled" ||
     (!!space.data && item.occupancyStartsOn >= space.data.effectiveLocalDate);
+  const correctionKeys =
+    item.status === "draft"
+      ? ["lease.void"]
+      : item.status === "executed"
+        ? [
+            ...(expectations.data?.items.length === 0 ? ["lease.correct_start_date"] : []),
+            ...(canVoidSigned ? ["lease.void"] : []),
+          ]
+        : [];
   const lastDay = leaseLastCoveredOn(item.contractEndsOn);
   return (
     <section aria-label="Lease workspace" className="lease-detail">
@@ -365,10 +374,20 @@ function LeaseRecord({ id }: { id: string }) {
         <ParentBackLink to="/leasing">← Back to Leasing</ParentBackLink>
       </p>
       <header className="lease-detail-heading">
-        <h2>{item.leaseKind === "commercial" ? "Commercial" : "Residential"} lease</h2>
-        <span className={`lease-directory-status lease-status-${item.status}`}>
-          {leaseStatusLabel(item.status)}
-        </span>
+        <div className="lease-detail-heading-main">
+          <h2>{item.leaseKind === "commercial" ? "Commercial" : "Residential"} lease</h2>
+          <span className={`lease-directory-status lease-status-${item.status}`}>
+            {leaseStatusLabel(item.status)}
+          </span>
+        </div>
+        {(item.status === "draft" || item.status === "executed") && (
+          <Link
+            className="button-link"
+            to={`/tasks?workflow=task.create&relatedEntityType=lease&relatedEntityId=${id}`}
+          >
+            Add task
+          </Link>
+        )}
       </header>
       <LeaseSpaceContext spaceId={item.spaceId} />
       {item.status === "draft" && (
@@ -407,69 +426,46 @@ function LeaseRecord({ id }: { id: string }) {
           Create replacement lease
         </Link>
       )}
-      {(item.status === "draft" || item.status === "executed") && (
+      {correctionKeys.length > 0 && (
         <details className="lease-detail-section">
-          <summary>Record actions</summary>
-          {item.status === "executed" && expectations.data?.items.length !== 0 && (
-            <p>
-              {expectations.isError || expectations.isPending
-                ? "Rent activity must be checked before offering a start date correction."
-                : "Start date correction is unavailable after rent periods have been recorded."}
-            </p>
-          )}
-          {item.status === "executed" && !canVoidSigned && (
-            <p>Once occupancy has started, use the lease ending or early termination workflow.</p>
-          )}
+          <summary>Corrections and voiding</summary>
           <CommandLinks
             target={id}
-            keys={
-              item.status === "draft"
-                ? ["lease.void"]
-                : [
-                    ...(expectations.data?.items.length === 0 ? ["lease.correct_start_date"] : []),
-                    ...(canVoidSigned ? ["lease.void"] : []),
-                  ]
-            }
+            keys={correctionKeys}
             title="Corrections and voiding"
             labels={{ "lease.correct_start_date": "Correct start date" }}
             collapsible={false}
           />
-          <Link to={`/tasks?workflow=task.create&relatedEntityType=lease&relatedEntityId=${id}`}>
-            Add task
-          </Link>
         </details>
       )}
-      {["executed", "ended", "terminated"].includes(item.status) && (
-        <section className="lease-detail-panel" aria-labelledby="lease-rent-heading">
-          <h3 id="lease-rent-heading">
-            {item.status === "executed" ? "Rent tracking" : "Recorded transactions"}
-          </h3>
-          {item.status !== "executed" ? (
+      {["executed", "ended", "terminated"].includes(item.status) &&
+        (item.status === "executed" &&
+        (expectations.isPending || expectations.isError || expectations.data.items.length === 0) ? (
+          <section className="lease-detail-panel" aria-labelledby="lease-rent-heading">
+            <h3 id="lease-rent-heading">Rent schedule</h3>
+            {expectations.isPending ? (
+              <p role="status">Checking the rent schedule…</p>
+            ) : expectations.isError ? (
+              <p role="alert">
+                The rent schedule is unavailable.{" "}
+                <button type="button" onClick={() => void expectations.refetch()}>
+                  Retry rent schedule
+                </button>
+              </p>
+            ) : (
+              <Link
+                className="button-link"
+                to={`/money?workflow=finance.rent_expectation.synchronize&target=${id}&leaseId=${id}`}
+              >
+                Set up rent schedule
+              </Link>
+            )}
+          </section>
+        ) : (
+          <nav className="lease-detail-actions lease-money-links" aria-label="Lease transactions">
             <Link className="button-link" to={`/money?tab=rent&leaseId=${id}`}>
               View rent
             </Link>
-          ) : expectations.isPending ? (
-            <p role="status">Checking the rent schedule…</p>
-          ) : expectations.isError ? (
-            <p role="alert">
-              The rent schedule is unavailable.{" "}
-              <button type="button" onClick={() => void expectations.refetch()}>
-                Retry rent schedule
-              </button>
-            </p>
-          ) : expectations.data.items.length ? (
-            <Link className="button-link" to={`/money?tab=rent&leaseId=${id}`}>
-              View rent
-            </Link>
-          ) : (
-            <Link
-              className="button-link"
-              to={`/money?workflow=finance.rent_expectation.synchronize&target=${id}&leaseId=${id}`}
-            >
-              Set up rent schedule
-            </Link>
-          )}
-          <nav className="lease-detail-actions" aria-label="Lease transactions">
             {[
               ["receipts", "Received rent"],
               ["checks", "Scheduled checks"],
@@ -486,12 +482,13 @@ function LeaseRecord({ id }: { id: string }) {
               </Link>
             )}
           </nav>
-        </section>
-      )}
+        ))}
       <LeaseLateFeesSection
         leaseId={id}
         leaseStatus={item.status}
         localDate={space.data?.effectiveLocalDate}
+        defaultEffectiveOn={item.contractStartsOn}
+        defaultEndsOn={item.contractEndsOn ?? ""}
       >
         {(policyCard) => (
           <>
@@ -767,17 +764,12 @@ function LeaseSpaceContext({ spaceId }: { spaceId: string }) {
         <p role="alert">Property information is unavailable. Lease records remain available.</p>
       )}
       {space.data && (
-        <>
-          <p>
-            <Link to={`/properties/${space.data.propertyId}/overview`}>
-              {property.data?.displayName ?? "View property"}
-            </Link>{" "}
-            · {space.data.displayName}
-          </p>
-          <Link to={`/properties/${space.data.propertyId}/units`}>
-            View occupancy and availability
-          </Link>
-        </>
+        <p>
+          <Link to={`/properties/${space.data.propertyId}/overview`}>
+            {property.data?.displayName ?? "View property"}
+          </Link>{" "}
+          · <Link to={`/properties/${space.data.propertyId}/units`}>{space.data.displayName}</Link>
+        </p>
       )}
     </section>
   );

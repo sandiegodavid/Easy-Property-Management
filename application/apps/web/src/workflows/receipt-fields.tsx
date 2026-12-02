@@ -313,10 +313,16 @@ export function ReceiptFields({
       <details className="tidy-form-section receipt-additional-details">
         <summary>Additional details</summary>
         <div className="receipt-additional-body">
-          <div className="tidy-form-grid">
-            {fields(["paymentMethodLabel", "maskedReference", "receivedByPartyId"])}
+          <div className="tidy-form-grid receipt-additional-grid">
+            {fields(["paymentMethodLabel"])}
+            <div className="receipt-masked-reference-field">
+              {fields(["maskedReference"])}
+              <p className="field-hint">
+                Use * or • masking with up to 4 trailing digits (e.g. Check **** 9182).
+              </p>
+            </div>
+            {fields(["receivedByPartyId"])}
           </div>
-          <p className="field-hint">Use a masked reference such as Check •••• 9182.</p>
           <div className="receipt-additional-notes">{fields(["notes"])}</div>
         </div>
       </details>

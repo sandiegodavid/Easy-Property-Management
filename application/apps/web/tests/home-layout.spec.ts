@@ -276,10 +276,10 @@ test("slow initial reads show bounded skeletons, delayed feedback and cancellabl
     await expect(action.getByRole("heading", { level: 4 })).toHaveCount(0);
     await expect(page.locator(".home-skeleton")).toHaveCount(7);
     await page.getByRole("button", { name: "Filters", exact: true }).click();
-    await page.getByLabel("Money from", { exact: true }).fill("2026-09-01");
+    await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
     await page.clock.runFor(2100);
     await expect(action).toContainText("Still loading Needs action (2 seconds)");
-    await expect(page.getByLabel("Money from", { exact: true })).toHaveValue("2026-09-01");
+    await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-09-01");
     await page.clock.runFor(8100);
     await expect(action).toContainText("timed out");
     await expect(
@@ -332,7 +332,7 @@ test("refresh retains the original capture and form input on failure, and remove
     await ready(page);
     await expect(page.getByText("No immediate actions in recorded information.")).toBeVisible();
     await page.getByRole("button", { name: "Filters", exact: true }).click();
-    await page.getByLabel("Money from", { exact: true }).fill("2026-09-01");
+    await page.getByLabel("Money period from", { exact: true }).fill("2026-09-01");
     refreshing = true;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByText("No immediate actions in recorded information.")).toHaveCount(0);
@@ -353,7 +353,7 @@ test("refresh retains the original capture and form input on failure, and remove
     await expect(page.getByRole("region", { name: "Needs action", exact: true })).toContainText(
       "Stale",
     );
-    await expect(page.getByLabel("Money from", { exact: true })).toHaveValue("2026-09-01");
+    await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-09-01");
     await expect(page.getByText("No immediate actions in recorded information.")).toHaveCount(0);
   } finally {
     pending.release();
@@ -379,14 +379,14 @@ test("new attention remains announced with its exact total until the operator sh
     `(${before.live.needsAction.matchingTotal} items)`,
   );
   await page.getByRole("button", { name: "Filters", exact: true }).click();
-  await page.getByLabel("Money from", { exact: true }).fill("2026-08-01");
+  await page.getByLabel("Money period from", { exact: true }).fill("2026-08-01");
   await expect(page.getByText("New items need attention", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Show updated list" }).click();
   await expect(action.getByRole("link", { name: /^View all Needs action/ })).toContainText(
     `(${before.live.needsAction.matchingTotal + 1} items)`,
   );
   await expect(page.getByText("New items need attention", { exact: false })).toHaveCount(0);
-  await expect(page.getByLabel("Money from", { exact: true })).toHaveValue("2026-08-01");
+  await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-08-01");
 });
 
 test("live attention refreshes at a declared transition, coalesces focus checks and retains an expanded row", async ({

@@ -217,7 +217,7 @@ export function QuoteComparison({
                             Replace withdrawn quote
                           </Link>
                         </p>
-                      ) : (
+                      ) : !quote.isCurrentAssignment ? (
                         <>
                           <p>
                             <Link
@@ -236,7 +236,7 @@ export function QuoteComparison({
                             collapsible={false}
                           />
                         </>
-                      ))}
+                      ) : null)}
                   </td>
                 </tr>
               ))}

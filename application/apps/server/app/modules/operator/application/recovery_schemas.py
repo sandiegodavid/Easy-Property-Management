@@ -139,6 +139,10 @@ def validate_payload(form_key, schema_version, payload):
     except ValidationError as error:
         if any(is_size_limit_violation(item) for item in error.errors()):
             raise OperatorTooLarge("Recovery form content exceeds an allowed limit.") from error
+        if any(item.get("loc") == ("maskedReference",) for item in error.errors()):
+            raise OperatorError(
+                "Masked reference must use * or • masking with at most 4 trailing digits (for example, Check **** 9182)."
+            ) from error
         raise OperatorError("Recovery payload does not match the registered form.") from error
     except (TypeError, ValueError) as error:
         if isinstance(error, OperatorError):

@@ -162,7 +162,7 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
           ))}
         </span>
       </span>
-      {url && <span className="home-item-action">{actionLabel} →</span>}
+      {url && <span className="ui-sr-only"> — {actionLabel}</span>}
     </>
   );
   return (
@@ -400,9 +400,9 @@ export function HomeSummaries({
                     to={`/money?${new URLSearchParams({ tab: "reporting", metric: metric.target.metric, fromOn: metric.target.fromOn, throughOn: metric.target.throughOn, propertyState: metric.target.propertyState, sourceRevision: money.capture.sourceRevision, ...(metric.target.scope.propertyId ? { propertyId: metric.target.scope.propertyId } : {}) })}`}
                   >
                     <span className="home-metric-value">{formatUsd(metric.amount)}</span>
-                    <span className="ui-sr-only"> — </span>
-                    <span className="home-metric-action">
-                      View {metrics[metric.target.metric]} sources
+                    <span className="ui-sr-only">
+                      {" "}
+                      — View {metrics[metric.target.metric]} sources
                     </span>
                   </HomeSourceLink>
                 </dd>
@@ -412,15 +412,7 @@ export function HomeSummaries({
         )}
         {moneyPeriod && (
           <p className="home-money-note">
-            Recorded money period: {formatDate(moneyPeriod.fromOn)} through{" "}
-            {formatDate(moneyPeriod.throughOn)}.
-            {money?.status === "available" && (
-              <>
-                {" "}
-                Recorded activity includes archived-property history and may include future-dated
-                entries. These totals do not establish profit or owner entitlement.
-              </>
-            )}
+            Period: {formatDate(moneyPeriod.fromOn)} – {formatDate(moneyPeriod.throughOn)}
           </p>
         )}
       </HomeRegion>
@@ -439,8 +431,7 @@ export function HomeSummaries({
                 <dd>
                   <HomeSourceLink to={inventoryUrl(inventory.vacant)}>
                     <span className="home-metric-value">{inventory.vacant.count}</span>
-                    <span className="ui-sr-only"> — </span>
-                    <span className="home-metric-action">View vacant rental units</span>
+                    <span className="ui-sr-only"> — View vacant rental units</span>
                   </HomeSourceLink>
                 </dd>
               </div>
@@ -449,8 +440,7 @@ export function HomeSummaries({
                 <dd>
                   <HomeSourceLink to={inventoryUrl(inventory.unknown)}>
                     <span className="home-metric-value">{inventory.unknown.count}</span>
-                    <span className="ui-sr-only"> — </span>
-                    <span className="home-metric-action">View unknown occupancy</span>
+                    <span className="ui-sr-only"> — View unknown occupancy</span>
                   </HomeSourceLink>
                 </dd>
               </div>
