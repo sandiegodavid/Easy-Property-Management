@@ -38,7 +38,7 @@ Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WOR
 
 ### Step 1 — Create Assignment in Admin-lite
 1. Sign in to `https://admin.epmdemo.xyz/` with Google + TOTP MFA.
-2. Create the operator assignment with exact email, canonical `workspace_slug`, pinned Free 50 MB allowance, and the latest registered qualified Operator release shown in Admin-lite (see [README.md](README.md#live-pilot-0-host-inventory--constants) for the distinction between the running image and the qualified admission catalog). Choose **Empty workspace (default)** for real operators or **Synthetic sample portfolio** for demos (pinned seed `synthetic-demo-v1:2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a`).
+2. Create the operator assignment with exact email, canonical `workspace_slug`, pinned Free 50 MB allowance, and the latest registered qualified Operator release shown in Admin-lite (see [README.md](README.md#live-pilot-0-host-inventory--constants) for the distinction between the running image and the qualified admission catalog). Choose **Empty workspace (default)** for real operators or **Synthetic sample portfolio** for demos (pinned seed `synthetic-demo-v1:e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5`).
 3. Confirm the operator appears in Admin-lite as **Pending**.
 
 ### Step 2 — Provision Workspace, Initialize `recovery.sqlite` & Register Backup Principal
@@ -66,7 +66,7 @@ for row in conn.execute(
 '
 ```
 
-*(One-time, only for **Synthetic sample portfolio**)* Upload `application/demo/{dataset.json,seed.py}` to `/opt/epm/demo/` (`0644`, verify `sha256sum /opt/epm/demo/dataset.json` = `2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a`).
+*(For **Synthetic sample portfolio**, when either release asset changes)* Upload `application/demo/{dataset.json,seed.py}` to `/opt/epm/demo/` (`0644`, verify `sha256sum /opt/epm/demo/dataset.json` = `e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5`).
 
 Resolve the assignment's image before provisioning. The launcher checks the local Docker image against its assigned release and returns the immutable image ID. If resolution fails, stop and check the assignment and local image. Use this same image for provisioning, recovery initialization, and the initial backup. Use `workspace_root=/data/workspace/active` so `.workspace.server.lock` sits inside the writable bind mount.
 

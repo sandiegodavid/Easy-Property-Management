@@ -66,7 +66,7 @@ class OperatorSettingsInputs:
         _EMAIL_ADAPTER.validate_python(self.support_contact)
 
 
-def operator_settings_router(sessions, inputs: OperatorSettingsInputs) -> APIRouter:
+def operator_settings_router(sessions, inputs: OperatorSettingsInputs, *, central) -> APIRouter:
     """Expose GET /api/hosted/settings returning the validated H04 Settings contract."""
     router = APIRouter(include_in_schema=False)
     cookie_name = IdentityCookiePolicy().operator
@@ -75,7 +75,7 @@ def operator_settings_router(sessions, inputs: OperatorSettingsInputs) -> APIRou
     def read_settings(request: Request) -> JSONResponse:
         try:
             cookie = _read_session_cookie(request, origin=inputs.origin, cookie_name=cookie_name)
-            sessions.authorize_with_restore(cookie, csrf=None, write=False)
+            sessions.authorize_read_with_refresh(cookie, central)
             scope = sessions.destination.binding().scope
         except PermissionError:
             return JSONResponse({"state": "rejected"}, status_code=403, headers=HEADERS)

@@ -396,16 +396,6 @@ function Layout() {
   useParentScroll();
   const { bootstrap, scope } = useWorkspace();
   const shellNavigate = useNavigate();
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !event.altKey) {
-        event.preventDefault();
-        void shellNavigate("/search");
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shellNavigate]);
   const backup = useQuery({
     enabled: !hostedMode(),
     queryKey: scope.key("sidebar-backup-status"),
@@ -424,7 +414,11 @@ function Layout() {
   const content = useRef<HTMLElement>(null);
   useEffect(() => {
     if (drawer.current) drawer.current.open = false;
-    content.current?.focus({ preventScroll: true });
+    const searchInput =
+      location.pathname === "/search"
+        ? content.current?.querySelector<HTMLInputElement>("[data-workspace-search]")
+        : null;
+    (searchInput ?? content.current)?.focus({ preventScroll: true });
     document.title = `${
       location.pathname === "/tasks"
         ? "Tasks"
@@ -435,14 +429,24 @@ function Layout() {
   }, [location.pathname]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        !event.altKey &&
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k"
+      ) {
         event.preventDefault();
-        document.getElementById("search-entry")?.focus();
+        if (location.pathname === "/search") {
+          content.current?.querySelector<HTMLInputElement>("[data-workspace-search]")?.focus();
+        } else {
+          void shellNavigate("/search");
+        }
       }
     }
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
-  }, []);
+  }, [location.pathname, shellNavigate]);
   const ordered = draft.destinationOrder.flatMap((id) => {
     const item = destination(id);
     return item &&

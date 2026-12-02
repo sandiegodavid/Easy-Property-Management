@@ -7,24 +7,19 @@ skipping Caddy, Cloudflare Tunnel, Firebase, backup-proxy, egress-proxy, and hos
 
 from __future__ import annotations
 
-from datetime import datetime
 from hashlib import sha256
-import importlib
 import json
 import os
 from pathlib import Path
 from secrets import token_urlsafe
 import socket
-import sys
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 import uvicorn
 
 from app.bootstrap.api import create_app
-from app.platform.testing_client import LocalApiClient
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
@@ -41,6 +36,10 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
 )
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
 from app.modules.hosted_admin.infrastructure.policy_bootstrap import FREE_V1_USABLE_BYTES
+from app.modules.hosted_admin.infrastructure.synthetic_seed import (
+    canonical_seed_bundle_ref,
+    seed_synthetic_workspace,
+)
 from app.modules.workspace.application.service import WorkspacePaths, WorkspaceService
 from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.ui_states import Protection, Section
@@ -112,27 +111,13 @@ def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
         biz_engine.dispose()
 
     if os.environ.get("EPM_LOCAL_SEED_DEMO", "1") == "1":
-        demo_dir = APPLICATION_DIR / "demo"
-        if str(demo_dir) not in sys.path:
-            sys.path.insert(0, str(demo_dir))
-        demo_seed = importlib.import_module("seed")
-
-        journal = DATA_DIR / "control/demo-seed-journal.json"
-        journal.parent.mkdir(parents=True, exist_ok=True)
-        plan = json.loads((demo_dir / "dataset.json").read_text(encoding="utf-8"))
-        as_of = datetime.now(ZoneInfo(demo_seed.TIMEZONE)).date()
-        with LocalApiClient(create_app(config_path)) as client:
-            seeder = demo_seed.Seeder(client, journal, as_of)
-            seeder.owners(plan)
-            seeder.providers(plan)
-            for item in plan["properties"]:
-                seeder.property(item)
-            seeder.expenses()
-            for item in plan["issues"]:
-                seeder.issue(item)
-            seeder.communications(plan)
-            seeder.inspection()
-            seeder.rent_follow_up()
+        dataset = APPLICATION_DIR / "demo" / "dataset.json"
+        seed_synthetic_workspace(
+            workspace_root,
+            scratch_dir=DATA_DIR / "control/demo-seed",
+            seed_bundle=canonical_seed_bundle_ref(dataset),
+            dataset_path=dataset,
+        )
     marker.write_text("seeded\n", encoding="utf-8")
 
 

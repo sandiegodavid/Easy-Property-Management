@@ -37,6 +37,7 @@ from app.modules.operator.domain.models import OperatorSectionUnavailable, Opera
 from app.platform.attention_reads import AttentionWindow, AttentionKey
 from app.modules.operator.application.cursors import (
     AttentionCursor,
+    StaleHomeContinuation,
     decode_attention_cursor,
     ReadCursor,
     decode_cursor,
@@ -241,14 +242,36 @@ class HomeCompositionService:
             marker, supported = tx.source_marker(), tx.supported_sources()
             instant, after = now, None
             if query.cursor is not None:
-                cursor = decode_attention_cursor(
-                    query.cursor,
-                    filters=_filters(query.scope, query.collection, query.horizon_days),
-                    identity=(identity.workspace_id, identity.epoch),
-                    source_revision=marker,
-                    now=now,
-                )
-                instant, after = cursor.as_of, cursor.last
+                try:
+                    cursor = decode_attention_cursor(
+                        query.cursor,
+                        filters=_filters(query.scope, query.collection, query.horizon_days),
+                        identity=(identity.workspace_id, identity.epoch),
+                        source_revision=marker,
+                        now=now,
+                    )
+                    instant, after = cursor.as_of, cursor.last
+                except StaleHomeContinuation:
+                    if not query.report_stale:
+                        raise
+                    return CollectionResponse(
+                        workspace_id=UUID(identity.workspace_id),
+                        runtime_epoch=UUID(identity.epoch),
+                        scope=query.scope,
+                        supported_sources=supported,
+                        as_of=now,
+                        source_revision=marker,
+                        result=_unavailable_collection(
+                            CollectionTarget(
+                                collection=query.collection,
+                                scope=query.scope,
+                                horizon_days=query.horizon_days,
+                            ),
+                            now,
+                            marker,
+                            "continuation_stale",
+                        ).result,
+                    )
             composed = self._continued(
                 self._collection(
                     tx,

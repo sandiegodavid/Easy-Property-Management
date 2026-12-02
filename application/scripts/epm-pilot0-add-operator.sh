@@ -129,7 +129,7 @@ DEFAULT_INSTANCE="epm-h02-host"
 DEFAULT_BASE_DOMAIN="epmdemo.xyz"
 DEFAULT_DEPLOYMENT_ID="b77f7c7e-c89c-4d44-b337-e8d4f13ee46f"
 DEFAULT_KMS_KEY="projects/project-47b72bb7-ba90-42c9-910/locations/us-west1/keyRings/epm-h05-recovery/cryptoKeys/operator-workspace-kek"
-DEMO_DATASET_SHA256="2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a"
+DEMO_DATASET_SHA256="e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5"
 
 die() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "Required command missing: $1"; }
@@ -264,29 +264,27 @@ stage_resolve_image_and_demo_assets() {
   write_env OPERATOR_IMAGE "$OPERATOR_IMAGE"
 
   if [[ "$WORKSPACE_MODE" == "synthetic" ]]; then
-    say "Checking /opt/epm/demo/dataset.json SHA-256 on $GCP_INSTANCE..."
-    local remote_sha=""
+    local local_dataset="$REPO_ROOT/application/demo/dataset.json"
+    local local_seed="$REPO_ROOT/application/demo/seed.py"
+    local seed_sha remote_sha remote_seed_sha
+    [[ -f "$local_dataset" && -f "$local_seed" ]] || die "Local demo files not found under $REPO_ROOT/application/demo/."
+    seed_sha="$(shasum -a 256 "$local_seed" | awk '{print $1}')"
+    say "Checking hosted demo dataset and seeder SHA-256..."
     remote_sha="$(vm_ssh "sudo sha256sum /opt/epm/demo/dataset.json 2>/dev/null | awk '{print \$1}'" | tr -d '\r' | tail -n1 || true)"
-    if [[ "$remote_sha" == "$DEMO_DATASET_SHA256" ]]; then
-      ok "/opt/epm/demo/dataset.json matches pinned SHA-256 ($DEMO_DATASET_SHA256)."
-    else
-      warn "/opt/epm/demo/dataset.json missing or mismatched (found: '${remote_sha:-missing}')."
-      local local_dataset="$REPO_ROOT/application/demo/dataset.json"
-      local local_seed="$REPO_ROOT/application/demo/seed.py"
-      [[ -f "$local_dataset" && -f "$local_seed" ]] || die "Local demo files not found under $REPO_ROOT/application/demo/."
-      if confirm "Upload application/demo/{dataset.json,seed.py} to /opt/epm/demo/ on $GCP_INSTANCE?"; then
-        vm_scp "$local_dataset" "/tmp/epm-demo-dataset.json"
-        vm_scp "$local_seed" "/tmp/epm-demo-seed.py"
-        vm_ssh "sudo install -d -m 0755 /opt/epm/demo && sudo mv /tmp/epm-demo-dataset.json /opt/epm/demo/dataset.json && sudo mv /tmp/epm-demo-seed.py /opt/epm/demo/seed.py && sudo chmod 0644 /opt/epm/demo/dataset.json /opt/epm/demo/seed.py"
-        remote_sha="$(vm_ssh "sudo sha256sum /opt/epm/demo/dataset.json | awk '{print \$1}'" | tr -d '\r' | tail -n1)"
-        [[ "$remote_sha" == "$DEMO_DATASET_SHA256" ]] || die "Uploaded dataset.json SHA-256 mismatch: $remote_sha"
-        ok "Uploaded and verified /opt/epm/demo/{dataset.json,seed.py}."
-      else
-        die "Synthetic sample portfolio requires verified /opt/epm/demo/dataset.json."
-      fi
+    remote_seed_sha="$(vm_ssh "sudo sha256sum /opt/epm/demo/seed.py 2>/dev/null | awk '{print \$1}'" | tr -d '\r' | tail -n1 || true)"
+    if [[ "$remote_sha" != "$DEMO_DATASET_SHA256" || "$remote_seed_sha" != "$seed_sha" ]]; then
+      warn "The hosted dataset or seeder is missing or differs from this release."
+      confirm "Upload application/demo/{dataset.json,seed.py} to /opt/epm/demo/ on $GCP_INSTANCE?" ||
+        die "Synthetic sample portfolio requires verified hosted demo files."
+      vm_scp "$local_dataset" "/tmp/epm-demo-dataset.json"
+      vm_scp "$local_seed" "/tmp/epm-demo-seed.py"
+      vm_ssh "sudo install -d -m 0755 /opt/epm/demo && sudo mv /tmp/epm-demo-dataset.json /opt/epm/demo/dataset.json && sudo mv /tmp/epm-demo-seed.py /opt/epm/demo/seed.py && sudo chmod 0644 /opt/epm/demo/dataset.json /opt/epm/demo/seed.py"
+      remote_sha="$(vm_ssh "sudo sha256sum /opt/epm/demo/dataset.json | awk '{print \$1}'" | tr -d '\r' | tail -n1)"
+      remote_seed_sha="$(vm_ssh "sudo sha256sum /opt/epm/demo/seed.py | awk '{print \$1}'" | tr -d '\r' | tail -n1)"
     fi
-  else
-    note "Empty workspace mode selected; skipping /opt/epm/demo/ check."
+    [[ "$remote_sha" == "$DEMO_DATASET_SHA256" && "$remote_seed_sha" == "$seed_sha" ]] ||
+      die "Hosted demo dataset or seeder SHA-256 mismatch."
+    ok "Verified hosted dataset.json and seed.py."
   fi
   pause
 }

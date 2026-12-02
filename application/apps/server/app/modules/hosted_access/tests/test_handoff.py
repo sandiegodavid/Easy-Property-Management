@@ -1151,6 +1151,11 @@ def test_security_lists_only_public_device_fields_and_checks_original_logout(han
     from secrets import token_urlsafe
     from uuid import uuid4
     from app.modules.hosted_access.api.operator_security import operator_security_router
+    from app.modules.hosted_access.api.operator_settings import (
+        SETTINGS_ROUTE,
+        OperatorSettingsInputs,
+        operator_settings_router,
+    )
     from app.modules.hosted_access.infrastructure.central_session_authority import (
         CentralSessionAuthority,
     )
@@ -1183,6 +1188,17 @@ def test_security_lists_only_public_device_fields_and_checks_original_logout(han
     security = OperatorSecurity(owner, sessions, lifecycle, channel)
     app = FastAPI()
     app.include_router(operator_security_router(security, origin=binding.target_origin))
+    app.include_router(
+        operator_settings_router(
+            sessions,
+            OperatorSettingsInputs(
+                origin=binding.target_origin,
+                usage_reader=lambda: None,
+                support_contact="support@example.com",
+            ),
+            central=channel,
+        )
+    )
     headers = {"Origin": binding.target_origin, "X-EPM-CSRF": credentials.csrf.get_secret_value()}
     logout = "/api/hosted/session/logout"
     with TestClient(app, base_url=binding.target_origin) as client:
@@ -1198,12 +1214,16 @@ def test_security_lists_only_public_device_fields_and_checks_original_logout(han
             "capabilities",
         }
         tick[0] = session["renewAfter"]
+        channel.refresh_status.side_effect = ProviderUnavailable()
         paused = client.get("/api/hosted/session")
         assert paused.status_code == 503
         assert paused.json() == {
             "state": "unavailable",
             "refreshCsrf": credentials.csrf.get_secret_value(),
         }
+        unavailable = client.get(SETTINGS_ROUTE)
+        assert unavailable.status_code == 503
+        assert unavailable.json() == {"state": "unavailable"}
         channel.refresh_status.side_effect = authority.observe
         assert (
             client.post(
@@ -1211,7 +1231,19 @@ def test_security_lists_only_public_device_fields_and_checks_original_logout(han
             ).status_code
             == 401
         )
+        # Settings may arrive before the browser has checked or renewed the session.
+        settings = client.get(SETTINGS_ROUTE)
+        assert settings.status_code == 200
+        assert settings.json()["surface"] == "operator_settings"
+        calls = channel.refresh_status.call_count
+        recovered = client.get("/api/hosted/session")
+        assert channel.refresh_status.call_count == calls
+        assert recovered.status_code == 200
+        assert recovered.json()["sessionId"] == session["sessionId"]
+        assert recovered.json()["renewAfter"] > session["renewAfter"]
+        calls = channel.refresh_status.call_count
         assert client.post("/api/hosted/session/refresh", headers=headers).status_code == 200
+        assert channel.refresh_status.call_count == calls
         listed = client.get("/api/hosted/sessions").json()["items"]
         assert len(listed) == 2
         assert all(set(item) == {"sessionId", "label", "lastSeenAt", "current"} for item in listed)

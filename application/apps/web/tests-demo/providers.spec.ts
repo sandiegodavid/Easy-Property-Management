@@ -16,8 +16,6 @@ import { expect, test, type Page } from "@playwright/test";
 // Counts below describe a freshly seeded demo; dates age normally, so reseed
 // into a new directory for repeatability (see demo/README.md).
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 // Seeded demo providers (application/demo/dataset.json). Every provider has
 // one category, one service and the "Portland metro" service area; indexes
 // 0, 4, 8, 12 and 16 are marked preferred.

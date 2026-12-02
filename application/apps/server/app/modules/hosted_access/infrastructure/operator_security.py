@@ -73,7 +73,7 @@ class OperatorSecurity:
 
     def session(self, cookie):
         binding = self.owner.binding()
-        row = self.sessions.authorize(cookie)
+        row = self.sessions.authorize_read_with_refresh(cookie, self.central)
         self._observe_activity(cookie, row)
         # Opaque equality marker. Provider subject, issuer and fence values stay private.
         marker = digest(

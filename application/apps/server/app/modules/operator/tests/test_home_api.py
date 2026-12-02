@@ -250,6 +250,16 @@ def test_cursor_binding_changes_return_refresh_conflicts(api, changed):
     response = items(client, **parameters)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "operator_conflict"
+    inline = items(client, reportStale=True, **parameters)
+    if changed in {"source", "expired", "future"}:
+        assert inline.status_code == 200, inline.text
+        result = inline.json()["result"]
+        assert result["status"] == "unavailable"
+        assert result["reasonCode"] == "continuation_stale"
+        assert result["retryTarget"]["collection"] == "needs_action"
+        assert "items" not in result
+    else:
+        assert inline.status_code == 409, inline.text
 
 
 def test_missing_property_and_whole_transaction_failure_are_controlled(api):

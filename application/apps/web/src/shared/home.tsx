@@ -222,7 +222,7 @@ function HomeTransport() {
           >
             <section aria-label="Home action list" className="home-live">
               <LiveAttention
-                allItems={tab === "Needs action"}
+                allItems={tab === "Needs action" && reads.full.kind !== "loading"}
                 key={filters.propertyId ?? "portfolio"}
                 read={reads.live}
                 fallback={reads.full.value?.needsAction}

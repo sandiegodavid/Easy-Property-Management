@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 
 import pytest
 from sqlalchemy import text
@@ -21,7 +22,12 @@ from app.modules.host_agent.infrastructure.manual_provision import (
     ProvisionPaths,
 )
 from app.modules.hosted_admin.infrastructure.provisioning_admission import AdminEffectAdmission
-from app.modules.hosted_admin.infrastructure.synthetic_seed import canonical_seed_bundle_ref
+from app.modules.hosted_admin.infrastructure.synthetic_seed import (
+    canonical_seed_bundle_ref,
+    seed_synthetic_workspace,
+)
+from app.modules.workspace.application.service import WorkspaceService
+from app.platform.config import LocalConfig
 from app.modules.hosted_admin.tests.test_admin_control import (
     DEPLOYMENT_ID,
     RELEASE_ID,
@@ -265,3 +271,36 @@ def test_manual_provision_synthetic_seed_pin_and_mismatch_rejection(env, tmp_pat
     assert len(seeded_markers) == 1
     assert good_res.observed_usage_bytes is not None
     assert good_res.observed_usage_bytes > 0
+
+
+def test_offline_synthetic_seed_includes_full_workflows_and_replays_without_duplicates(tmp_path):
+    workspace = tmp_path / "workspace"
+    scratch = tmp_path / "scratch"
+    workspace.mkdir()
+    service = WorkspaceService(
+        LocalConfig(config_path=tmp_path / "workspace.json", workspace_path=workspace)
+    )
+    service.initialize(in_place=True)
+    expected = {
+        "properties": 14,
+        "expenses": 40,
+        "security_deposit_settlements": 4,
+        "prepaid_checks": 6,
+        "owner_rent_reports": 3,
+        "owner_concerns": 2,
+    }
+    for _ in range(2):
+        seed_synthetic_workspace(
+            workspace,
+            scratch_dir=scratch,
+            seed_bundle=canonical_seed_bundle_ref(DATASET_PATH),
+            dataset_path=DATASET_PATH,
+        )
+        with sqlite3.connect(service.paths.database) as database:
+            for table, count in expected.items():
+                assert database.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (count,)
+            assert database.execute("PRAGMA foreign_key_check").fetchall() == []
+        journal = (scratch / "seed-journal.json").read_text()
+        assert "demo-expense-receipt.txt" in journal
+        assert "demo-owner-payment-confirmation.txt" in journal
+        assert len([file for file in (workspace / "files").rglob("*") if file.is_file()]) == 2

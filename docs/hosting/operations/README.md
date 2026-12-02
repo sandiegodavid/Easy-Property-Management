@@ -43,7 +43,7 @@ export OWNER_NAME="DC Technology"
 | **Observed Operator image (2026-11-29)** | `epm-pilot0-operator:pilot0-20261129-stepup` (`sha256:62470cc61d591b4722fbae7a6255c93c2bae01597f329790b4f6e22a00f49f80`) running on `epm-op-demo-a`, `epm-op-wwjdf`, and `epm-op-demo-c` |
 | **Observed Admin image (2026-11-29)** | `epm-pilot0-admin:pilot0-20261129-stepup` (`sha256:7b46f33b26a6e0e36e18bcf95fb2c96d498cba4149e6b8ba5ea1a4858a845475`) with source-inspection identity relay (`/opt/epm/host-agent-source-inspector-20261125`)  |
 | **Latest Registered Catalog Release** | `epm-pilot0-operator:pilot0-20261125-tasks` (`sha256:7ffcc9c01986883c7b741f5a1a7ba4d75335313ecf08a5309e31cf0baaad2a18`) · Release ID `00000000-0000-4000-8000-000020261125` (check Admin for the current qualified assignment before each admission) |
-| **Pinned Policy & Seed** | Free v1 policy `05038762-822b-5aa1-8906-99c94decabbc` · Synthetic demo seed `synthetic-demo-v1:2ad5ca6acec28823a2988c77e3c81e0bfc2bec61d43839db8e1324b73761aa5a` |
+| **Pinned Policy & Seed** | Free v1 policy `05038762-822b-5aa1-8906-99c94decabbc` · Synthetic demo seed `synthetic-demo-v1:e7e28d2fb84d7c9ec8a7309061b7d191b51d08e783f3d50bc837e9ec6f34e8c5` |
 | **Pilot 0 Capacity (`pilot0-free-v1` rev 2)** | Snapshot 4 reserves: 3 GiB RAM, 500 millicores, 1,000 processes, 20 GiB data / 15 GiB boot disk, 32,768 data / 524,288 boot inodes. Three active operators (`demo-a`, `wwjdf`, `demo-c`) currently fill the 2,000 millicore reservation budget; recheck the live ledger before admitting another operator ([capacity runbook](pilot0-admission-and-incidents.md#11-refresh-or-revise-host-capacity)). |
 
 Before any change, use [rollout inspection](pilot0-release-rollout.md#choose-the-rollout-path)

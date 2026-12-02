@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 
 from app.bootstrap.api import create_app
-from app.platform.web_delivery import browser_route
+from app.platform.web_delivery import PackagedWebMiddleware, browser_route
 
 ORIGIN = "http://127.0.0.1:8000"
 ID = "00000000-0000-4000-8000-000000000001"
@@ -36,6 +36,31 @@ def client(tmp_path, build):
         # No lifespan: request tests must not start the unrelated scheduler.
         yield TestClient(app, base_url=ORIGIN)
     assert not (tmp_path / "workspace").exists()
+
+
+def test_hosted_html_prevents_edge_rewrites_without_changing_asset_caching(build):
+    (build / "index.html").write_text("<html><head></head><body>Packaged UI</body></html>")
+
+    async def unexpected_api(scope, receive, send):
+        raise AssertionError("HTML delivery reached the inner app")
+
+    app = PackagedWebMiddleware(
+        unexpected_api, root=build, entry_metadata={"epm-deployment": "hosted_managed"}
+    )
+    client = TestClient(app, base_url="https://operator.example.com")
+    headers = {"Accept": "text/html"}
+    for path, expected in [
+        ("/home", status.HTTP_200_OK),
+        ("/nonexistent-route", status.HTTP_404_NOT_FOUND),
+    ]:
+        response = client.get(path, headers=headers)
+        assert response.status_code == expected
+        assert response.headers["Cache-Control"] == "no-store, no-transform"
+        assert "script-src 'self'" in response.headers["Content-Security-Policy"]
+
+    asset = client.get("/assets/app-1234abcd.js")
+    assert asset.status_code == status.HTTP_200_OK
+    assert asset.headers["Cache-Control"] == "public, max-age=31536000, immutable"
 
 
 @pytest.mark.parametrize(

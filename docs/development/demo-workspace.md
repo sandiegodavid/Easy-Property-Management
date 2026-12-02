@@ -174,3 +174,10 @@ node scripts/python.mjs -m pytest demo/test_demo.py -q
 ```
 
 For everyday operation and data protection, use the [operator manual](../../manual/README.md). Build and packaging details belong in the [repository README](../../README.md#production-build-and-packaging-instructions).
+
+The CLI, hosted provisioning, and hosted local-test harness run the same ordered
+seed plan. Hosted provisioning uses the production API in-process without
+network access, including multipart evidence uploads. Its scratch metadata
+preserves the original seed date on retry. The generated portfolio includes
+deposit settlement lifecycle examples, prepaid checks, owner rent reports,
+owner concerns, and linked expense and report evidence.

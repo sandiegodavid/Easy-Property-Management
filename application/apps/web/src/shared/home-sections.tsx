@@ -263,10 +263,16 @@ export function HomeCollection({
           )}
           {extra.loading && <p role="status">Loading remaining {title} items…</p>}
           {extra.failed && (
-            <p role="alert">
-              Remaining items could not be loaded. Refresh Home to retry; the displayed items are
-              from the original capture.
-            </p>
+            <div role={extra.captureChanged ? "status" : "alert"}>
+              <p>
+                {extra.captureChanged
+                  ? "Recorded information changed. The displayed items are from the previous capture."
+                  : "Remaining items could not be loaded. The displayed items are from the original capture."}
+              </p>
+              <button type="button" disabled={read.updating} onClick={read.retry}>
+                Refresh {title}
+              </button>
+            </div>
           )}
           {collection.matchingTotal > items.length && (
             <p>

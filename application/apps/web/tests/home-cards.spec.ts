@@ -1,10 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
+import type { components } from "@epm/contracts/generated";
 
-test("Home tabs retain captured rows, filters are optional, and desktop cards scroll", async ({
-  page,
-  request,
-}) => {
-  for (let index = 0; index < 12; index += 1) {
+async function createAttentionTasks(request: APIRequestContext, count: number) {
+  for (let index = 0; index < count; index += 1) {
     const response = await request.post("/api/tasks", {
       headers: { Origin: "http://127.0.0.1:18744" },
       data: {
@@ -17,6 +15,13 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
     });
     expect(response.ok(), await response.text()).toBe(true);
   }
+}
+
+test("Home tabs retain captured rows, filters are optional, and desktop cards scroll", async ({
+  page,
+  request,
+}) => {
+  await createAttentionTasks(request, 12);
   const pages: URL[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -32,29 +37,15 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
     await grid.evaluate((element) => getComputedStyle(element).gridTemplateRows.split(" ").length),
   ).toBe(2);
   await expect(grid.locator(":scope > .home-section")).toHaveCount(2);
-  const summary = page.getByRole("region", { name: "Home summary", exact: true });
-  await expect(summary).not.toContainText("Home summary captured at");
-  await expect(summary.locator("time")).toHaveCount(0);
-  await expect(
-    page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-capture time"),
-  ).toBeVisible();
-  await expect(summary).toHaveCSS("align-self", "start");
-  await expect(summary).toHaveCSS("text-align", "left");
-  await expect(summary).toHaveCSS("justify-self", "end");
-  const fortyCharacters = await summary.evaluate((element) => {
-    const probe = document.createElement("span");
-    probe.style.cssText = "position:absolute;visibility:hidden;display:block;width:40ch";
-    element.appendChild(probe);
-    const width = probe.getBoundingClientRect().width;
-    probe.remove();
-    return width;
-  });
-  const summaryBox = await summary.boundingBox();
-  const headerBox = await page.locator(".home-heading-bar").boundingBox();
-  expect(summaryBox!.x + summaryBox!.width).toBeCloseTo(headerBox!.x + headerBox!.width, 0);
-  expect(summaryBox!.width).toBeCloseTo(fortyCharacters, 0);
-  await expect(summary.locator("p").last()).toHaveClass("home-scope");
-  await expect(summary.locator(".home-scope")).toContainText("Scope: All properties.");
+  const headingBar = page.locator(".home-heading-bar");
+  await expect(headingBar.getByRole("heading", { name: "Your day, in view" })).toBeVisible();
+  const heading = await headingBar
+    .getByRole("heading", { name: "Your day, in view" })
+    .boundingBox();
+  const filter = await headingBar
+    .getByRole("button", { name: "Filters", exact: true })
+    .boundingBox();
+  expect(filter!.x).toBeGreaterThan(heading!.x + heading!.width);
   const action = page.getByRole("region", { name: "Needs action", exact: true });
   await expect(action.locator(".ui-region-footer .home-capture time")).toBeVisible();
   const information = page.getByRole("region", { name: "Information review", exact: true });
@@ -98,6 +89,9 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
   await expect(page.getByRole("form", { name: "Home filters", exact: true })).toBeHidden();
   await filters.click();
   await expect(page.locator("#home-money-filter-hint")).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "Property", exact: true }).locator("option:checked"),
+  ).toHaveText("All properties");
   await expect(page.getByLabel("Money period from", { exact: true })).toHaveAccessibleDescription(
     "Money dates apply only to Recorded money. They do not hide overdue or unresolved work.",
   );
@@ -105,24 +99,13 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
   await filters.click();
   await filters.click();
   await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2026-09-01");
-  await expect(page.getByRole("region", { name: "Recorded money", exact: true })).toContainText(
-    "Recorded money period:",
-  );
-  await expect(page.locator(".home-heading-bar")).not.toContainText("Recorded money period:");
   const money = page.getByRole("region", { name: "Recorded money", exact: true });
+  await expect(money.locator(".home-capture time")).toBeVisible();
+  await expect(headingBar.getByText(/^Period:/)).toHaveCount(0);
   const moneyBody = money.locator("div[aria-busy]");
   await expect(moneyBody.locator(":scope > :first-child")).toHaveJSProperty("tagName", "DL");
-  const period = await money.getByText(/^Recorded money period:/).innerText();
-  const dateRange = period.match(/^Recorded money period: (.+? through .+?)\./)?.[1];
-  expect(period).not.toMatch(/\d{4}-\d{2}-\d{2}/);
-  if (!dateRange) throw new Error(`Missing readable money period: ${period}`);
-  expect((await money.innerText()).split(dateRange)).toHaveLength(2);
-  await expect(moneyBody.locator(":scope > p")).toHaveCount(1);
-  await expect(moneyBody.locator(":scope > p")).toContainText(
-    "These totals do not establish profit or owner entitlement.",
-  );
-  await expect(money).toContainText(
-    "Recorded activity includes archived-property history and may include future-dated entries.",
+  await expect(moneyBody.locator(":scope > p")).toHaveText(
+    /^Period: [A-Z][a-z]+ \d{1,2}, \d{4} – [A-Z][a-z]+ \d{1,2}, \d{4}$/,
   );
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await scroller.evaluate((element) => getComputedStyle(element).overflowY)).not.toBe(
@@ -130,23 +113,44 @@ test("Home tabs retain captured rows, filters are optional, and desktop cards sc
   );
 });
 
-test("failed continuation preserves the captured preview and stops automatic reads", async ({
+test("stale inline continuation preserves the captured preview until refreshed", async ({
   page,
+  request,
 }) => {
+  await createAttentionTasks(request, 6);
   let reads = 0;
-  await page.route("**/api/operator/home/items?*", (route) => {
+  await page.route("**/api/operator/home/items?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("collection") !== "needs_action") return route.continue();
+    expect(params.get("reportStale")).toBe("true");
     reads += 1;
-    return route.fulfill({ status: 409, json: { detail: "Capture changed" } });
+    if (reads > 1) return route.continue();
+    const response = await route.fetch();
+    const data = (await response.json()) as components["schemas"]["CollectionResponse"];
+    return route.fulfill({
+      json: {
+        ...data,
+        result: {
+          status: "unavailable",
+          collection: "needs_action",
+          reasonCode: "continuation_stale",
+        },
+      },
+    });
   });
   await page.goto("/home");
   const action = page.getByRole("region", { name: "Needs action", exact: true });
-  await expect(action.getByRole("alert")).toContainText("Remaining items could not be loaded");
+  const stale = action.getByText(/Recorded information changed/);
+  await expect(stale).toBeVisible();
   await expect(action.getByRole("listitem")).toHaveCount(5);
   expect(reads).toBe(1);
   await page.getByRole("tab", { name: "Waiting", exact: true }).click();
   await page.getByRole("tab", { name: "Needs action", exact: true }).click();
-  await expect(action.getByRole("alert")).toBeVisible();
+  await expect(stale).toBeVisible();
   expect(reads).toBe(1);
+  await action.getByRole("button", { name: "Refresh Needs action" }).click();
+  await expect.poll(() => reads).toBe(2);
+  await expect(stale).toHaveCount(0);
 });
 
 test("Home waits for a current attention capture before loading more action items", async ({

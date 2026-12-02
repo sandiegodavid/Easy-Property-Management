@@ -16,8 +16,6 @@ import { expect, test, type Page } from "@playwright/test";
 // Counts below describe a freshly seeded demo; dates age normally, so reseed
 // into a new directory for repeatability (see demo/README.md).
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 const ISSUE_SUMMARIES = [
   "Seasonal furnace service scheduled",
   "Annual plumbing inspection",
@@ -44,7 +42,16 @@ function issueCard(page: Page, summary: string) {
   });
 }
 
-test("maintenance directory lists the seeded demo issues", async ({ page }) => {
+async function showActiveIssues(page: Page) {
+  const statuses = directory(page).getByRole("group", { name: "Issue status", exact: true });
+  for (const name of ["Resolved", "Cancelled"]) {
+    const checkbox = statuses.getByRole("checkbox", { name, exact: true });
+    await checkbox.click();
+    await expect(checkbox).not.toBeChecked();
+  }
+}
+
+test("maintenance directory lists the seeded active demo issues", async ({ page }) => {
   await page.goto("/maintenance");
   const ws = workspace(page);
   await expect(ws.getByRole("heading", { name: "Maintenance", exact: true })).toBeVisible();
@@ -58,6 +65,7 @@ test("maintenance directory lists the seeded demo issues", async ({ page }) => {
   );
   await expect(views.getByRole("link", { name: "Owner concerns", exact: true })).toBeVisible();
 
+  await showActiveIssues(page);
   await expect(page.locator("a.maintenance-issue-card")).toHaveCount(ISSUE_SUMMARIES.length);
   for (const summary of ISSUE_SUMMARIES) {
     await expect(page.getByRole("heading", { name: summary, exact: true })).toBeVisible();
@@ -93,6 +101,7 @@ test("issue cards show status, priority, category and property", async ({ page }
 test("category and priority filters narrow the issue list", async ({ page }) => {
   await page.goto("/maintenance");
   const dir = directory(page);
+  await showActiveIssues(page);
 
   await dir.getByRole("combobox", { name: "Issue category", exact: true }).selectOption("plumbing");
   await expect(page).toHaveURL(/category=plumbing/);
@@ -109,6 +118,7 @@ test("category and priority filters narrow the issue list", async ({ page }) => 
 
   await dir.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(page).toHaveURL(/\/maintenance$/);
+  await showActiveIssues(page);
   await expect(page.locator("a.maintenance-issue-card")).toHaveCount(ISSUE_SUMMARIES.length);
 
   await dir.getByRole("combobox", { name: "Issue priority", exact: true }).selectOption("urgent");
@@ -173,7 +183,7 @@ test("opening an issue shows its quotes and returns to maintenance", async ({ pa
   await expect(back).toHaveAttribute("href", "/maintenance");
   await back.click();
   await expect(page).toHaveURL(/\/maintenance$/);
-  await expect(page.locator("a.maintenance-issue-card")).toHaveCount(ISSUE_SUMMARIES.length);
+  await expect(issueCard(page, "Urgent under-sink leak")).toBeVisible();
 });
 
 test("owner concerns tab lists seeded concerns and filters to an empty state", async ({ page }) => {

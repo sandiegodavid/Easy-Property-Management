@@ -6,6 +6,8 @@ import { useWorkspace } from "../app/workspace-gate";
 import { usePreferences } from "../app/preferences";
 import { readResult } from "../workflows/reads";
 
+const INITIAL_ATTENTION_DELAY_MS = 1000;
+
 type Schemas = components["schemas"];
 export type Attention =
   paths["/api/operator/home/attention"]["get"]["responses"][200]["content"]["application/json"];
@@ -269,8 +271,15 @@ export function useHomeReads(filters: HomeFilters) {
       ),
     { interval, refreshDelay: () => interval },
   );
+  const [attentionFallback, setAttentionFallback] = useState(false);
+  useEffect(() => {
+    if (!ready || attentionFallback || full.kind !== "loading") return;
+    const timer = window.setTimeout(() => setAttentionFallback(true), INITIAL_ATTENTION_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [attentionFallback, full.kind, ready]);
+  // Let the full read start first. Slow full reads still get independent attention.
   const live = useRead(
-    ready,
+    ready && (full.kind !== "loading" || attentionFallback),
     scope.key("home-attention", filters.propertyId ?? null),
     async (signal) =>
       admitted(

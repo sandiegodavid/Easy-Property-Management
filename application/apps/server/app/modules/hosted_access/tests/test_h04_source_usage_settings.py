@@ -345,11 +345,13 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
 
     auth_mode = {"state": "ok"}
 
+    authority = object()
+
     class FakeSessions:
         destination = SimpleNamespace(binding=_binding)
 
-        def authorize_with_restore(self, cookie, *, csrf, write):
-            assert csrf is None and write is False
+        def authorize_read_with_refresh(self, cookie, central):
+            assert central is authority
             if auth_mode["state"] == "expired":
                 raise SessionExpired()
             if cookie != "valid-session":
@@ -365,6 +367,7 @@ def test_operator_settings_endpoint_auth_usage_and_honest_protection(stores):
                 usage_reader=usage.read_usage,
                 support_contact="support@epmdemo.xyz",
             ),
+            central=authority,
         )
     )
     client = TestClient(app, base_url=ORIGIN)

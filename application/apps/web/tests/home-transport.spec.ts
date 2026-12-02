@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
-import { homeFilters, homeParams } from "../src/shared/home-transport";
+import { homeFilters, homeParams, type Attention } from "../src/shared/home-transport";
 
 type Schemas = components["schemas"];
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
@@ -64,29 +64,42 @@ test("live attention starts independently, defaults use server month and navigat
   });
   const fullRequests: URL[] = [],
     liveRequests: URL[] = [];
+  const startOrder: string[] = [];
+  let continuationRequests = 0;
   await page.route("**/api/operator/bootstrap", async (route) => {
     const response = await route.fetch();
     const bootstrap = (await response.json()) as Schemas["BootstrapResponse"];
     await route.fulfill({ json: { ...bootstrap, serverTimeUtc: "2028-02-29T23:30:00Z" } });
   });
   await page.route("**/api/operator/home?*", async (route) => {
+    startOrder.push("full");
     fullRequests.push(new URL(route.request().url()));
     await hold;
     await route.abort();
   });
   await page.route("**/api/operator/home/attention?*", async (route) => {
+    startOrder.push("attention");
     liveRequests.push(new URL(route.request().url()));
     await route.continue();
+  });
+  await page.route("**/api/operator/home/items?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("collection") === "needs_action" && query.get("reportStale") === "true")
+      continuationRequests++;
+    return route.continue();
   });
   try {
     await page.goto("/home");
     await expect(page.getByRole("region", { name: "Home action list" })).toContainText("As of");
-    await expect(page.getByText("Loading Home summary…", { exact: true })).toBeVisible();
+    const calendar = page.getByRole("region", { name: "Calendar and appointments", exact: true });
+    await expect(calendar.getByRole("status")).toContainText(/loading Calendar and appointments/i);
     await page.getByRole("button", { name: "Filters", exact: true }).click();
     await expect(page.getByLabel("Money period from", { exact: true })).toHaveValue("2028-02-01");
     await expect(page.getByLabel("Money period through", { exact: true })).toHaveValue(
       "2028-02-29",
     );
+    expect(startOrder).toEqual(["full", "attention"]);
+    expect(continuationRequests).toBe(0);
     expect(fullRequests).toHaveLength(1);
     expect(liveRequests).toHaveLength(1);
     expect(fullRequests[0].searchParams.get("fromOn")).toBe("2028-02-01");
@@ -145,8 +158,9 @@ test("scope changes cancel old reads and discard a late summary", async ({ page,
     await expect(page.getByRole("combobox", { name: "Property", exact: true })).toHaveValue(
       second.id,
     );
-    await expect(page.locator(".home-scope")).toContainText(`Scope: ${second.displayName}.`);
-    await expect(page.locator(".home-scope")).not.toContainText(second.id);
+    await expect(page.locator('select[name="propertyId"] option:checked')).toContainText(
+      second.displayName,
+    );
   } finally {
     release();
   }
@@ -181,7 +195,11 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   const selections: URL[] = [];
   await page.route("**/api/operator/home/items?*", async (route) => {
     const url = new URL(route.request().url());
-    if (url.searchParams.has("propertyId") || url.searchParams.get("limit") !== "100")
+    if (
+      url.searchParams.has("propertyId") ||
+      url.searchParams.has("reportStale") ||
+      url.searchParams.get("limit") !== "100"
+    )
       return route.continue();
     selections.push(url);
     const collection = url.searchParams.get("collection") as Schemas["HomeItem"]["collection"];
@@ -242,7 +260,7 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   await page.goto(
     `/home?propertyId=${first.id}&horizonDays=90&fromOn=2020-01-01&throughOn=2020-01-31`,
   );
-  await expect(page.locator(".home-scope")).toContainText(first.displayName);
+  await expect(page).toHaveURL(new RegExp(`propertyId=${first.id}`));
   expect(selections).toHaveLength(0);
   await page.getByRole("button", { name: "Filters (3)", exact: true }).click();
   const picker = page.getByRole("combobox", { name: "Property", exact: true });
@@ -259,9 +277,7 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   await expect(picker.getByRole("option", { name: excluded.displayName, exact: true })).toHaveCount(
     0,
   );
-  await expect(page.locator('label[for="' + (await picker.getAttribute("id")) + '"]')).toHaveClass(
-    "ui-sr-only",
-  );
+  await expect(picker).toHaveAccessibleName("Property");
   await picker.selectOption(upcomingOnly.id);
   await page.getByLabel("Upcoming horizon").selectOption("7");
   await expect(picker.locator("option:checked")).toHaveText(
@@ -274,8 +290,7 @@ test("Home property dropdown loads bounded pages automatically and filters clear
     picker.getByRole("option", { name: upcomingOnly.displayName, exact: true }),
   ).toHaveCount(1);
   await picker.selectOption(second.id);
-  await expect(page.locator(".home-scope")).toContainText(second.displayName);
-  await expect(page.locator(".home-scope")).not.toContainText(second.id);
+  await expect(picker.locator("option:checked")).toHaveText(`${second.displayName} · Archived`);
   await expect(page.getByRole("searchbox", { name: "Find a property" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Next properties", exact: true })).toHaveCount(0);
   const controls = [
@@ -293,7 +308,7 @@ test("Home property dropdown loads bounded pages automatically and filters clear
   const { serverTimeUtc } = (await bootstrap.json()) as Schemas["BootstrapResponse"];
   const defaults = homeFilters(new URLSearchParams(), serverTimeUtc);
   await page.getByRole("button", { name: "Clear filters", exact: true }).click();
-  await expect(page.locator(".home-scope")).toContainText("Scope: All properties.");
+  await expect(picker.locator("option:checked")).toHaveText("All properties");
   await expect(page).not.toHaveURL(/propertyId=/);
   await expect(page.getByLabel("Upcoming horizon")).toHaveValue("7");
   await expect(page.getByLabel("Money period from")).toHaveValue(defaults.fromOn);
@@ -344,7 +359,7 @@ test("Home property choices do not use partial lists when a source fails and can
     page.getByText("Property choices unavailable. Try again.", { exact: true }),
   ).toBeVisible();
   await expect(picker).toHaveValue(selected.id);
-  await expect(page.locator(".home-scope")).toContainText(selected.displayName);
+  await expect(picker.locator("option:checked")).toHaveText(selected.displayName);
   await expect(
     page.getByText("No properties have Home items for this horizon.", { exact: true }),
   ).toHaveCount(0);
@@ -366,8 +381,14 @@ test("unavailable property names never disclose IDs or silently widen Home scope
     route.fulfill({ status: 503, json: { detail: "Unavailable" } }),
   );
   await page.goto(`/home?propertyId=${selected.id}`);
-  await expect(page.locator(".home-scope")).toContainText("Selected property (name unavailable)");
-  await expect(page.locator(".home-scope")).not.toContainText(selected.id);
+  await page.getByRole("button", { name: "Filters (1)", exact: true }).click();
+  const picker = page.getByRole("combobox", { name: "Property", exact: true });
+  await expect(
+    page.getByText("Selected property name unavailable.", { exact: true }),
+  ).toBeVisible();
+  await expect(picker.locator("option:checked")).toContainText("Selected property");
+  await expect(picker.locator("option:checked")).not.toContainText(selected.id);
+  await expect(picker).toHaveValue(selected.id);
   await expect(page).toHaveURL(new RegExp(`propertyId=${selected.id}`));
 });
 
@@ -408,9 +429,8 @@ test("missing readiness suppresses Home reads and runtime mismatches withhold re
     await route.fulfill({ json: { ...result, runtimeEpoch: crypto.randomUUID() } });
   });
   await page.reload();
-  await expect(page.getByRole("region", { name: "Home summary" })).toContainText(
-    "no longer matches",
-  );
+  await expect(page.getByText(/Home summary unavailable:.*no longer matches/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /View Rent received sources/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Home action list" })).toContainText("As of");
 });
 
@@ -424,13 +444,19 @@ test("money and horizon changes restart only full Home while retaining live capt
     if (path === "/api/operator/home") fullReads += 1;
     if (path === "/api/operator/home/attention") liveReads += 1;
   });
+  const attention = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/operator/home/attention",
+  );
   await page.goto("/home");
+  const attentionResponse = await attention;
+  expect(attentionResponse.ok()).toBe(true);
+  const { asOf } = (await attentionResponse.json()) as Attention;
   await expect(
     page.getByRole("region", { name: "Recorded money", exact: true }).locator(".home-capture time"),
   ).toBeVisible();
   const live = page.getByRole("region", { name: "Home action list" });
-  await expect(live).toContainText("As of");
-  const capture = await live.textContent();
+  const capture = live.locator(".home-capture time");
+  await expect(capture).toHaveAttribute("datetime", asOf);
   await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.getByLabel("Money period from", { exact: true }).fill("2026-01-01");
   await page.getByLabel("Money period through", { exact: true }).fill("2026-01-31");
@@ -446,5 +472,5 @@ test("money and horizon changes restart only full Home while retaining live capt
   ).toBeVisible();
   expect(fullReads).toBe(2);
   expect(liveReads).toBe(1);
-  await expect(live).toHaveText(capture ?? "");
+  await expect(capture).toHaveAttribute("datetime", asOf);
 });

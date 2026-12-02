@@ -19,8 +19,6 @@ import { expect, test, type Page } from "@playwright/test";
 // expenses, nine funded security deposits and no scheduled checks. Settlement
 // counts are stable over time; timeliness states are not asserted.
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 const MONEY_TABS = [
   "Rent",
   "Received rent",

@@ -175,6 +175,7 @@ export function MetadataSearch() {
         Search records
         <input
           id={searchId}
+          data-workspace-search
           value={input}
           maxLength={240}
           onChange={(event) => setEntry({ query: q, value: event.target.value })}

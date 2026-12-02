@@ -11,6 +11,7 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 - [Full Codebase Review Plan](FULL_CODEBASE_REVIEW_PLAN.md): completed end-to-end audit across all backend modules, frontend, database stores, deployment/infra, scripts, tests, and docs.
 - [Full Codebase Remediation Plan](FULL_CODEBASE_REMEDIATION_PLAN.md): 3-batch remediation plan for all 18 confirmed findings from `FULL_CODEBASE_3db88c2c_REVIEW_COMMENTS.txt`.
 - [Live UI Interaction Remediation Plan](LIVE_UI_INTERACTION_REMEDIATION_PLAN.md): 4-batch remediation plan for confirmed Phase 1 & Phase 2 findings from live testing `https://demo-a.epmdemo.xyz/` (`pilot0-20261124-review` / `5ed202f5`).
+- [Fresh Demo A release remediation](DEMO_A_FRESH_RELEASE_REMEDIATION_2026-12-01.md) tracks the current-seed rollout and live test follow-up.
 - [Demo A release qualification and UI remediation](DEMO_A_RELEASE_UI_REMEDIATION_2026-12-01.md) tracks the staged December 1 candidate, smoke failures, and new-release UI test gate.
 - [Hosted Operator Post-Deployment Smoke Tests Design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md): implemented & verified 5-check, self-cleaning Operator workflow smoke gate (`SMOKE-01`..`SMOKE-05`) run after every hosted deployment.
 - [Task Workflow UI Design](TASK_WORKFLOW_UI_DESIGN.md): proposed operator task navigation, `/tasks` workspace consolidation, streamlined task creation, and task detail reorganization (4 ordered slices).

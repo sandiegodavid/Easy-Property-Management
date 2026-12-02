@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 import importlib.util
 import json
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import time
 from urllib.parse import urlencode
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.bootstrap.api import create_app
@@ -34,6 +35,7 @@ class SeedBundleError(RuntimeError):
 class _AsgiResponse:
     status_code: int
     body: bytes
+    headers: dict[str, str]
 
     @property
     def text(self) -> str:
@@ -41,6 +43,25 @@ class _AsgiResponse:
 
     def json(self):
         return json.loads(self.body.decode("utf-8"))
+
+
+def _multipart(fields: dict[str, str], files: dict[str, tuple[str, bytes, str]]):
+    boundary = uuid4().hex
+    chunks = []
+
+    def append(name, value, filename=None, media_type=None):
+        # All names and media types come from the pinned demo plan.
+        disposition = f'Content-Disposition: form-data; name="{name}"'
+        if filename is not None:
+            disposition += f'; filename="{filename}"\r\nContent-Type: {media_type}'
+        chunks.extend((f"--{boundary}\r\n{disposition}\r\n\r\n".encode(), value, b"\r\n"))
+
+    for name, value in fields.items():
+        append(name, value.encode("utf-8"))
+    for name, (filename, value, media_type) in files.items():
+        append(name, value, filename, media_type)
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}".encode(), b"".join(chunks)
 
 
 class _OfflineAsgiClient:
@@ -80,17 +101,23 @@ class _OfflineAsgiClient:
         *,
         params: dict | None = None,
         json_body: object | None = None,
+        multipart: tuple[bytes, bytes] | None = None,
     ) -> _AsgiResponse:
         if self._loop is None:
             raise RuntimeError("Offline ASGI client must be used as a context manager.")
         query_string = urlencode(params or {}, doseq=True).encode("ascii")
-        payload = b"" if json_body is None else json.dumps(json_body).encode("utf-8")
+        if multipart is not None:
+            media_type, payload = multipart
+        elif json_body is not None:
+            media_type, payload = b"application/json", json.dumps(json_body).encode("utf-8")
+        else:
+            media_type, payload = None, b""
         headers = [
             (b"host", b"127.0.0.1:8000"),
             (LOCAL_CLIENT_HEADER.lower().encode("ascii"), LOCAL_CLIENT_VALUE.encode("ascii")),
         ]
-        if json_body is not None:
-            headers.append((b"content-type", b"application/json"))
+        if media_type is not None:
+            headers.append((b"content-type", media_type))
             headers.append((b"content-length", str(len(payload)).encode("ascii")))
         scope = {
             "type": "http",
@@ -107,6 +134,7 @@ class _OfflineAsgiClient:
         }
         status_code = 0
         chunks: list[bytes] = []
+        response_headers: dict[str, str] = {}
         sent_body = False
 
         async def receive():
@@ -120,17 +148,26 @@ class _OfflineAsgiClient:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = int(message["status"])
+                response_headers.update(
+                    (key.decode("latin1").lower(), value.decode("latin1"))
+                    for key, value in message.get("headers", ())
+                )
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
 
         self._loop.run_until_complete(self._app(scope, receive, send))
-        return _AsgiResponse(status_code=status_code, body=b"".join(chunks))
+        return _AsgiResponse(
+            status_code=status_code, body=b"".join(chunks), headers=response_headers
+        )
 
     def get(self, path: str, *, params: dict | None = None) -> _AsgiResponse:
         return self._request("GET", path, params=params)
 
-    def post(self, path: str, *, json: object | None = None) -> _AsgiResponse:
-        return self._request("POST", path, json_body=json)
+    def post(
+        self, path: str, *, json: object | None = None, data=None, files=None
+    ) -> _AsgiResponse:
+        multipart = _multipart(data or {}, files) if files else None
+        return self._request("POST", path, json_body=json, multipart=multipart)
 
     def patch(self, path: str, *, json: object | None = None) -> _AsgiResponse:
         return self._request("PATCH", path, json_body=json)
@@ -198,19 +235,14 @@ def seed_synthetic_workspace(
     if hasattr(time, "tzset"):
         time.tzset()
     try:
-        as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
+        metadata = scratch_dir / "seed-metadata.json"
+        if metadata.exists():
+            as_of = date.fromisoformat(json.loads(metadata.read_text(encoding="utf-8"))["asOf"])
+        else:
+            as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
+            demo_module.save_json(metadata, {"asOf": as_of.isoformat()})
         with _OfflineAsgiClient(create_app(config_path)) as client:
-            seeder = demo_module.Seeder(client, journal_path, as_of)
-            seeder.owners(plan)
-            seeder.providers(plan)
-            for item in plan["properties"]:
-                seeder.property(item)
-            seeder.expenses()
-            for item in plan["issues"]:
-                seeder.issue(item)
-            seeder.communications(plan)
-            seeder.inspection()
-            seeder.rent_follow_up()
+            demo_module.Seeder(client, journal_path, as_of).run(plan)
     finally:
         if previous_tz is None:
             os.environ.pop("TZ", None)

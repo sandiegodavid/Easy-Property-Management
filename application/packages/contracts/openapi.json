@@ -42895,7 +42895,8 @@
             "enum": [
               "source_unavailable",
               "adapter_missing",
-              "source_contract_invalid"
+              "source_contract_invalid",
+              "continuation_stale"
             ],
             "title": "Reasoncode",
             "type": "string"
@@ -63664,6 +63665,16 @@
               ],
               "title": "Horizondays",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reportStale",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Reportstale",
+              "type": "boolean"
             }
           },
           {

@@ -17,8 +17,6 @@ import { expect, test, type Page } from "@playwright/test";
 // into a new directory for repeatability (see demo/README.md). The demo seeds
 // nine executed leases: seven residential homes and two commercial offices.
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 // Seeded demo leases by leased property name.
 const LEASE_PROPERTY_NAMES = [
   "Birch Townhome — Rent Follow-up",
@@ -38,7 +36,7 @@ function leaseCardFor(page: Page, name: string) {
   });
 }
 
-test("leasing directory lists the seeded leases", async ({ page }) => {
+test("leasing directory lists the seeded signed leases", async ({ page }) => {
   await page.goto("/leasing");
   const directory = page.getByRole("region", { name: "Leasing", exact: true });
   await expect(directory.getByRole("heading", { name: "Leasing", exact: true })).toBeVisible();
@@ -49,6 +47,7 @@ test("leasing directory lists the seeded leases", async ({ page }) => {
     directory.getByRole("link", { name: "Manage inspection templates", exact: true }),
   ).toBeVisible();
 
+  await page.getByLabel("Lease status", { exact: true }).selectOption("executed");
   await expect(page.getByText("9 matching leases", { exact: true })).toBeVisible();
   const headings = await page.locator("ul.lease-directory-grid h3").allInnerTexts();
   expect(headings.map((heading) => heading.trim()).sort()).toEqual(
@@ -135,7 +134,7 @@ test("back to leasing returns to the directory", async ({ page }) => {
   await expect(page).toHaveURL(/\/leases\/[^/]+$/);
   await page.getByRole("link", { name: "← Back to Leasing", exact: true }).click();
   await expect(page).toHaveURL(/\/leasing$/);
-  await expect(page.getByText("9 matching leases", { exact: true })).toBeVisible();
+  await expect(leaseCardFor(page, "Spruce House")).toBeVisible();
 });
 
 test("create lease draft opens the lease workflow", async ({ page }) => {
@@ -162,8 +161,15 @@ test("birch townhome lease detail shows its late-fee policy and paid assessment"
   const terms = page.getByRole("region", { name: "Late-fee terms", exact: true });
   await expect(terms).toContainText("Lease Section 6(b) — Late Charge Policy");
   await expect(terms).toContainText("USD 50.00 initial + USD 10.00/day");
-  const management = page.getByRole("region", { name: "Manage late fees", exact: true });
-  const paid = management.locator("summary").filter({ hasText: /Rent period .*Paid/ });
+  const lateFees = page
+    .getByRole("navigation", { name: "Lease transactions", exact: true })
+    .getByRole("link", { name: "Late fees", exact: true });
+  await lateFees.click();
+  await expect(page).toHaveURL(/\/money\?tab=late_fees&leaseId=[^&]+$/);
+  const queue = page.getByRole("region", { name: "Late fees queue", exact: true });
+  await queue.getByLabel("Payment status").selectOption({ label: "Paid" });
+  const birch = queue.getByRole("region", { name: "Birch Townhome — Rent Follow-up", exact: true });
+  const paid = birch.locator("summary").filter({ hasText: /Rent period .*Paid/ });
   await expect(paid).toContainText("Assessed USD 100.00");
   await expect(paid).toContainText("Remaining USD 0.00");
 });

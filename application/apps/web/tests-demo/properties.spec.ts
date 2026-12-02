@@ -16,8 +16,6 @@ import { expect, test, type Page } from "@playwright/test";
 // Counts below describe a freshly seeded demo; dates age normally, so reseed
 // into a new directory for repeatability (see demo/README.md).
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 // Seeded demo properties in directory sort order (casefolded display name).
 const PROPERTY_NAMES = [
   "Alder House — Co-owned",

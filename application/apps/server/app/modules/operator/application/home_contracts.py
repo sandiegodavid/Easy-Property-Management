@@ -80,6 +80,7 @@ class AttentionQuery(HomeContract):
 
 
 class CollectionQuery(HomeContract):
+    report_stale: StrictBool = False
     scope: HomeScope = HomeScope()
     collection: Collection
     horizon_days: Literal[7, 30, 90] = 7
@@ -356,7 +357,9 @@ class UnavailableCollection(HomeContract):
     status: Literal["unavailable"] = "unavailable"
     collection: Collection
     capture: Capture
-    reason_code: Literal["source_unavailable", "adapter_missing", "source_contract_invalid"]
+    reason_code: Literal[
+        "source_unavailable", "adapter_missing", "source_contract_invalid", "continuation_stale"
+    ]
     retry_target: CollectionTarget
 
     @model_validator(mode="after")

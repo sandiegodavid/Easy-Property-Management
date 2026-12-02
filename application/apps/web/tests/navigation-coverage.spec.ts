@@ -63,16 +63,27 @@ test("sidebar tour opens every primary destination and Settings", async ({ page 
   );
 });
 
-test("search entry click reaches Search and Ctrl/Cmd+K focuses the entry", async ({ page }) => {
+test("Search link and both shortcuts focus the query without clearing it", async ({ page }) => {
+  const search = page.getByRole("textbox", { name: "Search records", exact: true });
   await page.goto("/properties");
   await page.getByRole("link", { name: "Search (Ctrl/⌘ K)", exact: true }).click();
   await expect(page).toHaveURL("/search");
-  await expect(page.locator("#workspace-content h2").first()).toHaveText("Search");
-  await page.goto("/properties");
-  await page.keyboard.press("Control+k");
-  await expect(page.locator("#search-entry")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL("/search");
+  await expect(search).toBeFocused();
+  for (const shortcut of ["Control+k", "Meta+k"]) {
+    await page.goto("/properties");
+    await page
+      .getByRole("link", { name: "Skip to content", exact: true })
+      .waitFor({ state: "attached" });
+    await page.keyboard.press(shortcut);
+    await expect(page).toHaveURL("/search");
+    await expect(search).toBeFocused();
+    await page.keyboard.type("Alder");
+    await expect(page).toHaveURL(/q=Alder/);
+    await page.getByRole("checkbox", { name: "Include archived records" }).focus();
+    await page.keyboard.press(shortcut);
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("Alder");
+  }
 });
 
 test("skip link moves focus to the workspace content", async ({ page }) => {
@@ -304,7 +315,7 @@ test("property documents tab opens the documents section", async ({ page, reques
   const tabs = page.getByRole("navigation", { name: "property sections", exact: true });
   await expect(tabs.getByRole("link")).toHaveText([
     "Overview",
-    "Home",
+    "Occupancy & availability",
     "Leases",
     "Money",
     "Maintenance",
@@ -314,7 +325,7 @@ test("property documents tab opens the documents section", async ({ page, reques
   ]);
   for (const [section, label] of [
     ["overview", "Overview"],
-    ["units", "Home"],
+    ["units", "Occupancy & availability"],
     ["leases", "Leases"],
     ["money", "Money"],
     ["maintenance", "Maintenance"],
@@ -332,7 +343,10 @@ test("property documents tab opens the documents section", async ({ page, reques
     "aria-current",
     "page",
   );
-  await expect(page.getByRole("heading", { name: "documents", exact: true })).toBeVisible();
+  const documents = page.getByRole("region", { name: "documents availability", exact: true });
+  await expect(documents.getByRole("status")).toHaveText(
+    "This workflow is scheduled for a later UI slice. No records have been loaded.",
+  );
 });
 
 test("Money views tabs switch sections by click and mark the active tab", async ({ page }) => {
@@ -379,14 +393,19 @@ test("owners directory search narrows to the matching owner and opens its overvi
     `Owner Search ${token} Beta`,
   );
   await page.goto("/owners");
-  const search = page.getByLabel("Search", { exact: true });
+  const search = page.getByRole("textbox", { name: "Search owners", exact: true });
   const alphaLink = page.getByRole("link", { name: alpha.ownerName, exact: true });
   const betaLink = page.getByRole("link", { name: beta.ownerName, exact: true });
   await search.fill(token);
   await expect(alphaLink).toBeVisible();
   await expect(betaLink).toBeVisible();
-  await expect(page.locator("#workspace-content")).toContainText("Person · Active");
-  await expect(page.locator("#workspace-content")).toContainText("(Current)");
+  await expect(page.getByText("2 matching owners", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Status", exact: true })).toHaveValue("active");
+  await expect(page.getByRole("combobox", { name: "Ownership status" })).toHaveValue("current");
+  await expect(alphaLink).toHaveAttribute(
+    "href",
+    `/owners/${alpha.ownerId}/overview?relationshipScope=current`,
+  );
   await search.fill(alpha.ownerName);
   await expect(alphaLink).toBeVisible();
   await expect(betaLink).toHaveCount(0);

@@ -76,6 +76,23 @@ class Seeder:
         self.created_count = 0
         self.reused_count = 0
 
+    def run(self, plan):
+        """Populate all workflows in the canonical local and hosted seed order."""
+        self.owners(plan)
+        self.providers(plan)
+        for item in plan["properties"]:
+            self.property(item)
+        self.expenses()
+        self.deposit_settlements()
+        self.prepaid_checks()
+        self.owner_reports()
+        for item in plan["issues"]:
+            self.issue(item)
+        self.communications(plan)
+        self.owner_concerns(plan)
+        self.inspection()
+        self.rent_follow_up()
+
     def get(self, path, **params):
         response = self.client.get(path, params=params)
         if response.status_code != HTTPStatus.OK:
@@ -316,6 +333,10 @@ class Seeder:
         lease_start = self.prev_month if record.get("lateFeeScenario") else self.start
         space_path = f"/api/spaces/{record['spaceId']}/status"
         property_today = self.get(space_path)["effectiveLocalDate"]
+        if record.get("dueToday"):
+            # Align the first regular rent period with its due day, including
+            # when the property has already entered the next calendar day.
+            lease_start = date.fromisoformat(property_today)
         draft = self.write(
             "/api/leases",
             {
@@ -352,7 +373,10 @@ class Seeder:
                     "Synthetic lease; contract begins last month to demonstrate late-fee history. "
                     f"{record['notes']}"
                     if record.get("lateFeeScenario")
-                    else f"Synthetic lease; contract begins this month. {record['notes']}"
+                    else (
+                        f"Synthetic lease; contract begins {lease_start.isoformat()}. "
+                        f"{record['notes']}"
+                    )
                 ),
             },
             label=f"{record['key']}-lease",
@@ -364,7 +388,9 @@ class Seeder:
             tenantIds=[tenant["id"] for tenant in tenants],
             termId=draft["terms"][0]["id"],
         )
-        self.money(record)
+        if record.get("dueToday"):
+            lease_start = date.fromisoformat(draft["contractStartsOn"])
+        self.money(record, lease_start)
 
     def execute_lease(self, lease_id, record, space_path):
         key, name = record["key"], record["name"]
@@ -411,10 +437,10 @@ class Seeder:
                 "with an updated move-in date. Completed setup steps are saved."
             ) from error
 
-    def money(self, record):
+    def money(self, record, contract_start):
         if record.get("dueToday"):
-            schedule_start = self._property_local_today(record)
-            through_on = month_after(month_after(self.next_month)) - timedelta(days=1)
+            schedule_start = contract_start
+            through_on = month_after(month_after(month_after(schedule_start))) - timedelta(days=1)
         elif record.get("lateFeeScenario"):
             schedule_start = self.prev_month
             through_on = month_after(self.next_month) - timedelta(days=1)
@@ -1088,6 +1114,8 @@ class Seeder:
         o2_today = self._property_local_today(o2_office)
         o2_exp = self._next_month_expectation(o2_office)
         o2_check_date = max(self.next_month, o2_today + timedelta(days=5))
+        # Use a different date from the seeded current-month bank transfer.
+        o2_deposit_date = min(o2_today, self.today) - timedelta(days=1)
         ledger = self.get(f"/api/leases/{o2_office['leaseId']}/rent-ledger")
         rep_check = self.write(
             "/api/prepaid-checks",
@@ -1096,7 +1124,7 @@ class Seeder:
                 "expectationId": o2_exp["id"],
                 "payerPartyId": o2_office["tenantId"],
                 "receivedOn": (o2_today - timedelta(days=3)).isoformat(),
-                "checkDatedOn": (o2_today - timedelta(days=1)).isoformat(),
+                "checkDatedOn": o2_deposit_date.isoformat(),
                 "maskedReference": "Check •••• 7105",
             },
             label="check-replaced-create",
@@ -1106,7 +1134,7 @@ class Seeder:
             {
                 "expectedRevision": rep_check["rentLedgerRevision"],
                 "confirmed": True,
-                "occurredOn": (o2_today - timedelta(days=1)).isoformat(),
+                "occurredOn": o2_deposit_date.isoformat(),
             },
             label="check-replaced-deposit",
         )
@@ -1251,7 +1279,7 @@ class Seeder:
                 "priority": item["priority"],
                 "summary": item["summary"],
                 "description": item["description"],
-                "raisedAtUtc": self.instant(0, zone=row["timeZone"]),
+                "raisedAtUtc": datetime.now(UTC).isoformat(),
             }
             if item.get("linkLease") and row.get("leaseId"):
                 payload["leaseId"] = row["leaseId"]
@@ -1307,20 +1335,7 @@ def main():
     local_client_cls = importlib.import_module("app.platform.testing_client").LocalApiClient
     with local_client_cls(create_app(config)) as client:
         seed = Seeder(client, journal, as_of)
-        seed.owners(plan)
-        seed.providers(plan)
-        for item in plan["properties"]:
-            seed.property(item)
-        seed.expenses()
-        seed.deposit_settlements()
-        seed.prepaid_checks()
-        seed.owner_reports()
-        for item in plan["issues"]:
-            seed.issue(item)
-        seed.communications(plan)
-        seed.owner_concerns(plan)
-        seed.inspection()
-        seed.rent_follow_up()
+        seed.run(plan)
         save_json(runtime / "catalog.json", {"asOf": as_of.isoformat(), **seed.catalog})
     service.open(integrity_check=True)
     save_json(args.local_config, {"localWorkspacePath": str(service.paths.root)})

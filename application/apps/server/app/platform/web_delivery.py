@@ -226,7 +226,7 @@ class PackagedWebMiddleware:
             "<p><a href='/home'>Return Home</a></p></body></html>"
         )
         headers = {
-            **self._headers(),
+            **self._html_headers(),
             "Content-Length": str(len(body.encode("utf-8"))),
         }
         return HTMLResponse(
@@ -258,7 +258,7 @@ class PackagedWebMiddleware:
             for key, value in self.entry_metadata.items()
         )
         return HTMLResponse(
-            content.replace("<head>", "<head>" + metadata, 1), headers=self._headers()
+            content.replace("<head>", "<head>" + metadata, 1), headers=self._html_headers()
         )
 
     def _asset(self, path, method):
@@ -274,6 +274,12 @@ class PackagedWebMiddleware:
             else "no-cache"
         )
         return FileResponse(asset, media_type=media, headers=self._headers(cache))
+
+    def _html_headers(self):
+        # The hosted CSP trusts the packaged scripts. Tell intermediaries to keep that HTML intact.
+        return self._headers(
+            "no-store, no-transform" if self.entry_metadata is not None else "no-store"
+        )
 
     @staticmethod
     def _headers(cache="no-store"):

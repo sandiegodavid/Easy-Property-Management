@@ -25,6 +25,10 @@ CURSOR_KEY_PARTS = 2
 MAX_SORT_KEY = 1000
 
 
+class StaleHomeContinuation(OperatorConflict):
+    """A correctly scoped Home continuation is no longer current."""
+
+
 class CursorArguments(TypedDict):
     endpoint: str
     filters: dict
@@ -201,12 +205,12 @@ def decode_attention_cursor(value, *, filters, identity, source_revision, now):
             if data["last"] is None
             else _attention_key(data["last"], filters["collection"], captured)
         )
-        if data["identity"] != list(identity) or data["sourceRevision"] != source_revision:
-            raise OperatorConflict(
-                "The workspace or recorded sources changed. Refresh this collection."
-            )
+        if data["identity"] != list(identity):
+            raise OperatorConflict("The workspace changed. Refresh this collection.")
+        if data["sourceRevision"] != source_revision:
+            raise StaleHomeContinuation("The recorded sources changed. Refresh this collection.")
         if captured > now or now - captured >= timedelta(minutes=15):
-            raise OperatorConflict("This continuation expired. Refresh with the same filters.")
+            raise StaleHomeContinuation("This continuation expired. Refresh with the same filters.")
         return AttentionCursor(filters, identity, source_revision, captured, last)
     except (ValueError, TypeError, KeyError, UnicodeDecodeError, RecursionError) as error:
         if isinstance(error, OperatorError):

@@ -60,6 +60,7 @@ class AttentionInput(ScopeInput):
 
 
 class CollectionInput(HorizonInput):
+    reportStale: bool = False
     collection: Collection
     limit: int = Field(default=50, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -151,6 +152,7 @@ def register_home(router, service: HomeCompositionService):
                 CollectionQuery(
                     scope=query.scope(),
                     collection=query.collection,
+                    report_stale=query.reportStale,
                     horizon_days=query.horizonDays,
                     limit=query.limit,
                     cursor=query.cursor,

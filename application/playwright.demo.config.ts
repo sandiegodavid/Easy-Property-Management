@@ -10,6 +10,8 @@ import { defineConfig } from "@playwright/test";
 //
 // No webServer is defined on purpose: the demo workspace is seeded once and
 // reused across runs, so the server must already be running on port 8001.
+const baseURL = process.env.EPM_DEMO_BASE_URL ?? "http://127.0.0.1:8001";
+
 export default defineConfig({
   testDir: "./apps/web/tests-demo",
   fullyParallel: false,
@@ -17,7 +19,9 @@ export default defineConfig({
   retries: 0,
   use: {
     browserName: "chromium",
-    baseURL: "http://127.0.0.1:8001",
+    baseURL,
+    extraHTTPHeaders: { Origin: new URL(baseURL).origin },
+    storageState: process.env.EPM_DEMO_STORAGE_STATE,
     trace: "retain-on-failure",
   },
 });

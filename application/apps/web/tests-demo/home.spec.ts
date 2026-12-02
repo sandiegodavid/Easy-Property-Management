@@ -16,13 +16,11 @@ import { expect, test, type Page } from "@playwright/test";
 // Dynamic summaries below describe a freshly seeded demo; dates age normally,
 // so reseed into a new directory for repeatability (see demo/README.md).
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 function homeRegion(page: Page, name: string) {
   return page.getByRole("region", { name, exact: true });
 }
 
-test("home page shows the day heading, work queue tabs and summary scope", async ({ page }) => {
+test("home page shows the day heading, work queue tabs and actions", async ({ page }) => {
   await page.goto("/home");
   await expect(page.getByRole("heading", { name: "Your day, in view", exact: true })).toBeVisible();
   const queue = page.getByRole("tablist", { name: "Work queue", exact: true });
@@ -33,8 +31,7 @@ test("home page shows the day heading, work queue tabs and summary scope", async
     "aria-selected",
     "true",
   );
-  const summary = homeRegion(page, "Home summary");
-  await expect(summary.getByText("Scope: All properties.")).toBeVisible();
+  await expect(homeRegion(page, "Needs action")).toBeVisible();
   await expect(page.getByRole("button", { name: "Filters", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Tasks", exact: true })).toBeVisible();
 });
@@ -123,13 +120,11 @@ test("recorded money shows metrics and the money period", async ({ page }) => {
   const money = homeRegion(page, "Recorded money");
   await expect(money.getByText("Rent received", { exact: true })).toBeVisible();
   await expect(money.getByText("Expenses paid", { exact: true })).toBeVisible();
-  await expect(
-    money.getByText(/Recorded money period: \w+ \d{1,2}, \d{4} through \w+ \d{1,2}, \d{4}/),
-  ).toBeVisible();
-  await expect(
-    money.getByText("These totals do not establish profit or owner entitlement."),
-  ).toBeVisible();
+  await expect(money.getByText(/^Period: \w+ \d{1,2}, \d{4} – \w+ \d{1,2}, \d{4}$/)).toBeVisible();
   const sources = money.getByRole("link", { name: /View Rent received sources/ });
   await expect(sources).toBeVisible();
-  await expect(sources).toHaveAttribute("href", /\/money\?/);
+  await expect(sources).toHaveAttribute(
+    "href",
+    /\/money\?tab=reporting&metric=rentReceived&fromOn=[\d-]+&throughOn=[\d-]+/,
+  );
 });

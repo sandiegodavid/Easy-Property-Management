@@ -270,7 +270,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       await expect(page.getByText("This source is unavailable")).toHaveCount(0);
     }
 
-    // Regression guard for G-02: Ctrl/Meta+K opens /search.
+    // Regression guard for G-02: Ctrl/Meta+K opens Search with focus in the query.
     await page.goto("/home", { waitUntil: "networkidle" });
     const modifier = process.platform === "darwin" ? "Meta" : "Control";
     await page.keyboard.press(`${modifier}+k`);
@@ -282,7 +282,8 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     const searchTerm = targetProperty.displayName.split(/\s+/)[0] || "Alder";
 
     const searchInput = page.getByLabel("Search records", { exact: true });
-    await searchInput.fill(searchTerm.slice(0, 1));
+    await expect(searchInput).toBeFocused();
+    await page.keyboard.type(searchTerm.slice(0, 1));
     await expect(page.getByText(/at least two characters/i).first()).toBeVisible();
     await searchInput.fill(searchTerm);
     await expect(

@@ -6,8 +6,10 @@ import { useWorkspace } from "../app/workspace-gate";
 
 type Collection = components["schemas"]["AvailableCollection"];
 
+class HomeCardCaptureChanged extends Error {}
+
 // Continue the displayed capture, never substitute a fresh first page. Requests
-// stay bounded to 100 rows; a changed/expired capture must be refreshed explicitly.
+// stay bounded to 100 rows; the server reports an expired inline capture without splicing pages.
 export function useHomeCardItems(
   collection: Collection | components["schemas"]["UnavailableCollection"] | undefined,
   visible: boolean,
@@ -38,10 +40,12 @@ export function useHomeCardItems(
     queryFn: async ({ pageParam, signal }) => {
       if (!section) throw new Error("Collection unavailable.");
       const response = await api.GET("/api/operator/home/items", {
+        priority: "low",
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
         params: {
           query: {
             collection: section.collection,
+            reportStale: true,
             propertyId: section.viewAllTarget.scope.propertyId ?? undefined,
             horizonDays: section.viewAllTarget.horizonDays,
             limit: 100,
@@ -50,6 +54,17 @@ export function useHomeCardItems(
         },
       });
       const data = response.data;
+      if (
+        data?.workspaceId === scope.workspaceId &&
+        data.runtimeEpoch === scope.runtimeEpoch &&
+        data.scope.kind === section.viewAllTarget.scope.kind &&
+        data.scope.propertyId === section.viewAllTarget.scope.propertyId &&
+        data.result.collection === section.collection &&
+        data.result.status === "unavailable" &&
+        data.result.reasonCode === "continuation_stale"
+      ) {
+        throw new HomeCardCaptureChanged("This Home list changed.");
+      }
       if (
         !data ||
         data.workspaceId !== scope.workspaceId ||
@@ -82,5 +97,6 @@ export function useHomeCardItems(
     items: visible ? items : [],
     loading: canLoad && query.isFetching,
     failed: canLoad && query.isError,
+    captureChanged: query.error instanceof HomeCardCaptureChanged,
   };
 }

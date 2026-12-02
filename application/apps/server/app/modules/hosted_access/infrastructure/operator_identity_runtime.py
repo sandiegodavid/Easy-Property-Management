@@ -398,6 +398,7 @@ def compose_operator_identity(
                     protection_reader=inputs.protection_reader,
                     maintenance_reader=inputs.maintenance_reader,
                 ),
+                central=inputs.central,
             )
         )
     if inputs.recovery_service is not None:

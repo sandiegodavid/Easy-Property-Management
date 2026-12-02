@@ -30,7 +30,7 @@ Properties and Owners open directories. **Tenants**, directly below Owners by de
 
 Use the **← Back to …** link at the top of a detail or form page to return to its parent. When you arrived from a filtered list or a property, it returns to that context and restores your list position. A directly opened link returns to the normal parent instead. The first page opened from a sidebar menu does not need a back link.
 
-Home and Settings remain available. Hidden destinations are under **More**. Use **Search (Ctrl/⌘ K)** for supported record metadata; it does not search every attachment or raw source message. Include archived records when needed. If a continuation expires or recorded sources change, use the offered Restart while retaining filters.
+Home and Settings remain available. Hidden destinations are under **More**. Open **Search** with **Ctrl+K** or **⌘+K** and type directly in **Search records**. Search matches supported record metadata. Include archived records when needed. If a continuation expires or recorded sources change, use the offered Restart while retaining filters.
 
 **Tasks** is available directly from the **Tasks** button in the **Home** header (`/tasks`) as well as contextual **Add task** links on Property Maintenance, Lease details, and Owner Overview. Conversations and Retained sources are available through contextual links or `/conversations`. For direct access, replace `/home` in your local URL with `/tasks`, `/conversations`, `/maintenance?tab=concerns`, `/tenants` or `/settings/recovery` as appropriate.
 

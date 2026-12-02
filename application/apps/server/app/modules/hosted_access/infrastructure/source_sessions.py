@@ -41,6 +41,10 @@ class SessionExpired(ProviderDenied):
     code = "session_expired"
 
 
+class SessionObservationExpired(ProviderUnavailable):
+    """The retained session needs a new signed provider observation."""
+
+
 class SessionLimitReached(ProviderDenied):
     code = "session_limit_reached"
 
@@ -76,7 +80,7 @@ def check_session_row(row, meta, now, *, lineage=False, allow_stale=False):
         if now >= min(row["expires_at"], row["managed_valid_until"]):
             raise SessionExpired()
         if not allow_stale and now >= row["revocation_valid_until"]:
-            raise ProviderUnavailable()
+            raise SessionObservationExpired()
     return row
 
 
@@ -151,6 +155,14 @@ class SourceSessions:
 
     def authorize(self, cookie, *, csrf=None, write=False):
         return self.authorize_with_restore(cookie, csrf=csrf, write=write)[0]
+
+    def authorize_read_with_refresh(self, cookie, central):
+        """Admit a read after verifying fresh signed evidence if the observation expired."""
+        try:
+            return self.authorize(cookie)
+        except SessionObservationExpired:
+            self.refresh(cookie, central.refresh_status)
+            return self.authorize(cookie)
 
     def authorize_with_restore(self, cookie, *, csrf=None, write=False):
         """Read indexed local authority and its restore fence in one snapshot."""

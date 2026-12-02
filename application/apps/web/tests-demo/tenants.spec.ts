@@ -14,8 +14,6 @@ import { expect, test } from "@playwright/test";
 // Counts below describe a freshly seeded demo; dates age normally, so reseed
 // into a new directory for repeatability (see demo/README.md).
 
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:8001" } });
-
 test("tenant directory shows search controls and validates short searches", async ({ page }) => {
   await page.goto("/tenants");
   const directory = page.getByRole("region", { name: "Tenant directory", exact: true });

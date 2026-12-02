@@ -20431,7 +20431,7 @@ export interface components {
              * Reasoncode
              * @enum {string}
              */
-            reasonCode: "source_unavailable" | "adapter_missing" | "source_contract_invalid";
+            reasonCode: "source_unavailable" | "adapter_missing" | "source_contract_invalid" | "continuation_stale";
             retryTarget: components["schemas"]["CollectionTarget"];
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -31661,6 +31661,7 @@ export interface operations {
             query: {
                 propertyId?: string | null;
                 horizonDays?: 7 | 30 | 90;
+                reportStale?: boolean;
                 collection: components["schemas"]["Collection"];
                 limit?: number;
                 cursor?: string | null;
