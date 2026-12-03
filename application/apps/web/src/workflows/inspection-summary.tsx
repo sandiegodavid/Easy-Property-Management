@@ -1,0 +1,316 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@epm/contracts";
+import { useWorkspace } from "../app/workspace-gate";
+import { SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { formatDate } from "../shared/presentation";
+import { workflowUrl } from "./command";
+import { label } from "./fields";
+import { readResult } from "./reads";
+import { InspectionLeaseBanner } from "./inspection-fields";
+import { InspectionPhoto } from "./inspection-evidence";
+import type { InspectionReport, InspectionComparison } from "./inspection-review";
+
+export function InspectionHandoff({
+  leaseId,
+  id,
+  kind,
+}: {
+  leaseId: string;
+  id: string;
+  kind: "inspection_observation" | "inspection_comparison";
+}) {
+  const { scope } = useWorkspace();
+  const account = useQuery({
+    queryKey: scope.key("inspection-deposit-handoff", leaseId),
+    enabled: scope.canWrite,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
+        signal,
+        params: { path: { lease_id: leaseId } },
+      });
+      return response.response.status === 404 ? null : readResult(response);
+    },
+  });
+  const settlementId = account.data?.settlementId;
+  if (!scope.canWrite) return null;
+  return (
+    <Link
+      to={
+        settlementId
+          ? `/money?record=settlement&id=${settlementId}&sourceKind=${kind}&sourceId=${id}`
+          : `/money?tab=deposits&leaseId=${leaseId}`
+      }
+    >
+      {settlementId ? "Review as deposit evidence" : "View deposit workflow"}
+    </Link>
+  );
+}
+
+export function InspectionPrint({
+  report,
+  participants,
+}: {
+  report: InspectionReport;
+  participants?: Map<string, { name?: string; role: string }>;
+}) {
+  const [photos, setPhotos] = useState(false);
+  const [notes, setNotes] = useState(false);
+  return (
+    <details className="record-detail-section">
+      <summary>Printable inspection</summary>
+      <label>
+        <input
+          type="checkbox"
+          checked={photos}
+          onChange={(event) => setPhotos(event.target.checked)}
+        />{" "}
+        Include photo previews
+      </label>
+      <label>
+        <input
+          type="checkbox"
+          checked={notes}
+          onChange={(event) => setNotes(event.target.checked)}
+        />{" "}
+        Include report and observation notes
+      </label>
+      <section className="deposit-print-sheet" aria-label="Inspection print preview">
+        <h3>{report.reportKind === "pre_move_in" ? "Move-in" : "Move-out"} inspection</h3>
+        <p>
+          {formatDate(report.walkthroughOn)} · {label(report.status)} · Conducted by{" "}
+          {report.conductedBy}
+        </p>
+        {report.supersedesReportId && <p>Corrected version · {report.correctionReason}</p>}
+        <InspectionLeaseBanner leaseId={report.leaseId} />
+        {notes && report.generalNotes && <p>{report.generalNotes}</p>}
+        {report.areas.map((area) => (
+          <section key={area.id}>
+            <h4>{area.displayName}</h4>
+            {area.observations.map((item) => (
+              <div key={item.id} className="inspection-print-item">
+                <strong>{item.itemName}</strong> · {label(item.conditionState)}
+                {item.cleanlinessState && ` · ${label(item.cleanlinessState)}`}
+                {notes && item.notes && <p>{item.notes}</p>}
+                <ul>
+                  {item.files.map((file) => (
+                    <li key={file.id}>
+                      {file.originalName}
+                      {!file.available && " · Unavailable"}
+                      {photos && <InspectionPhoto file={file} print />}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </section>
+        ))}
+        <h4>Acknowledgments</h4>
+        {report.acknowledgments.length ? (
+          <ul>
+            {report.acknowledgments.map((item) => (
+              <li key={item.id}>
+                {participants?.get(item.leaseParticipantId)?.name ?? "Participant name unavailable"}{" "}
+                · {label(item.status)}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No acknowledgments recorded.</p>
+        )}
+      </section>
+      <button type="button" onClick={() => window.print()}>
+        Print inspection
+      </button>
+    </details>
+  );
+}
+
+type ComparisonRow = InspectionComparison["comparisons"][number];
+
+function comparisonObservation(report: InspectionReport | null, id: string | null) {
+  for (const area of report?.areas ?? []) {
+    const item = area.observations.find((item) => item.id === id);
+    if (item) return { title: `${area.displayName} · ${item.itemName}`, item };
+  }
+  return { title: id ? "Earlier observation" : "No observation selected", item: null };
+}
+
+export function InspectionComparisonPanel({
+  leaseId,
+  hasPair,
+}: {
+  leaseId: string;
+  hasPair: boolean;
+}) {
+  const { scope } = useWorkspace();
+  const [photos, setPhotos] = useState(false);
+  const [notes, setNotes] = useState(false);
+  const query = useQuery({
+    queryKey: scope.key("inspection-comparison-summary", leaseId),
+    enabled: hasPair,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}/condition-comparison", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+        }),
+      ),
+  });
+  const item = query.data;
+  const history = item?.previousComparisons ?? [];
+  function observationCell(report: InspectionReport | null, id: string | null, print: boolean) {
+    const { title, item: observation } = comparisonObservation(report, id);
+    return (
+      <td>
+        <strong>{title}</strong>
+        {observation && (
+          <p>
+            {label(observation.conditionState)}
+            {observation.cleanlinessState && ` · ${label(observation.cleanlinessState)}`}
+          </p>
+        )}
+        {print && notes && observation?.notes && <p>{observation.notes}</p>}
+        {print && !!observation?.files.length && (
+          <ul>
+            {observation.files.map((file) => (
+              <li key={file.id}>
+                {file.originalName}
+                {!file.available && " · Unavailable"}
+                {photos && <InspectionPhoto file={file} print />}
+              </li>
+            ))}
+          </ul>
+        )}
+      </td>
+    );
+  }
+  function table(rows: ComparisonRow[], print = false) {
+    return (
+      <table className="receipt-allocation-table">
+        <thead>
+          <tr>
+            <th scope="col">Move-in observation</th>
+            <th scope="col">Move-out observation</th>
+            <th scope="col">Result</th>
+            {!print && scope.canWrite && <th scope="col">Follow-up</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              {observationCell(item?.preReport ?? null, row.preObservationId, print)}
+              {observationCell(item?.postReport ?? null, row.postObservationId, print)}
+              <td>
+                {label(row.comparisonState)}
+                {(!print || notes) && row.operatorNotes && <p>{row.operatorNotes}</p>}
+              </td>
+              {!print && scope.canWrite && (
+                <td>
+                  <InspectionHandoff leaseId={leaseId} id={row.id} kind="inspection_comparison" />
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  return (
+    <section className="record-detail-panel" aria-label="Condition comparison">
+      <h4>Condition comparison</h4>
+      {!hasPair && <p>Finalize the move-in and move-out reports before comparing them.</p>}
+      {hasPair && query.isPending && <p role="status">Checking comparison…</p>}
+      {query.error && (
+        <p role="alert">
+          Comparison is unavailable.{" "}
+          <button type="button" onClick={() => void query.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {item && (
+        <>
+          <p className="record-pill">
+            {item.requiresFreshReview
+              ? "Reports changed"
+              : item.comparisons.length
+                ? "Reviewed"
+                : "Ready to compare"}
+          </p>
+          <p>
+            {item.preReport && (
+              <Link to={`/inspections/${item.preReport.id}`}>
+                Move-in · {formatDate(item.preReport.walkthroughOn)}
+              </Link>
+            )}{" "}
+            {item.postReport && (
+              <Link to={`/inspections/${item.postReport.id}`}>
+                Move-out · {formatDate(item.postReport.walkthroughOn)}
+              </Link>
+            )}
+          </p>
+          {scope.canWrite && (
+            <Link className="button-link" to={workflowUrl("inspection.comparison.review", leaseId)}>
+              Review condition comparison
+            </Link>
+          )}
+          {item.comparisons.length > 0 && (
+            <>
+              <div className="receipt-allocation-scroll">{table(item.comparisons)}</div>
+              <details>
+                <summary>Printable comparison</summary>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={photos}
+                    onChange={(event) => setPhotos(event.target.checked)}
+                  />{" "}
+                  Include photo previews
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={notes}
+                    onChange={(event) => setNotes(event.target.checked)}
+                  />{" "}
+                  Include observation and comparison notes
+                </label>
+                <section className="deposit-print-sheet" aria-label="Comparison print preview">
+                  <h3>Condition comparison</h3>
+                  <InspectionLeaseBanner leaseId={leaseId} />
+                  <p>
+                    Move-in {formatDate(item.preReport?.walkthroughOn ?? "")} · Move-out{" "}
+                    {formatDate(item.postReport?.walkthroughOn ?? "")}
+                  </p>
+                  {table(item.comparisons, true)}
+                </section>
+                <button type="button" onClick={() => window.print()}>
+                  Print comparison
+                </button>
+              </details>
+            </>
+          )}
+          {history.length > 0 && (
+            <details>
+              <summary>Earlier comparison reviews</summary>
+              <ul>
+                {history.map((row) => (
+                  <li key={row.id}>
+                    {label(row.comparisonState)} · {formatDate(row.createdAt.slice(0, 10))} ·{" "}
+                    <Link to={`/inspections/${row.preReportId}`}>Earlier move-in report</Link>
+                    {" · "}
+                    <Link to={`/inspections/${row.postReportId}`}>Earlier move-out report</Link>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

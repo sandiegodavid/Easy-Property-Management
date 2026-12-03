@@ -2,12 +2,12 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool
 
-from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
+from app.platform.api_errors import domain_problem, workspace_unavailable
 
-from app.modules.owner_management.application.service import OwnerConcernService, _cursor
+from app.modules.owner_management.application.service import OwnerConcernService
 from app.modules.owner_management.domain.models import (
     ConcernCreateCommand,
     FollowUpInput,
@@ -47,6 +47,8 @@ class ConcernCreateRequest(Contract):
     historicalSelectionConfirmed: StrictBool = False
     historicalSelectionReason: str | None = Field(default=None, max_length=1000)
     duplicateConfirmed: StrictBool = False
+    duplicateReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    correctionReason: str | None = Field(None, max_length=1000)
     duplicateReason: str | None = Field(default=None, max_length=1000)
     replacesConcernId: UUID | None = None
     followUp: FollowUpRequest | None = None
@@ -61,6 +63,7 @@ class ConcernPatchRequest(Contract):
 
 
 class TransitionRequest(Contract):
+    taskReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     expectedRevision: int = Field(strict=True, ge=1)
     idempotencyKey: UUID
     confirmed: StrictBool
@@ -77,6 +80,12 @@ class FollowUpSummary(Contract):
     status: Literal["open", "in_progress", "completed", "cancelled"]
     title: str
     dueAtUtc: AwareDatetime | None = None
+    dueTimezone: str | None = None
+    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    followUpAtUtc: AwareDatetime | None = None
+    followUpTimezone: str | None = None
+    waitingForLabel: str | None = None
+    concernFollowUp: bool | None = None
 
 
 class LineageSummary(Contract):
@@ -96,11 +105,49 @@ class RecentCommunicationSummary(Contract):
     subject: str
     occurredAtUtc: AwareDatetime
     status: Literal["draft", "recorded", "superseded"]
+    channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = None
+    canUnlink: bool | None = None
+    linkId: UUID | None = None
+
+
+class ConcernConversationOrigin(Contract):
+    propertyId: UUID
+    propertyName: str
+    ownerId: UUID
+    ownerName: str
+
+
+class ConcernConversationChoice(Contract):
+    id: UUID
+    subject: str
+    channel: Literal["phone", "email", "sms", "in_person", "letter", "other"]
+    occurredAtUtc: AwareDatetime
+
+
+class ConcernConversationChoices(Contract):
+    items: list[ConcernConversationChoice]
+    nextCursor: str | None = None
+
+
+class UnlinkConcernConversationRequest(Contract):
+    linkId: UUID
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class ConcernFile(Contract):
+    id: UUID
+    fileId: UUID
+    originalName: str
+    storageState: Literal["available", "missing", "quarantined"]
+    createdAt: AwareDatetime
+    archivedAt: AwareDatetime | None = None
+    archiveReason: str | None = None
 
 
 class CurrentSourceState(Contract):
     propertyStatus: Literal["active", "archived"] | None = None
     propertyDisplayName: str | None = None
+    ownerRelationshipCurrent: bool | None = None
     ownerArchived: bool
     ownerDisplayName: str | None = None
     spaceStatus: Literal["active", "archived"] | None = None
@@ -151,6 +198,9 @@ class ConcernResponse(Contract):
     observedAvailabilityStatus: str | None = None
     observedAvailableOn: str | None = None
     followUpTasks: list[FollowUpSummary] = []
+    activeFollowUpCount: int | None = None
+    taskReviewToken: str | None = None
+    nextFollowUp: FollowUpSummary | None = None
     linkedCommunicationCount: int = 0
     predecessor: LineageSummary | None = None
     successor: LineageSummary | None = None
@@ -199,6 +249,7 @@ class ConcernConflictDetail(Contract):
     currentRevision: int | None = Field(default=None, strict=True, ge=1)
     current: ConcernResponse | None = None
     candidateConcernIds: list[UUID] | None = Field(default=None, max_length=20)
+    candidates: list[ConcernSummaryResponse] | None = Field(default=None, max_length=20)
 
 
 class ConcernConflictResponse(Contract):
@@ -206,6 +257,8 @@ class ConcernConflictResponse(Contract):
 
 
 class ConcernSummaryResponse(Contract):
+    leaseDisplaySnapshot: str | None = None
+    nextFollowUp: FollowUpSummary | None = None
     id: UUID
     ownerPartyId: UUID
     ownerDisplayNameSnapshot: str
@@ -229,6 +282,7 @@ class ConcernPage(Contract):
 
 
 def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> APIRouter:
+    root = APIRouter()
     router = APIRouter(
         prefix="/api/owner-concerns",
         tags=["owner concerns"],
@@ -287,6 +341,8 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
             data.duplicateReason,
             str(data.replacesConcernId) if data.replacesConcernId else None,
             follow(data.followUp),
+            duplicate_review_token=data.duplicateReviewToken,
+            correction_reason=data.correctionReason,
         )
 
     @router.post(
@@ -317,16 +373,13 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         status: Literal["open", "in_progress", "resolved", "dismissed"] | None = None,
         raisedLocalOnOrAfter: date | None = None,
         raisedLocalOnOrBefore: date | None = None,
-        activeTask: StrictBool | None = None,
-        linkedCommunication: StrictBool | None = None,
+        activeTask: bool | None = None,
+        linkedCommunication: bool | None = None,
+        q: str | None = Query(None, max_length=240),
+        queue: Literal["active", "closed", "needs_action", "waiting", "all"] | None = None,
         pageSize: int = Query(100, ge=1, le=500),
         cursor: str | None = None,
     ):
-        if cursor is not None:
-            try:
-                _cursor(cursor)
-            except Exception as error:
-                raise api_problem(422, "owner_concern_validation", "Cursor is invalid.") from error
         items, next_cursor = invoke(
             lambda: service.list(
                 owner_party_id=str(ownerPartyId) if ownerPartyId else None,
@@ -343,6 +396,8 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
                 raised_local_on_or_before=raisedLocalOnOrBefore.isoformat()
                 if raisedLocalOnOrBefore
                 else None,
+                q=q.strip() if q else None,
+                queue=queue,
                 active_task=activeTask,
                 linked_communication=linkedCommunication,
                 page_size=pageSize,
@@ -370,6 +425,34 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         return invoke(lambda: service.command_operation(str(operation_id)))
 
     @router.get(
+        "/conversation-origins/{communication_id}",
+        operation_id="list_owner_concern_conversation_origins",
+        response_model=list[ConcernConversationOrigin],
+        dependencies=[Depends(ready)],
+    )
+    def conversation_origins(communication_id: UUID):
+        return invoke(lambda: service.conversation_origins(str(communication_id)))
+
+    @router.get(
+        "/origin-conversation-choices",
+        operation_id="list_owner_concern_origin_choices",
+        response_model=ConcernConversationChoices,
+        dependencies=[Depends(ready)],
+    )
+    def origin_choices(
+        propertyId: UUID,
+        ownerId: UUID,
+        q: str = Query("", max_length=240),
+        cursor: str | None = Query(None, max_length=4096),
+        limit: int = Query(20, ge=1, le=50),
+    ):
+        return invoke(
+            lambda: service.conversation_choices(
+                q, cursor, limit, property_id=str(propertyId), owner_id=str(ownerId)
+            )
+        )
+
+    @router.get(
         "/{concern_id}",
         operation_id="get_owner_concern",
         response_model=ConcernResponse,
@@ -377,6 +460,67 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
     )
     def detail(concern_id: UUID):
         return invoke(lambda: service.get(str(concern_id)))
+
+    @root.get(
+        "/api/files/owner-concerns/{concern_id}",
+        tags=["files"],
+        operation_id="list_owner_concern_files",
+        response_model=list[ConcernFile],
+        dependencies=[Depends(ready)],
+    )
+    def concern_files(concern_id: UUID, history: bool = False, offset: int = Query(0, ge=0)):
+        return invoke(lambda: service.files(str(concern_id), history=history, offset=offset))
+
+    @router.get(
+        "/{concern_id}/conversations",
+        operation_id="list_owner_concern_linked_conversations",
+        response_model=list[RecentCommunicationSummary],
+        dependencies=[Depends(ready)],
+    )
+    def linked_conversations(concern_id: UUID, offset: int = Query(0, ge=0)):
+        return invoke(lambda: service.linked_conversations(str(concern_id), offset))
+
+    @router.get(
+        "/{concern_id}/conversation-choices",
+        operation_id="list_owner_concern_conversation_choices",
+        response_model=ConcernConversationChoices,
+        dependencies=[Depends(ready)],
+    )
+    def conversation_choices(
+        concern_id: UUID,
+        q: str = Query("", max_length=240),
+        cursor: str | None = Query(None, max_length=4096),
+        limit: int = Query(20, ge=1, le=50),
+    ):
+        return invoke(
+            lambda: service.conversation_choices(q, cursor, limit, concern_id=str(concern_id))
+        )
+
+    @router.post(
+        "/{concern_id}/conversations/{communication_id}/unlink",
+        operation_id="unlink_owner_concern_conversation",
+        status_code=204,
+        dependencies=[Depends(writable)],
+    )
+    def unlink_conversation(
+        concern_id: UUID, communication_id: UUID, data: UnlinkConcernConversationRequest
+    ):
+        invoke(
+            lambda: service.unlink_conversation(
+                str(concern_id), str(communication_id), str(data.linkId), data.reason
+            )
+        )
+        return Response(status_code=204)
+
+    @router.put(
+        "/{concern_id}/conversations/{communication_id}",
+        operation_id="link_owner_concern_conversation",
+        status_code=204,
+        dependencies=[Depends(writable)],
+    )
+    def link_conversation(concern_id: UUID, communication_id: UUID):
+        invoke(lambda: service.link_conversation(str(concern_id), str(communication_id)))
+        return Response(status_code=204)
 
     @router.patch(
         "/{concern_id}",
@@ -423,6 +567,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
                 str(concern_id),
                 "resolved",
                 confirmed=data.confirmed,
+                task_review_token=data.taskReviewToken,
                 narrative=data.summary,
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
@@ -441,6 +586,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
                 str(concern_id),
                 "dismissed",
                 confirmed=data.confirmed,
+                task_review_token=data.taskReviewToken,
                 narrative=data.summary,
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
@@ -481,4 +627,5 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
             )
         )
 
-    return router
+    root.include_router(router)
+    return root

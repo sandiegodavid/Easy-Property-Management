@@ -1,3 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@epm/contracts";
+import { useWorkspace } from "../app/workspace-gate";
+import { readResult } from "./reads";
+import { workUrl } from "./work-links";
 import { record, scalar } from "@epm/contracts/workflows";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import {
@@ -42,6 +47,7 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
           <span>Property name unavailable</span>
         )}
         {!!item.rentalName && <span>{scalar(item.rentalName)}</span>}
+        {leaseId && <Link to={`/leases/${leaseId}`}>View lease</Link>}
       </div>
       <section className="record-detail-panel rent-period-balance" aria-label="Rent balance">
         <div className="record-title-line rent-period-actions">
@@ -108,6 +114,9 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
           </div>
         )}
       </section>
+      {canRecord && ["late", "missed"].includes(scalar(item.timelinessStatus)) && (
+        <RentFollowUp id={expectationId} propertyId={propertyId} leaseId={leaseId} />
+      )}
       <section aria-label="Applied payments" className="record-detail-section">
         <h3>Applied payments</h3>
         {active.length ? <RentPaymentRows entries={active} /> : <p>No payments applied.</p>}
@@ -150,6 +159,91 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
         </details>
       )}
     </>
+  );
+}
+
+function RentFollowUp({
+  id,
+  propertyId,
+  leaseId,
+}: {
+  id: string;
+  propertyId: string;
+  leaseId: string;
+}) {
+  const { scope } = useWorkspace();
+  const linked = useQuery({
+    queryKey: scope.key("rent-follow-up", id),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const [tasks, conversations] = await Promise.all([
+        api.GET("/api/tasks", {
+          signal,
+          params: {
+            query: { relatedEntityType: "rent_expectation", relatedEntityId: id, pageSize: 5 },
+          },
+        }),
+        api.GET("/api/communications", {
+          signal,
+          params: { query: { entityType: "rent_expectation", entityId: id, pageSize: 5 } },
+        }),
+      ]);
+      return { tasks: readResult(tasks), conversations: readResult(conversations) };
+    },
+  });
+  const entity = `entityType=rent_expectation&entityId=${id}`;
+  return (
+    <section aria-label="Rent follow-up" className="record-detail-section">
+      <h3>Rent follow-up</h3>
+      {linked.isPending && <p role="status">Loading linked follow-up…</p>}
+      {linked.isError && (
+        <p role="alert">
+          Linked follow-up is unavailable.{" "}
+          <button type="button" onClick={() => void linked.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {linked.data && (
+        <ul>
+          {linked.data.tasks.items.map((task) => (
+            <li key={task.id}>
+              <Link to={workUrl("task", task.id)}>{task.title}</Link> · {label(task.status)}
+            </li>
+          ))}
+          {linked.data.conversations.items.map((conversation) => (
+            <li key={conversation.id}>
+              <Link to={workUrl("communication", conversation.id)}>{conversation.subject}</Link>
+            </li>
+          ))}
+          {linked.data.tasks.nextCursor && (
+            <li>
+              <Link to={`/tasks?${entity}`}>View all linked tasks</Link>
+            </li>
+          )}
+          {linked.data.conversations.nextCursor && (
+            <li>
+              <Link to={`/conversations?${entity}`}>View all linked conversations</Link>
+            </li>
+          )}
+        </ul>
+      )}
+      {scope.canWrite && (
+        <div className="form-actions">
+          <Link
+            className="button-link"
+            to={`/tasks?workflow=task.create&relatedEntityType=rent_expectation&relatedEntityId=${id}`}
+          >
+            Add follow-up task
+          </Link>
+          <Link
+            to={`/conversations?workflow=communication.create&${entity}&propertyId=${propertyId}&leaseId=${leaseId}`}
+          >
+            Log a conversation
+          </Link>
+        </div>
+      )}
+    </section>
   );
 }
 

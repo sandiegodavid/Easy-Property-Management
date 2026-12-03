@@ -5,13 +5,14 @@ import type { components } from "@epm/contracts/generated";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
-import { formatUsd } from "../shared/presentation";
+import { formatDate, formatUsd } from "../shared/presentation";
 import { Fields, type Choices } from "./fields";
 import { cents, rentPeriodLabel } from "./money-presentation";
 import { readResult } from "./reads";
 import { receiptBalance } from "./rent-context";
 
 type Period = components["schemas"]["ExpectationResponse"];
+export type RentReceipt = components["schemas"]["ReceiptPageResponse"]["items"][number];
 export type ReceiptPeriods = components["schemas"]["ExpectationPageResponse"];
 
 /** Parse dollars exactly; never round extra decimal places or use float multiplication. */
@@ -91,14 +92,14 @@ export function receiptProblem(values: Record<string, unknown>) {
 export function ReceiptFields({
   schema,
   values,
-  onChange,
+  onChange: update,
   locked,
   choices,
   leaseId,
   periods,
   selected,
   revision,
-  duplicateDetected = false,
+  duplicates = [],
   startWithAutomaticAllocation = false,
 }: {
   schema: RequestSchema;
@@ -110,9 +111,30 @@ export function ReceiptFields({
   periods: ReceiptPeriods;
   selected?: Period;
   revision: number;
-  duplicateDetected?: boolean;
+  duplicates?: RentReceipt[];
   startWithAutomaticAllocation?: boolean;
 }) {
+  const matchingDuplicates = duplicates.filter(
+    (receipt) =>
+      receipt.receivedOn === values.receivedOn &&
+      receipt.amountMinor === values.amountMinor &&
+      (receipt.receivedByPartyId ?? null) === (values.receivedByPartyId || null),
+  );
+  function onChange(next: Record<string, unknown>) {
+    const changed = [
+      "receivedOn",
+      "amountMinor",
+      "paymentMethodKind",
+      "maskedReference",
+      "receivedByPartyId",
+      "allocations",
+    ].some((key) => next[key] !== values[key]);
+    update(
+      changed && values.duplicateConfirmed
+        ? { ...next, duplicateConfirmed: false, duplicateReason: undefined }
+        : next,
+    );
+  }
   const { scope } = useWorkspace();
   const [automaticAllocation, setAutomaticAllocation] = useState(startWithAutomaticAllocation);
   const pages = useInfiniteQuery({
@@ -272,7 +294,6 @@ export function ReceiptFields({
                   />
                 )}
                 {row &&
-                  automaticPeriod?.id === period.id &&
                   typeof row.amountMinor === "number" &&
                   row.amountMinor < period.outstandingAmountMinor && (
                     <p className="field-hint">
@@ -299,6 +320,12 @@ export function ReceiptFields({
           })}
         </div>
         {!open.length && <p>No open rent periods on this page.</p>}
+        {remaining !== undefined && remaining > 0n && !next && !pages.hasNextPage && (
+          <p className="field-hint">
+            Apply the remainder across eligible periods, if available. If the current schedule
+            cannot cover the full payment, review the rent schedule before recording it.
+          </p>
+        )}
         {unknown.map((row, index) => (
           <div className="receipt-period" key={scalar(row.expectationId)}>
             <p>
@@ -385,7 +412,7 @@ export function ReceiptFields({
           <div className="receipt-additional-notes">{fields(["notes"])}</div>
         </div>
       </details>
-      {(duplicateDetected || values.duplicateConfirmed === true) && (
+      {(matchingDuplicates.length > 0 || values.duplicateConfirmed === true) && (
         <section
           className="tidy-form-section receipt-duplicate-callout"
           aria-label="Duplicate payment review"
@@ -395,6 +422,30 @@ export function ReceiptFields({
             A rent payment for this date and amount already exists on this lease. Confirm below only
             if this is a separate payment.
           </p>
+          {!!matchingDuplicates.length && (
+            <ul className="rent-payment-rows">
+              {matchingDuplicates.map((item) => (
+                <li key={item.id}>
+                  {formatDate(item.receivedOn)} · {formatUsd(cents(item.amountMinor))} ·{" "}
+                  {item.paymentMethodKind.replaceAll("_", " ")}
+                  {item.maskedReference && ` · ${item.maskedReference}`}
+                  <ul>
+                    {item.allocations.map((part) => (
+                      <li key={part.id}>
+                        {rentPeriodLabel({
+                          periodStartsOn: part.expectationPeriodStartsOn,
+                          periodEndsOn: part.expectationPeriodEndsOn,
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link to={`/money?record=receipt&id=${item.id}`} target="_blank" rel="noopener">
+                    View receipt (opens in a new tab)
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="receipt-duplicate-override">
             <label>
               <input

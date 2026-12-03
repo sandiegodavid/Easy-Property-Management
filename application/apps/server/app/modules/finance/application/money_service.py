@@ -167,10 +167,10 @@ class MoneySummaryService:
 
         return self._read(query, "sources:" + metric.value, read)
 
-    def deposit_accounts(self, query: MoneyQuery) -> DepositAccountPage:
+    def deposit_accounts(self, query: MoneyQuery, view="all") -> DepositAccountPage:
         def read(tx, as_of, revision, scope, after, cursor):
-            totals = tx.obligation_totals(query)
-            rows = tx.account_page(query, after)
+            totals = tx.obligation_totals(query, view)
+            rows = tx.account_page(query, after, view)
             selected = rows[: query.page_size]
             items = tuple(_account(row) for row in selected)
             continuation = (
@@ -186,7 +186,20 @@ class MoneySummaryService:
                 continuation,
             )
 
-        return self._read(query, "accounts", read)
+        return self._read(query, "accounts" if view == "all" else f"accounts:{view}", read)
+
+    def outstanding_totals(self, query: MoneyQuery) -> dict:
+        def read(tx, as_of, revision, *_):
+            return {
+                "as_of": as_of,
+                "source_revision": revision,
+                "balances": {
+                    key: {"amount": money(value.amount_minor), "count": value.record_count}
+                    for key, value in tx.outstanding_totals(query, as_of).items()
+                },
+            }
+
+        return self._read(query, "outstanding", read)
 
 
 PERIOD_KINDS = (
@@ -321,6 +334,8 @@ def _contribution(row, metric):
         row["parent_id"],
         row["authorization_id"],
         row["party_id"],
+        row["property_name"],
+        row["rental_name"],
     )
 
 
@@ -341,6 +356,9 @@ def _account(row):
         row["settlement_id"],
         row["settlement_status"],
         money(row["refund_due_minor"]) if row["refund_due_minor"] is not None else None,
+        money(max(0, row["refund_due_minor"] - row["refunds"]))
+        if row["settlement_status"] == "approved" and row["refund_due_minor"] is not None
+        else None,
         bool(row["unresolved"]),
         row["obligation"] < 0 or bool(row["unresolved"]),
         f"/api/leases/{row['lease_id']}/security-deposit",
@@ -405,7 +423,7 @@ def _decode_cursor(value, kind):
             ):
                 raise ValueError()
         last = payload["last"]
-        if kind == "accounts":
+        if kind == "accounts" or kind.startswith("accounts:"):
             if str(UUID(last)) != last:
                 raise ValueError()
         else:

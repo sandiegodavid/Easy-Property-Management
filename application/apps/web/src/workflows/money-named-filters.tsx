@@ -1,4 +1,4 @@
-import type { ChangeEvent, ReactNode } from "react";
+import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
@@ -9,30 +9,52 @@ import { comparePropertyNames } from "./money-presentation";
 export function MoneyPropertySelect({
   value,
   onSelect,
+  searchable = false,
 }: {
   value: string;
   onSelect?: (value: string) => void;
+  searchable?: boolean;
 }) {
   const { scope } = useWorkspace();
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (!searchable) return;
+    const timer = setTimeout(() => setQuery(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search, searchable]);
   const properties = useQuery({
-    queryKey: scope.key("money-filter-properties"),
+    queryKey: scope.key("money-filter-properties", query),
     staleTime: 30_000,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/operator/properties", {
           signal,
-          params: { query: { status: "all", limit: 100 } },
+          params: { query: { status: "all", limit: 100, q: query } },
         }),
       ),
   });
   const items = [...(properties.data?.items ?? [])].sort((a, b) =>
     comparePropertyNames(a.displayName, b.displayName),
   );
-  return (
+  const needsName = searchable && Boolean(value) && !items.some((item) => item.id === value);
+  const selected = useQuery({
+    queryKey: scope.key("portfolio-record", value),
+    enabled: needsName,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties/{property_id}", {
+          signal,
+          params: { path: { property_id: value } },
+        }),
+      ),
+  });
+  const select = (
     <label>
       Property
       <select
         name="propertyId"
+        aria-busy={searchable && properties.isFetching}
         {...(onSelect
           ? {
               value,
@@ -45,7 +67,7 @@ export function MoneyPropertySelect({
       >
         <option value="">All properties</option>
         {value && !items.some((property) => property.id === value) && (
-          <option value={value}>Selected property</option>
+          <option value={value}>{selected.data?.displayName ?? "Selected property"}</option>
         )}
         {items.map((property) => (
           <option key={property.id} value={property.id}>
@@ -55,6 +77,41 @@ export function MoneyPropertySelect({
         ))}
       </select>
     </label>
+  );
+  if (!searchable) return select;
+  return (
+    <div>
+      <label>
+        Find a property
+        <input
+          type="search"
+          maxLength={240}
+          value={search}
+          onChange={(event) => {
+            event.stopPropagation();
+            setSearch(event.target.value);
+          }}
+        />
+      </label>
+      {select}
+      <p role="status">
+        {properties.isFetching
+          ? "Loading properties…"
+          : properties.data?.nextCursor
+            ? "Showing up to 100 properties. Search by name to narrow the list."
+            : properties.isSuccess && !items.length
+              ? "No properties match your search."
+              : ""}
+      </p>
+      {properties.isError && (
+        <p role="alert">
+          Property choices are unavailable.{" "}
+          <button type="button" onClick={() => void properties.refetch()}>
+            Retry loading properties
+          </button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -66,6 +123,7 @@ function MoneyNamedFilter({
   busy,
   disabled = false,
   children,
+  onSelect,
 }: {
   label: string;
   name: string;
@@ -74,12 +132,23 @@ function MoneyNamedFilter({
   busy: boolean;
   disabled?: boolean;
   children?: ReactNode;
+  onSelect?: (value: string) => void;
 }) {
   return (
     <div>
       <label>
         {label}
-        <select name={name} defaultValue={selected} aria-busy={busy} disabled={disabled}>
+        <select
+          name={name}
+          aria-busy={busy}
+          disabled={disabled}
+          {...(onSelect
+            ? {
+                value: selected,
+                onChange: (event: ChangeEvent<HTMLSelectElement>) => onSelect(event.target.value),
+              }
+            : { defaultValue: selected })}
+        >
           <option value="">Any</option>
           {options.map(({ id, name: option, archived }) => (
             <option key={id} value={id}>
@@ -94,43 +163,35 @@ function MoneyNamedFilter({
   );
 }
 
-export function MoneySpaceFilter({ enabled }: { enabled: boolean }) {
+export function MoneySpaceFilter({
+  enabled,
+  onSelect,
+  includeSingle = false,
+}: {
+  enabled: boolean;
+  onSelect?: (value: string) => void;
+  includeSingle?: boolean;
+}) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
   const propertyId = params.get("propertyId");
   const selectedSpace = params.get("spaceId") ?? "";
-  const properties = useInfiniteQuery({
+  const property = useQuery({
     queryKey: scope.key("money-filter-spaces", propertyId),
-    enabled: enabled,
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ signal, pageParam }) => {
-      if (propertyId) {
-        const property = readResult(
-          await api.GET("/api/properties/{property_id}", {
-            signal,
-            params: { path: { property_id: propertyId } },
-          }),
-        );
-        return { items: [property], nextCursor: null };
-      }
-      return readResult(
-        await api.GET("/api/properties", {
+    enabled: enabled && Boolean(propertyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties/{property_id}", {
           signal,
-          params: { query: { pageSize: 25, cursor: pageParam } },
+          params: { path: { property_id: propertyId! } },
         }),
-      );
-    },
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
+      ),
   });
-  const spaceOptions = (properties.data?.pages ?? []).flatMap((page) =>
-    page.items.flatMap((property) =>
-      property.spaces.map((space) => ({
-        id: space.id,
-        name: propertyId ? space.displayName : `${property.displayName} · ${space.displayName}`,
-        archived: Boolean(property.archivedAt || space.archivedAt),
-      })),
-    ),
-  );
+  const spaceOptions = (property.data?.spaces ?? []).map((space) => ({
+    id: space.id,
+    name: space.displayName,
+    archived: Boolean(property.data?.archivedAt || space.archivedAt),
+  }));
   const spaceOutsideList = selectedSpace && !spaceOptions.some(({ id }) => id === selectedSpace);
   const space = useQuery({
     queryKey: scope.key("money-filter-space", selectedSpace),
@@ -150,26 +211,26 @@ export function MoneySpaceFilter({ enabled }: { enabled: boolean }) {
       archived: Boolean(space.data?.archivedAt),
     });
   }
+  if (
+    !selectedSpace &&
+    (!propertyId ||
+      (!property.isError &&
+        (!property.data || property.data.spaces.length < (includeSingle ? 1 : 2))))
+  ) {
+    return null;
+  }
   return (
     <MoneyNamedFilter
       label="Home, unit or suite"
       name="spaceId"
       selected={selectedSpace}
+      onSelect={onSelect}
       options={spaceOptions}
-      busy={properties.isFetching}
+      busy={property.isFetching || space.isFetching}
     >
-      {properties.hasNextPage && (
-        <button
-          type="button"
-          disabled={properties.isFetching}
-          onClick={() => void properties.fetchNextPage()}
-        >
-          Load more properties
-        </button>
-      )}
-      {properties.isError && !properties.data && (
-        <button type="button" onClick={() => void properties.refetch()}>
-          Retry loading properties
+      {property.isError && !property.data && (
+        <button type="button" onClick={() => void property.refetch()}>
+          Retry loading units
         </button>
       )}
     </MoneyNamedFilter>
@@ -180,10 +241,12 @@ export function MoneyPartyFilter({
   name,
   enabled,
   disabled = false,
+  onSelect,
 }: {
   name: "paidByPartyId" | "payerPartyId";
   enabled: boolean;
   disabled?: boolean;
+  onSelect?: (value: string) => void;
 }) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
@@ -236,6 +299,7 @@ export function MoneyPartyFilter({
       options={partyOptions}
       busy={parties.isFetching}
       disabled={disabled}
+      onSelect={onSelect}
     >
       {parties.hasNextPage && !disabled && (
         <button

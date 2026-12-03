@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.modules.portfolio.tests.commands import inventory_command
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from dataclasses import replace
@@ -28,6 +29,7 @@ from app.modules.leases.application.ports import LeaseConflictError
 from app.modules.leases.tests.commands import lease_command
 from app.modules.leases.application.service import (
     LeaseCreateCommand,
+    LeaseError,
     LeasePatchCommand,
     LeaseService,
     ParticipantCommand,
@@ -69,6 +71,7 @@ from app.modules.workspace.application.service import WorkspaceService
 from app.modules.workspace.tests.fast_encryption import fast_backup_encryption
 from app.platform.config import LocalConfig
 from app.platform.migration_errors import MigrationSchemaError
+from app.platform.product_migrations import validate_latest_schema
 
 
 class LeaseTerminationTests(unittest.TestCase):
@@ -161,6 +164,223 @@ class LeaseTerminationTests(unittest.TestCase):
             expected_revision=self._execute_revision,
             idempotency_key=self._execute_key,
         )
+
+    def _exercise_renewal(self):
+        original_id = self.lease["id"]
+        boundary = date.fromisoformat(self.lease["contractEndsOn"])
+        option = lease_command(
+            self.service, "add_renewal_option", original_id, RenewalCommand(boundary)
+        )["renewalOptions"][0]
+        lease_command(
+            self.service,
+            "decide_renewal_option",
+            original_id,
+            option["id"],
+            status="exercised",
+            decided_on=date.today(),
+        )
+        return option, LeaseCreateCommand(
+            self.space_id,
+            "residential",
+            boundary,
+            None,
+            boundary,
+            TermCommand(210_000, "USD", "monthly", 1, 200_000),
+            (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            predecessor_lease_id=original_id,
+            renewal_option_id=option["id"],
+        )
+
+    def test_renewal_decision_correction_preserves_the_offer_and_original_receipt(self):
+        option, _ = self._exercise_renewal()
+        original = self.service.get(self.lease["id"])
+        corrected = lease_command(
+            self.service,
+            "decide_renewal_option",
+            original["id"],
+            option["id"],
+            status="declined",
+            decided_on=date.today(),
+            correct_decision=True,
+            notes="Corrected the recorded outcome",
+        )
+        self.assertEqual(corrected["renewalOptions"][0]["status"], "declined")
+        self.assertEqual(original["renewalOptions"][0]["status"], "exercised")
+        self.assertEqual(corrected["renewalOptions"][0]["notes"], option["notes"])
+        readiness = self.service.action_readiness(original["id"])
+        self.assertEqual(
+            readiness["renewalDecisionNotes"][option["id"]], "Corrected the recorded outcome"
+        )
+        history = self.audit.history("lease_renewal_option", option["id"])
+        self.assertTrue(
+            any(event.reason == "lease_renewal_decision_corrected" for event in history)
+        )
+
+    def test_late_continuous_renewal_and_actual_successor_move_out(self):
+        _, command = self._exercise_renewal()
+        original_id = self.lease["id"]
+        successor = lease_command(self.service, "create", command)
+        successor_id = successor["id"]
+        boundary = date.fromisoformat(command.occupancy_starts_on)
+        move_out = boundary + timedelta(days=1)
+        request = self._timeline_kwargs()
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=move_out.isoformat(),
+        ):
+            readiness = self.service.action_readiness(successor_id)
+            self.assertEqual(readiness["continuityStartsOn"], boundary.isoformat())
+            result = lease_command(
+                self.service,
+                "execute",
+                successor_id,
+                executed_on=boundary,
+                confirmed=True,
+                **request,
+            )
+            self.assertEqual(
+                result,
+                lease_command(
+                    self.service,
+                    "execute",
+                    successor_id,
+                    executed_on=boundary,
+                    confirmed=True,
+                    **request,
+                ),
+            )
+            lease_command(
+                self.service,
+                "end",
+                successor_id,
+                actual_move_out_on=move_out,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            prior_readiness = self.service.action_readiness(original_id)
+        self.assertTrue(prior_readiness["successor"]["continuous"])
+        self.assertEqual(prior_readiness["successor"]["status"], "ended")
+        self.assertIsNone(self.service.get(original_id)["actualMoveOutOn"])
+        periods = self.service.unit_of_work.read(lambda tx: tx.occupancy_periods(self.space_id))
+        prior = next(
+            p for p in periods if p.source_id == original_id and p.occupancy_status == "occupied"
+        )
+        following = next(
+            p for p in periods if p.source_id == successor_id and p.occupancy_status == "occupied"
+        )
+        self.assertEqual(prior.ends_on, following.starts_on)
+        self.assertEqual(following.ends_on, move_out.isoformat())
+
+    def test_renewal_after_recorded_vacancy_creates_a_new_occupancy_period(self):
+        _, command = self._exercise_renewal()
+        moved_out = date.fromisoformat(command.occupancy_starts_on)
+        start = moved_out + timedelta(days=2)
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=(start + timedelta(days=1)).isoformat(),
+        ):
+            lease_command(
+                self.service,
+                "end",
+                self.lease["id"],
+                actual_move_out_on=moved_out,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            next_lease = lease_command(
+                self.service,
+                "create",
+                replace(command, contract_starts_on=start, occupancy_starts_on=start),
+            )
+            readiness = self.service.action_readiness(next_lease["id"])
+            self.assertIsNone(readiness["existingBlocker"])
+            self.assertEqual(readiness["existingOccupancy"]["status"], "vacant")
+            lease_command(
+                self.service,
+                "execute",
+                next_lease["id"],
+                executed_on=start,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        readiness = self.service.action_readiness(self.lease["id"])
+        self.assertFalse(readiness["successor"]["continuous"])
+        self.assertEqual(
+            self.service.get(self.lease["id"])["actualMoveOutOn"], moved_out.isoformat()
+        )
+
+    def test_voided_renewal_attempts_release_the_original_successor_slot(self):
+        _, command = self._exercise_renewal()
+        first = lease_command(self.service, "create", command)
+        lease_command(
+            self.service,
+            "void",
+            first["id"],
+            confirmed=True,
+            **self._timeline_kwargs(),
+        )
+        second = lease_command(self.service, "create", command)
+        lease_command(
+            self.service,
+            "execute",
+            second["id"],
+            executed_on=date.today(),
+            confirmed=True,
+            **self._timeline_kwargs(),
+        )
+        lease_command(
+            self.service,
+            "void",
+            second["id"],
+            confirmed=True,
+            **self._timeline_kwargs(),
+        )
+        third = lease_command(self.service, "create", command)
+        readiness = self.service.action_readiness(self.lease["id"])
+        self.assertEqual(readiness["successor"]["id"], third["id"])
+        self.assertEqual(
+            {attempt["id"] for attempt in readiness["voidedSuccessors"]},
+            {first["id"], second["id"]},
+        )
+        with self.assertRaisesRegex(LeaseConflictError, "already has a successor"):
+            lease_command(self.service, "create", command)
+
+    def test_signed_successor_conflicts_with_termination_acceptance(self):
+        _, command = self._exercise_renewal()
+        original_id = self.lease["id"]
+        today = date.today()
+        exit_day = date.fromisoformat(command.occupancy_starts_on) - timedelta(days=1)
+        case = lease_command(
+            self.service,
+            "create_termination_case",
+            original_id,
+            TerminationCaseCommand("mutual", today, exit_day, exit_day),
+        )
+        proposed = lease_command(
+            self.service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(exit_day, exit_day),
+        )
+        next_lease = lease_command(self.service, "create", command)
+        lease_command(
+            self.service,
+            "execute",
+            next_lease["id"],
+            executed_on=today,
+            confirmed=True,
+            **self._timeline_kwargs(),
+        )
+        with self.assertRaisesRegex(LeaseConflictError, "A signed successor"):
+            lease_command(
+                self.service,
+                "accept_termination_proposal",
+                case["id"],
+                proposed["proposals"][0]["id"],
+                accepted_on=today,
+                confirmed=True,
+            )
+        self.assertEqual(self.service.get_termination_case(case["id"])["status"], "proposed")
 
     def _new_draft(self, *, starts_on: date | None = None) -> dict[str, object]:
         start = starts_on or date.today()
@@ -750,6 +970,687 @@ class LeaseTerminationTests(unittest.TestCase):
             },
         )
 
+    def test_normal_end_withdraws_unresolved_termination_and_blocks_later_writes(self):
+        service = self.service
+        lease_id = self.lease["id"]
+        end_on = date.fromisoformat(self.lease["contractEndsOn"])
+        today = date.today()
+        case = lease_command(
+            service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", today, end_on, end_on),
+        )
+        terms = TerminationProposalCommand(end_on, end_on, rent_responsibility_ends_on=today)
+        first = lease_command(service, "add_termination_proposal", case["id"], terms)
+        proposed = lease_command(service, "add_termination_proposal", case["id"], terms)
+        proposal_id = next(p["id"] for p in proposed["proposals"] if p["status"] == "open")
+        unchanged = service.get_termination_case(case["id"])
+        request = self._timeline_kwargs()
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=end_on.isoformat(),
+        ):
+            with self.assertRaises(LeaseConflictError):
+                lease_command(
+                    service,
+                    "end",
+                    lease_id,
+                    actual_move_out_on=end_on,
+                    confirmed=True,
+                    expected_revision=request["expected_revision"] + 1,
+                )
+            self.assertEqual(service.get_termination_case(case["id"]), unchanged)
+            ended = lease_command(
+                service, "end", lease_id, actual_move_out_on=end_on, confirmed=True, **request
+            )
+            self.assertEqual(
+                ended,
+                lease_command(
+                    service, "end", lease_id, actual_move_out_on=end_on, confirmed=True, **request
+                ),
+            )
+        closed = service.get_termination_case(case["id"])
+        self.assertEqual(closed["status"], "withdrawn")
+        proposals = {p["id"]: p for p in closed["proposals"]}
+        self.assertEqual(proposals[first["proposals"][0]["id"]]["status"], "countered")
+        self.assertEqual(proposals[proposal_id]["status"], "withdrawn")
+        self.assertEqual(proposals[proposal_id]["decidedOn"], end_on.isoformat())
+        case_event = next(
+            event
+            for event in self.audit.history("lease_termination_case", case["id"])
+            if event.reason == "lease_ended"
+        )
+        proposal_event = next(
+            event
+            for event in self.audit.history("lease_termination_proposal", proposal_id)
+            if event.reason == "lease_ended"
+        )
+        self.assertEqual(proposal_event.correlation_id, case_event.correlation_id)
+        requests = (
+            ("add_termination_proposal", (terms,), {}),
+            (
+                "accept_termination_proposal",
+                (proposal_id,),
+                {"accepted_on": end_on, "confirmed": True},
+            ),
+            ("transition_termination_case", (), {"status": "declined"}),
+        )
+        for action, args, kwargs in requests:
+            with (
+                self.subTest(action=action),
+                self.assertRaisesRegex(LeaseConflictError, "executed lease"),
+            ):
+                lease_command(service, action, case["id"], *args, **kwargs)
+        self.assertEqual(service.get_termination_case(case["id"]), closed)
+        with service.unit_of_work.engine.connect() as connection:
+            validate_lease_schema(connection, service.unit_of_work.portfolio_operations)
+
+    def test_finance_ignores_stale_accepted_terms_on_a_normally_ended_lease(self):
+        service = self.service
+        lease_id = self.lease["id"]
+        term_id = service.get(lease_id)["terms"][0]["id"]
+        end_on = date.fromisoformat(self.lease["contractEndsOn"])
+        today = date.today()
+        case = lease_command(
+            service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", today, end_on, end_on),
+        )
+        proposal = lease_command(
+            service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(end_on, end_on, rent_responsibility_ends_on=today),
+        )
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=end_on.isoformat(),
+        ):
+            lease_command(
+                service,
+                "end",
+                lease_id,
+                actual_move_out_on=end_on,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        with service.unit_of_work.engine.begin() as connection:
+            # Recreate the previously possible combination without bypassing the new command guard.
+            connection.exec_driver_sql(
+                "UPDATE lease_termination_cases SET status='accepted', agreed_termination_on=?, accepted_on=? WHERE id=?",
+                (end_on.isoformat(), end_on.isoformat(), case["id"]),
+            )
+            connection.exec_driver_sql(
+                "UPDATE lease_termination_proposals SET status='accepted' WHERE id=?",
+                (proposal["proposals"][0]["id"],),
+            )
+            reader = SQLiteLeaseContextReader()
+            self.assertIsNone(reader.rent_responsibility_ends_on(connection, lease_id))
+            contexts = reader.term_contexts(connection, [(lease_id, term_id)])
+            self.assertIsNone(contexts[(lease_id, term_id)]["rent_responsibility_ends_on"])
+
+    def test_early_move_out_records_vacancy_and_later_termination_reuses_it(self):
+        lease_id = self.lease["id"]
+        start = date.fromisoformat(self.lease["occupancyStartsOn"])
+        actual = start + timedelta(days=30)
+        responsibility = start + timedelta(days=60)
+        request = self._timeline_kwargs()
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=actual.isoformat(),
+        ):
+            with self.assertRaises(LeaseConflictError):
+                lease_command(
+                    self.service,
+                    "record_early_move_out",
+                    lease_id,
+                    confirmed=True,
+                    actual_move_out_on=actual,
+                    expected_revision=request["expected_revision"] + 1,
+                )
+            self.assertIsNone(self.service.action_readiness(lease_id)["earlyMoveOutOn"])
+            recorded = lease_command(
+                self.service,
+                "record_early_move_out",
+                lease_id,
+                actual_move_out_on=actual,
+                confirmed=True,
+                **request,
+            )
+            replay = lease_command(
+                self.service,
+                "record_early_move_out",
+                lease_id,
+                actual_move_out_on=actual,
+                confirmed=True,
+                **request,
+            )
+            self.assertEqual(recorded, replay)
+            self.assertEqual(recorded["status"], "executed")
+            self.assertIsNone(recorded["actualMoveOutOn"])
+            self.assertEqual(recorded["earlyMoveOutOn"], actual.isoformat())
+            self.assertEqual(recorded["occupancyState"], "ended")
+            self.assertEqual(
+                self.service.action_readiness(lease_id)["earlyMoveOutOn"], actual.isoformat()
+            )
+            periods = self.service.unit_of_work.read(lambda tx: tx.occupancy_periods(self.space_id))
+            vacancy = next(
+                period
+                for period in periods
+                if period.source_id == lease_id and period.occupancy_status == "vacant"
+            )
+            self.assertEqual(vacancy.starts_on, actual.isoformat())
+            self.assertEqual(recorded["contractEndsOn"], self.lease["contractEndsOn"])
+            self.assertEqual(recorded["terms"], self.lease["terms"])
+            with self.assertRaisesRegex(LeaseConflictError, "already recorded"):
+                lease_command(
+                    self.service,
+                    "record_early_move_out",
+                    lease_id,
+                    actual_move_out_on=actual,
+                    confirmed=True,
+                    **self._timeline_kwargs(),
+                )
+            with self.assertRaisesRegex(LeaseConflictError, "Resolve termination"):
+                lease_command(
+                    self.service,
+                    "end",
+                    lease_id,
+                    actual_move_out_on=actual,
+                    confirmed=True,
+                    **self._timeline_kwargs(),
+                )
+
+            case = lease_command(
+                self.service,
+                "create_termination_case",
+                lease_id,
+                TerminationCaseCommand("mutual", start, responsibility, actual),
+            )
+            proposal = lease_command(
+                self.service,
+                "add_termination_proposal",
+                case["id"],
+                TerminationProposalCommand(
+                    responsibility, actual, rent_responsibility_ends_on=responsibility
+                ),
+            )
+            lease_command(
+                self.service,
+                "accept_termination_proposal",
+                case["id"],
+                proposal["proposals"][0]["id"],
+                accepted_on=actual,
+                confirmed=True,
+            )
+            with self.assertRaisesRegex(LeaseConflictError, "first vacant date already recorded"):
+                lease_command(
+                    self.service,
+                    "complete_termination_case",
+                    case["id"],
+                    actual_move_out_on=actual - timedelta(days=1),
+                    confirmed=True,
+                    **self._timeline_kwargs(),
+                )
+            completed = lease_command(
+                self.service,
+                "complete_termination_case",
+                case["id"],
+                actual_move_out_on=actual,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            self.assertEqual(completed["status"], "terminated")
+            self.assertEqual(completed["actualMoveOutOn"], actual.isoformat())
+            self.assertEqual(
+                self.service.unit_of_work.read(lambda tx: tx.occupancy_periods(self.space_id)),
+                periods,
+            )
+
+        validate_latest_schema(self.workspace.paths.database)
+
+    @fast_backup_encryption()
+    def test_correct_or_remove_early_vacancy_while_signed(self):
+        lease_id = self.lease["id"]
+        start = date.fromisoformat(self.lease["occupancyStartsOn"])
+        actual = start + timedelta(days=20)
+        corrected = actual + timedelta(days=1)
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=corrected.isoformat(),
+        ):
+            original = lease_command(
+                self.service,
+                "record_early_move_out",
+                lease_id,
+                actual_move_out_on=actual,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            request = self._timeline_kwargs()
+            result = lease_command(
+                self.service,
+                "correct_move_out",
+                lease_id,
+                actual_move_out_on=corrected,
+                reason="Correct the vacancy date.",
+                confirmed=True,
+                **request,
+            )
+            self.assertEqual(result["earlyMoveOutOn"], corrected.isoformat())
+            self.assertEqual(
+                result,
+                lease_command(
+                    self.service,
+                    "correct_move_out",
+                    lease_id,
+                    actual_move_out_on=corrected,
+                    reason="Correct the vacancy date.",
+                    confirmed=True,
+                    **request,
+                ),
+            )
+            self.assertEqual(
+                self.service.action_readiness(lease_id)["earlyMoveOutOn"], corrected.isoformat()
+            )
+            undo = lease_command(
+                self.service,
+                "correct_move_out",
+                lease_id,
+                actual_move_out_on=None,
+                reason="The tenant never left.",
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            self.assertIsNone(undo["earlyMoveOutOn"])
+            self.assertIsNone(self.service.action_readiness(lease_id)["earlyMoveOutOn"])
+            self.assertEqual(original["earlyMoveOutOn"], actual.isoformat())
+            self.assertEqual(self.service.get(lease_id)["status"], "executed")
+            lease_command(
+                self.service,
+                "record_early_move_out",
+                lease_id,
+                actual_move_out_on=corrected,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        validate_latest_schema(self.workspace.paths.database)
+        backups = BackupService(
+            self.workspace,
+            AuditRecorder(self.audit),
+            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        )
+        archive = Path(self.temp.name) / "early-vacancy.epm-backup"
+        passphrase = "a sufficiently long test passphrase"
+        backups.create_backup(passphrase, output_path=archive)
+        restored = Path(self.temp.name) / "early-vacancy-restored"
+        backups.restore(archive, passphrase, restored)
+        db = restored / "database" / "property-management.sqlite"
+        with sqlite3.connect(db) as connection:
+            for receipt in (original, result, undo):
+                payload = connection.execute(
+                    "SELECT response_json FROM lease_command_operations WHERE id=?",
+                    (receipt["operationId"],),
+                ).fetchone()
+                self.assertEqual(
+                    json.loads(payload[0])["earlyMoveOutOn"], receipt["earlyMoveOutOn"]
+                )
+
+    def test_void_closes_pending_termination_and_refuses_accepted_agreement(self):
+        lease_id = self.lease["id"]
+        start = date.fromisoformat(self.lease["occupancyStartsOn"])
+        end = start + timedelta(days=14)
+        case = lease_command(
+            self.service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", start, end, end),
+        )
+        first = lease_command(
+            self.service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(end, end),
+        )["proposals"][0]
+        lease_command(
+            self.service,
+            "accept_termination_proposal",
+            case["id"],
+            first["id"],
+            accepted_on=start,
+            confirmed=True,
+        )
+        with self.assertRaisesRegex(LeaseConflictError, "rescission"):
+            lease_command(self.service, "void", lease_id, confirmed=True, **self._timeline_kwargs())
+        lease_command(
+            self.service,
+            "transition_termination_case",
+            case["id"],
+            status="withdrawn",
+            operator_notes="Agreement withdrawn before occupancy.",
+        )
+        pending = lease_command(
+            self.service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", start, end, end),
+        )
+        lease_command(
+            self.service,
+            "add_termination_proposal",
+            pending["id"],
+            TerminationProposalCommand(end, end),
+        )
+        lease_command(self.service, "void", lease_id, confirmed=True, **self._timeline_kwargs())
+        closed = self.service.get_termination_case(pending["id"])
+        self.assertEqual(closed["status"], "withdrawn")
+        self.assertEqual(closed["proposals"][0]["status"], "withdrawn")
+        validate_latest_schema(self.workspace.paths.database)
+
+    def test_accepted_end_defaults_rent_and_pending_replacement_can_be_withdrawn(self):
+        lease_id = self.lease["id"]
+        start = date.fromisoformat(self.lease["occupancyStartsOn"])
+        end = start + timedelta(days=30)
+        actual = start + timedelta(days=15)
+        with self.assertRaisesRegex(LeaseError, "precede the lease start"):
+            lease_command(
+                self.service,
+                "create_termination_case",
+                lease_id,
+                TerminationCaseCommand("mutual", start, start - timedelta(days=1), actual),
+            )
+        case = lease_command(
+            self.service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", start, end, actual),
+        )
+        first = lease_command(
+            self.service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(end, actual),
+        )["proposals"][0]
+        lease_command(
+            self.service,
+            "accept_termination_proposal",
+            case["id"],
+            first["id"],
+            accepted_on=start,
+            confirmed=True,
+        )
+        next_end = end + timedelta(days=3)
+        lease_command(
+            self.service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(next_end, actual),
+        )
+        result = lease_command(
+            self.service,
+            "transition_termination_case",
+            case["id"],
+            status="withdraw_replacement",
+            operator_notes="The parties kept the original agreement.",
+        )
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(
+            {proposal["status"] for proposal in result["proposals"]}, {"accepted", "withdrawn"}
+        )
+        reader = SQLiteLeaseContextReader()
+        with self.service.unit_of_work.engine.connect() as connection:
+            self.assertEqual(
+                reader.rent_responsibility_ends_on(connection, lease_id), end.isoformat()
+            )
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=actual.isoformat(),
+        ):
+            lease_command(
+                self.service,
+                "complete_termination_case",
+                case["id"],
+                actual_move_out_on=actual,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        with self.service.unit_of_work.engine.connect() as connection:
+            self.assertEqual(
+                reader.rent_responsibility_ends_on(connection, lease_id), end.isoformat()
+            )
+        validate_latest_schema(self.workspace.paths.database)
+
+    def test_fixed_term_can_end_after_earlier_recorded_vacancy_at_expiry(self):
+        lease_id = self.lease["id"]
+        expiry = date.fromisoformat(self.lease["contractEndsOn"])
+        move_out = expiry - timedelta(days=30)
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=move_out.isoformat(),
+        ):
+            lease_command(
+                self.service,
+                "record_early_move_out",
+                lease_id,
+                actual_move_out_on=move_out,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=expiry.isoformat(),
+        ):
+            successor = self._new_draft(starts_on=expiry)
+            readiness = self.service.action_readiness(successor["id"])
+            self.assertIn("prior lease is still active", readiness["signingIssues"][0]["message"])
+            ended = lease_command(
+                self.service,
+                "end",
+                lease_id,
+                actual_move_out_on=move_out,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+        self.assertEqual(ended["status"], "ended")
+        self.assertEqual(ended["actualMoveOutOn"], move_out.isoformat())
+        self.assertEqual(ended["contractEndsOn"], expiry.isoformat())
+
+    def test_pending_replacement_keeps_accepted_rent_until_acceptance_or_rescission(self):
+        service = self.service
+        lease_id = self.lease["id"]
+        today = date.today()
+        first_end = today + timedelta(days=30)
+        second_end = today + timedelta(days=45)
+        case = lease_command(
+            service,
+            "create_termination_case",
+            lease_id,
+            TerminationCaseCommand("mutual", today, first_end, first_end),
+        )
+        first = lease_command(
+            service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(first_end, first_end, rent_responsibility_ends_on=first_end),
+        )["proposals"][0]
+        lease_command(
+            service,
+            "accept_termination_proposal",
+            case["id"],
+            first["id"],
+            confirmed=True,
+            accepted_on=today,
+        )
+        pending = lease_command(
+            service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(
+                second_end, second_end, rent_responsibility_ends_on=second_end
+            ),
+        )
+        self.assertEqual(pending["status"], "accepted")
+        replacement_id = next(
+            proposal["id"] for proposal in pending["proposals"] if proposal["status"] == "open"
+        )
+        reader = SQLiteLeaseContextReader()
+
+        def responsibility():
+            with service.unit_of_work.engine.connect() as connection:
+                return reader.rent_responsibility_ends_on(connection, lease_id)
+
+        self.assertEqual(responsibility(), first_end.isoformat())
+        with self.assertRaisesRegex(LeaseError, "cannot be in the future"):
+            lease_command(
+                service,
+                "accept_termination_proposal",
+                case["id"],
+                replacement_id,
+                confirmed=True,
+                accepted_on=today + timedelta(days=1),
+            )
+        result = lease_command(
+            service,
+            "accept_termination_proposal",
+            case["id"],
+            replacement_id,
+            confirmed=True,
+            accepted_on=today,
+        )
+        self.assertEqual(responsibility(), second_end.isoformat())
+        self.assertEqual(
+            {proposal["id"]: proposal["status"] for proposal in result["proposals"]},
+            {first["id"]: "countered", replacement_id: "accepted"},
+        )
+        with self.assertRaisesRegex(LeaseError, "why the accepted agreement was rescinded"):
+            lease_command(service, "transition_termination_case", case["id"], status="withdrawn")
+        rescinded = lease_command(
+            service,
+            "transition_termination_case",
+            case["id"],
+            status="withdrawn",
+            operator_notes="The parties agreed to keep the original lease terms.",
+        )
+        self.assertEqual(rescinded["status"], "withdrawn")
+        self.assertIsNone(responsibility())
+        self.assertEqual(service.get(lease_id)["status"], "executed")
+        validate_latest_schema(self.workspace.paths.database)
+
+    @fast_backup_encryption()
+    def test_correct_completed_move_out_preserves_contract_and_rejects_stale_space(self):
+        service = self.service
+        lease_id = self.lease["id"]
+        expiry = date.fromisoformat(self.lease["contractEndsOn"])
+        corrected = expiry + timedelta(days=1)
+        with patch(
+            "app.modules.leases.application.service._property_today",
+            return_value=corrected.isoformat(),
+        ):
+            lease_command(
+                service,
+                "end",
+                lease_id,
+                actual_move_out_on=expiry,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            request = self._timeline_kwargs()
+            with self.assertRaises(LeaseConflictError):
+                lease_command(
+                    service,
+                    "correct_move_out",
+                    lease_id,
+                    actual_move_out_on=corrected,
+                    reason="Verified vacancy date",
+                    confirmed=True,
+                    expected_revision=request["expected_revision"] + 1,
+                )
+            self.assertEqual(service.get(lease_id)["actualMoveOutOn"], expiry.isoformat())
+            result = lease_command(
+                service,
+                "correct_move_out",
+                lease_id,
+                actual_move_out_on=corrected,
+                reason="Verified vacancy date",
+                confirmed=True,
+                **request,
+            )
+            self.assertEqual(
+                result,
+                lease_command(
+                    service,
+                    "correct_move_out",
+                    lease_id,
+                    actual_move_out_on=corrected,
+                    reason="Verified vacancy date",
+                    confirmed=True,
+                    **request,
+                ),
+            )
+            periods = service.unit_of_work.read(lambda tx: tx.occupancy_periods(self.space_id))
+            self.assertEqual(result["status"], "ended")
+            self.assertEqual(result["contractEndsOn"], expiry.isoformat())
+            self.assertEqual(result["actualMoveOutOn"], corrected.isoformat())
+            self.assertTrue(
+                any(
+                    period.source_id == lease_id
+                    and period.occupancy_status == "vacant"
+                    and period.starts_on == corrected.isoformat()
+                    for period in periods
+                )
+            )
+            successor = self._new_draft(starts_on=corrected)
+            lease_command(
+                service,
+                "execute",
+                successor["id"],
+                executed_on=corrected,
+                confirmed=True,
+                **self._timeline_kwargs(),
+            )
+            self.assertIn(
+                "later occupancy", service.action_readiness(lease_id)["moveOutCorrectionBlocker"]
+            )
+            with self.assertRaisesRegex(LeaseConflictError, "later occupancy"):
+                lease_command(
+                    service,
+                    "correct_move_out",
+                    lease_id,
+                    actual_move_out_on=expiry,
+                    reason="Earlier date",
+                    confirmed=True,
+                    **self._timeline_kwargs(),
+                )
+        archive = Path(self.temp.name) / "corrected-move-out.epm-backup"
+        passphrase = "a sufficiently long test passphrase"
+        backups = BackupService(
+            self.workspace,
+            AuditRecorder(self.audit),
+            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        )
+        backups.create_backup(passphrase, output_path=archive)
+        restored_root = Path(self.temp.name) / "corrected-move-out-restored"
+        backups.restore(archive, passphrase, restored_root)
+        restored_db = restored_root / "database" / "property-management.sqlite"
+        restored_audit = SQLiteAuditRepository(restored_db)
+        self.assertEqual(
+            restored_audit.history("lease", lease_id, action="move_out_corrected")[0].reason,
+            "Verified vacancy date",
+        )
+        with service.unit_of_work.engine.connect() as connection:
+            original_receipt = connection.exec_driver_sql(
+                "SELECT response_json FROM lease_command_operations WHERE id=?",
+                (result["operationId"],),
+            ).scalar_one()
+        with sqlite3.connect(restored_db) as connection:
+            restored_receipt = connection.execute(
+                "SELECT response_json FROM lease_command_operations WHERE id=?",
+                (result["operationId"],),
+            ).fetchone()[0]
+        self.assertEqual(restored_receipt, original_receipt)
+
     def test_completed_lease_vacancy_can_be_superseded_by_the_next_lease(self) -> None:
         today = date.today()
         self._move_executed_lease_to_yesterday(contract_ends_on=today)
@@ -1188,6 +2089,12 @@ class LeaseTerminationTests(unittest.TestCase):
             accepted_on=today,
             confirmed=True,
         )
+        lease_command(
+            self.service,
+            "add_termination_proposal",
+            case["id"],
+            TerminationProposalCommand(today + timedelta(days=50), today + timedelta(days=48)),
+        )
         source = Path(self.temp.name) / "relocation-letter.pdf"
         source.write_bytes(b"relocation support")
         files = FileService(
@@ -1227,6 +2134,7 @@ class LeaseTerminationTests(unittest.TestCase):
                     restored_root / "database" / "property-management.sqlite"
                 ),
                 SQLiteInspectionContextReader(),
+                file_link_reader=SQLiteFileLinkReader(),
             )
         )
         lease = restored.get(self.lease["id"])

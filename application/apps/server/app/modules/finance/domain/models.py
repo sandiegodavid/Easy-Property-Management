@@ -83,10 +83,16 @@ class SynchronizeExpectationsCommand:
     responsibility_ends_on_override: str | None = None
     override_reason: str | None = None
     override_confirmed: bool = False
+    tracking_starts_on: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "lease_term_id", _uuid(self.lease_term_id, "Lease term ID"))
         object.__setattr__(self, "through_on", _date(self.through_on, "Through date"))
+        if self.tracking_starts_on is not None:
+            start = _date(self.tracking_starts_on, "Rent tracking start")
+            if start > self.through_on:
+                raise FinanceError("Rent tracking start must be on or before Preview through.")
+            object.__setattr__(self, "tracking_starts_on", start)
         if self.schedule_anchor_on is not None:
             object.__setattr__(
                 self, "schedule_anchor_on", _date(self.schedule_anchor_on, "Schedule anchor")

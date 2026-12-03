@@ -11,8 +11,12 @@ from sqlalchemy import event
 from app.modules.operator.tests import test_home_api as http_fixtures
 from app.modules.operator.tests import test_home_composition as fixtures
 from app.modules.operator.application.home_contracts import HomeInventoryResponse
-from app.modules.portfolio.infrastructure.sqlalchemy_models import PropertyModel, SpaceModel
-from app.modules.portfolio.tests.test_attention_reader import property_row, space_row
+from app.modules.portfolio.infrastructure.sqlalchemy_models import (
+    PropertyModel,
+    SpaceAvailabilityModel,
+    SpaceModel,
+)
+from app.modules.portfolio.tests.test_attention_reader import identity, property_row, space_row
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.tasks.application.service import TaskService
@@ -151,3 +155,45 @@ def test_inventory_source_unavailable_is_not_empty(api):
         response = client.get(INVENTORY, params={"occupancy": "unknown"})
     assert response.status_code == 503
     assert "matchingTotal" not in response.json()
+
+
+def test_openings_inventory_pages_by_date_then_rental_and_excludes_effective_openings(api):
+    client, context, _ = api
+    service, _, _ = context
+    with service.unit_of_work.engine.begin() as connection:
+        connection.execute(PropertyModel.__table__.insert(), property_row(31))
+        connection.execute(
+            SpaceModel.__table__.insert(), [space_row(i, 31) for i in (101, 102, 103, 104)]
+        )
+        connection.execute(
+            SpaceAvailabilityModel.__table__.insert(),
+            [
+                dict(
+                    space_id=identity(i),
+                    availability_status="available_on",
+                    available_on=day,
+                    source_kind="manual",
+                    updated_at=fixtures.NOW.isoformat(),
+                )
+                for i, day in [
+                    (101, "2099-03-01"),
+                    (102, "2099-02-01"),
+                    (103, "2099-02-01"),
+                    (104, "2000-01-01"),
+                ]
+            ],
+        )
+    query = {"occupancy": "opening", "propertyId": identity(31), "limit": 1}
+    ids = []
+    captured = None
+    for _ in range(3):
+        response = client.get(INVENTORY, params=query)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["matchingTotal"] == 3
+        captured = captured or page["asOf"]
+        assert page["asOf"] == captured
+        ids.append(page["items"][0]["spaceId"])
+        query["cursor"] = page["nextCursor"]
+    assert query["cursor"] is None
+    assert ids == [identity(102), identity(103), identity(101)]

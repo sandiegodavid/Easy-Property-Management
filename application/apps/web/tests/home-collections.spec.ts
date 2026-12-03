@@ -37,7 +37,7 @@ async function seed(request: APIRequestContext, count: number) {
   return { property, tasks };
 }
 
-test("Home has concise collection links, no repeated tab headings and one expanded source action", async ({
+test("Home has concise collection links and one direct source action per row", async ({
   page,
   request,
 }) => {
@@ -46,7 +46,7 @@ test("Home has concise collection links, no repeated tab headings and one expand
   for (const title of ["Needs action", "Waiting", "Upcoming"]) {
     await page.getByRole("tab", { name: title, exact: true }).click();
     const region = page.getByRole("region", { name: title, exact: true });
-    await expect(region.getByRole("heading")).toHaveCount(0);
+    await expect(region.getByRole("heading", { name: title, exact: true })).toHaveCount(0);
     const link = region.getByRole("link", { name: new RegExp(`^View all ${title} \\(`) });
     await expect(link).toBeVisible();
     await expect(link).not.toHaveAttribute("href", /cursor=/);
@@ -64,10 +64,9 @@ test("Home has concise collection links, no repeated tab headings and one expand
   await expect(
     action.getByRole("link", { name: "View all Needs action (1 item)", exact: true }),
   ).toBeVisible();
-  const row = action.getByRole("button", { name: new RegExp(tasks[0].title) });
-  await row.click();
-  await expect(action.getByRole("button", { name: "Collapse details" })).toHaveCount(0);
-  await expect(action.getByRole("link", { name: "View", exact: true })).toHaveCount(1);
+  const row = action.getByRole("link", { name: new RegExp(tasks[0].title) });
+  await expect(row).toHaveAttribute("href", `/tasks?record=task&id=${tasks[0].id}`);
+  await expect(action.getByRole("heading", { name: "Needs review", exact: true })).toBeVisible();
   for (const theme of ["light", "dark"]) {
     await page.evaluate(
       (value) => document.documentElement.setAttribute("data-theme", value),
@@ -85,7 +84,7 @@ test("Home has concise collection links, no repeated tab headings and one expand
     }
   }
   await row.click();
-  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await expect(page).toHaveURL(`/tasks?record=task&id=${tasks[0].id}`);
 });
 
 test("View all keeps preview capture and exact total, bounds pages and preserves source return and scroll", async ({
@@ -245,9 +244,7 @@ test("one-row pages have no gaps and filter changes discard incompatible continu
     .selectOption({ label: other.property.displayName });
   expect(new URL((await rescope).url()).searchParams.has("cursor")).toBe(false);
   await expect(action.getByText("0 items", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Home collection page" })).toContainText(
-    `Scope: ${other.property.displayName}`,
-  );
+  await expect(page.getByLabel("Property", { exact: true })).toHaveValue(other.property.id);
   await expect(page.getByRole("region", { name: "Home collection page" })).not.toContainText(
     other.property.id,
   );

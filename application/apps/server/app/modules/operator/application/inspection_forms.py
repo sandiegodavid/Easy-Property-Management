@@ -14,6 +14,7 @@ class InspectionForm(Contract):
 
 
 class ObservationForm(Contract):
+    existingId: UUID | None = None
     itemName: str | None = Field(None, max_length=160)
     conditionState: (
         Literal["good", "fair", "poor", "damaged", "missing", "not_tested", "not_applicable"] | None
@@ -25,6 +26,7 @@ class ObservationForm(Contract):
 
 
 class AreaForm(Contract):
+    existingId: UUID | None = None
     displayName: str | None = Field(None, max_length=160)
     observations: list[ObservationForm] = Field(default_factory=list, max_length=100)
     notes: str | None = Field(None, max_length=4000)
@@ -80,14 +82,17 @@ class EvidenceForm(InspectionForm):
 class ComparisonForm(Contract):
     preObservationId: UUID | None = None
     postObservationId: UUID | None = None
-    comparisonState: Literal[
-        "unchanged",
-        "improved",
-        "normal_wear",
-        "possible_tenant_damage",
-        "maintenance_needed",
-        "not_comparable",
-    ]
+    comparisonState: (
+        Literal[
+            "unchanged",
+            "improved",
+            "normal_wear",
+            "possible_tenant_damage",
+            "maintenance_needed",
+            "not_comparable",
+        ]
+        | None
+    ) = None
     operatorNotes: str | None = Field(None, max_length=4000)
 
 

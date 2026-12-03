@@ -96,6 +96,8 @@ TARGETS = {
 
 def item_view(section, row):
     result = {_camel(key): row[key] for key in FIELDS[section]}
+    if section == "concerns":
+        result["nextFollowUp"] = row.get("next_follow_up")
     if section == "properties":
         for key in ("ownership", "scheduled_ownership"):
             period = row.get(key)

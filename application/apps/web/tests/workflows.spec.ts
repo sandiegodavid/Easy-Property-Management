@@ -110,7 +110,7 @@ test("manual occupancy uses the independent Space revision and rejects foreign c
   const item = await property(request, "Slice50 status home");
   const space = item.spaces[0];
   await page.goto(`/properties?workflow=portfolio.space.patch&target=${item.id}&child=${space.id}`);
-  await page.getByLabel("Display name", { exact: true }).fill("Updated whole-property space");
+  await page.getByLabel("Home name", { exact: true }).fill("Updated whole-property space");
   await saved(page, "Edit space");
   const inventory = await request.get(`/api/properties/${item.id}`);
   const updated =
@@ -951,17 +951,33 @@ test("saved forms resume after reload with the original fields", async ({ page, 
   await saved(page, "Name");
 });
 
-test("saved occupancy corrections recover their child context before timeline validation", async ({
+test("saved occupancy corrections recover their child context and keep the recorded date", async ({
   page,
   request,
 }) => {
   const created = await property(request, "Slice50 resumable occupancy");
   const space = created.spaces[0];
-  await page.goto(
-    `/properties?workflow=portfolio.occupancy.correct&target=${space.id}&child=${space.currentOccupancy.id}`,
-  );
-  await page.getByLabel("Reason (required)").fill("Clarify the original observation");
-  await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
+  const period = space.currentOccupancy;
+  const savedDraft = await request.put(`/api/operator/recovery/${crypto.randomUUID()}`, {
+    data: {
+      formKey: "portfolio.occupancy.correct",
+      schemaVersion: 1,
+      sourceKind: "space",
+      sourceId: space.id,
+      baseSourceRevision: String(space.revision),
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      payload: {
+        periodId: period.id,
+        expectedRevision: space.revision,
+        occupancyStatus: "occupied",
+        effectiveOn: "2000-01-01",
+        note: "Tenant was already living here",
+        reason: "Clarify the original observation",
+      },
+    },
+  });
+  expect(savedDraft.ok(), await savedDraft.text()).toBe(true);
   await page.goto("/settings/recovery");
   await page
     .getByRole("link", { name: "Continue editing: Correct occupancy", exact: true })
@@ -969,7 +985,25 @@ test("saved occupancy corrections recover their child context before timeline va
   await expect(page.getByLabel("Reason (required)")).toHaveValue(
     "Clarify the original observation",
   );
+  await expect(page.getByRole("textbox", { name: "Note", exact: true })).toHaveValue(
+    "Tenant was already living here",
+  );
+  await expect(page.getByRole("combobox", { name: "Occupancy status (required)" })).toHaveValue(
+    "occupied",
+  );
+  const form = page.getByRole("group", { name: "Requested change", exact: true });
+  await expect(form.locator("time")).toHaveAttribute("datetime", period.startsOn);
+  await expect(form.locator('input[type="date"]')).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await saved(page, "Correct occupancy");
+  const updated = await request.get(`/api/spaces/${space.id}/status`);
+  expect(await updated.json()).toMatchObject({
+    currentOccupancy: {
+      startsOn: period.startsOn,
+      occupancyStatus: "occupied",
+      note: "Tenant was already living here",
+    },
+  });
 });
 
 test("archived Tenant profiles remain reachable for explicit restoration", async ({

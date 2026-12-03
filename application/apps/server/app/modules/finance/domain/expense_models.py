@@ -199,6 +199,7 @@ class ExpenseCreateCommand:
     duplicate_confirmed: bool = False
     historical_entry_confirmed: bool = False
     historical_entry_reason: str | None = None
+    duplicate_review_token: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -329,6 +330,7 @@ class RefundCreateCommand:
     currency_code: str
     notes: str | None = None
     replaces_refund_id: str | None = None
+    duplicate_confirmed: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -369,6 +371,10 @@ class ExpenseQueryCommand:
     cursor: str | None = None
     page_size: int = 100
     voided_only: bool = False
+    search: str | None = None
+    include_property_wide: bool = False
+    without_maintenance_link: bool = False
+    exact_amount: str | None = None
 
     def __post_init__(self) -> None:
         for field, label in (
@@ -396,10 +402,19 @@ class ExpenseQueryCommand:
             raise FinanceError("Evidence filter must be boolean.")
         if type(self.include_voided) is not bool:
             raise FinanceError("Include-voided filter must be boolean.")
+        if self.include_property_wide and (not self.property_id or not self.space_id):
+            raise FinanceError("Property-wide expenses require both property and rental filters.")
         if type(self.voided_only) is not bool:
             raise FinanceError("Voided-only filter must be boolean.")
         if type(self.page_size) is not int or not 1 <= self.page_size <= 500:
             raise FinanceError("Page size must be from 1 through 500.")
+        if self.search is not None:
+            if not isinstance(self.search, str):
+                raise FinanceError("Search filter must be text.")
+            trimmed = self.search.strip()
+            if len(trimmed) > 200:
+                raise FinanceError("Search filter must be 200 characters or fewer.")
+            object.__setattr__(self, "search", trimmed or None)
         if (key := self.cursor_value) is not None:
             object.__setattr__(
                 self, "cursor", encode_date_cursor("expense", self.newest_first, *key)
@@ -430,7 +445,27 @@ class ExpenseQueryCommand:
             "newest_first": self.newest_first,
             "cursor": self.cursor_value,
             "limit": self.page_size + 1,
+            "search": self.search,
+            "include_property_wide": self.include_property_wide,
+            "without_maintenance_link": self.without_maintenance_link,
+            "amount_minor": amount_minor(self.exact_amount)
+            if self.exact_amount is not None
+            else None,
         }
+
+
+def expense_create_payload(command: ExpenseCreateCommand) -> dict[str, object]:
+    payload = asdict(command)
+    if command.duplicate_review_token is None:
+        del payload["duplicate_review_token"]
+    return payload
+
+
+def expense_refund_payload(command: RefundCreateCommand) -> dict[str, object]:
+    payload = asdict(command)
+    if not command.duplicate_confirmed:
+        del payload["duplicate_confirmed"]
+    return payload
 
 
 def expense_request_fingerprint(command: ExpenseCreateCommand) -> str:
@@ -455,6 +490,8 @@ def expense_request_fingerprint(command: ExpenseCreateCommand) -> str:
         "historicalEntryConfirmed": command.historical_entry_confirmed,
         "historicalEntryReason": command.historical_entry_reason,
     }
+    if command.duplicate_review_token is not None:
+        payload["duplicateReviewToken"] = command.duplicate_review_token
     return sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()

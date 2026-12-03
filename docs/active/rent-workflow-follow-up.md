@@ -1,0 +1,40 @@
+# Rent workflow follow-up
+
+Operator improvements implemented in the [rent workflow remediation checkpoint](rent-workflow-remediation-checkpoint.md#rent-workflow-follow-up). Use **Money → Rent → Rent periods** as the main workspace. A rent obligation, its applied payments, a scheduled check, and an assessed late fee each retain their own status. Base amounts and eligibility on [Finance](../modules/finance.md) and use the [operator experience guide](../ui/operator-experience.md) for navigation, availability, and recovery.
+
+## 1. Make the daily work visible
+
+| Order | Improvement | Acceptance |
+| --- | --- | --- |
+| 1 | Separate **Overdue**, **Due today**, **Upcoming**, and **Paid**, with **Voided** available through its explicit filter. Today the first section mixes overdue and upcoming rent through a 45-day window calculated from the browser date. | Use Finance's property-local timing and days overdue. Show unpaid balances and days overdue where applicable. Keep a partially paid overdue period in Overdue. Keep missed-payment reviews distinct from automatically calculated overdue status. Use the same dates and status terms in Home and Rent. |
+| 2 | Make rent paging work independently for each property and status. See the [status paging checkpoint](rent-workflow-remediation-checkpoint.md#independent-rent-status-paging). | List relevant property groups alphabetically and show up to three cards per status page. Paging Upcoming keeps the current Overdue cards visible. Display counts and amounts for the full matching scope, or explicitly identify partial results. Preserve filters, status pages, scroll, and focus when returning from a period. Use bounded reads and avoid a request for every rental or card. |
+| 3 | Make it easier to find the right rental and period. Add a named rental filter after choosing a multi-rental property. Give **Overdue** and **Due today** quick filters and use **Payment timing** for finer review. See the [property filter cleanup checkpoint](rent-workflow-remediation-checkpoint.md#property-filter-cleanup). | Show rental names whenever several rentals share a property, including layouts other than office suites. Clearing a controlling filter clears dependent choices. Stable ordering uses due date and a deterministic tie-breaker. A failed read stays visibly unavailable and can be retried with the same filters. |
+| 4 | Add an optional **Find a payment** action inside Rent for cases where the operator knows the payment date or amount but has no rent period. Keep **Due from/to** in Rent periods and **Received from/to** in the lookup or Reports. | Find existing receipts by received date and, where useful, amount and named lease or property. Open the existing receipt directly. A split receipt appears once and voided receipts require an explicit choice. Treat this as secondary to the period workflow. Property Money summaries should link to contributions matching the selected metric and date basis, since filtering periods by due date can miss money received during the selected month. |
+
+## 2. Finish payment entry and correction
+
+| Order | Improvement | Acceptance |
+| --- | --- | --- |
+| 5 | Show the actual possible duplicate before asking the operator to confirm. The rent form currently checks a bounded lease receipt page for same-date, same-amount, same-recipient matches and shows a generic warning. | Look up candidates by the entered facts. Show date, amount, method, masked reference when present, periods covered, and **View receipt**. Let the operator review without losing input. A material edit clears the separate-payment confirmation. Retry and reconcile through the existing idempotent write. |
+| 6 | Make split and excess payments easier to finish. The form already offers a one-click remainder allocation when one eligible period can take the full remainder. | Keep selected allocations visible, including recovered drafts and periods outside the first page. Show what each allocated amount leaves due. Offer eligible future periods when the operator intends to prepay and explain when no recorded period can take the remainder. Use explicit allocation decisions and keep incomplete drafts editable. Handling unapplied funds or refunds needs a separate Finance decision. |
+| 7 | Make a corrected payment easy to find in both directions. Today the replacement links to its original. A voided original can still offer a replacement action in the record layout. | Show the recorded replacement from the original and show the original from the replacement. Suppress the redundant action when an active replacement already exists. During void review, show each resulting balance using the current ledger and flag linked checks, owner reports, or assessed fees whose records need review. Preserve history and recheck the source before committing. |
+| 8 | Make combined payments and other payment sources traceable after the confirmation closes. | From either side of a combined payment, link to its corresponding receipt using authoritative correlation and show the original split where available. Surface an existing prepaid check or verified owner report as provenance when applicable. Explain which part a correction affects and show the other part's current status. Prefer the actual linked records over matching dates and amounts. |
+
+## 3. Complete the handoffs
+
+| Order | Improvement | Acceptance |
+| --- | --- | --- |
+| 9 | Turn schedule coverage into a next step. The lease already shows coverage, gaps, and voided periods. | Where applicable, show **Set up schedule**, **Extend from [date]**, **Review missing periods**, or **Schedule complete**, with the correct term selected. Keep intentional earlier exclusions distinct from gaps. At lease end, link to the exact affected periods and scheduled checks. Preview any correction and preserve paid or historical records for explicit review. |
+| 10 | Add contextual follow-up from overdue rent. | Let the operator open an existing linked task or conversation, add a task, or log an already completed contact from the period. Preserve the link and return context, show a linked open task once in Home, and keep task completion independent of the rent balance. Automated outreach belongs to [Rent notices](RENT_NOTICES_DESIGN.md). |
+| 11 | Add a printable receipt and a compact lease rent statement if operators need to share or reconcile records. | Include named lease/rental context, a date range for the statement, due periods, received dates, amounts applied, and running or remaining balances with clear date semantics. Identify voided payments and separate late fees and deposits. Omit private notes and raw identifiers. Verify print output against Finance and leave historical as-of reconstruction to the [reporting backlog](MONEY_REPORTS_IMPROVEMENT_REVIEW.md). |
+
+Start with items 1–3 and then address duplicate and correction review. Prototype the payment lookup before making it a prominent action. Hosted payments, new accounting treatments for unapplied funds, bank imports, and automated notices each require their own design or existing backlog scope.
+
+## Focused validation
+
+| Boundary | Cases |
+| --- | --- |
+| Rent periods | Properties in different time zones around midnight, partial and missed rent, archived scope, long leases with old arrears beyond the first source page, equal dates across rentals, narrow viewport and keyboard return. |
+| Find and record payment | Paid early and late relative to a period, split receipts, exact and near duplicate matches, opening the candidate and resuming input, periods outside the first page, and excess with no eligible period. |
+| Correct and recover | Void and replacement links in both directions, check and owner-report provenance, both sides of a combined payment, changed ledger and rollback, and recovery of the original result after an interrupted save. |
+| Handoffs and statements | No schedule, fully covered term, intentional earlier exclusion, gap and final charge after move-out. Verify task links and distinct Home status, and reconcile printed amounts and filtered totals to their source records. |

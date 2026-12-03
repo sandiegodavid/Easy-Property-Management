@@ -122,6 +122,8 @@ class CostInput(CommandInput):
 
 class ExpenseLinkInput(CommandInput):
     expenseId: UUID
+    replacesLinkId: UUID | None = None
+    confirmed: StrictBool = False
     idempotencyKey: UUID
 
 
@@ -1019,6 +1021,8 @@ def build_router(
                 str(data.expenseId),
                 str(data.idempotencyKey),
                 expected_revision=data.expectedRevision,
+                replaces_link_id=str(data.replacesLinkId) if data.replacesLinkId else None,
+                confirmed=data.confirmed,
             )
         )
 

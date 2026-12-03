@@ -25,6 +25,9 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
 )
+from app.modules.maintenance.infrastructure.sqlalchemy_models import (
+    MaintenanceIssueExpenseLinkModel,
+)
 from app.modules.portfolio.application.ports import PortfolioContextReader
 from app.modules.vendors.application.ports import ProviderContextReader
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -130,6 +133,12 @@ class _Transaction:
         ).mappings()
         return [ExpenseCategory(**dict(row)) for row in rows]
 
+    def category_expense_counts(self) -> dict[str, int]:
+        rows = self.connection.execute(
+            select(ExpenseModel.category_id, func.count()).group_by(ExpenseModel.category_id)
+        )
+        return {category_id: count for category_id, count in rows}
+
     def category_by_name(self, normalized_name):
         row = (
             self.connection.execute(
@@ -175,13 +184,41 @@ class _Transaction:
             "provider_party_id",
             "paid_by_kind",
             "paid_by_party_id",
+            "amount_minor",
         ):
             if filters.get(key) is not None:
-                query = query.where(getattr(ExpenseModel, key) == filters[key])
+                match = getattr(ExpenseModel, key) == filters[key]
+                if key == "space_id" and filters.get("include_property_wide"):
+                    match = or_(match, ExpenseModel.space_id.is_(None))
+                query = query.where(match)
+        if filters.get("without_maintenance_link"):
+            active_link = select(MaintenanceIssueExpenseLinkModel.id).where(
+                MaintenanceIssueExpenseLinkModel.expense_id == ExpenseModel.id,
+                MaintenanceIssueExpenseLinkModel.archived_at.is_(None),
+            )
+            query = query.where(~active_link.exists())
         if filters.get("paid_from") is not None:
             query = query.where(ExpenseModel.paid_on >= filters["paid_from"])
         if filters.get("paid_to") is not None:
             query = query.where(ExpenseModel.paid_on <= filters["paid_to"])
+        search = filters.get("search")
+        if search:
+            escaped = (
+                search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            query = query.where(
+                or_(
+                    func.unicode_casefold(ExpenseModel.payee_name).like(pattern, escape="\\"),
+                    func.unicode_casefold(ExpenseModel.description).like(pattern, escape="\\"),
+                    func.unicode_casefold(func.coalesce(ExpenseModel.reference, "")).like(
+                        pattern, escape="\\"
+                    ),
+                    func.unicode_casefold(func.coalesce(ExpenseModel.notes, "")).like(
+                        pattern, escape="\\"
+                    ),
+                )
+            )
         if filters.get("voided_only", False):
             query = query.where(ExpenseModel.voided_at.is_not(None))
         elif not filters.get("include_voided", False):
@@ -226,7 +263,7 @@ class _Transaction:
 
     def duplicate_expenses(self, item):
         query = (
-            ExpenseModel.__table__.select()
+            select(ExpenseModel.__table__, func.count().over().label("matching_count"))
             .where(
                 ExpenseModel.property_id == item.property_id,
                 ExpenseModel.paid_on == item.paid_on,
@@ -245,7 +282,14 @@ class _Transaction:
                 func.trim(func.unicode_casefold(ExpenseModel.payee_name))
                 == normalized_label(item.payee_name),
             )
-        return [Expense(**dict(row)) for row in self.connection.execute(query).mappings()]
+        rows = self.connection.execute(query).mappings().all()
+        return (
+            [
+                Expense(**{key: value for key, value in row.items() if key != "matching_count"})
+                for row in rows
+            ],
+            rows[0]["matching_count"] if rows else 0,
+        )
 
     def expense_projection(self, expenses, *, include_archived_evidence=False):
         if not expenses:

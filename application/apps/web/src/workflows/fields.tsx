@@ -117,6 +117,8 @@ export function Fields({
   showChangeControls = true,
   compactChangeControls = false,
   fieldLabels = {},
+  fieldHints = {},
+  dateMinimums = {},
   arrayLabels = {},
   renderField,
 }: {
@@ -129,6 +131,8 @@ export function Fields({
   showChangeControls?: boolean;
   compactChangeControls?: boolean;
   fieldLabels?: Record<string, string>;
+  fieldHints?: Record<string, string>;
+  dateMinimums?: Record<string, string>;
   arrayLabels?: Record<
     string,
     {
@@ -287,7 +291,8 @@ export function Fields({
                       update(
                         key === "occupancy" && childShape.properties?.effectiveOn
                           ? {
-                              effectiveOn: new Date().toLocaleDateString("en-CA"),
+                              effectiveOn:
+                                dateMinimums.effectiveOn ?? new Date().toLocaleDateString("en-CA"),
                               ...record(seed(child)),
                             }
                           : seed(child),
@@ -307,6 +312,8 @@ export function Fields({
                       disabled={disabled}
                       showChangeControls={showChangeControls}
                       fieldLabels={fieldLabels}
+                      fieldHints={fieldHints}
+                      dateMinimums={dateMinimums}
                       arrayLabels={arrayLabels}
                       renderField={renderField}
                       compactChangeControls={compactChangeControls}
@@ -328,6 +335,9 @@ export function Fields({
                   value={current}
                   onChange={update}
                   disabled={disabled}
+                  required={
+                    Boolean(shape.required?.includes(key)) || (childShape.minItems ?? 0) > 0
+                  }
                   documentTypes={
                     fieldSchema(childShape.items ?? {}).properties?.documentType?.enum ?? []
                   }
@@ -552,11 +562,19 @@ export function Fields({
               </div>
             );
           }
+          const minimum = dateMinimums[key];
+          const beforeMinimum =
+            !!minimum && typeof current === "string" && !!current && current < minimum;
+          const hint = beforeMinimum
+            ? "This date is before today in the property’s time zone."
+            : fieldHints[key];
+          const hintId = hint ? `${arrayId}-hint-${key}` : undefined;
           return (
             <div className="workflow-field" key={key}>
               {childShape.type === "boolean" ? (
                 <label>
                   <input
+                    aria-describedby={hintId}
                     type="checkbox"
                     disabled={disabled}
                     checked={current === true}
@@ -570,6 +588,7 @@ export function Fields({
                   {shape.required?.includes(key) && " (required)"}
                   {childShape.enum || options ? (
                     <select
+                      aria-describedby={hintId}
                       disabled={disabled || clearedWithControl}
                       value={typeof current === "string" ? current : ""}
                       onChange={(event) => {
@@ -610,6 +629,7 @@ export function Fields({
                     childShape.maxLength > 500 &&
                     (key !== "value" || values.methodKind === "mailing_address") ? (
                     <textarea
+                      aria-describedby={hintId}
                       disabled={disabled || clearedWithControl}
                       maxLength={childShape.maxLength}
                       value={typeof current === "string" ? current : ""}
@@ -617,6 +637,8 @@ export function Fields({
                     />
                   ) : (
                     <input
+                      aria-describedby={hintId}
+                      aria-invalid={beforeMinimum || undefined}
                       disabled={disabled || clearedWithControl}
                       type={
                         childShape.type === "integer"
@@ -630,7 +652,10 @@ export function Fields({
                           ? "decimal"
                           : undefined
                       }
-                      min={childShape.minimum}
+                      required={
+                        key === "availableOn" && values.availabilityStatus === "available_on"
+                      }
+                      min={minimum ?? childShape.minimum}
                       max={childShape.maximum}
                       maxLength={childShape.maxLength}
                       value={
@@ -657,6 +682,11 @@ export function Fields({
                     />
                   )}
                 </label>
+              )}
+              {hint && (
+                <p className="field-hint" id={hintId}>
+                  {hint}
+                </p>
               )}
               {compactChangeControls &&
               showChangeControls &&

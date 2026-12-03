@@ -2,13 +2,15 @@
 
 [Manual contents](README.md)
 
-**Money** separates Rent, Received rent, Late fees, Expenses, Deposits, Scheduled checks, Owner reports, Expense categories and Reports. Check Property/Lease filters before entering anything. The app records external activity; it does not move money or connect to a bank account.
+**Money** separates Rent, Late fees, Expenses, Deposits, Scheduled checks, Owner reports, Expense categories and Reports. Check Property/Lease filters before entering anything. The app records external activity; it does not move money or connect to a bank account.
 
-Each Money property group shows up to three records at a time and has its own page controls. Dated records start with the newest date. When records share a date, named records sort A–Z by their displayed names. Property groups appear alphabetically.
+On a property-filtered Rent periods or Expenses list, use **Clear filters** to reset the property and the other list filters.
+
+Property groups appear alphabetically. Each rent status list shows up to three periods at a time and has its own page controls. Paging through Upcoming keeps Overdue on its current page. Rent periods show overdue and upcoming work before paid history. Other paged property groups show up to three records at a time, generally starting with the newest date.
 
 Common filters stay visible. Where **More filters** is available, its count shows how many of those filters are applied, even when the section is closed.
 
-From a property's **Money** tab, choose a period and select **View transactions** beside the summary. This opens **Money → Rent** for that property with the same dates in **Due from** and **Due to**.
+From a property's **Money** tab, choose a period and select **View transactions** to see rent periods with those due dates. Select a linked total in the summary, such as **Rent received**, to see the records that contributed to that number using the report's date basis.
 
 From an owner's **Money** tab, **View transactions** opens **Money → Owner reports** for that owner with the same dates in **Received from** and **Received to**.
 
@@ -22,6 +24,8 @@ From an owner's **Money** tab, **View transactions** opens **Money → Owner rep
 
 **Money → Rent** shows each covered period, payment status, and any amount still due. Office suite names distinguish periods within the same property. Open a period to review applied payments and the linked prepaid check. **More actions** contains payment-timing review and the option to void the rent charge. To find voided charges, choose **Voided** under **Payment status**.
 
+Use **Rent timing** to narrow the list to **Overdue** or **Due today**. Timing uses each property's local date. For an overdue period, open **Rent follow-up** to review related work, create a task, or log a conversation. Completing a task leaves the rent balance unchanged. If you know the date or amount of a payment, open **Find a payment** and choose the matching receipt.
+
 Future lease changes do not rewrite old expectations. Review changed terms and synchronize explicitly. Use **Void rent expectation** only when appropriate; inspect payment allocations before correcting obligations. **Review rent timeliness** records mark-missed/clear-missed decisions with dates/reasons and does not make a legal determination.
 
 ## Record actual rent received
@@ -29,7 +33,7 @@ Future lease changes do not rewrite old expectations. Review changed terms and s
 1. Open the rent period and choose **Record payment**. Its still-due amount and allocation are filled in for you.
 2. Confirm the amount in USD dollars, **Received on** date and payment method. The date starts at today in the property's time zone; change it for a different payment date.
 3. For a partial payment, change the amount. The prefilled allocation follows it up to that period's balance. Editing an allocation directly or adding a period switches to manual allocations. Resumed forms preserve their saved allocations. To cover more periods, check their boxes and adjust the amounts, or use **Allocate remaining…** when offered. You can save an unfinished form before the totals match. Allocate the complete payment before submitting.
-4. Inspect likely duplicates and existing receipts before confirming another receipt.
+4. Review any matching receipts before confirming a separate payment. The candidate link opens in a new tab so the entered payment stays in place. Review the projected balance on each selected period. If no eligible period can take the remainder, review the schedule before recording the payment.
 5. Save and review the amount, received date, method, and balance after this payment. Choose **View receipt** to see the saved record, **View rent due** to open a single affected period, or **Back to rent** to return to the lease's rent list. **Record another payment** opens a new form.
 
 “Automatic bank payment” describes an arrangement outside the app; it does not authorize a debit. A prior receipt may suggest an editable method. Optional method descriptions, references and notes are under **Additional details**. Enter only safe masked references, such as `Check •••• 9182`, not raw bank/account/check identifiers. Other payment method requires an explanation.
@@ -38,9 +42,11 @@ An early payment actually received and allocated to a future expectation is rece
 
 ### Correct a receipt
 
-**Money → Received rent** shows recorded receipts by default. Choose **Voided** under **Payment status** to see voided receipts. Use the received date range to narrow the list. Open a receipt to check who received it or follow its link to the original voided payment when it replaces one.
+**Money → Rent → Rent periods** includes paid, overdue, and upcoming periods. Open a period and choose **View receipt** under **Applied payments**. Open **Payment and timing history** to find a voided receipt. A replacement receipt also links to the original payment.
 
 Open the receipt and choose **Correct payment**. The void form shows how much will be removed from each affected rent period. Enter the reason and confirm, then choose **Record replacement** from the confirmation if you need to record the corrected payment. If another window changed the ledger, review the latest facts while retaining your input. If the submission outcome is unknown, choose **Check submission** before entering another receipt.
+
+The original and replacement receipts link to each other. A receipt can also link to its prepaid check, verified owner report, or the late-fee portion of a combined payment. Use **Printable receipt** to print a copy. In Lease Details, use **Rent statement** to choose a range of rent due dates and print the recorded periods and payments with current balances.
 
 ## Late fees
 
@@ -73,31 +79,29 @@ Grace includes the due date and the configured number of extra calendar days in
 the property's time zone. Daily policies require a per-period cap, a maximum
 number of accrual days, or both.
 
-### Preview, assess or waive a charge
+### Review, waive or void a charge
 
 - With write access, opening **Manage late fees**, **Rent due** or the first
   **Money → Late fees** page checks for eligible charges under confirmed rules.
-  Check the relevant view after grace expires. Processing payments, an active
-  waiver and certain payment corrections require review.
-- In **Manage late fees**, choose a property-local review date and optionally
-  a specific rent period. Select **Preview eligible late fees** and expand the
-  period to review the exact calculation and payment warnings. Future previews
-  are available up to 31 days ahead. To create a charge from an eligible current
-  preview, choose **Assess late fee** and confirm. Refresh the preview after
-  changing its inputs or when the ledger changes.
+  The page shows whether the check completed and how many fees were assessed.
+  Select **Retry check** after an incomplete check. Saved fees remain visible.
+  Automatic assessment can skip a
+  period because of a processing payment, a waiver, or a rent payment correction.
 - Review a saved charge in **Assessed late fees**, **Rent due** or **Money →
   Late fees**. The calculation is frozen at assessment. **Source drift warning**
   means new or corrected rent receipts may warrant review. Leave the charge in
-  place, choose **Waive** for a partial or full reduction, or use **Void
-  assessment** and the linked replacement flow to correct an eligible unpaid
-  assessment. Waiver and void actions require a reason. Existing allocations or
-  payment reservations can block voiding.
+  place, choose **Waive** to reduce or forgive the unpaid balance, or choose
+  **Void assessment** to remove an eligible charge assessed in error. Voiding is
+  final. The assessment stays in history and automatic assessment skips the rent
+  period. Waiver and void actions require a reason. Existing allocations or payment
+  reservations can block voiding.
 - To pause automatic fees across the lease, choose **Waive late fees at lease
   level** under **Automatic assessment & lease-level waiver**. You can also
   request waiver of all currently unpaid fees in the same operation. A processing
   reservation can block that bulk waiver. **Resume auto-assessment** requires a
   reason and resumes future assessment without charging waived days.
-- **Money → Late fees** lets you filter by property, lease and **Payment status**.
+- **Money → Late fees** lets you filter by named property, lease and **Payment status**.
+  From owner-scoped Money, select a property or lease or explicitly open the workspace queue.
   The default list excludes voided assessments. Select **Voided** under
   **Payment status** to see them.
   Use **View late-fee activity** from a lease or policy to open the relevant
@@ -107,8 +111,11 @@ number of accrual days, or both.
 
 Choose **Record late-fee payment** for fee-only money, or select **Include
 assessed late fees** in **Record rent receipt** for a single payment covering
-both. Review the rent and fee subtotals, then check **I confirm the split between rent and late fees** to enable **Save combined payment**. If you change either allocation, confirm the split again.
-The confirmation shows how much was applied to rent and late fees, the total received, and links to both receipts. For corrections, open the fee receipt, void with a reason and use **Record replacement** where offered.
+both. Enter the date the payment was received. If it covers several fees on the
+lease, add each fee and its allocation. Review the rent and fee subtotals, then
+check **I confirm the split between rent and late fees** to enable **Save combined
+payment**. If you change an allocation, confirm the split again.
+The confirmation shows how much was applied to rent and late fees, the total received, and links to both receipts. For corrections, open the fee receipt, void with a reason and choose **Record replacement late-fee payment**. Review the previous receipt date and allocations before saving. A linked rent receipt has its own correction action.
 **Reports → Income & expenses → Late fees received** drills into fee receipts separately from rent.
 
 ### Check nightly status in hosted workspaces
@@ -120,58 +127,65 @@ health separately.
 
 ## Scheduled prepaid checks
 
-In **Money → Scheduled checks**, look under **Ready to deposit**, **Upcoming**, or **Needs review** for the next step. Deposited, returned, voided, and replaced checks appear under **Check history**. Open a check and choose **View rent due** to see the rent period and its balance.
+In **Money → Scheduled checks**, look under **Ready to deposit** and **Needs review** for current work. Future-dated checks appear under **Upcoming**. Deposited, returned, voided, and replaced checks appear under **Check history**. The queue shows checks whose printed date has arrived first. Use **Next results** when more checks are available. Open a check and choose **View rent due** to see the rent period and its balance.
 
-In **Money → Scheduled checks**, open **More filters** to choose a home, unit, or suite and a payer by name.
-The **Rent period** dropdown lists periods with recorded checks. Choosing a home, unit, or suite narrows the periods to that rental.
+Open **More filters** to choose a payer by name. For a property with several rentals, choose the property first, then select a home, unit, or suite. The **Rent period** filter lists periods with recorded checks in that scope. **Clear filters** resets the list and keeps the selected lease when opening from a lease.
 
-1. Schedule one check for exactly one full eligible rent-expectation period and payer.
+1. Schedule one check for exactly one full eligible rent-expectation period and a payer who qualifies on the property's local date. Choose **Load more rent periods** if the period is on a later page.
 2. Verify its future deposit date and reminder. Scheduling is not receipt of rent.
-3. When eligible and actually deposited, **Deposit prepaid check** and explicitly create/adopt the compatible receipt.
+3. Once the check is eligible and you have deposited it at the bank, choose **Deposit prepaid check** to record a new receipt, or **Link existing receipt** and confirm it came from this check. Compare the recorded date and masked reference in the review. If they differ, open the receipt and correct it before linking. The deposit date must match the existing receipt date.
 4. If it is returned, **Return prepaid check**; inspect the linked receipt's reversal and reopened balance.
 5. Void an unused instrument or **Replace prepaid check** using the permitted predecessor state. Keep lineage/history rather than duplicating a scheduled instrument.
 
 Depositing here records your external action; the app does not deposit funds at a bank.
+
+When a payment or rent change blocks deposit, the reminder links to the check and Home and Task detail explain what needs review.
 
 When **Record payment** warns that a selected rent period has a scheduled check, open **View prepaid check** if the payment came from that check. If rent was paid another way, continue recording the payment.
 
 ## Paid expenses, refunds and categories
 
 **Money → Expenses** shows active expenses by default. Choose **Voided** under **Record status** to see voided expenses.
-Open **More filters** to select a home, unit, suite, category, provider, or payer by name, or to filter by evidence. To see expenses you paid yourself, use **Paid by → Local operator**.
+Search for a property by name. Open **More filters** to select a rental, provider, or payer by name, or to filter by evidence. Choosing another property clears the previous rental. To see expenses you paid yourself, use **Paid by → Local operator**.
 
 1. Open **Expenses → Record paid expense**.
-2. Select property and optional rental unit, paid date, amount, category, payee and who paid; link the provider when applicable.
-3. Record only confirmed paid spending. A quote, estimate or unpaid invoice is not an expense.
+2. Select the property and an optional rental. **Paid on** starts with today in the property’s time zone. Enter the amount and select a category, a payee, and who paid. You can choose an owner who owned the property on the paid date. To add a category or provider, use its setup button and choose **Return to expense draft** after saving.
+3. Record only confirmed paid spending. A quote, estimate or unpaid invoice is not an expense. If possible duplicates appear, review the links. Choose **Record separately** only for a separate payment, then save. Changes to the payment details or new matching expenses require another review.
 4. Save, then attach evidence. A failed evidence upload leaves the paid expense recorded; retry only that upload.
 5. Use **Edit expense context** to update notes or correct the category. Select an active category and give the reason for the correction. Use void and replacement when correcting the financial record itself.
 
-Record a received expense refund separately with its received date/amount. Void an incorrect refund through its own action. A refund received in a later month belongs to that later reporting period.
+Record each refund with its received date and amount. Review **Refund impact** for the current and resulting balance. Confirm a separate refund when another refund on the same expense matches its date and amount. **View refund in Reports** opens the refund’s reporting date for that property. The Expenses list includes lifetime refunds in each net amount. Reports include refunds received during the selected period.
 
-Use **Expense categories** to create/edit/archive/restore the catalog. Category changes do not rewrite historical expenses. This catalog is separate from provider and issue categories.
+Void an incorrect refund through its own action. An expense with active refunds can be voided after its refunds are voided. Use the replacement link in the correction history to open a correction already recorded. On the replacement, open **Link evidence from the original expense** to reuse an available file. The original association stays in history.
+
+Use **Expense categories** to create, edit, archive, or restore classifications. Check the linked expense count before archiving. Existing expenses keep their classification. If a newer active category uses the same name, rename that category before restoring the older one.
 
 ## Security deposits and settlement
 
-In **Money → Deposits**, accounts are grouped by what needs to happen next. Each card shows the property, rental, lease dates, amount relevant to the next step, and recorded deadline if available. Use **Next step** and **Property** to narrow the queue. Open **More filters** to choose a rental by name or find overdue, due-today, and upcoming deadlines. On Home, **Deposit work** links to the records that need review or follow-up within the selected scope.
+In **Money → Deposits**, accounts are grouped by what needs to happen next. Each card shows the property, rental, lease dates, amount relevant to the next step, and recorded deadline if available. Use **Next step** and **Property** to narrow the queue. Open **More filters** to choose a rental by name or find overdue, due-today, and upcoming deadlines. Home includes actionable deposits in **Needs action** and future deposit deadlines in **Upcoming**. Open the row to continue in the deposit account or settlement. Unresolved obligations on archived properties remain available.
+
+From owner money, choose a property to see its whole-property deposit queue. Use **Back to owner money** to return or **Open workspace deposits** to see the workspace queue. Use **Next page** to see more cards in a group and **Next results** to fetch the next set of accounts. If the queue changes while paging, choose **Restart with these filters** to refresh it from the beginning.
 
 Open the **Deposit account** from the lease or from **Money → Deposits** to see the agreed deposit, recorded receipts, and any difference.
 
+Use **Record deposit receipt** while part of the agreed deposit is still due. When recorded receipts equal the agreed amount, the account shows **Deposit fully received**. If you receive another payment after that, choose **More deposit actions → Record extra deposit payment** and confirm the overage with a reason.
+
 1. Set up the account from the lease term if it does not exist. From Money, find the lease by property, rental, or tenant. Review its dates and agreed deposit, or open the existing account if one is already set up.
 2. Choose who paid and who received the deposit, then enter the date and actual amount. The date starts at today in the property’s time zone. The amount field previews what will still be due or how much the payment exceeds the agreed deposit.
-3. After recording move-out, open the deposit account from **Move-out recorded** and select **Prepare deposit settlement**. If a settlement already exists, the move-out section opens it directly.
+3. After recording move-out, open the deposit account from **Move-out recorded** and select **Prepare deposit settlement**. If a settlement already exists, the move-out section opens it directly. Use the timing confirmation and reason only when preparing before the normal move-out step. The saved draft shows where to review the proposed refund and add deductions, credits, or evidence.
 4. Add/edit/delete draft deductions and credits. For each deduction, enter the operator-reviewed amount and attach files or choose a named inspection observation, inspection comparison, rent period, or paid expense. Preview and confirm the chosen record before attaching it.
 5. Enter the settlement deadline and its source or rule notes. Before approval, review the included receipts, credits and deductions, the proposed refund, and any money already refunded.
-6. Resolve approval blockers shown in the review. Evidence blockers link to the affected deduction. If the proposal changed while the approval form was open, compare what changed, choose **Use latest proposal**, then confirm approval again. Approval freezes the reviewed amounts, evidence and receipt membership.
+6. Use **Next step** on the settlement to see what needs attention. Evidence blockers link to the affected deduction. If the proposal changed while the approval form was open, compare what changed, choose **Use latest proposal**, then confirm approval again. Approval freezes the reviewed amounts, evidence and receipt membership. Send any refund separately, then record the actual payment.
 7. Choose the refund recipient, then enter the amount and date of the actual refund. The amount field previews the remaining refund. The confirmation shows the current refund balance and offers **Complete deposit settlement** once the recorded payments match the approved amount.
 8. **Complete deposit settlement** only when actual refunds exactly fulfill the approved amount, or the explicit zero-refund closure is confirmed.
 
-The settlement shows the next payment or completion action. If you record a new receipt after approval, the settlement shows the amount that needs review. Open **Settlement corrections** to void the settlement and then **Prepare replacement settlement**. The replacement reviews current receipts and counts money already refunded. Re-enter any deductions and credits you want to use. Use the settlement correction link on a captured receipt, or start at the completed settlement when correcting a refund it authorized.
+The settlement shows the next payment or completion action. If you record a new receipt after approval, the settlement shows the amount that needs review. Open **Settlement corrections** to void the settlement and review the current receipts in a new settlement. Use **Prepare replacement settlement** to link the correction when useful, or explain it with the void reason and settlement notes. The new settlement counts money already refunded. Re-enter any deductions and credits you want to use. Use the settlement correction link on a captured receipt. When a completed settlement counted a refund, void that settlement before correcting the refund.
 
 Delete a draft deduction/credit/source only through its matching action and confirmation. Find voided payments in **Voided payment history** on the deposit account. Use void and replacement actions to correct approved or financial records. Money already refunded remains recorded after voiding a settlement. A later receipt or negative reconciliation value needs explicit review. A zero balance alone does not close a settlement.
 
 After voiding or replacing a payment or settlement, use the confirmation to check the current balance and open the next available correction. Use **Deposit activity** to follow payments, settlement changes and replacements.
 
-On a settlement, open **Preview deposit statement** to review the lease dates, move-out date, version timestamp, and itemized activity. Choose which evidence references to print under their deductions. Receipts outside the approval are listed separately. Use your browser to print or save a PDF.
+On a settlement, open **Preview deposit statement**. The statement separates the calculation recorded at approval from account activity as of the displayed time. Account activity lists current refunds, who received them, which settlement authorized them, and any receipts outside this approval. Choose which evidence references to print under their deductions. Use your browser to print or save a PDF.
 
 ## Owner-reported rent
 
@@ -187,14 +201,14 @@ Open **More filters** in Owner-reported rent to filter by supporting evidence or
 
 ## Reports
 
-Money opens **Income & expenses** in the **Reports** tab for this month to date. Choose **Last month**, **Year to date**, or enter a custom inclusive range. Select a property to narrow the results. Choosing **Custom** opens the dates under **More filters**. Use the same panel to include all retained, active, or archived properties.
+Open **Money → Reports** to see **Income & expenses** for this month to date. Choose **Last month**, **Year to date**, or enter a custom inclusive range. Presets use your device’s calendar. Transactions use the property’s business dates. Search by property name if you don’t see a property in the list. Choosing **Custom** opens the dates under **More filters**, and the applied period is shown beside the results. For income and deposit reports, use **More filters** to include all retained, active, or archived properties. Whole-property totals include all recorded activity for the property, including when you arrive from an owner or lease.
 
 - **Income & expenses** shows rent and late-fee receipts separately, expenses paid, expense refunds, net expenses, and operating receipts less net expenses. Open a total or a property row amount to see its contributing records. Combined payments contribute the rent and fee portions to their own categories. Choose **Operating receipts** in the **Report** dropdown, or open it from Home, to list rent and late-fee receipts for the selected filters. Choose **Back to Income & expenses** to see expenses for those same filters.
-- **Security deposits** shows deposit receipts, refunds, and settlement activity for the period. **Current deposit obligations** reconcile funds across all recorded dates. Open **View deposit accounts** to see the property, rental, lease dates and any recorded reason for review.
-- **Outstanding balances** shows rent already due and unpaid assessed late fees, including partial balances. The lists show when they were read. Open an amount for payment detail, waivers, or other follow-up.
+- **Security deposits** shows deposit receipts, refunds, and settlement activity for the period. **Current deposit obligations** reconcile funds across all recorded dates. Open the accounts for a property, funds held, approved refunds awaiting payment, negative balances, or unresolved accounts. A partially paid approved refund shows the amount still due.
+- **Outstanding balances** shows rent already due and unpaid assessed late fees, including partial balances. Totals cover all matching records, including archived property history. Choose **Rent due today** or **Overdue rent** to filter the rent list, then open a balance to review the original rent period or fee assessment. The totals and the two record lists show when they were read.
 
 Under **Home → Needs action**, an overdue rent row shows **Overdue rent**, **Unpaid late fees**, and **Total due** for the same period. Use **Review late fee** to open the fee record or **Record late-fee payment** there to record a payment already received. A fee with no matching overdue rent row appears separately. Payments and waivers reduce the balance shown on Home.
 
-The Home **Money snapshot** shows operating receipts, net expenses, and current security deposit obligations. Choose **Operating receipts**, **Net expenses**, or **Security deposit obligations** in the **Report** dropdown to open the same view as its Home tile. The dates filter receipts and expenses. The deposit obligations view shows a current balance across all recorded dates. Opening a figure carries its property scope and period into Reports. Use **View reports** to open the summary. Refresh a changed or expired view to get current totals.
+The Home **Money snapshot** shows operating receipts, net expenses, and current security deposit obligations. Choose **Operating receipts**, **Net expenses**, or **Security deposit obligations** under **Money snapshot shortcuts** to open the same view as its Home tile. The dates filter receipts and expenses. The deposit obligations view shows a current balance across all recorded dates. Opening a figure carries its property scope and period into Reports. Use **View reports** to open the summary. If a read fails, retry the same report. When the source records have changed, restart the view with the same filters to see updated figures.
 
 Amounts describe recorded property activity. Owner statements, management fees, payouts, and bank reconciliation have their own workflows as those capabilities become available.

@@ -48,8 +48,10 @@ def context():
 
 
 def create_concern(context, **changes):
-    return context.service.create(
-        context._command(idempotency_key=str(uuid4()), **changes), expected_revision=0
+    return fixtures.reviewed_create(
+        context.service,
+        context._command(idempotency_key=str(uuid4()), **changes),
+        expected_revision=0,
     )
 
 
@@ -105,6 +107,7 @@ def test_original_results_survive_later_concern_and_task_state(context):
         "resolved",
         confirmed=True,
         narrative="Handled",
+        task_review_token=context.service.get(created["id"])["taskReviewToken"],
         expected_revision=4,
         idempotency_key=str(uuid4()),
     )
@@ -399,66 +402,57 @@ def test_all_lifecycle_results_replay_after_reopen(context):
 
 
 @pytest.mark.parametrize("terminal", ["resolved", "dismissed"])
-def test_terminal_followup_preserves_lifecycle_and_replays_original_result(context, terminal):
+def test_terminal_followup_rejects_new_task_and_replays_original_result(context, terminal):
     item = create_concern(context)
-    item = context.service.transition(
+    follow_up, key = FollowUpInput("Follow up before closure"), str(uuid4())
+    followed = context.service.follow_up(item["id"], follow_up, key, expected_revision=1)
+    review = context.service.get(item["id"])["taskReviewToken"]
+    closed = context.service.transition(
         item["id"],
         terminal,
         confirmed=True,
         narrative="Closed",
-        expected_revision=1,
+        task_review_token=review,
+        expected_revision=followed["revision"],
         idempotency_key=str(uuid4()),
     )
     before = database_snapshot(context)
-    follow_up, key = FollowUpInput("Follow up after closure"), str(uuid4())
-    followed = context.service.follow_up(
-        item["id"], follow_up, key, expected_revision=item["revision"]
-    )
-    assert followed["revision"] == item["revision"] + 1
-    terminal_fields = (
-        "status",
-        "resolvedAtUtc",
-        "resolutionSummary",
-        "dismissedAtUtc",
-        "dismissalReason",
-    )
-    assert {field: followed[field] for field in terminal_fields} == {
-        field: item[field] for field in terminal_fields
-    }
-    assert followed["followUpTask"]["status"] == "open"
-    assert followed["followUpTask"]["relatedEntityId"] == item["id"]
-    after = database_snapshot(context)
-    for table in (
-        "tasks",
-        "owner_concern_follow_up_operations",
-        "owner_concern_command_operations",
-    ):
-        assert len(after[table]) == len(before[table]) + 1
-    assert (
-        context.service.follow_up(item["id"], follow_up, key, expected_revision=item["revision"])
-        == followed
-    )
-    assert database_snapshot(context) == after
+    with pytest.raises(OwnerConcernConflictError, match="This concern is closed"):
+        context.service.follow_up(
+            item["id"],
+            FollowUpInput("Blocked"),
+            str(uuid4()),
+            expected_revision=closed["revision"],
+        )
+    assert context.service.follow_up(item["id"], follow_up, key, expected_revision=1) == followed
+    assert database_snapshot(context) == before
     context.workspace.open()
 
-    later = context.service.follow_up(
+
+@pytest.mark.parametrize("terminal", ["resolved", "dismissed"])
+def test_closure_requires_review_after_tasks_change(context, terminal):
+    item = create_concern(context)
+    stale = context.service.get(item["id"])["taskReviewToken"]
+    followed = context.service.follow_up(
         item["id"],
-        FollowUpInput("Another independent follow-up"),
+        FollowUpInput("New task"),
         str(uuid4()),
+        expected_revision=1,
+    )
+    before = database_snapshot(context)
+    args = dict(
+        confirmed=True,
+        narrative="Operator decision",
         expected_revision=followed["revision"],
+        idempotency_key=str(uuid4()),
     )
-    assert later["revision"] == followed["revision"] + 1
-    assert {field: later[field] for field in terminal_fields} == {
-        field: item[field] for field in terminal_fields
-    }
-    before_replay = database_snapshot(context)
-    assert (
-        context.service.follow_up(item["id"], follow_up, key, expected_revision=item["revision"])
-        == followed
-    )
-    assert context.service.command_operation(followed["operationId"]) == followed
-    assert context.service.command_operation_by_key(key) == followed
-    assert database_snapshot(context) == before_replay
+    with pytest.raises(OwnerConcernConflictError, match="Related tasks changed"):
+        context.service.transition(item["id"], terminal, task_review_token=stale, **args)
+    assert database_snapshot(context) == before
+    current = context.service.get(item["id"])["taskReviewToken"]
+    decision = context.service.transition(item["id"], terminal, task_review_token=current, **args)
+    assert decision["status"] == terminal
+    assert decision["followUpTasks"][0]["status"] == "open"
     context.workspace.open()
 
 
@@ -504,6 +498,10 @@ def test_same_key_concurrency_commits_one_result_and_task(context, action):
         duplicate_reason="Separate",
         follow_up=FollowUpInput("Concurrent"),
     )
+    if action == "create":
+        with pytest.raises(OwnerConcernConflictError) as review:
+            context.service.create(command, expected_revision=0)
+        command = replace(command, duplicate_review_token=review.value.details["reviewToken"])
     key, barrier = str(uuid4()), Barrier(2)
     before = database_snapshot(context)
 
@@ -620,11 +618,16 @@ def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_pa
         "dismissed",
         confirmed=True,
         narrative="Done",
+        task_review_token=context.service.get(created["id"])["taskReviewToken"],
         expected_revision=3,
         idempotency_key=str(uuid4()),
     )
     replacement = create_concern(
-        context, replaces_concern_id=created["id"], summary="Portable corrected concern"
+        context,
+        replaces_concern_id=created["id"],
+        summary="Portable corrected concern",
+        correction_reason="Specify the right rental",
+        space_id=context.portfolio.get_property(context.property.id)["spaces"][0]["id"],
     )
     config = tmp_path / "portable-config.json"
     config.write_text(json.dumps({"localWorkspacePath": str(context.workspace.paths.root)}))
@@ -836,3 +839,85 @@ def test_composed_communication_links_and_correction_preserve_concern_revision(c
             client.get(f"/api/owner-concerns/operations/{concern['operationId']}").json() == concern
         )
     context.workspace.open()
+
+
+def test_saved_concern_evidence_links_preserve_original_receipts(context, tmp_path):
+    config = tmp_path / "concern-evidence-config.json"
+    config.write_text(json.dumps({"localWorkspacePath": str(context.workspace.paths.root)}))
+    concern = context.service.create(context._command(), expected_revision=0)
+    path = f"/api/owner-concerns/{concern['id']}"
+    with TestClient(create_app(config)) as client:
+        payload = {
+            "subject": "Existing property conversation",
+            "body": "A separately recorded conversation.",
+            "direction": "outbound",
+            "channel": "email",
+            "record": True,
+            "participants": [{"partyId": context.owner.id, "role": "recipient"}],
+            "links": [{"entityType": "property", "entityId": context.property.id}],
+            "expectedRevision": 0,
+            "idempotencyKey": str(uuid4()),
+        }
+        created = client.post("/api/communications", json=payload)
+        assert created.status_code == 200, created.text
+        conversation = created.json()
+        unrelated = client.post(
+            "/api/communications",
+            json=payload | {"links": [], "idempotencyKey": str(uuid4())},
+        )
+        assert unrelated.status_code == 200, unrelated.text
+        assert client.put(f"{path}/conversations/{unrelated.json()['id']}").status_code == 400
+        choices = client.get(f"{path}/conversation-choices", params={"q": "existing"}).json()
+        assert [item["id"] for item in choices["items"]] == [conversation["id"]]
+        link = f"{path}/conversations/{conversation['id']}"
+        assert client.put(link).status_code == 204
+        assert client.put(link).status_code == 204
+        assert client.get(f"{path}/conversation-choices").json()["items"] == []
+        current = client.get(path).json()
+        assert current["linkedCommunicationCount"] == 1
+        assert current["originatingCommunicationId"] is None
+        assert current["revision"] == concern["revision"]
+        current_communication = client.get(f"/api/communications/{conversation['id']}").json()
+        assert current_communication["revision"] == conversation["revision"]
+        assert current_communication["body"] == conversation["body"]
+        assert (
+            client.get(f"/api/communications/operations/{conversation['operationId']}").json()
+            == conversation
+        )
+
+        linked = next(
+            item for item in current["recentCommunications"] if item["id"] == conversation["id"]
+        )
+        assert linked["canUnlink"]
+        unlink = f"{link}/unlink"
+        removal = {"linkId": linked["linkId"], "reason": "Wrong association"}
+        assert client.post(unlink, json=removal).status_code == 204
+        assert client.post(unlink, json=removal).status_code == 204
+        assert client.get(path).json()["linkedCommunicationCount"] == 0
+        assert client.put(link).status_code == 204
+        assert client.post(unlink, json=removal).status_code == 204
+        assert client.get(path).json()["linkedCommunicationCount"] == 1
+
+        attachment = {
+            "entity_type": "owner_concern",
+            "entity_id": concern["id"],
+            "purpose": "supporting_document",
+            "idempotency_key": str(uuid4()),
+        }
+        upload = client.post(
+            "/api/files",
+            data=attachment,
+            files={"file": ("note.txt", b"Supporting note", "text/plain")},
+        )
+        assert upload.status_code == 201, upload.text
+        listed = client.get(f"/api/files/owner-concerns/{concern['id']}").json()
+        assert len(listed) == 1 and listed[0]["originalName"] == "note.txt"
+        assert client.get(f"/api/files/{listed[0]['fileId']}/content").content == b"Supporting note"
+        invalid = client.post(
+            "/api/files",
+            data=attachment | {"entity_id": str(uuid4()), "idempotency_key": str(uuid4())},
+            files={"file": ("unknown.txt", b"Invalid target", "text/plain")},
+        )
+        assert invalid.status_code == 409, invalid.text
+        assert client.get(f"/api/files/owner-concerns/{concern['id']}").json() == listed
+    context.workspace.open(integrity_check=True)

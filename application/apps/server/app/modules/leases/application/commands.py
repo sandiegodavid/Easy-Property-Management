@@ -14,6 +14,8 @@ LeaseCommandAction = Literal[
     "remove_participant",
     "execute",
     "ended",
+    "early_move_out",
+    "correct_move_out",
     "terminated",
     "void",
     "add_renewal_option",
@@ -27,7 +29,15 @@ LeaseCommandAction = Literal[
 ]
 COMMAND_ACTIONS = frozenset(LeaseCommandAction.__args__)
 TIMELINE_ACTIONS = frozenset(
-    {"execute", "ended", "terminated", "void", "complete_termination_case"}
+    {
+        "execute",
+        "early_move_out",
+        "correct_move_out",
+        "ended",
+        "terminated",
+        "void",
+        "complete_termination_case",
+    }
 )
 
 

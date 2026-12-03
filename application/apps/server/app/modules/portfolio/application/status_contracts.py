@@ -64,6 +64,7 @@ class SpaceStatusResponse(SpaceResponse):
     currentOccupancy: OccupancyPeriodResponse
     scheduledOccupancy: OccupancyPeriodResponse | None
     scheduledOccupancyTimeline: list[OccupancyPeriodResponse]
+    occupancyHistory: list[OccupancyPeriodResponse] = Field(default_factory=list)
     availability: AvailabilityResponse
     attentionReasons: list[AttentionReasonResponse]
     asOf: AwareDatetime

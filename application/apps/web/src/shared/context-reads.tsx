@@ -1,7 +1,9 @@
+import { InspectionWork } from "../workflows/inspection-work";
+import { ConcernNextStep } from "../workflows/concern-next-step";
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useId, useState } from "react";
 import type { ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "./home-navigation";
 import { api } from "@epm/contracts";
@@ -10,10 +12,9 @@ import { AsyncRegion } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { normalizeApiError } from "./mutations";
 import { SourceDetail } from "./source-detail";
-import { statusLabel } from "../workflows/portfolio-status";
-import { PageAsOf } from "./page-as-of";
+import { propertyStatusRefreshMs, statusLabel } from "../workflows/portfolio-status";
 import { leaseLastCoveredOn } from "./lease-dates";
-import { leaseStatusLabel } from "./leasing-status";
+import { hasCurrentLeaseOccupancy, leaseStatusLabel } from "./leasing-status";
 import { DisclosureHelp } from "./home-disclosure-help";
 import { formatHomeTemporal, formatHomeTime, formatScheduledTime } from "./home-time";
 import { ownershipShareLabel } from "./ownership-shares";
@@ -36,7 +37,10 @@ type SectionKind = Section["kind"];
 const ownerOverviewSections = new Set<SectionKind>(["tasks", "concerns", "coverage"]);
 const propertyOverviewSections = new Set<SectionKind>(["relationships", ...ownerOverviewSections]);
 type Scope = "current" | "former" | "all";
-type RentalUnit = { id: string; displayName: string; status: string };
+type RentalUnit = Pick<
+  Schema["SpaceStatusResponse"],
+  "id" | "displayName" | "status" | "currentOccupancy"
+>;
 const label = (value: string) =>
   value
     .replace(/([a-z])([A-Z])/g, (_: string, a: string, b: string) => `${a} ${b.toLowerCase()}`)
@@ -66,7 +70,7 @@ function rentalUnitStatusBadges(space: {
   const leasingLabel = unknownAvailability
     ? "Availability not set"
     : space.availability === "available_on" && space.availableOn
-      ? `${statusLabel(space.availability)} · ${space.availableOn}`
+      ? `${statusLabel(space.availability)} · ${formatDate(space.availableOn)}`
       : statusLabel(space.availability);
   const badges: { label: string; attention?: boolean }[] = [
     {
@@ -489,6 +493,85 @@ function CoveragePreview({ preview }: { preview: Schema["CoveragePreview"] }) {
     </div>
   );
 }
+function PropertyDirectoryFilter({
+  value,
+  state,
+  applyFilters,
+}: {
+  value: string;
+  state: "active" | "archived" | "all";
+  applyFilters: (form: HTMLFormElement) => void;
+}) {
+  const id = useId();
+  const { scope } = useWorkspace();
+  const properties = useInfiniteQuery({
+    queryKey: scope.key("property-directory-filter", state),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
+      readResult(
+        await api.GET("/api/properties", {
+          signal,
+          params: {
+            query: { status: state === "all" ? undefined : state, cursor: pageParam },
+          },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const choices = properties.data?.pages
+    .flatMap((page) => page.items)
+    .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  const missingSelected = Boolean(value) && !choices?.some((item) => item.id === value);
+  const selected = usePropertyRecord(value, missingSelected);
+  return (
+    <div className="maintenance-property-filter">
+      <label htmlFor={id}>Property</label>
+      <select
+        id={id}
+        name="propertyId"
+        value={value}
+        aria-busy={properties.isFetching}
+        onChange={(event) => {
+          event.stopPropagation();
+          const form = event.currentTarget.form;
+          if (form) applyFilters(form);
+        }}
+      >
+        <option value="">All properties</option>
+        {missingSelected && (
+          <option value={value}>
+            {selected.data?.displayName ??
+              (selected.isError ? "Property unavailable" : "Loading selected property…")}
+          </option>
+        )}
+        {choices?.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.displayName} · {item.addressLine1}, {item.city}
+            {item.status === "archived" ? " · Archived" : ""}
+          </option>
+        ))}
+      </select>
+      {properties.isError && (
+        <p role="alert">
+          Property choices are unavailable.{" "}
+          <button type="button" onClick={() => void properties.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {properties.hasNextPage && (
+        <button
+          type="button"
+          disabled={properties.isFetching}
+          onClick={() => void properties.fetchNextPage()}
+        >
+          Load more properties
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Directory({
   kind,
   headingAction,
@@ -507,7 +590,14 @@ export function Directory({
     ["current", "former", "all"] as const,
     "current",
   );
-  const query = { q: params.get("q") ?? "", limit: 50, cursor: params.get("cursor") ?? undefined };
+  const propertyId = kind === "property" ? (params.get("propertyId") ?? "") : "";
+  const query = {
+    q: propertyId ? "" : (params.get("q") ?? ""),
+    limit: 50,
+    cursor: params.get("cursor") ?? undefined,
+  };
+  const filteredRentals =
+    kind === "property" && !!(params.get("occupancy") || params.get("availability"));
   const filterKey = params.toString();
   const [searchDraft, setSearchDraft] = useState({ key: filterKey, value: query.q });
   const search = searchDraft.key === filterKey ? searchDraft.value : query.q;
@@ -516,10 +606,12 @@ export function Directory({
     new FormData(form).forEach((value, key) => {
       if (typeof value === "string" && value) next.set(key, value);
     });
+    if (next.has("propertyId")) next.delete("q");
     setParams(next, { replace: true, preventScrollReset: true, state: location.state as unknown });
   }
   const result = useQuery({
     queryKey: scope.key("directory", kind, params.toString()),
+    refetchInterval: kind === "property" && !query.cursor ? propertyStatusRefreshMs : false,
     queryFn: async ({ signal }) => {
       const response =
         kind === "property"
@@ -528,6 +620,7 @@ export function Directory({
               params: {
                 query: {
                   ...query,
+                  propertyId: propertyId || undefined,
                   status: state,
                   ownershipContext:
                     choice(
@@ -581,6 +674,18 @@ export function Directory({
     if (value) next.set("cursor", value);
     setParams(next);
   }
+  const hasActiveFilters =
+    Boolean(query.q) ||
+    state !== "active" ||
+    (kind === "property"
+      ? Boolean(
+          params.get("ownershipContext") ||
+          propertyId ||
+          params.get("occupancy") ||
+          params.get("availability") ||
+          params.get("needsAttention"),
+        )
+      : relationship !== "current" || (params.get("propertyState") ?? "active") !== "active");
   return (
     <>
       <div className="directory-heading">
@@ -601,16 +706,24 @@ export function Directory({
           applyFilters(event.currentTarget);
         }}
       >
-        <label>
-          {kind === "property" ? "Property name or address" : "Search owners"}
-          <input
-            name="q"
-            value={search}
-            placeholder={kind === "owner" ? "Search by name" : undefined}
-            onChange={(event) => setSearchDraft({ key: filterKey, value: event.target.value })}
-            maxLength={240}
-          />
-        </label>
+        {kind === "property" ? (
+          <>
+            <PropertyDirectoryFilter value={propertyId} state={state} applyFilters={applyFilters} />
+            {query.q && <input type="hidden" name="q" value={query.q} />}
+          </>
+        ) : (
+          <label>
+            Search owners
+            <input
+              type="search"
+              name="q"
+              value={search}
+              placeholder="Search by name"
+              onChange={(event) => setSearchDraft({ key: filterKey, value: event.target.value })}
+              maxLength={240}
+            />
+          </label>
+        )}
         <Select name="state" value={state} options={["active", "archived", "all"]} />
         {kind === "owner" ? (
           <>
@@ -650,17 +763,20 @@ export function Directory({
           </>
         )}
 
-        <button
-          type="button"
-          onClick={(event) => {
-            event.currentTarget.form?.reset();
-            setSearchDraft({ key: "", value: "" });
-            setParams({}, { replace: true, preventScrollReset: true });
-          }}
-        >
-          Clear filters
-        </button>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.currentTarget.form?.reset();
+              setSearchDraft({ key: "", value: "" });
+              setParams({}, { replace: true, preventScrollReset: true });
+            }}
+          >
+            Clear filters
+          </button>
+        )}
       </DynamicFilterForm>
+      {kind === "property" && query.q && <p>Search results for “{query.q}”</p>}
       {result.error ? (
         <ReadError
           error={result.error}
@@ -682,14 +798,19 @@ export function Directory({
                 : "owners"}
             {result.isFetching ? " · Refreshing…" : ""}
           </p>
-          <PageAsOf asOf={result.data.asOf} />
           {!result.data.items.length && (
             <p>
-              {kind === "owner" && !params.toString() ? (
+              {kind === "owner" && !hasActiveFilters ? (
                 <>
                   No owners yet.{" "}
                   <Link to="/properties?workflow=portfolio.property.create">Add a property</Link>{" "}
                   with a client owner to see them here.
+                </>
+              ) : kind === "property" && !hasActiveFilters ? (
+                <>
+                  No properties yet.{" "}
+                  <Link to="/properties?workflow=portfolio.property.create">Create a property</Link>{" "}
+                  to get started.
                 </>
               ) : (
                 "No matching records on this page."
@@ -806,12 +927,15 @@ export function Directory({
                     </section>
                     <section aria-label="Rental units">
                       <h4>
-                        {item.spaceCount} {item.spaceCount === 1 ? "Rental Unit" : "Rental Units"}
+                        {item.spaceCount} {filteredRentals ? "matching " : ""}
+                        {item.spaceCount === 1 ? "Rental Unit" : "Rental Units"}
                       </h4>
                       <ul className="property-card-unit-list">
                         {item.spaces.map((space) => (
                           <li key={space.id} className="property-card-unit-item">
-                            <strong>{space.displayName}</strong>
+                            <Link to={`/properties/${item.id}/units#rental-${space.id}`}>
+                              {space.displayName}
+                            </Link>
                             <span className="record-badges">
                               {rentalUnitStatusBadges(space).map((badge) => (
                                 <span
@@ -830,8 +954,9 @@ export function Directory({
                   </div>
                   {item.spaceCount > item.spaces.length && (
                     <p>
-                      Showing {item.spaces.length} of {item.spaceCount} rental units. Open the
-                      property for all rental units.
+                      Showing {item.spaces.length} of {item.spaceCount}{" "}
+                      {filteredRentals ? "matching " : ""}
+                      rental units. Open the property for all rental units.
                     </p>
                   )}
                   <CoveragePreview preview={item.coverage} />
@@ -963,7 +1088,7 @@ function LeaseTenants({
 function PropertyLeases({
   section,
   units,
-  canStart,
+  canStart: canManageProperty,
   leaseScope,
 }: {
   section: Schema["LeaseSection"];
@@ -975,12 +1100,31 @@ function PropertyLeases({
   const navigate = useNavigate();
   const location = useLocation();
   const groups = new Map(
-    units.map((unit) => [unit.id, { unit, leases: [] as Schema["LeaseItem"][] }]),
+    units.map((unit) => [
+      unit.id,
+      {
+        name: unit.displayName,
+        draftId: section.pastStartDrafts?.[unit.id],
+        priorLeaseId:
+          unit.currentOccupancy.sourceId &&
+          section.vacancyLeases?.[unit.currentOccupancy.sourceId] === "executed"
+            ? unit.currentOccupancy.sourceId
+            : null,
+        canStart:
+          canManageProperty &&
+          unit.status === "active" &&
+          !hasCurrentLeaseOccupancy(unit.currentOccupancy),
+        leases: [] as Schema["LeaseItem"][],
+      },
+    ]),
   );
   for (const lease of section.items ?? []) {
     if (!groups.has(lease.spaceId)) {
       groups.set(lease.spaceId, {
-        unit: { id: lease.spaceId, displayName: "Rental unit", status: "archived" },
+        name: "Rental unit",
+        draftId: undefined,
+        priorLeaseId: null,
+        canStart: false,
         leases: [],
       });
     }
@@ -997,52 +1141,66 @@ function PropertyLeases({
         <LeaseScopeFilter value={leaseScope} />
       </div>
       <div className="property-lease-groups">
-        {[...groups.values()].map(({ unit, leases }) => (
-          <section
-            className="property-lease-group"
-            key={unit.id}
-            aria-label={`Leases for ${unit.displayName}`}
-          >
-            <header className="property-space-title-row">
-              <h4>{unit.displayName}</h4>
-              {canStart && unit.status === "active" && (
-                <button
-                  type="button"
-                  disabled={!scope.canWrite}
-                  onClick={() => {
-                    void navigate(`/leasing?workflow=lease.create&spaceId=${unit.id}`, {
-                      state: { returnTo: location.pathname + location.search },
-                    });
-                  }}
-                >
-                  Start lease draft
-                </button>
+        {[...groups.entries()].map(
+          ([unitId, { name, canStart, draftId, priorLeaseId, leases }]) => (
+            <section
+              className="property-lease-group"
+              key={unitId}
+              aria-label={`Leases for ${name}`}
+            >
+              <header className="property-space-title-row">
+                <h4>{name}</h4>
+                {canStart && draftId && scope.canWrite && (
+                  <Link className="button-link" to={`/leases/${draftId}`}>
+                    Continue draft
+                  </Link>
+                )}
+                {canStart && !draftId && (
+                  <button
+                    type="button"
+                    disabled={!scope.canWrite}
+                    onClick={() => {
+                      void navigate(`/leasing?workflow=lease.create&spaceId=${unitId}`, {
+                        state: { returnTo: location.pathname + location.search },
+                      });
+                    }}
+                  >
+                    Start lease draft
+                  </button>
+                )}
+              </header>
+              {priorLeaseId && (
+                <p>
+                  Move-out is recorded.{" "}
+                  <Link to={`/leases/${priorLeaseId}#move-out`}>Review the prior lease</Link> and
+                  finish its ending before signing a new lease.
+                </p>
               )}
-            </header>
-            {!leases.length && <p>No matching leases on this page.</p>}
-            <ul className="context-item-cards">
-              {leases.map((lease) => (
-                <li key={lease.id}>
-                  <div className="property-lease-card-header">
-                    <div className="property-lease-badges">
-                      <span className="record-pill">{leaseStatusLabel(lease.status)}</span>
-                      <span className="record-pill">{label(lease.leaseKind)}</span>
+              {!leases.length && <p>No matching leases on this page.</p>}
+              <ul className="context-item-cards">
+                {leases.map((lease) => (
+                  <li key={lease.id}>
+                    <div className="property-lease-card-header">
+                      <div className="property-lease-badges">
+                        <span className="record-pill">{leaseStatusLabel(lease.status)}</span>
+                        <span className="record-pill">{label(lease.leaseKind)}</span>
+                      </div>
+                      <Link to={`/leases/${lease.id}`}>View lease</Link>
                     </div>
-                    <Link to={`/leases/${lease.id}`}>View lease</Link>
-                  </div>
-                  <p>
-                    Contract: {formatDate(lease.contractStartsOn)} through{" "}
-                    {lease.contractEndsOn
-                      ? formatDate(leaseLastCoveredOn(lease.contractEndsOn)!)
-                      : "ongoing"}
-                  </p>
-                  {lease.actualMoveOutOn && <p>Move-out: {lease.actualMoveOutOn}</p>}
-                  <LeaseTenants lease={lease} showLink={false} />
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
+                    <p>
+                      Contract: {formatDate(lease.contractStartsOn)} through{" "}
+                      {lease.contractEndsOn
+                        ? formatDate(leaseLastCoveredOn(lease.contractEndsOn)!)
+                        : "ongoing"}
+                    </p>
+                    {lease.actualMoveOutOn && <p>Move-out: {lease.actualMoveOutOn}</p>}
+                    <LeaseTenants lease={lease} showLink={false} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ),
+        )}
       </div>
     </>
   );
@@ -1167,6 +1325,16 @@ function OwnerProperties({ section }: { section: Schema["PropertySection"] }) {
                     <span className="record-pill">{label(item.ownership.relationshipState)}</span>
                   )}
                   {item.status === "archived" && <span className="record-pill">Archived</span>}
+                  {item.status === "active" && (
+                    <CommandLinks
+                      keys={["portfolio.ownerships.replace"]}
+                      target={item.id}
+                      labels={{ "portfolio.ownerships.replace": "Change ownership" }}
+                      title={`Ownership actions for ${item.displayName}`}
+                      asButtons
+                      collapsible={false}
+                    />
+                  )}
                 </div>
               </header>
               {item.ownership && <OwnershipPeriodFacts period={item.ownership} />}
@@ -1271,7 +1439,27 @@ function SectionContents({
         <dl className="property-money-metrics">
           {summary.metrics.map((metric) => (
             <div key={metric.metric}>
-              <dt>{label(metric.metric)}</dt>
+              <dt>
+                {propertyContext &&
+                [
+                  "rent_received",
+                  "expenses_paid",
+                  "expense_refunds_received",
+                  "net_recorded_expenses",
+                  "recorded_deposit_obligation",
+                  "late_fees_received",
+                  "operating_receipts",
+                  "operating_receipts_less_net_expenses",
+                ].includes(metric.metric) ? (
+                  <Link
+                    to={`/money?${new URLSearchParams({ tab: "reporting", propertyId: viewAll.subjectId, fromOn, throughOn, propertyState: "all", metric: metric.metric.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()) })}`}
+                  >
+                    {label(metric.metric)}
+                  </Link>
+                ) : (
+                  label(metric.metric)
+                )}
+              </dt>
               <dd>
                 {metric.amount} {summary.currency_code}
               </dd>
@@ -1429,6 +1617,11 @@ function SectionContents({
                 )}
               </dl>
             )}
+            {"concernType" in item && ["open", "in_progress"].includes(item.status) && (
+              <p>
+                <strong>Next step</strong> <ConcernNextStep value={item} />
+              </p>
+            )}
             {"target" in item && !("leaseKind" in item) && !("ownerKind" in item) && (
               <WorkSourceLink
                 target={item.target}
@@ -1513,7 +1706,18 @@ function OverviewSection({
   );
   return (
     <section id={initial.kind} aria-label={`${heading} section`} className="context-section">
-      {initial.kind === "money" && <MoneyPeriodFilter query={query} />}
+      {initial.kind === "money" && (
+        <>
+          {kind === "owner" && (
+            <div className="owners-heading-actions">
+              <Link className="button-link" to={`/money?tab=reports&ownerId=${id}`}>
+                View owner rent reports
+              </Link>
+            </div>
+          )}
+          <MoneyPeriodFilter query={query} />
+        </>
+      )}
       {initial.kind === "communications" && (
         <div className="owners-heading-actions">
           <Link
@@ -1561,19 +1765,24 @@ function OverviewSection({
                     />
                   )}
                 </div>
-              ) : kind === "owner" && section.kind === "concerns" ? (
+              ) : section.kind === "concerns" ? (
                 <div className="owners-heading-actions">
                   <Link
                     className="concern-create-link"
-                    to={`/maintenance?workflow=owner_concern.create&ownerId=${id}`}
+                    to={`/maintenance?workflow=owner_concern.create&${kind === "owner" ? "ownerId" : "propertyId"}=${id}`}
                   >
                     Record concern
                   </Link>
-                  <Link to={`/maintenance?tab=concerns&ownerId=${id}`}>View all concerns</Link>
+                  <Link
+                    to={`/maintenance?tab=concerns&${kind === "owner" ? "ownerId" : "propertyId"}=${id}`}
+                  >
+                    {kind === "owner" ? "View owner concerns" : "View property concerns"}
+                  </Link>
                 </div>
               ) : kind === "owner" && section.kind === "tasks" ? (
                 <div className="owners-heading-actions">
                   <Link
+                    className="button-link"
                     to={`/tasks?workflow=task.create&relatedEntityType=party&relatedEntityId=${id}`}
                   >
                     Add task
@@ -1799,7 +2008,7 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
               Refreshing…
             </span>
           )}
-          <PageAsOf asOf={result.data.asOf} />
+          {kind === "property" && tab === "leases" && <InspectionWork key={id} propertyId={id} />}
           {kind === "property" && tab === "overview" && (
             <div
               className="property-overview-status"
@@ -1826,6 +2035,11 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
                           {badge.label}
                         </span>
                       ))}
+                      {firstSpace.attentionReasons.length > 0 && (
+                        <Link to={`/properties/${id}/units`}>
+                          Update occupancy &amp; availability
+                        </Link>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -1857,9 +2071,14 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
                         </dl>
                       </div>
                       {suiteCounts.needsAttentionCount > 0 && (
-                        <span className="record-pill" data-attention="true">
-                          Needs review
-                        </span>
+                        <div className="record-badges">
+                          <span className="record-pill" data-attention="true">
+                            Needs review
+                          </span>
+                          <Link to={`/properties/${id}/units`}>
+                            Update occupancy &amp; availability
+                          </Link>
+                        </div>
                       )}
                     </>
                   )}
@@ -1888,6 +2107,22 @@ export function ContextOverview({ kind, tab = "overview" }: { kind: Kind; tab?: 
                   collapsible={false}
                   asButtons
                 />
+                {property.data.status === "active" && scope.canWrite && (
+                  <>
+                    <Link
+                      className="button-link"
+                      to={`/money?workflow=finance.expense.create&propertyId=${id}`}
+                    >
+                      Record expense
+                    </Link>
+                    <Link
+                      className="button-link"
+                      to={`/tasks?workflow=task.create&relatedEntityType=property&relatedEntityId=${id}`}
+                    >
+                      Add task
+                    </Link>
+                  </>
+                )}
               </div>
               <dl className="ui-facts">
                 <div>

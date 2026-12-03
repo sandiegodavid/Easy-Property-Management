@@ -81,6 +81,8 @@ class LeaseCreateRequest(LeaseCommandRequest):
     initialTerm: TermRequest
     participants: list[ParticipantRequest] = Field(min_length=1)
     notes: str | None = Field(None, max_length=4000)
+    predecessorLeaseId: UUID | None = None
+    renewalOptionId: UUID | None = None
 
 
 class LeasePatchRequest(LeaseCommandRequest):
@@ -110,6 +112,11 @@ class ExecuteRequest(TimelineConfirmationRequest):
 
 class EndRequest(TimelineConfirmationRequest):
     actualMoveOutOn: date
+
+
+class CorrectMoveOutRequest(TimelineConfirmationRequest):
+    actualMoveOutOn: date | None
+    reason: str = Field(min_length=1, max_length=1000)
 
 
 class TerminateRequest(EndRequest):
@@ -152,7 +159,7 @@ class TerminationAcceptRequest(ConfirmationRequest, LeaseCommandRequest):
 
 
 class TerminationCasePatchRequest(LeaseCommandRequest):
-    status: Literal["under_review", "withdrawn", "declined"]
+    status: Literal["under_review", "withdrawn", "declined", "withdraw_replacement"]
     operatorNotes: str | None = Field(None, max_length=4000)
 
 
@@ -212,6 +219,7 @@ class RenewalRequest(LeaseCommandRequest):
 
 class RenewalDecisionRequest(LeaseCommandRequest):
     status: Literal["exercised", "declined", "expired", "withdrawn"] | None = None
+    correctDecision: StrictBool = False
     decidedOn: date | None = None
     proposedStartsOn: date | None = None
     proposedEndsOn: date | None = None
@@ -227,9 +235,12 @@ class RenewalDecisionRequest(LeaseCommandRequest):
             raise ValueError("Renewal status cannot be null")
         if (self.status is None) != (self.decidedOn is None):
             raise ValueError("A renewal decision requires both status and decidedOn")
+        if self.correctDecision and self.status is None:
+            raise ValueError("A correction requires a renewal decision")
         if self.status is not None and self.model_fields_set - {
             "status",
             "decidedOn",
+            "correctDecision",
             "notes",
             "expectedLeaseRevision",
             "idempotencyKey",
@@ -336,6 +347,8 @@ class TimelineLeaseResponse(LeaseMutationResponse):
 
     revision: StrictInt = Field(ge=0)
     operationId: UUID
+    recordedAfterMoveIn: StrictBool | None = None
+    earlyMoveOutOn: date | None = None
 
 
 class LeaseOperationReceipt(Contract):
@@ -352,6 +365,48 @@ class LeaseOperationReceipt(Contract):
     response: TimelineLeaseResponse | LeaseMutationResponse | TerminationCaseMutationResponse
 
 
+class LeaseSigningIssue(Contract):
+    code: str
+    message: str
+    partyIds: list[UUID]
+
+
+class ExistingLeaseOccupancy(Contract):
+    status: Literal["unrecorded", "unknown", "occupied", "vacant"]
+    startsOn: date | None
+    endsOn: date | None
+
+
+class LeaseSuccessor(Contract):
+    id: UUID
+    status: Literal["draft", "executed", "ended", "terminated", "void"]
+    startsOn: date
+    continuous: bool = False
+    renewalOptionId: UUID | None = None
+
+
+class LeaseActionReadiness(Contract):
+    leaseRevision: StrictInt
+    spaceRevision: StrictInt | None
+    effectiveLocalDate: date
+    signingIssues: list[LeaseSigningIssue]
+    correctionBlocker: str | None
+    voidBlocker: str | None
+    existingBlocker: str | None
+    existingOccupancy: ExistingLeaseOccupancy | None
+    existingRecordedAt: AwareDatetime | None
+    predecessorId: UUID | None
+    renewalOptionId: UUID | None
+    successor: LeaseSuccessor | None
+    continuityStartsOn: date | None = None
+    earlyMoveOutOn: date | None = None
+    canRecordEarlyMoveOut: bool = False
+    moveOutBlocker: str | None = None
+    moveOutCorrectionBlocker: str | None = None
+    renewalDecisionNotes: dict[str, str | None] = Field(default_factory=dict)
+    voidedSuccessors: list[LeaseSuccessor] = Field(default_factory=list)
+
+
 class LeaseDirectoryItem(Contract):
     id: UUID
     spaceId: UUID
@@ -362,6 +417,11 @@ class LeaseDirectoryItem(Contract):
     status: Literal["draft", "executed", "ended", "terminated", "void"]
     contractStartsOn: date
     contractEndsOn: date | None
+    occupancyStartsOn: date
+    occupancyState: Literal["none", "scheduled", "current", "ended"]
+    primaryPartyId: UUID | None
+    reviewOn: date | None
+    reviewLabel: str | None
     leaseRevision: StrictInt = Field(ge=0)
 
 
@@ -461,6 +521,7 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
         property_id: UUID | None = Query(None, alias="propertyId"),
         tenant_party_id: UUID | None = Query(None, alias="tenantPartyId"),
         space_id: UUID | None = Query(None, alias="spaceId"),
+        review_due: bool = Query(False, alias="reviewDue"),
         cursor: str | None = Query(None, max_length=4096),
         limit: int = Query(25, ge=1, le=100),
     ):
@@ -473,6 +534,7 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
                 tenant_party_id=None if tenant_party_id is None else str(tenant_party_id),
                 space_id=None if space_id is None else str(space_id),
                 cursor=cursor,
+                review_due=review_due,
                 limit=limit,
             )
         )
@@ -507,6 +569,15 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
     def get(lease_id: UUID):
         ready()
         return invoke(lambda: service.get(str(lease_id)))
+
+    @leases.get(
+        "/{lease_id}/action-readiness",
+        response_model=LeaseActionReadiness,
+        operation_id="getLeaseActionReadiness",
+    )
+    def action_readiness(lease_id: UUID):
+        ready()
+        return invoke(lambda: service.action_readiness(str(lease_id)))
 
     @leases.patch("/{lease_id}", response_model=LeaseMutationResponse, operation_id="leasePatch")
     def patch(lease_id: UUID, data: LeasePatchRequest):
@@ -609,6 +680,43 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             lambda: service.execute(
                 str(lease_id),
                 executed_on=data.executedOn,
+                confirmed=data.confirmed,
+                expected_revision=data.expectedRevision,
+                expected_lease_revision=data.expectedLeaseRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @leases.post(
+        "/{lease_id}/early-move-out",
+        response_model=TimelineLeaseResponse,
+        operation_id="leaseEarlyMoveOut",
+    )
+    def early_move_out(lease_id: UUID, data: EndRequest):
+        ready(True)
+        return invoke(
+            lambda: service.record_early_move_out(
+                str(lease_id),
+                actual_move_out_on=data.actualMoveOutOn,
+                confirmed=data.confirmed,
+                expected_revision=data.expectedRevision,
+                expected_lease_revision=data.expectedLeaseRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @leases.post(
+        "/{lease_id}/correct-move-out",
+        response_model=TimelineLeaseResponse,
+        operation_id="leaseCorrectMoveOut",
+    )
+    def correct_move_out(lease_id: UUID, data: CorrectMoveOutRequest):
+        ready(True)
+        return invoke(
+            lambda: service.correct_move_out(
+                str(lease_id),
+                actual_move_out_on=data.actualMoveOutOn,
+                reason=data.reason,
                 confirmed=data.confirmed,
                 expected_revision=data.expectedRevision,
                 expected_lease_revision=data.expectedLeaseRevision,
@@ -722,6 +830,7 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
                     status=data.status,
                     decided_on=data.decidedOn,
                     notes=data.notes,
+                    correct_decision=data.correctDecision,
                     expected_revision=data.expectedLeaseRevision,
                     idempotency_key=data.idempotencyKey,
                 )
@@ -898,4 +1007,6 @@ def _create_command(data: LeaseCreateRequest) -> LeaseCreateCommand:
         _term_command(data.initialTerm),
         tuple(_participant_command(item) for item in data.participants),
         data.notes,
+        str(data.predecessorLeaseId) if data.predecessorLeaseId else None,
+        str(data.renewalOptionId) if data.renewalOptionId else None,
     )

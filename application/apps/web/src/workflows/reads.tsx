@@ -23,6 +23,8 @@ function historyValue(key: string, value: unknown) {
 function historySummary(event: Record<string, unknown>) {
   const before = record(event.before);
   const after = record(event.after);
+  if (event.action === "conversation_linked" || event.action === "conversation_unlinked")
+    return `${event.action === "conversation_linked" ? "Linked" : "Unlinked"} conversation: ${scalar(after.communicationSubject)}`;
   const changes = [
     "displayName",
     "status",
@@ -103,11 +105,13 @@ export function History({
   kind,
   id,
   snapshotFields,
+  summary = "History",
   presentation = "timeline",
 }: {
   kind: string;
   id: string;
   snapshotFields?: string[];
+  summary?: string;
   presentation?: "timeline";
 }) {
   const { scope } = useWorkspace();
@@ -132,7 +136,7 @@ export function History({
       className={timeline ? "property-history" : undefined}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary>History</summary>
+      <summary>{summary}</summary>
       {timeline && open && (
         <p className="property-history-intro">Recorded changes, newest first.</p>
       )}
@@ -153,7 +157,25 @@ export function History({
                   ? "You"
                   : label(scalar(event.actorKind).replaceAll("_", " "))}
               </p>
-              {!!event.reason && <p className="property-history-reason">{scalar(event.reason)}</p>}
+              {kind === "owner_concern"
+                ? ["reopenReason", "resolutionSummary", "dismissalReason", "unlinkReason"].map(
+                    (key) => {
+                      const before = record(event.before)[key];
+                      const after = record(event.after)[key];
+                      return after && before !== after ? (
+                        <p key={key} className="property-history-reason">
+                          {scalar(after)}
+                        </p>
+                      ) : null;
+                    },
+                  )
+                : !!event.reason && (
+                    <p className="property-history-reason">
+                      {kind === "space_availability"
+                        ? label(scalar(event.reason).replaceAll("_", " "))
+                        : scalar(event.reason)}
+                    </p>
+                  )}
             </>
           ) : (
             <Facts value={event} fields={["action", "occurredAt", "actorKind", "reason"]} />
@@ -164,7 +186,9 @@ export function History({
                 <summary>{phase === "before" ? "Before change" : "After change"}</summary>
                 <Facts
                   value={event[phase]}
-                  verbatim={!!snapshotFields}
+                  verbatim={
+                    !!snapshotFields && kind !== "owner_concern" && kind !== "space_availability"
+                  }
                   fields={Object.keys(record(event[phase])).filter((key) =>
                     (
                       snapshotFields ?? [

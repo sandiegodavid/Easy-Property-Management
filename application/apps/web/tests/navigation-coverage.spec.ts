@@ -1,7 +1,7 @@
 // Navigation coverage for shell and workspace paths the topical suites reach
 // only by deep link, or not at all: the sidebar tour, the search entry and
-// its shortcut, the skip link, owner workspace tabs, the property documents
-// tab, Money tab clicks, owners directory search, and the settings index.
+// its shortcut, the skip link, owner and property workspace tabs, Money tab
+// clicks, owners directory search, and the settings index.
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
 
@@ -298,9 +298,9 @@ test("owner contact actions return to Details with the saved changes", async ({
   );
 });
 
-test("property documents tab opens the documents section", async ({ page, request }) => {
+test("property navigation lists the available property sections", async ({ page, request }) => {
   const property = await post<Schema["PropertyMutationResponse"]>(request, "/api/properties", {
-    displayName: `Documents tab ${crypto.randomUUID().slice(0, 8)}`,
+    displayName: `Property tabs ${crypto.randomUUID().slice(0, 8)}`,
     addressLine1: "10 Maple Street",
     city: "Portland",
     region: "OR",
@@ -320,8 +320,6 @@ test("property documents tab opens the documents section", async ({ page, reques
     "Money",
     "Maintenance",
     "Conversations",
-    "Documents",
-    "Property setup",
   ]);
   for (const [section, label] of [
     ["overview", "Overview"],
@@ -330,51 +328,42 @@ test("property documents tab opens the documents section", async ({ page, reques
     ["money", "Money"],
     ["maintenance", "Maintenance"],
     ["conversations", "Conversations"],
-    ["documents", "Documents"],
-    ["setup", "Property setup"],
   ])
     await expect(tabs.getByRole("link", { name: label, exact: true })).toHaveAttribute(
       "href",
       new RegExp(`^/properties/${property.id}/${section}(\\?|$)`),
     );
-  await tabs.getByRole("link", { name: "Documents", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/properties/${property.id}/documents([?#]|$)`));
-  await expect(tabs.getByRole("link", { name: "Documents", exact: true })).toHaveAttribute(
+  await expect(tabs.getByRole("link", { name: "Overview", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
-  );
-  const documents = page.getByRole("region", { name: "documents availability", exact: true });
-  await expect(documents.getByRole("status")).toHaveText(
-    "This workflow is scheduled for a later UI slice. No records have been loaded.",
   );
 });
 
 test("Money views tabs switch sections by click and mark the active tab", async ({ page }) => {
   await page.goto("/money");
   const views = page.getByRole("navigation", { name: "Money views", exact: true });
-  for (const [label, tab] of [
-    ["Expenses", "expenses"],
-    ["Deposits", "deposits"],
-    ["Scheduled checks", "checks"],
-    ["Owner reports", "reports"],
-    ["Expense categories", "categories"],
-    ["Received rent", "receipts"],
-    ["Rent", "rent"],
+  const rentViews = page.getByRole("navigation", { name: "Rent views", exact: true });
+  const expenseViews = page.getByRole("navigation", { name: "Expense views", exact: true });
+
+  for (const [nav, label, tab, region] of [
+    [rentViews, "Late fees", "late_fees", "Late fees queue"],
+    [rentViews, "Scheduled checks", "checks", "Scheduled checks records"],
+    [rentViews, "Owner-reported rent", "reports", "Owner reports records"],
+    [rentViews, "Rent periods", "rent", "Rent records"],
+    [views, "Expenses", "expenses", "Expenses records"],
+    [expenseViews, "Categories", "categories", "Expense categories records"],
+    [views, "Deposits", "deposits", "Deposits records"],
   ] as const) {
-    await views.getByRole("link", { name: label, exact: true }).click();
+    const link = nav.getByRole("link", { name: label, exact: true });
+    await link.click();
     await expect(page).toHaveURL(new RegExp(`[?&]tab=${tab}(&|$)`));
-    await expect(page.getByRole("region", { name: `${label} records`, exact: true })).toBeVisible();
-    await expect(views.getByRole("link", { name: label, exact: true })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(page.getByRole("region", { name: region, exact: true })).toBeVisible();
+    await expect(link).toHaveAttribute("aria-current", "page");
   }
-  await views.getByRole("link", { name: "Reporting", exact: true }).click();
+  const reports = views.getByRole("link", { name: "Reports", exact: true });
+  await reports.click();
   await expect(page).toHaveURL(/[?&]tab=reporting(&|$)/);
-  await expect(views.getByRole("link", { name: "Reporting", exact: true })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await expect(reports).toHaveAttribute("aria-current", "page");
 });
 
 test("owners directory search narrows to the matching owner and opens its overview", async ({

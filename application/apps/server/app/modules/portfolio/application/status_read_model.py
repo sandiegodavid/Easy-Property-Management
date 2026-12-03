@@ -36,16 +36,14 @@ def space_status_view(
     *,
     effective_on: str,
 ) -> dict[str, object]:
-    current = next(
-        (
-            item
-            for item in periods
-            if item.record_state == "valid"
-            and item.starts_on <= effective_on
-            and (item.ends_on is None or item.ends_on > effective_on)
-        ),
-        None,
-    )
+    candidates = [
+        item
+        for item in periods
+        if item.record_state == "valid"
+        and item.starts_on <= effective_on
+        and (item.ends_on is None or item.ends_on > effective_on)
+    ]
+    current = candidates[0] if candidates else None
     scheduled = sorted(
         (
             item
@@ -67,7 +65,11 @@ def space_status_view(
         availability_view["availabilityStatus"] = "available_now"
         availability_view["effectiveStatus"] = "available_now"
     attention_reasons = []
-    if current.occupancy_status == "unknown":
+    current_view = current.to_dict()
+    if len(candidates) > 1:
+        current_view["occupancyStatus"] = "unknown"
+        attention_reasons.append({"code": "source_conflict", "resolution": "review_source"})
+    elif current.occupancy_status == "unknown":
         attention_reasons.append({"code": "occupancy_unknown", "resolution": "classify_occupancy"})
     if availability.availability_status == "unknown":
         attention_reasons.append(
@@ -75,9 +77,17 @@ def space_status_view(
         )
     return {
         **space.to_dict(),
-        "currentOccupancy": current.to_dict(),
+        "currentOccupancy": current_view,
         "scheduledOccupancy": None if not scheduled else scheduled[0].to_dict(),
         "scheduledOccupancyTimeline": [item.to_dict() for item in scheduled],
+        "occupancyHistory": [
+            item.to_dict()
+            for item in sorted(
+                periods, key=lambda period: (period.starts_on, period.created_at), reverse=True
+            )
+            if item.record_state != "valid"
+            or (current.id != item.id and item.starts_on <= effective_on)
+        ],
         "availability": availability_view,
         "attentionReasons": attention_reasons,
     }

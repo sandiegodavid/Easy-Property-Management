@@ -1,9 +1,8 @@
 import { MoneyMoreFilters } from "./money-more-filters";
 import { MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { record, scalar, workflows, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -340,16 +339,19 @@ export function DepositContext({
       )}
       {formKey === "finance.deposit_settlement.create" && (
         <section aria-label="Settlement timing">
-          {account.actualMoveOutOn ? (
+          {!!account.actualMoveOutOn && (
             <p>Move-out recorded for {formatDate(scalar(account.actualMoveOutOn))}.</p>
-          ) : (
-            account.leaseStatus !== "void" && (
-              <p>Move-out has not been recorded. Confirm and explain any early settlement.</p>
-            )
           )}
+          {!["ended", "terminated", "void"].includes(scalar(account.leaseStatus)) ||
+          (account.leaseStatus !== "void" && !account.actualMoveOutOn) ? (
+            <p>
+              If the tenant has moved out, record move-out on the lease first. To prepare the
+              settlement early, confirm the timing and give a reason below.
+            </p>
+          ) : null}
           <p>
-            Enter the settlement deadline you are using. If it falls before move-out, confirm the
-            timing and record the reason.
+            After saving the draft, you can review the receipts and add any deductions, credits, and
+            evidence.
           </p>
         </section>
       )}
@@ -383,11 +385,18 @@ export function DepositContext({
           )}
         </section>
       )}
-      {formKey === "finance.deposit_settlement.complete" && settlement?.refundDue === "0.00" && (
-        <p>Confirm that no refund is due to complete this settlement.</p>
+      {formKey === "finance.deposit_settlement.complete" && settlement && (
+        <p>
+          {settlement.refundDue === "0.00"
+            ? "Confirm that no refund is due. Completing the settlement closes it without recording a payment."
+            : "Check that the recorded refunds match the approved amount. Complete the settlement to close it."}
+        </p>
       )}
       {formKey === "finance.deposit_settlement.approve" && settlement && (
-        <DepositSettlementBalance settlement={settlement} />
+        <DepositSettlementBalance
+          settlement={settlement}
+          deductionsHref={moneyRecordUrl("settlement", scalar(settlement.id))}
+        />
       )}
       {formKey === "finance.deposit_settlement.approve" &&
         lines("deductions")
@@ -456,7 +465,7 @@ export function DepositContext({
       {formKey === "finance.deposit_settlement.void" && (
         <p>
           Voiding this settlement keeps the original in history. Any payments already refunded still
-          count.
+          count. After voiding, review the deposit account to see whether a replacement is needed.
         </p>
       )}
       {candidates.length > 0 && (
@@ -549,7 +558,15 @@ export function DepositEvidenceArchive() {
   if (!target || !accountId || !settlementId)
     return <p role="alert">Select evidence from its deposit settlement.</p>;
   if (context.isPending) return <p role="status">Loading deposit evidence association…</p>;
-  if (context.error) return <p role="alert">{context.error.message}</p>;
+  if (context.error)
+    return (
+      <div role="alert">
+        <p>{context.error.message}</p>
+        <button type="button" onClick={() => void context.refetch()}>
+          Retry evidence association
+        </button>
+      </div>
+    );
   const link = context.data;
   return (
     <>
@@ -581,47 +598,52 @@ export function DepositEvidenceArchive() {
 
 export function DepositFilters() {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const [moreOpened, setMoreOpened] = useState(false);
   const propertyId = params.get("propertyId") ?? "";
   const leaseId = params.get("leaseId") ?? "";
+  function apply(next: URLSearchParams) {
+    setParams(next, {
+      replace: true,
+      preventScrollReset: true,
+      flushSync: true,
+      state: location.state as unknown,
+    });
+  }
+  function update(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    next.delete("cursor");
+    next.delete("depositPages");
+    if (key === "propertyId") next.delete("spaceId");
+    if (key === "deadlineState") {
+      next.delete("dueWithinDays");
+      if (value === "soon") {
+        next.delete(key);
+        next.set("dueWithinDays", "7");
+        apply(next);
+        return;
+      }
+    }
+    if (value) next.set(key, value);
+    else next.delete(key);
+    apply(next);
+  }
   return (
-    <DynamicFilterForm
-      key={`deposit-filters:${propertyId}:${leaseId}`}
-      className="money-directory-filters"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget),
-          next = new URLSearchParams(params);
-        for (const key of ["spaceId", "queueStage", "settlementStatus", "unresolvedBalance"]) {
-          const value = data.get(key);
-          if (typeof value === "string" && value) next.set(key, value);
-          else next.delete(key);
-        }
-        const deadline = data.get("deadlineChoice");
-        next.delete("deadlineState");
-        next.delete("dueWithinDays");
-        if (deadline === "soon") next.set("dueWithinDays", "7");
-        else if (typeof deadline === "string" && deadline) next.set("deadlineState", deadline);
-        next.delete("cursor");
-        next.delete("depositPages");
-        setParams(next, { replace: true, preventScrollReset: true });
-      }}
-    >
+    <div className="money-directory-filters">
       {!leaseId && (
         <MoneyPropertySelect
+          searchable
           value={propertyId}
-          onSelect={(id) => {
-            const next = new URLSearchParams(params);
-            if (id) next.set("propertyId", id);
-            else next.delete("propertyId");
-            for (const key of ["spaceId", "cursor", "depositPages"]) next.delete(key);
-            setParams(next, { replace: true, preventScrollReset: true });
-          }}
+          onSelect={(id) => update("propertyId", id)}
         />
       )}
       <label>
         Next step
-        <select name="queueStage" defaultValue={params.get("queueStage") ?? ""}>
+        <select
+          name="queueStage"
+          value={params.get("queueStage") ?? ""}
+          onChange={(event) => update("queueStage", event.target.value)}
+        >
           <option value="">All accounts</option>
           {depositQueueStages.map(({ value, label }) => (
             <option key={value} value={value}>
@@ -634,9 +656,8 @@ export function DepositFilters() {
         Settlement deadline
         <select
           name="deadlineChoice"
-          defaultValue={
-            params.get("dueWithinDays") === "7" ? "soon" : (params.get("deadlineState") ?? "")
-          }
+          onChange={(event) => update("deadlineState", event.target.value)}
+          value={params.get("dueWithinDays") === "7" ? "soon" : (params.get("deadlineState") ?? "")}
         >
           <option value="">Any deadline</option>
           <option value="overdue">Overdue</option>
@@ -656,7 +677,11 @@ export function DepositFilters() {
         ].map(([key, label, options]) => (
           <label key={key as string}>
             {label as string}
-            <select name={key as string} defaultValue={params.get(key as string) ?? ""}>
+            <select
+              name={key as string}
+              value={params.get(key as string) ?? ""}
+              onChange={(event) => update(key as string, event.target.value)}
+            >
               <option value="">Any</option>
               {(options as string[]).map((option) => (
                 <option key={option} value={option}>
@@ -670,23 +695,22 @@ export function DepositFilters() {
             </select>
           </label>
         ))}
-        <MoneySpaceFilter enabled={moreOpened} />
+        <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
       </MoneyMoreFilters>
       <button
         type="button"
         onClick={() => {
           const next = new URLSearchParams({ tab: "deposits" });
-          for (const key of ["leaseId", "ownerId"]) {
+          for (const key of ["leaseId", "propertyId", "ownerId"]) {
             const value = params.get(key);
             if (value) next.set(key, value);
           }
-          if (params.has("ownerId") && propertyId) next.set("propertyId", propertyId);
-          setParams(next, { replace: true, preventScrollReset: true });
+          apply(next);
         }}
       >
         Clear filters
       </button>
-    </DynamicFilterForm>
+    </div>
   );
 }
 
@@ -980,6 +1004,7 @@ export function DepositRefundFields({
               })
             }
             showChangeControls={false}
+            fieldHints={{ paidOn: "Use the date you sent the refund." }}
           />
         </div>
       </section>
@@ -1514,10 +1539,10 @@ export function DepositReceiptFields({
 
 function SettlementApprovalBlockers({
   settlement,
-  linkToDeductions = false,
+  deductionsHref,
 }: {
   settlement: Record<string, unknown>;
-  linkToDeductions?: boolean;
+  deductionsHref?: string;
 }) {
   const blockers = Array.isArray(settlement.approvalBlockers)
     ? settlement.approvalBlockers.map(record)
@@ -1529,10 +1554,18 @@ function SettlementApprovalBlockers({
       <ul>
         {blockers.map((blocker, index) => (
           <li key={index}>
-            {linkToDeductions && blocker.deductionId ? (
-              <a href={`#deduction-${scalar(blocker.deductionId)}`}>
-                {scalar(blocker.description)}
-              </a>
+            {blocker.deductionId ? (
+              deductionsHref ? (
+                <SourceWorkflowLink
+                  to={`${deductionsHref}#deduction-${scalar(blocker.deductionId)}`}
+                >
+                  {scalar(blocker.description)}
+                </SourceWorkflowLink>
+              ) : (
+                <a href={`#deduction-${scalar(blocker.deductionId)}`}>
+                  {scalar(blocker.description)}
+                </a>
+              )
             ) : (
               <strong>{scalar(blocker.description)}</strong>
             )}
@@ -1545,7 +1578,13 @@ function SettlementApprovalBlockers({
   );
 }
 
-export function DepositSettlementBalance({ settlement }: { settlement: Record<string, unknown> }) {
+export function DepositSettlementBalance({
+  settlement,
+  deductionsHref,
+}: {
+  settlement: Record<string, unknown>;
+  deductionsHref?: string;
+}) {
   const isDraft = settlement.status === "draft";
   const lines = (key: string) =>
     Array.isArray(settlement[key]) ? settlement[key].map(record) : [];
@@ -1584,7 +1623,25 @@ export function DepositSettlementBalance({ settlement }: { settlement: Record<st
           labels={{ refund: isDraft ? "Proposed refund" : "Approved refund" }}
         />
       )}
-      {isDraft && <SettlementApprovalBlockers settlement={settlement} linkToDeductions />}
+      {isDraft && (
+        <SettlementApprovalBlockers settlement={settlement} deductionsHref={deductionsHref} />
+      )}
+      {isDraft &&
+        lines("deductions").some(
+          (item) =>
+            Array.isArray(item.sources) &&
+            item.sources
+              .map(record)
+              .some(
+                (source) =>
+                  source.sourceKind === "rent_expectation" && source.outstandingAmount === "0.00",
+              ),
+        ) && (
+          <p>
+            A linked rent period has no unpaid balance. Review the deduction amount before
+            approving.
+          </p>
+        )}
       {isDraft && refunded !== undefined && (
         <MoneyFacts
           value={{
@@ -1700,6 +1757,8 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
   const agreed = minor(account.agreedAmount);
   const received = minor(account.activeReceivedAmount);
   const variance = agreed !== undefined && received !== undefined ? received - agreed : undefined;
+  const hasShortfall = variance !== undefined && variance < 0n;
+  const extraPayment = variance !== undefined && variance >= 0n;
   const currentSettlement =
     !settlement.isError && settlement.data && settlement.data.status === account.settlementStatus
       ? depositSettlementState(settlement.data)
@@ -1718,17 +1777,19 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
       : lease.data
         ? canPrepare
           ? prepareAction
-          : variance !== undefined && variance < 0n
+          : hasShortfall
             ? receiptAction
             : undefined
         : undefined;
   const otherActions = (
     settlementId || replacementSourceId ? [receiptAction] : [receiptAction, prepareAction]
-  ).filter((action) => action !== primaryAction);
+  ).filter(
+    (action) => action !== primaryAction && (action !== receiptAction || variance !== undefined),
+  );
   const collection = {
     agreedAmount: account.agreedAmount,
     activeReceivedAmount: account.activeReceivedAmount,
-    stillToCollect: variance !== undefined && variance < 0n ? cents(-variance) : undefined,
+    stillToCollect: hasShortfall ? cents(-variance) : undefined,
     collectedOverage: variance !== undefined && variance > 0n ? cents(variance) : undefined,
   };
 
@@ -1799,6 +1860,7 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
       </section>
       <section className="record-detail-panel" aria-label="Deposit balance and next step">
         <h3>{settlementId ? "Settlement" : "Deposit collection"}</h3>
+        {variance === 0n && <p className="record-pill">Deposit fully received</p>}
         {settlementId && (
           <MoneyFacts
             value={{
@@ -1880,6 +1942,7 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
             keys={otherActions}
             target={accountId}
             title="More deposit actions"
+            labels={extraPayment ? { [receiptAction]: "Record extra deposit payment" } : undefined}
             asButtons
           />
         )}

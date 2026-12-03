@@ -1,17 +1,19 @@
 import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { record, scalar, type Workflow } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
-import { SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { ItemReturnLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import type { Recovery } from "../shared/recovery";
 import { loadWorkflowResult } from "./workflow-result";
 import { SavedItem } from "./saved-item";
 import { depositDraftTotals, depositSettlementState } from "./deposit-settlement-state";
 import { MoneyFacts, cents } from "./money-presentation";
 import { readResult } from "./reads";
+import { expenseRefundReportUrl } from "./expense-form-values";
 import { SavedRentReceipt } from "./saved-rent-receipt";
+import { availabilityText } from "../shared/leasing-status";
 
 export function useSaveCompletion() {
   const location = useLocation();
@@ -103,19 +105,26 @@ function destination(
     party = record(item.party);
   const id = scalar(item.id ?? item.sourceId, target);
   const parent = scalar(item.partyId ?? party.id ?? profile.partyId, source ?? id);
+  if (
+    (form === "portfolio.occupancy.correct" || form === "lease.patch") &&
+    back.startsWith("/leasing?workflow=lease.execute&")
+  )
+    return { to: back, label: "Return to lease signing" };
   if (/^portfolio\.(occupancy|availability)\./.test(form) || form === "portfolio.space.classify")
     return { to: back, label: "Back to property" };
   if (form === "file.upload") return { to: `/money?file=${id}`, label: "Back to evidence" };
   if (form === "file.link.archive")
     return {
       to: back,
-      label: back.startsWith("/maintenance")
-        ? "Back to maintenance issue"
-        : back.startsWith("/leases")
-          ? "Back to lease"
-          : back.startsWith("/inspections")
-            ? "Back to inspection"
-            : "Back to record",
+      label: back.includes("record=concern")
+        ? "Back to owner concern"
+        : back.startsWith("/maintenance")
+          ? "Back to maintenance issue"
+          : back.startsWith("/leases")
+            ? "Back to lease"
+            : back.startsWith("/inspections")
+              ? "Back to inspection"
+              : "Back to record",
     };
   if (form.startsWith("portfolio."))
     return {
@@ -190,6 +199,11 @@ function destination(
         : item.replacesSettlementId && form.endsWith(".create")
           ? "View replacement settlement"
           : "View settlement",
+    };
+  if (/^finance\.deposit_(deduction|credit)\./.test(form) && item.settlementId)
+    return {
+      to: `/money?record=settlement&id=${scalar(item.settlementId)}${form.startsWith("finance.deposit_deduction.") && !form.endsWith(".delete") ? `#deduction-${scalar(item.id)}` : ""}`,
+      label: "Back to settlement",
     };
   if (form.startsWith("finance.deposit_refund.") && item.authorizedBySettlementId)
     return {
@@ -373,6 +387,82 @@ function SavedDepositBalance({
   );
 }
 
+function SavedLeaseMoneyActions({
+  value,
+  leaseId,
+  historical,
+}: {
+  value: Record<string, unknown>;
+  leaseId: string;
+  historical: boolean;
+}) {
+  const { scope } = useWorkspace();
+  const terms = Array.isArray(value.terms) ? (value.terms as unknown[]).map(record) : [];
+  const hasDeposit = terms.some((term) => Number(term.agreedSecurityDepositMinor) > 0);
+  const rent = useQuery({
+    queryKey: scope.key("saved-lease-rent", leaseId),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/rent-expectations", {
+          signal,
+          params: { query: { leaseId, pageSize: 1, includeVoided: true } },
+        }),
+      ),
+  });
+  const deposit = useQuery({
+    queryKey: scope.key("lease-deposit-account", leaseId),
+    enabled: hasDeposit,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
+        signal,
+        params: { path: { lease_id: leaseId } },
+      });
+      return response.response.status === 404 ? null : readResult(response);
+    },
+  });
+  return (
+    <div className="lease-detail-actions">
+      {rent.isPending && <p role="status">Checking the rent schedule…</p>}
+      {rent.isError && (
+        <button type="button" onClick={() => void rent.refetch()}>
+          Retry rent schedule
+        </button>
+      )}
+      {rent.data?.items.length ? (
+        <Link className="button-link" to={`/money?tab=rent&leaseId=${leaseId}`}>
+          View rent
+        </Link>
+      ) : rent.isSuccess && scope.canWrite && terms.length > 0 ? (
+        <Link
+          className="button-link"
+          to={`/money?workflow=finance.rent_expectation.synchronize&target=${leaseId}&leaseId=${leaseId}`}
+        >
+          {historical ? "Set up rent tracking" : "Set up rent schedule"}
+        </Link>
+      ) : null}
+      {hasDeposit && deposit.isError && (
+        <button type="button" onClick={() => void deposit.refetch()}>
+          Retry deposit account
+        </button>
+      )}
+      {deposit.data ? (
+        <Link className="button-link" to={`/money?record=deposit&id=${deposit.data.id}`}>
+          View deposit account
+        </Link>
+      ) : hasDeposit && deposit.data === null && scope.canWrite ? (
+        <Link
+          className="button-link"
+          to={`/money?workflow=finance.deposit_account.create&leaseId=${leaseId}`}
+        >
+          Set up deposit account
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 export function SavedCommand({
   definition,
   recovery,
@@ -392,6 +482,9 @@ export function SavedCommand({
 }) {
   useEffect(() => onSaved?.(), [onSaved]);
   const { scope } = useWorkspace();
+  const [params] = useSearchParams();
+  const expenseDraft = params.get("expenseDraft");
+
   const operation = recovery.receipt!.receiptId;
   const result = useQuery({
     queryKey: scope.key("saved-command", definition.formKey, operation),
@@ -400,16 +493,82 @@ export function SavedCommand({
     retry: false,
     staleTime: Infinity,
   });
+  const form = definition.formKey;
+  const savedRental = record(result.data);
+  const savedRentalId = scalar(savedRental.id);
+  const recordedAvailability = record(savedRental.availability);
+  const availabilitySaved =
+    form === "portfolio.availability.change" ||
+    (form === "portfolio.space.classify" && !!recovery.payload.availability);
+  const restoredRental = useQuery({
+    queryKey: scope.key("restored-rental-availability", savedRentalId),
+    enabled: form === "portfolio.space.restore" && !!savedRentalId,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/spaces/{space_id}/status", {
+          signal,
+          params: { path: { space_id: savedRentalId } },
+        }),
+      ),
+  });
+  const rentalPath =
+    savedRentalId && savedRental.propertyId
+      ? `/properties/${scalar(savedRental.propertyId)}/units#rental-${savedRentalId}`
+      : "";
+  const expenseSetupPick =
+    definition.formKey === "finance.expense_category.create"
+      ? ["createdExpenseCategory", scalar(record(result.data).id)]
+      : definition.formKey === "provider.create"
+        ? [
+            "createdExpenseProvider",
+            scalar(record(record(result.data).party).id ?? record(result.data).partyId),
+          ]
+        : undefined;
+  const savedExpenseRefund =
+    definition.formKey === "finance.expense_refund.create" ? record(result.data) : undefined;
+  const refundProperty = useQuery({
+    queryKey: scope.key("refund-confirmation-expense", sourceId),
+    enabled: !!savedExpenseRefund?.id && !!sourceId,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/expenses/{expense_id}", {
+          signal,
+          params: { path: { expense_id: sourceId! } },
+        }),
+      ),
+  });
   const name =
     definition.formKey === "party.patch"
       ? "Name"
       : definition.formKey === "party.create"
         ? "Contact"
         : subject(definition.formKey);
+  const draftId = definition.formKey === "lease.create" ? scalar(record(result.data).id, "") : "";
+  const historicalSigning = record(result.data).recordedAfterMoveIn === true;
+  const concernTitle: Record<string, string> = {
+    "owner_concern.create": recovery.payload.replacesConcernId
+      ? "Corrected concern recorded"
+      : "Owner concern recorded",
+    "owner_concern.patch": "Owner concern updated",
+    "owner_concern.in_progress": "Concern marked in progress",
+    "owner_concern.resolved": "Concern resolved",
+    "owner_concern.dismissed": "Concern dismissed",
+    "owner_concern.open": recovery.payload.summary
+      ? "Concern reopened"
+      : "Concern returned to Open",
+    "owner_concern.follow_up": "Follow-up task created",
+  };
+  const savedFollowUp = definition.formKey.startsWith("owner_concern.")
+    ? record(record(result.data).followUpTask)
+    : {};
   const edited = /\.(patch|edit|update|correct|replace)$/.test(definition.formKey);
   const lifecycle = !savesItem(definition.formKey);
   const summary = record(recovery.receipt?.result);
   const target = scalar(summary.targetId ?? summary.resultId ?? summary.id);
+  const removedConcernAttachment =
+    definition.formKey === "file.link.archive" && back.includes("record=concern");
+  const concernAttachment =
+    definition.formKey === "file.upload" && recovery.payload.entityType === "owner_concern";
   const rentReceipt = definition.formKey === "finance.rent_receipt.create";
   const voidedRentReceiptId =
     definition.formKey === "finance.rent_receipt.void" ? scalar(record(result.data).id) : "";
@@ -438,53 +597,177 @@ export function SavedCommand({
       : "Refund recorded",
     "finance.deposit_refund.void": "Refund voided",
   };
+  const settlementTitles: Partial<Record<Workflow["formKey"], string>> = {
+    "finance.deposit_settlement.create": "Settlement draft prepared",
+    "finance.deposit_settlement.approve": "Settlement approved",
+    "finance.deposit_settlement.complete": "Settlement completed",
+  };
   const settlementTitle =
     definition.formKey === "finance.deposit_settlement.void"
       ? "Settlement voided"
       : definition.formKey === "finance.deposit_settlement.create" &&
           recovery.payload.replacesSettlementId
         ? "Replacement settlement prepared"
-        : undefined;
+        : settlementTitles[definition.formKey];
   const savedDepositPayment = record(result.data);
   const replacementPayment =
     (definition.formKey === "finance.deposit_receipt.create" &&
       savedDepositPayment.replacesReceiptId) ||
     (definition.formKey === "finance.deposit_refund.create" &&
       savedDepositPayment.replacesRefundId);
+  const transitionTitles: Record<string, string> = {
+    under_review: "Termination request under review",
+    declined: "Termination request declined",
+    withdrawn: record(result.data).acceptedOn
+      ? "Rescission recorded"
+      : "Termination request withdrawn",
+    withdraw_replacement: "Replacement proposal withdrawn",
+  };
+  const terminationTitles: Record<string, string | undefined> = {
+    "lease.termination.create": "Termination request recorded",
+    "lease.termination.proposal.add": "Termination proposal recorded",
+    "lease.termination.proposal.accept": "Termination agreement accepted",
+    "lease.termination.transition": transitionTitles[scalar(recovery.payload.status)],
+    "lease.termination.complete": "Early termination completed",
+    "lease.correct_move_out":
+      recovery.payload.actualMoveOutOn === null
+        ? "Early vacancy removed"
+        : "Move-out date corrected",
+  };
+  const terminationTitle = terminationTitles[definition.formKey];
+  const moveOutConfirmation = ["lease.termination.complete", "lease.correct_move_out"].includes(
+    definition.formKey,
+  );
   return (
     <SavedItem
       title={
-        prepaidCheckDeposit
-          ? scalar(recovery.payload.existingReceiptId)
-            ? "Receipt linked"
-            : "Check deposited"
-          : scheduledCheck
-            ? prepaidCheckReplacement
-              ? "Check replaced"
-              : "Check scheduled"
-            : (checkRentConfirmation ??
-              settlementTitle ??
-              depositPaymentTitle[definition.formKey] ??
-              (lifecycle
-                ? `${definition.title} — complete`
-                : `${name} ${edited ? "updated" : "saved"}`))
+        availabilitySaved
+          ? "Availability saved"
+          : removedConcernAttachment
+            ? "Attachment removed"
+            : concernAttachment
+              ? "File attached"
+              : prepaidCheckDeposit
+                ? scalar(recovery.payload.existingReceiptId)
+                  ? "Receipt linked"
+                  : "Check deposited"
+                : scheduledCheck
+                  ? prepaidCheckReplacement
+                    ? "Check replaced"
+                    : "Check scheduled"
+                  : (checkRentConfirmation ??
+                    settlementTitle ??
+                    terminationTitle ??
+                    depositPaymentTitle[definition.formKey] ??
+                    concernTitle[definition.formKey] ??
+                    (definition.formKey === "lease.execute"
+                      ? "Signed lease recorded"
+                      : undefined) ??
+                    (definition.formKey === "lease.early_move_out"
+                      ? "Early move-out recorded"
+                      : undefined) ??
+                    (lifecycle
+                      ? `${definition.title} — complete`
+                      : `${name} ${edited ? "updated" : "saved"}`))
       }
-      value={rentReceipt || scheduleZone?.pending || scheduleZone?.error ? undefined : result.data}
+      value={
+        availabilitySaved || rentReceipt || scheduleZone?.pending || scheduleZone?.error
+          ? undefined
+          : result.data
+      }
       displayTimeZone={scheduleZone?.timeZone}
       embedded={embedded}
       destination={
-        rentReceipt
-          ? { to: `/money?tab=rent&leaseId=${sourceId}`, label: "Back to rent" }
-          : scheduledCheck
-            ? scheduledCheckId
+        availabilitySaved && rentalPath
+          ? { to: rentalPath, label: "View rental" }
+          : (definition.formKey === "lease.execute" ||
+                definition.formKey === "lease.early_move_out") &&
+              sourceId
+            ? { to: `/leases/${sourceId}`, label: "View lease" }
+            : terminationTitle && sourceId
               ? {
-                  to: `/money?record=check&id=${encodeURIComponent(scheduledCheckId)}`,
-                  label: prepaidCheckReplacement ? "View replacement check" : "View prepaid check",
+                  to: `/leases/${sourceId}${moveOutConfirmation ? "#move-out" : "#lease-termination"}`,
+                  label: moveOutConfirmation ? "Review move-out" : "Back to termination requests",
                 }
-              : undefined
-            : destination(definition.formKey, result.data, target, sourceId, back)
+              : concernAttachment
+                ? {
+                    to: `/maintenance?record=concern&id=${scalar(recovery.payload.entityId)}`,
+                    label: "Back to owner concern",
+                  }
+                : rentReceipt
+                  ? { to: `/money?tab=rent&leaseId=${sourceId}`, label: "Back to rent" }
+                  : scheduledCheck
+                    ? scheduledCheckId
+                      ? {
+                          to: `/money?record=check&id=${encodeURIComponent(scheduledCheckId)}`,
+                          label: prepaidCheckReplacement
+                            ? "View replacement check"
+                            : "View prepaid check",
+                        }
+                      : undefined
+                    : destination(definition.formKey, result.data, target, sourceId, back)
       }
     >
+      {availabilitySaved &&
+        (result.isPending ? (
+          <p role="status">Loading saved availability…</p>
+        ) : result.error ? (
+          <p role="alert">
+            Saved availability details are unavailable. Open the rental to review the current
+            status.
+          </p>
+        ) : (
+          <section aria-label="Saved availability">
+            <h3>{scalar(savedRental.displayName)}</h3>
+            <p>
+              {availabilityText(
+                scalar(recordedAvailability.effectiveStatus),
+                scalar(recordedAvailability.availableOn) || null,
+              )}
+            </p>
+            {!!recordedAvailability.note && <p>{scalar(recordedAvailability.note)}</p>}
+            {!!recovery.payload.occupancy && typeof recovery.payload.occupancy === "object" && (
+              <p>
+                Occupancy:{" "}
+                {scalar(record(savedRental.currentOccupancy).occupancyStatus) === "vacant"
+                  ? "Vacant"
+                  : "Occupied"}
+              </p>
+            )}
+            {back.startsWith("/coverage/") && (
+              <ItemReturnLink to={back} className="button-link">
+                Back to Information review
+              </ItemReturnLink>
+            )}
+          </section>
+        ))}
+      {rentalPath && (form === "portfolio.space.create" || form === "portfolio.space.restore") && (
+        <div className="lease-detail-actions">
+          {restoredRental.data && (
+            <p>
+              Retained availability:{" "}
+              {availabilityText(
+                restoredRental.data.availability.effectiveStatus,
+                restoredRental.data.availability.availableOn,
+              )}
+            </p>
+          )}
+          {form === "portfolio.space.restore" && restoredRental.error && (
+            <p role="status">Retained availability could not be loaded.</p>
+          )}
+          {(form === "portfolio.space.create" ||
+            restoredRental.data?.availability.sourceKind === "manual") && (
+            <Link
+              className="button-link"
+              to={`/properties?workflow=portfolio.availability.change&target=${savedRentalId}`}
+              state={{ returnTo: rentalPath }}
+            >
+              {form === "portfolio.space.create" ? "Set availability" : "Review availability"}
+            </Link>
+          )}
+          {form === "portfolio.space.restore" && <Link to={rentalPath}>View restored rental</Link>}
+        </div>
+      )}
       {depositReceiptId && (
         <p>
           <Link to={`/money?record=receipt&id=${encodeURIComponent(depositReceiptId)}`}>
@@ -510,13 +793,33 @@ export function SavedCommand({
         <SavedRentReceipt value={result.data} leaseId={sourceId!} />
       )}
       {voidedRentReceiptId && sourceId && (
-        <Link
-          className="button-link"
-          to={`/money?workflow=finance.rent_receipt.create&target=${sourceId}&replacesReceiptId=${voidedRentReceiptId}`}
-        >
-          Record replacement
-        </Link>
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/money?workflow=finance.rent_receipt.create&target=${sourceId}&replacesReceiptId=${voidedRentReceiptId}`}
+          >
+            Record replacement
+          </Link>
+        </div>
       )}
+      {result.data !== undefined && definition.formKey === "finance.deposit_deduction.create" && (
+        <p>Return to the deduction to attach a file or link a supporting record before approval.</p>
+      )}
+      {result.data !== undefined && definition.formKey === "finance.deposit_settlement.create" && (
+        <p>
+          Open the settlement to add any deductions, credits, or evidence and review the proposed
+          refund before approval.
+        </p>
+      )}
+      {result.data !== undefined && definition.formKey === "finance.deposit_settlement.approve" && (
+        <p>
+          Open the settlement to check what remains to refund or whether it is ready to complete.
+        </p>
+      )}
+      {result.data !== undefined &&
+        definition.formKey === "finance.deposit_settlement.complete" && (
+          <p>Open the completed settlement to review or print the deposit statement.</p>
+        )}
       {result.data !== undefined &&
       (depositPaymentTitle[definition.formKey] ||
         definition.formKey === "finance.deposit_settlement.void" ||
@@ -547,10 +850,46 @@ export function SavedCommand({
           </button>
         </div>
       )}
+      {expenseSetupPick?.[1] && expenseDraft && /^[0-9a-f-]{36}$/.test(expenseDraft) && (
+        <p>
+          <Link
+            className="button-link"
+            to={`/money?workflow=finance.expense.create&resume=${expenseDraft}&${expenseSetupPick[0]}=${expenseSetupPick[1]}`}
+          >
+            Return to expense draft
+          </Link>
+        </p>
+      )}
+      {!!savedExpenseRefund?.id && sourceId && (
+        <section aria-label="Recorded refund">
+          <MoneyFacts
+            value={savedExpenseRefund}
+            fields={["receivedOn", "amount"]}
+            labels={{ receivedOn: "Refund received on", amount: "Refund recorded" }}
+          />
+          <div className="result-card-actions">
+            <Link
+              to={`/money?record=expense&id=${sourceId}#expense-refund-${scalar(savedExpenseRefund.id)}`}
+            >
+              View recorded refund
+            </Link>
+            {refundProperty.data && (
+              <Link
+                to={expenseRefundReportUrl(
+                  refundProperty.data.propertyId,
+                  scalar(savedExpenseRefund.receivedOn),
+                )}
+              >
+                View refund in Reports
+              </Link>
+            )}
+          </div>
+        </section>
+      )}
       {result.data !== undefined && definition.formKey === "finance.expense.create" && (
         <p>
-          Evidence is optional.{" "}
           <Link
+            className="button-link"
             to={`/money?workflow=file.upload&entityType=expense&entityId=${scalar(record(result.data).id)}&purpose=receipt`}
           >
             Add expense evidence
@@ -566,6 +905,158 @@ export function SavedCommand({
             Record deposit payment
           </Link>
         </p>
+      )}
+      {result.data !== undefined && definition.formKey === "portfolio.property.create" && (
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/properties/${scalar(record(result.data).id, target)}/units`}
+          >
+            Set occupancy &amp; availability
+          </Link>
+          <Link className="button-link" to="/properties?workflow=portfolio.property.create">
+            Create another property
+          </Link>
+        </div>
+      )}
+      {draftId && (
+        <Link className="button-link" to={`/leases/${draftId}`}>
+          Review signing requirements
+        </Link>
+      )}
+      {result.data !== undefined && definition.formKey === "lease.execute" && (
+        <SavedLeaseMoneyActions
+          leaseId={scalar(record(result.data).id, sourceId ?? target)}
+          value={record(result.data)}
+          historical={historicalSigning}
+        />
+      )}
+      {result.data !== undefined &&
+        (definition.formKey === "lease.end" ||
+          definition.formKey === "lease.termination.complete") && (
+          <div className="lease-detail-actions">
+            <Link
+              className="button-link"
+              to={`/leases/${scalar(record(result.data).id, sourceId ?? target)}#condition-reports`}
+            >
+              Review move-out inspection
+            </Link>
+            <Link
+              className="button-link"
+              to={`/money?tab=deposits&leaseId=${scalar(record(result.data).id, sourceId ?? target)}`}
+            >
+              Review deposit account
+            </Link>
+            <Link
+              className="button-link"
+              to={`/money?tab=rent&leaseId=${scalar(record(result.data).id, sourceId ?? target)}`}
+            >
+              Review final rent
+            </Link>
+          </div>
+        )}
+      {result.data !== undefined && definition.formKey === "tenant.create" && (
+        <div className="lease-detail-actions">
+          <Link className="button-link" to="/leasing?workflow=lease.create">
+            Start lease draft
+          </Link>
+          <Link className="button-link" to="/tenants?workflow=tenant.create">
+            Create another tenant
+          </Link>
+        </div>
+      )}
+      {result.data !== undefined && definition.formKey === "maintenance.issue.create" && (
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/maintenance?workflow=maintenance.appointment.create&target=${scalar(record(result.data).id, target)}`}
+          >
+            Schedule appointment
+          </Link>
+          <Link
+            className="button-link"
+            to={`/maintenance?workflow=maintenance.assignment.create&target=${scalar(record(result.data).id, target)}`}
+          >
+            Assign provider
+          </Link>
+          <Link
+            className="button-link"
+            to={`/maintenance?workflow=maintenance.follow_up.create&target=${scalar(record(result.data).id, target)}`}
+          >
+            Add follow-up task
+          </Link>
+        </div>
+      )}
+      {definition.formKey === "owner_concern.open" && !!recovery.payload.summary && (
+        <p>Reason for reopening: {scalar(recovery.payload.summary)}</p>
+      )}
+      {!!savedFollowUp.id && (
+        <div className="lease-detail-actions">
+          <p>{scalar(savedFollowUp.title)}</p>
+          <Link className="button-link" to={`/tasks?record=task&id=${scalar(savedFollowUp.id)}`}>
+            View task
+          </Link>
+        </div>
+      )}
+      {result.data !== undefined && definition.formKey === "owner_concern.create" && (
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/maintenance?workflow=owner_concern.follow_up&target=${scalar(record(result.data).id, target)}`}
+          >
+            Add follow-up task
+          </Link>
+          <Link
+            className="button-link"
+            to={`/money?workflow=file.upload&entityType=owner_concern&entityId=${scalar(record(result.data).id, target)}`}
+          >
+            Attach supporting file
+          </Link>
+          <Link
+            className="button-link"
+            to={`/conversations?workflow=communication.create&entityType=owner_concern&entityId=${scalar(record(result.data).id, target)}`}
+          >
+            Record linked conversation
+          </Link>
+        </div>
+      )}
+      {result.data !== undefined &&
+        (definition.formKey === "communication.create" ||
+          definition.formKey === "communication.draft.record") && (
+          <div className="lease-detail-actions">
+            <Link
+              className="button-link"
+              to={`/tasks?workflow=task.create&relatedEntityType=communication&relatedEntityId=${scalar(record(result.data).id, sourceId ?? target)}`}
+            >
+              Add follow-up task
+            </Link>
+          </div>
+        )}
+      {result.data !== undefined && definition.formKey === "task.create" && (
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/tasks?workflow=task.reminder.add&target=${scalar(record(result.data).id, target)}`}
+          >
+            Add reminder
+          </Link>
+          <Link className="button-link" to="/tasks?workflow=task.create">
+            Create another task
+          </Link>
+        </div>
+      )}
+      {result.data !== undefined && definition.formKey === "provider.create" && (
+        <div className="lease-detail-actions">
+          <Link
+            className="button-link"
+            to={`/providers?workflow=provider.service.add&target=${scalar(record(record(result.data).party).id, target)}`}
+          >
+            Add service
+          </Link>
+          <Link className="button-link" to="/providers?workflow=provider.create">
+            Add another provider
+          </Link>
+        </div>
       )}
     </SavedItem>
   );

@@ -270,8 +270,27 @@ class SQLiteFileLinkReader:
             is not None
         )
 
+    def recent_archived_links(
+        self, connection, entity_type: str, entity_id: str, limit: int, *, offset=0
+    ):
+        return self._links_for_entities(
+            connection,
+            entity_type,
+            (entity_id,),
+            active_only=False,
+            archived_limit=limit,
+            archived_offset=offset,
+        ).get(entity_id, [])
+
     def _links_for_entities(
-        self, connection, entity_type: str, entity_ids: Sequence[str], *, active_only: bool
+        self,
+        connection,
+        entity_type: str,
+        entity_ids: Sequence[str],
+        *,
+        active_only: bool,
+        archived_limit: int | None = None,
+        archived_offset: int = 0,
     ) -> dict[str, list[FileLinkWithFile]]:
         result = {entity_id: [] for entity_id in entity_ids}
         if not entity_ids:
@@ -305,6 +324,14 @@ class SQLiteFileLinkReader:
             )
             .order_by(FileLinkModel.created_at, FileLinkModel.id)
         )
+        if archived_limit is not None:
+            query = (
+                query.where(FileLinkModel.archived_at.is_not(None))
+                .order_by(None)
+                .order_by(FileLinkModel.archived_at.desc(), FileLinkModel.id.desc())
+                .limit(archived_limit)
+                .offset(archived_offset)
+            )
         for row in connection.execute(query).mappings():
             item = FileLinkWithFile(**dict(row))
             result[item.entity_id].append(item)

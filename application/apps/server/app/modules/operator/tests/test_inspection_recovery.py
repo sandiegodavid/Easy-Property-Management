@@ -212,18 +212,28 @@ def test_real_report_template_child_and_evidence_recovery(ready):
     assert response.status_code == status.HTTP_201_CREATED, response.text
     receipt = resolved(ops, record)["receipt"]
     assert receipt["result"]["targetId"] == response.json()["id"]
+    readiness = client.get(f"/api/condition-reports/{report_id}/finalization-readiness")
+    assert readiness.status_code == status.HTTP_200_OK, readiness.text
+    assert set(readiness.json()["pendingParticipantIds"]) == set(acknowledgments)
+    report, _ = run(
+        ready,
+        "inspection.report.acknowledge",
+        ("PUT", f"/api/condition-reports/{report_id}/acknowledgments"),
+        {"expectedRevision": 5, "acknowledgments": acknowledgments},
+        source=report_id,
+    )
     report, _ = run(
         ready,
         "inspection.report.finalize",
         ("POST", f"/api/condition-reports/{report_id}/finalize"),
-        {"expectedRevision": 5, "confirmed": True},
+        {"expectedRevision": 6, "confirmed": True},
         source=report_id,
     )
     correction, _ = run(
         ready,
         "inspection.report.correct",
         ("POST", f"/api/condition-reports/{report_id}/corrections"),
-        create_values(6) | {"correctionReason": "Correct the checklist"},
+        create_values(7) | {"correctionReason": "Correct the checklist"},
         source=report_id,
     )
     inspection_command(

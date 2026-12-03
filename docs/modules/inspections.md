@@ -10,11 +10,17 @@ Draft reports can be edited. Finalized evidence is corrected through a reasoned 
 
 Report create/correct/edit/checklist/acknowledgment/evidence/finalize/comparison commands share one Inspection revision per Lease, independent of Lease and Space revisions. Template commands have per-template revision. Each accepted new Inspection command, including a no-op, advances its scope once and retains an immutable original response. Replay precedes current scope/lifecycle validation.
 
+Report setup snapshots compatible template items alongside explicitly added items. Checklist edits can retain area and observation identities, so a rename or reorder preserves attached evidence. Material draft changes refresh the applicable acknowledgments and preserve the audit trail.
+
 File attachment publication, report association, revision, receipt and audit commit together through a caller-owned File batch. Failed transactions roll back operation-owned content. Receipt lookup never republishes bytes. A draft observation's association may be archived with confirmation and reason; finalized-report evidence remains protected by its owning policy. File association archival has its own link revision.
 
 ## API and integration
 
 Lease-scoped `/api/leases/{id}/condition-reports` and condition report/template/observation/comparison routes supply the workflows. `/api/inspection-commands/{id}` and `/by-key/{key}` recover original results. The observation-to-report read verifies child membership.
+
+Finalization readiness uses the same validation as the finalization command. The bounded inspection work read joins Lease and property context for the queue in Leasing and previews on Home and Property. Comparison reads expose the current pair, older report pairs and recent immutable reviews of the same pair.
+
+`/api/leases/{lease_id}/condition-evidence/choices` pages finalized observations and recorded comparison items for one Lease. The caller can explicitly include comparison items from superseded reports. The consumer still validates the selected source under its own rules.
 
 Lease detail exposes inspection attention; missing evidence does not block recording actual move-in/out. [Finance](finance.md) explicitly selects finalized evidence for settlement decisions, and [Maintenance](maintenance.md) remains separately authoritative for repair work. Neither comparison nor acknowledgment changes those domains.
 
@@ -39,6 +45,8 @@ Persistence identities below are read from the current models. Column definition
 ## Validation
 
 INSP-001 acceptance was completed on October 12, 2026. The [completed acceptance record](../archive/designs/INSP-001_DESIGN_COMPLETED_2026-10-12.md) records focused results, the validation matrix and check limitations.
+
+See the [inspection workflow follow-up](../active/inspection-workflow-follow-up.md) for the subsequent changes and implementation checkpoint.
 
 - [test_command_readiness.py](../../application/apps/server/app/modules/inspections/tests/test_command_readiness.py).
 - [test_contracts.py](../../application/apps/server/app/modules/inspections/tests/test_contracts.py).

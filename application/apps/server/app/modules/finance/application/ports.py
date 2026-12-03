@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, TypeVar
 
-from app.modules.finance.domain.models import PrepaidCheck, RentExpectation, RentReceipt
 from app.modules.finance.application.commands import FinanceCommandTransaction
+from app.modules.finance.domain.models import PrepaidCheck, RentExpectation, RentReceipt
 
 Result = TypeVar("Result")
 
@@ -104,12 +105,19 @@ class FinanceTransaction(Protocol):
         self, pairs: set[tuple[str, str]]
     ) -> dict[tuple[str, str], list[tuple[str, str | None]]]: ...
     def expectation(self, expectation_id: str) -> RentExpectation | None: ...
+    def lease_exit_facts(
+        self, lease_id: str, term_boundaries: dict[str, str | None]
+    ) -> dict[str, Any]: ...
     def expectations_for_term(self, term_id: str) -> list[RentExpectation]: ...
     def expectations(self, **filters: Any) -> list[RentExpectation]: ...
+    def properties_with_rent(self, *, after_id: str | None, limit: int): ...
+    def rent_receipt_by_batch(self, batch_id: str) -> RentReceipt | None: ...
     def expectation_page(
         self,
         *,
         lease_id: str | None,
+        property_id: str | None = None,
+        space_id: str | None = None,
         due_from: str | None,
         due_to: str | None,
         include_voided: bool,
@@ -119,6 +127,7 @@ class FinanceTransaction(Protocol):
         newest_first: bool = False,
     ) -> list[RentExpectation]: ...
     def receipt(self, receipt_id: str) -> RentReceipt | None: ...
+    def receipt_relationships(self, receipt: RentReceipt) -> dict[str, object]: ...
     def latest_non_voided_receipt(self, lease_id: str) -> RentReceipt | None: ...
     def likely_duplicate_receipts(
         self,
@@ -133,6 +142,8 @@ class FinanceTransaction(Protocol):
         self,
         *,
         lease_id: str | None,
+        property_id: str | None = None,
+        amount_minor: int | None = None,
         received_from: str | None,
         received_to: str | None,
         received_by_party_id: str | None,
@@ -146,6 +157,8 @@ class FinanceTransaction(Protocol):
         *,
         receipt_id: str,
         lease_id: str | None,
+        property_id: str | None = None,
+        amount_minor: int | None = None,
         received_from: str | None,
         received_to: str | None,
         received_by_party_id: str | None,
@@ -177,13 +190,18 @@ class FinanceTransaction(Protocol):
         self,
         *,
         lease_id: str | None,
+        property_id: str | None,
+        space_id: str | None,
         payer_party_id: str | None,
         expectation_id: str | None,
         status: str | None,
-        cursor: tuple[str, str] | None,
+        eligibility: str | None,
+        work_queue: bool,
+        as_of: datetime,
+        cursor: tuple[int, str, str] | None,
         limit: int,
         newest_first: bool = False,
-    ) -> list[PrepaidCheck]: ...
+    ) -> list[tuple[PrepaidCheck, int, str | None]]: ...
     def prepaid_check_by_operation_key(self, key: str) -> dict[str, Any] | None: ...
     def prepaid_check_by_receipt(self, receipt_id: str) -> PrepaidCheck | None: ...
     def prepaid_check_linked_receipt_ids(self, receipt_ids: set[str]) -> set[str]: ...

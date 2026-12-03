@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 
@@ -108,6 +109,9 @@ class MoneyQuery:
 class AmountCount:
     amount_minor: int = 0
     record_count: int = 0
+
+
+DepositAccountView = Literal["all", "held", "refund_due", "negative", "unresolved"]
 
 
 @dataclass(frozen=True)
@@ -223,6 +227,8 @@ class Contribution:
     parent_id: str | None = None
     authorization_id: str | None = None
     party_id: str | None = None
+    property_name: str | None = None
+    rental_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -259,6 +265,7 @@ class DepositAccountMoney:
     settlement_id: str | None
     settlement_status: str | None
     approved_refund_due: str | None
+    approved_refund_remaining: str | None
     unresolved: bool
     requires_review: bool
     detail_route: str

@@ -67,7 +67,7 @@ class CollectionInput(HorizonInput):
 
 
 class InventoryInput(ScopeInput):
-    occupancy: Literal["vacant", "unknown"]
+    occupancy: Literal["vacant", "unknown", "scheduled", "opening"]
     limit: int = Field(default=50, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=4096)
 

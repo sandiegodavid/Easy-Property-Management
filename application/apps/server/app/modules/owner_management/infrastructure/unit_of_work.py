@@ -4,6 +4,7 @@ from typing import Any, TypeVar
 from sqlalchemy import case, select
 
 from app.modules.audit.application.recorder import AuditRecorder
+from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.owner_management.domain.models import Concern
 from app.modules.owner_management.infrastructure.sqlalchemy_models import (
     OwnerConcernFollowUpOperationModel,
@@ -13,6 +14,15 @@ from app.modules.owner_management.infrastructure.sqlalchemy_models import (
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 Result = TypeVar("Result")
+
+
+def concern_exists(connection, concern_id: str) -> bool:
+    return (
+        connection.execute(
+            select(OwnerConcernModel.id).where(OwnerConcernModel.id == concern_id)
+        ).scalar_one_or_none()
+        is not None
+    )
 
 
 class SQLiteOwnerConcernUnitOfWork:
@@ -33,6 +43,9 @@ class SQLiteOwnerConcernUnitOfWork:
 class _Tx:
     def __init__(self, connection, owner):
         self.connection, self.owner = connection, owner
+
+    def read_marker(self):
+        return SQLiteAuditReadMarker().marker(self.connection)
 
     def concern(self, concern_id):
         row = (
@@ -82,15 +95,25 @@ class _Tx:
 
     def duplicate_candidates(self, **filters):
         if filters.get("replaces_concern_id"):
-            return [
-                str(item)
-                for item in self.connection.execute(
-                    select(OwnerConcernModel.id).where(
-                        OwnerConcernModel.replaces_concern_id == filters["replaces_concern_id"]
-                    )
-                ).scalars()
-            ]
-        query = select(OwnerConcernModel.id).where(
+            return self.concern_page(replaces_concern_id=filters["replaces_concern_id"], limit=1)
+        query = (
+            self._duplicates(filters)
+            .order_by(OwnerConcernModel.raised_at_utc.desc(), OwnerConcernModel.id)
+            .limit(20)
+        )
+        return [Concern(**dict(item)) for item in self.connection.execute(query).mappings()]
+
+    def duplicate_versions(self, **filters):
+        query = (
+            self._duplicates(filters)
+            .with_only_columns(OwnerConcernModel.id, OwnerConcernModel.revision)
+            .order_by(OwnerConcernModel.id)
+        )
+        return [tuple(row) for row in self.connection.execute(query)]
+
+    @staticmethod
+    def _duplicates(filters):
+        query = select(OwnerConcernModel).where(
             OwnerConcernModel.owner_party_id == filters["owner_party_id"],
             OwnerConcernModel.property_id == filters["property_id"],
             OwnerConcernModel.concern_type == filters["concern_type"],
@@ -103,7 +126,7 @@ class _Tx:
         ):
             if filters.get(key) is not None:
                 query = query.where(column == filters[key])
-        return [str(item) for item in self.connection.execute(query.limit(20)).scalars()]
+        return query
 
     def concern_page(self, *, limit=101, cursor=None, **filters):
         query = select(OwnerConcernModel)
@@ -116,9 +139,12 @@ class _Tx:
             (OwnerConcernModel.concern_type, "concern_type"),
             (OwnerConcernModel.priority, "priority"),
             (OwnerConcernModel.status, "status"),
+            (OwnerConcernModel.replaces_concern_id, "replaces_concern_id"),
         ):
             if filters.get(key) is not None:
                 query = query.where(column == filters[key])
+        if filters.get("q"):
+            query = query.where(OwnerConcernModel.summary.icontains(filters["q"], autoescape=True))
         query = self.owner.context.apply_concern_filters(
             self.connection, query, filters, OwnerConcernModel
         )
@@ -148,6 +174,28 @@ class _Tx:
     def context(self, **values):
         return self.owner.context.context(self.connection, values)
 
+    def files(self, concern_id, *, history=False, offset=0):
+        return self.owner.context.files(self.connection, concern_id, history=history, offset=offset)
+
+    def linked_conversations(self, concern, offset):
+        return self.owner.context.linked_conversations(self.connection, concern, offset=offset)
+
+    def conversation_origins(self, communication_id, as_of):
+        return self.owner.context.conversation_origins(self.connection, communication_id, as_of)
+
+    def conversation_choices(self, scope, query, after, limit):
+        return self.owner.context.conversation_choices(self.connection, scope, query, after, limit)
+
+    def unlink_conversation(self, concern, communication_id, unlink):
+        self.owner.context.unlink_conversation(
+            self.connection, concern, communication_id, unlink, self.record_change
+        )
+
+    def link_conversation(self, concern, communication_id):
+        return self.owner.context.link_conversation(
+            self.connection, concern, communication_id, self.record_change
+        )
+
     def active_property(self, property_id):
         return self.owner.context.active_property(self.connection, property_id)
 
@@ -159,8 +207,14 @@ class _Tx:
             self.connection, values, correlation_id, self.record_change
         )
 
-    def task_views(self, concern_ids):
-        return self.owner.context.task_views(self.connection, concern_ids)
+    def task_views(self, concern_ids, **options):
+        return self.owner.context.task_views(self.connection, concern_ids, **options)
+
+    def attention_previews(self, concern_ids, as_of):
+        return self.owner.context.attention_previews(self.connection, concern_ids, as_of)
+
+    def active_task_versions(self, concern_id):
+        return self.owner.context.active_task_versions(self.connection, concern_id)
 
     def active_task_counts(self, concern_ids):
         return self.owner.context.active_task_counts(self.connection, concern_ids)
@@ -168,8 +222,8 @@ class _Tx:
     def communication_counts(self, concern_ids):
         return self.owner.context.communication_counts(self.connection, concern_ids)
 
-    def detail_projection(self, concern):
-        return self.owner.context.detail_projection(self.connection, concern)
+    def detail_projection(self, concern, *, live=False):
+        return self.owner.context.detail_projection(self.connection, concern, live=live)
 
     def record_change(self, **change):
         self.owner.recorder.record_change(self.connection.connection.driver_connection, **change)

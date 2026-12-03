@@ -1,14 +1,37 @@
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../app/workspace-gate";
-import { HomeBackLink, HomeSourceLink, SourceWorkflowLink, useHomeScroll } from "./home-navigation";
+import {
+  HomeBackLink,
+  HomeSourceLink,
+  ParentBackLink,
+  SourceWorkflowLink,
+  useHomeScroll,
+} from "./home-navigation";
 import { useHomeInventory } from "./home-transport";
 import { formatHomeTime } from "./home-time";
 import { formatDate } from "./presentation";
+import { availabilityText } from "./leasing-status";
+import { statusLabel } from "../workflows/portfolio-status";
+import type { components } from "@epm/contracts/generated";
 
-function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
+type InventoryKind = components["schemas"]["HomeInventoryResponse"]["occupancy"];
+const titles: Record<InventoryKind, string> = {
+  vacant: "Vacant rental units",
+  unknown: "Unknown occupancy",
+  scheduled: "Upcoming vacancies",
+  opening: "Upcoming leasing openings",
+};
+
+function InventoryPage({ occupancy }: { occupancy: InventoryKind }) {
   const [params, setParams] = useSearchParams(),
     location = useLocation();
   const navigationState: unknown = location.state;
+  const fromProperties =
+    navigationState &&
+    typeof navigationState === "object" &&
+    "returnTo" in navigationState &&
+    typeof navigationState.returnTo === "string" &&
+    /^\/properties(?:\?|$)/.test(navigationState.returnTo);
   const propertyId = params.get("propertyId") ?? undefined,
     cursor = params.get("cursor") ?? undefined;
   const requested = Number(params.get("limit") ?? 50);
@@ -25,12 +48,27 @@ function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
   if (read.value?.nextCursor) next.set("cursor", read.value.nextCursor);
   return (
     <section aria-label="Home rental-unit inventory">
-      <HomeBackLink fallback="/home">Return Home</HomeBackLink>
-      <h2>{occupancy === "vacant" ? "Vacant rental units" : "Unknown occupancy"}</h2>
-      <p>
-        Active properties and rental units only. Counts describe recorded occupancy, not leasing
-        status or verified physical condition. Unknown occupancy never counts as vacant.
-      </p>
+      {fromProperties ? (
+        <ParentBackLink to="/properties">← Back to Properties</ParentBackLink>
+      ) : (
+        <HomeBackLink fallback="/home">Return Home</HomeBackLink>
+      )}
+      <h2>{titles[occupancy]}</h2>
+      {occupancy === "opening" ? (
+        <>
+          <p>Active rentals with planned leasing openings, earliest property-local date first.</p>
+          {propertyId && (
+            <SourceWorkflowLink to="/home/inventory?occupancy=opening">
+              Show all properties
+            </SourceWorkflowLink>
+          )}
+        </>
+      ) : (
+        <p>
+          Active properties and rental units only. Counts describe recorded occupancy, not leasing
+          status or verified physical condition. Unknown occupancy never counts as vacant.
+        </p>
+      )}
       <button disabled={read.updating} onClick={restart}>
         Restart inventory with current filters
       </button>
@@ -47,8 +85,13 @@ function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
         read.value && (
           <>
             <p>
-              {read.value.matchingTotal} matching {occupancy} rental units · As of{" "}
-              <time dateTime={read.value.asOf}>{formatHomeTime(read.value.asOf)}</time>
+              {read.value.matchingTotal} matching{" "}
+              {occupancy === "opening"
+                ? "leasing openings"
+                : occupancy === "scheduled"
+                  ? "scheduled vacancies"
+                  : `${occupancy} rental units`}{" "}
+              · As of <time dateTime={read.value.asOf}>{formatHomeTime(read.value.asOf)}</time>
             </p>
             {read.value.items.length === 0 && <p>No matching rental units at this capture.</p>}
             <ul className="result-card-list">
@@ -57,11 +100,33 @@ function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
                   <header className="child-record-heading">
                     <h3>{item.propertyName}</h3>
                     <span className="record-pill">
-                      {item.occupancy === "unknown" ? "Needs occupancy classification" : "Vacant"}
+                      {item.scheduledVacancyOn
+                        ? `Vacant from ${formatDate(item.scheduledVacancyOn)}`
+                        : item.occupancy === "unknown"
+                          ? "Needs occupancy classification"
+                          : statusLabel(item.occupancy)}
                     </span>
                   </header>
                   <p className="inventory-unit-name">{item.spaceName}</p>
                   <dl className="context-row-facts">
+                    {item.scheduledVacancyOn && (
+                      <div>
+                        <dt>Current occupancy</dt>
+                        <dd>{statusLabel(item.occupancy)}</dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt>Leasing status</dt>
+                      <dd>
+                        {item.availability === "unknown"
+                          ? "Availability not set"
+                          : item.availability === "available_on" && item.availableOn
+                            ? availabilityText(item.availability, item.availableOn)
+                            : item.availability
+                              ? statusLabel(item.availability)
+                              : "Unavailable"}
+                      </dd>
+                    </div>
                     <div>
                       <dt>Property-local date</dt>
                       <dd>{formatDate(item.effectiveLocalDate)}</dd>
@@ -71,8 +136,13 @@ function InventoryPage({ occupancy }: { occupancy: "vacant" | "unknown" }) {
                       <dd>{item.timeZone}</dd>
                     </div>
                   </dl>
-                  <HomeSourceLink to={`/properties/${item.propertyId}/units`}>
-                    Review occupancy and availability
+                  <HomeSourceLink
+                    id={`inventory-rental-${item.spaceId}`}
+                    to={`/properties/${item.propertyId}/units#rental-${item.spaceId}`}
+                  >
+                    {occupancy === "opening"
+                      ? "Review leasing opening"
+                      : "Review occupancy and availability"}
                   </HomeSourceLink>
                 </li>
               ))}
@@ -95,9 +165,14 @@ export function HomeInventoryPage() {
   if (!bootstrap.capabilities.includes("operator.home"))
     return <p role="alert">Home inventory is unavailable. No records have been loaded.</p>;
   const occupancy = params.get("occupancy");
-  return occupancy === "vacant" || occupancy === "unknown" ? (
+  return occupancy === "vacant" ||
+    occupancy === "unknown" ||
+    occupancy === "scheduled" ||
+    occupancy === "opening" ? (
     <InventoryPage key={occupancy} occupancy={occupancy} />
   ) : (
-    <p role="alert">Choose vacant or unknown occupancy.</p>
+    <p role="alert">
+      Choose vacant or unknown occupancy, upcoming vacancies, or upcoming leasing openings.
+    </p>
   );
 }

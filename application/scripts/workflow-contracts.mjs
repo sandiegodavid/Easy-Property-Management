@@ -450,11 +450,27 @@ export const workflowDefinitions = [
   ],
   ...["execute", "end", "terminate", "void"].map((action) => [
     `lease.${action}`,
-    `${action[0].toUpperCase()}${action.slice(1)} lease`,
+    action === "execute"
+      ? "Record signed lease"
+      : `${action[0].toUpperCase()}${action.slice(1)} lease`,
     "post",
     `/api/leases/{lease_id}/${action}`,
     "lease",
   ]),
+  [
+    "lease.early_move_out",
+    "Record early move-out",
+    "post",
+    "/api/leases/{lease_id}/early-move-out",
+    "lease",
+  ],
+  [
+    "lease.correct_move_out",
+    "Correct move-out date",
+    "post",
+    "/api/leases/{lease_id}/correct-move-out",
+    "lease",
+  ],
   [
     "lease.correct_start_date",
     "Correct start date",
@@ -940,6 +956,7 @@ export function workflowContracts(openapi) {
                                 "lease_termination_case",
                                 "expense",
                                 "owner_rent_report",
+                                "owner_concern",
                                 "security_deposit_deduction",
                                 "maintenance_issue",
                                 "maintenance_appointment",

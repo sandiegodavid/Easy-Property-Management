@@ -2,7 +2,11 @@
 
 from app.modules.files.application.errors import normalize_filename, normalize_media_type
 from app.modules.inspections.application.commands import fingerprint, InspectionRecoveryReader
-from app.modules.inspections.application.service import AreaInput, ObservationInput
+from app.modules.inspections.application.service import (
+    AreaInput,
+    ObservationInput,
+    checklist_payload,
+)
 from app.modules.inspections.infrastructure.recovery_reader import SQLiteInspectionRecoveryReader
 from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
 from app.modules.operator.application.inspection_forms import (
@@ -25,10 +29,12 @@ def areas(values):
                     item.get("observedOn"),
                     item.get("isCompleted", False),
                     item.get("notes"),
+                    item.get("existingId"),
                 )
                 for item in area.get("observations", ())
             ),
             area.get("notes"),
+            area.get("existingId"),
         )
         for area in (values or ())
     )
@@ -45,7 +51,7 @@ def report_payload(payload, correction):
         "conducted_by": text(payload["conductedBy"]),
         "tenant_presence": payload.get("tenantPresence") or "not_recorded",
         "general_notes": payload.get("generalNotes"),
-        "areas": areas(payload.get("areas")),
+        "areas": checklist_payload(areas(payload.get("areas"))),
         "template_id": None if correction else payload.get("templateId"),
         "correction_of": correction,
         "correction_reason": payload.get("correctionReason"),
@@ -60,7 +66,7 @@ def template_payload(payload, patch):
         if patch
         else payload.get("applicability") or "any",
         "notes": payload.get("notes"),
-        "areas": areas(payload.get("areas"))
+        "areas": checklist_payload(areas(payload.get("areas")))
         if not patch or payload.get("areas") is not None
         else None,
         **({"notes_provided": "notes" in payload} if patch else {}),
@@ -77,7 +83,7 @@ def command_payload(action, payload):
             "general_notes_provided": "generalNotes" in payload,
         }
     if action == "report.areas":
-        return {"areas": areas(payload["areas"])}
+        return {"areas": checklist_payload(areas(payload["areas"]))}
     if action == "report.acknowledge":
         return {
             "acknowledgments": {

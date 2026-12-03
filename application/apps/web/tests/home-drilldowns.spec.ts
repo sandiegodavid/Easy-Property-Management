@@ -106,7 +106,7 @@ test("every Home money metric opens matching Finance contributions with its expl
     if (metric.target.metric === "recordedDepositObligation") {
       const data = (await result.json()) as Schema["AccountPageResponse"];
       expect(data.totals.netRecordedObligation).toBe(metric.amount);
-      await expect(page.getByText(/deposit accounts/)).toBeVisible();
+      await expect(page.getByText(/^\d+ deposit accounts ·/)).toBeVisible();
     } else {
       const data =
         (await result.json()) as Schema["app__modules__finance__api__money_router__SourcePageResponse"];
@@ -126,7 +126,9 @@ test("every Home money metric opens matching Finance contributions with its expl
     await expect(selector).toHaveValue(metric.target.metric);
     if (metric.target.metric === "operatingReceipts") {
       // This fixture has an expense and refund but no operating receipts.
-      await expect(report.getByText("No records in this reporting view.")).toBeVisible();
+      await expect(
+        report.getByText("No source records contribute to this metric", { exact: false }),
+      ).toBeVisible();
     }
     await report.getByRole("button", { name: `Back to ${parent}`, exact: true }).click();
     await expect(report.getByRole("heading", { name: parent, exact: true })).toBeVisible();
@@ -134,7 +136,7 @@ test("every Home money metric opens matching Finance contributions with its expl
       await expect(
         report
           .getByRole("region", { name: "Income & expenses totals" })
-          .getByRole("link", { name: "View expenses paid records", exact: true }),
+          .getByRole("link", { name: "View expenses paid records, USD 44.56", exact: true }),
       ).toHaveText("USD 44.56");
     }
     const returned = new URL(page.url()).searchParams;
@@ -161,7 +163,12 @@ test("every Home money metric opens matching Finance contributions with its expl
       }),
     );
     await expect(selector).toHaveValue(metric.target.metric);
-    await report.getByRole("combobox", { name: "Period", exact: true }).selectOption("last");
+    const periodSelect = report.getByRole("combobox", { name: "Period", exact: true });
+    if (metric.target.metric === "recordedDepositObligation") {
+      await expect(periodSelect).toHaveCount(0);
+    } else {
+      await periodSelect.selectOption("last");
+    }
     await expect(selector).toHaveValue(metric.target.metric);
     await expect(report.getByRole("heading", { name, exact: true })).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`metric=${metric.target.metric}`));
@@ -278,8 +285,8 @@ test("vacant and unknown totals open exact active-space views with frozen pages 
     await loaded;
   }
   expect(new Set(seen).size).toBe(seen.length);
-  expect(seen).toContain(`/properties/${unknown.id}/units`);
-  expect(seen).not.toContain(`/properties/${vacant.id}/units`);
+  expect(seen).toContain(`/properties/${unknown.id}/units#rental-${unknown.spaces[0].id}`);
+  expect(seen).not.toContain(`/properties/${vacant.id}/units#rental-${vacant.spaces[0].id}`);
 });
 
 test("inventory conflicts and provider failure never look empty, while a successful zero does", async ({
@@ -321,8 +328,7 @@ test("coverage resolves through the actual Space source and acknowledging review
 }) => {
   const home = await property(request);
   await page.goto(`/home/collections/information_review?propertyId=${home.id}`);
-  await page.getByRole("button", { name: /occupancy information/ }).click();
-  await page.getByRole("link", { name: "Review information", exact: true }).click();
+  await page.getByRole("link", { name: /Whole home Occupancy.*Review information/ }).click();
   await expect(page.getByText(/Review occupancy and availability\. If either/)).toBeVisible();
   const source = page.getByRole("link", {
     name: "Set occupancy and availability",
@@ -336,7 +342,7 @@ test("coverage resolves through the actual Space source and acknowledging review
   await expect(page.getByText(/Recorded review: missing required information/)).toBeVisible();
   await expect(
     page.getByRole("region", { name: "occupancy information review", exact: true }),
-  ).toContainText("missing required information");
+  ).toContainText(/missing required information/i);
   await source.click();
   await expect(page).toHaveURL(classificationUrl);
   await expect(page.getByRole("heading", { name: "Classify home", exact: true })).toBeVisible();

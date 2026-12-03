@@ -52,6 +52,7 @@ REASONS = (
     "outcome_review",
     "missing_required",
     "unpaid_late_fee",
+    "deposit_work",
 )
 
 
@@ -354,14 +355,14 @@ def test_readiness_requires_scope_inventory_and_money_in_addition_to_attention()
 
     reader = Reader()
     sources = HomeSources(
-        reader, reader, reader, reader, reader, reader, reader, reader, reader, reader
+        reader, reader, reader, reader, reader, reader, reader, reader, reader, reader, reader
     )
     assert sources.ready
     assert not HomeSources(
-        reader, reader, reader, reader, reader, reader, reader, None, reader, reader
+        reader, reader, reader, reader, reader, reader, reader, None, reader, reader, reader
     ).ready
     assert not HomeSources(
-        reader, reader, reader, reader, reader, reader, reader, reader, None, reader
+        reader, reader, reader, reader, reader, reader, reader, reader, None, reader, reader
     ).ready
 
 

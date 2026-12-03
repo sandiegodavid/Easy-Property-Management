@@ -1,6 +1,6 @@
 import { moneyPeriod } from "./presentation";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@epm/contracts";
 import type { components, paths } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
@@ -310,12 +310,15 @@ export function useHomeReads(filters: HomeFilters) {
 }
 
 export function useHomeInventory(
-  occupancy: "vacant" | "unknown",
+  occupancy: Schemas["HomeInventoryResponse"]["occupancy"],
   propertyId: string | undefined,
   limit: number,
   cursor?: string,
 ) {
   const { scope, bootstrap } = useWorkspace();
+  const { homeRefreshMinutes } = usePreferences();
+  const interval = homeRefreshMinutes * 60_000;
+  const refreshDelay = useCallback(() => interval, [interval]);
   return useRead(
     bootstrap.capabilities.includes("operator.home"),
     scope.key("home-inventory", occupancy, propertyId ?? null, limit, cursor ?? null),
@@ -340,5 +343,6 @@ export function useHomeInventory(
         throw new Error("Inventory response no longer matches this view.");
       return value;
     },
+    cursor ? undefined : { interval, refreshDelay },
   );
 }

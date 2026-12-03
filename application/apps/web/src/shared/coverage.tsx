@@ -11,6 +11,7 @@ import { useRecoverableForm, RecoveryNavigation } from "./use-recoverable-form";
 import { mutation } from "./mutations";
 import type { Recovery } from "./recovery";
 import { formatHomeTime } from "./home-time";
+import { formatDate } from "./presentation";
 import { rentableUnitLabel } from "./property-labels";
 import { DraftSaveStatus, draftSaveLabel } from "./draft-save-status";
 import { FormFeedback } from "../workflows/form-feedback";
@@ -182,7 +183,7 @@ function OccupancyResolution({
   const classifyBoth = !conflict && unknownOccupancy && missingLeasing;
 
   let label = "Review occupancy and availability";
-  let targetUrl = `/properties/${space.propertyId}/units`;
+  let targetUrl = `/properties/${space.propertyId}/units#rental-${space.id}`;
   let guidance = `Review the current records in the property’s ${unitsLabel} tab. Lease-owned occupancy must be changed through its lease; conflicting records need review before changes.`;
 
   if (onlyLeasingMissing) {
@@ -191,7 +192,7 @@ function OccupancyResolution({
     guidance = `Choose whether this ${unitName} is not available, available now, or available from a future date.`;
   } else if (onlyOccupancyMissing) {
     label = "Set occupancy";
-    targetUrl = `/properties?workflow=portfolio.occupancy.change&target=${space.id}`;
+    targetUrl = `/properties?workflow=portfolio.space.classify&target=${space.id}&axis=occupancy`;
     guidance = `Record whether this ${unitName} is occupied or vacant.`;
   } else if (classifyBoth) {
     label = "Set occupancy and availability";
@@ -202,7 +203,11 @@ function OccupancyResolution({
   return (
     <>
       <p>{guidance}</p>
-      <Link className="information-review-primary" to={targetUrl}>
+      <Link
+        className="information-review-primary"
+        to={targetUrl}
+        state={{ returnTo: `/coverage/space/${space.id}/occupancy` }}
+      >
         {label}
       </Link>
     </>
@@ -847,7 +852,11 @@ function CoveragePanel({
                 {area !== "maintenance" && (
                   <div>
                     <dt>Property-local date</dt>
-                    <dd>{current.effectiveLocalDate ?? "Unavailable"}</dd>
+                    <dd>
+                      {current.effectiveLocalDate
+                        ? formatDate(current.effectiveLocalDate)
+                        : "Unavailable"}
+                    </dd>
                   </div>
                 )}
                 <div>

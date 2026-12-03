@@ -357,11 +357,22 @@ def test_cursor_rejects_source_changes_expiry_and_local_midnight(directory):
 
 def test_api_has_typed_filters_and_named_contract(directory):
     _, portfolio, directories, support, _ = directory
+    selected = property_record(portfolio)
     property_record(portfolio)
     app = FastAPI()
     app.include_router(build_router(support, directories))
     with TestClient(app) as client:
         assert client.get("/api/operator/properties").status_code == HTTPStatus.OK
+        filtered = client.get(f"/api/operator/properties?propertyId={selected.id}").json()
+        assert filtered["matchingTotal"] == 1
+        assert [item["id"] for item in filtered["items"]] == [selected.id]
+        assert filtered["query"]["propertyId"] == selected.id
+        assert (
+            client.get(f"/api/operator/properties?status=archived&propertyId={selected.id}").json()[
+                "matchingTotal"
+            ]
+            == 0
+        )
         assert (
             client.get("/api/operator/properties?limit=101").status_code
             == HTTPStatus.UNPROCESSABLE_ENTITY

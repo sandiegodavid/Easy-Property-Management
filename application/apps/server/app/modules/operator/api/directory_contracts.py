@@ -96,6 +96,7 @@ class PropertyCard(Contract):
 
 
 class PropertyQueryEcho(Contract):
+    propertyId: UUID | None = None
     q: str
     status: PropertyState
     ownershipContext: OwnershipContext | None

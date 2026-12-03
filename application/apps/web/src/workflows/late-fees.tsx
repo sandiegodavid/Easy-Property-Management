@@ -14,9 +14,15 @@ import { managedHostedMode } from "../app/hosted-session-state";
 import { useWorkspace } from "../app/workspace-gate";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
-import { MutationFailure } from "../shared/mutations";
+import { isStorageQuotaRejection, MutationFailure, normalizeApiError } from "../shared/mutations";
 import { recoveryApi } from "../shared/recovery";
-import { cents, comparePropertyNames, MoneyFacts, rentPeriodLabel } from "./money-presentation";
+import {
+  cents,
+  comparePropertyNames,
+  MONEY_PAGE_SIZE,
+  MoneyFacts,
+  rentPeriodLabel,
+} from "./money-presentation";
 import { SavedItem } from "./saved-item";
 import {
   MONEY_DIRECTORY_PAGE_SIZE,
@@ -27,6 +33,7 @@ import {
 
 import { dollarCents } from "./receipt-fields";
 import { readResult } from "./reads";
+import { MoneyPropertySelect } from "./money-named-filters";
 
 type Policy = components["schemas"]["LateFeePolicyListItemResponse"];
 type AssessmentListItem = components["schemas"]["LateFeeAssessmentListItemResponse"];
@@ -36,6 +43,155 @@ type FormulaKind = Policy["formulaKind"];
 type CalculationBasis = Policy["calculationBasis"];
 type RoundingMode = Policy["roundingMode"];
 type PaymentMethodKind = components["schemas"]["RecordLateFeeReceiptInput"]["paymentMethodKind"];
+type FeeAllocation = { assessmentId: string; amountMinor: number };
+
+function assessmentOption(fee: AssessmentListItem) {
+  const period =
+    fee.periodStartsOn && fee.periodEndsOn
+      ? rentPeriodLabel({ periodStartsOn: fee.periodStartsOn, periodEndsOn: fee.periodEndsOn })
+      : `As of ${formatDate(fee.asOfDate)}`;
+  return [
+    fee.propertyName,
+    fee.rentalName,
+    period,
+    `Accrued ${formatDate(fee.accrualStartsOn)}–${formatDate(fee.accrualEndsOn)}`,
+    `${usd(fee.remainingBalanceMinor)} open`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function useOpenFeeTargets(leaseId: string, enabled = true) {
+  const { scope } = useWorkspace();
+  return useInfiniteQuery({
+    queryKey: scope.key("open-fee-payment-targets", leaseId),
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    retry: false,
+    queryFn: async ({ pageParam, signal }) =>
+      readResult(
+        await api.GET("/api/late-fee-assessments", {
+          signal,
+          params: { query: { leaseId, settlementStatus: "open", pageSize: 50, cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+}
+
+function FeeTargetReadStatus({ query }: { query: ReturnType<typeof useOpenFeeTargets> }) {
+  return (
+    <>
+      {query.isPending && <p role="status">Loading unpaid late fees…</p>}
+      {query.isError && (
+        <p role="alert">
+          Couldn’t load unpaid late fees.{" "}
+          <button type="button" onClick={() => void query.refetch()}>
+            Retry loading late fees
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
+function ExtraFeeAllocations({
+  items,
+  allocations,
+  primaryId,
+  onChange,
+  disabled,
+}: {
+  items: AssessmentListItem[];
+  allocations: FeeAllocation[];
+  primaryId: string;
+  onChange: (allocations: FeeAllocation[]) => void;
+  disabled: boolean;
+}) {
+  const [adding, setAdding] = useState(false);
+  const choices = items.filter(
+    (fee) => fee.id !== primaryId && !allocations.some((line) => line.assessmentId === fee.id),
+  );
+  return (
+    <fieldset className="late-fee-action-wide combined-receipt-wide">
+      <legend>Additional fee allocations</legend>
+      {allocations.map((line) => {
+        const fee = items.find((item) => item.id === line.assessmentId);
+        return (
+          <div key={line.assessmentId}>
+            <label>
+              {fee ? assessmentOption(fee) : "Assessment no longer available"} · allocation USD
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                max={fee ? fee.remainingBalanceMinor / 100 : undefined}
+                value={line.amountMinor ? line.amountMinor / 100 : ""}
+                required
+                disabled={disabled}
+                onChange={(event) => {
+                  const amountMinor = dollarCents(event.target.value) ?? 0;
+                  onChange(
+                    allocations.map((item) =>
+                      item.assessmentId === line.assessmentId ? { ...item, amountMinor } : item,
+                    ),
+                  );
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onChange(allocations.filter((item) => item.assessmentId !== line.assessmentId))
+              }
+            >
+              Remove allocation
+            </button>
+          </div>
+        );
+      })}
+      {adding && choices.length > 0 ? (
+        <label>
+          Additional assessed late fee
+          <select
+            value=""
+            disabled={disabled}
+            onChange={(event) => {
+              const fee = choices.find((item) => item.id === event.target.value);
+              if (!fee) return;
+              onChange([
+                ...allocations,
+                { assessmentId: fee.id, amountMinor: fee.remainingBalanceMinor },
+              ]);
+              setAdding(false);
+            }}
+          >
+            <option value="">Choose a fee</option>
+            {choices.map((fee) => (
+              <option key={fee.id} value={fee.id}>
+                {assessmentOption(fee)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        choices.length > 0 && (
+          <button type="button" disabled={disabled} onClick={() => setAdding(true)}>
+            Add fee allocation
+          </button>
+        )
+      )}
+    </fieldset>
+  );
+}
+
+function validFeeAllocations(allocations: FeeAllocation[], items: AssessmentListItem[]) {
+  return allocations.every((line) => {
+    const fee = items.find((item) => item.id === line.assessmentId);
+    return fee && line.amountMinor > 0 && line.amountMinor <= fee.remainingBalanceMinor;
+  });
+}
 
 const PAYMENT_STATUS_LABELS: Record<AssessmentSummary["settlementStatus"], string> = {
   paid: "Paid",
@@ -113,7 +269,14 @@ function invalidateLateFeeBalances(
   queryClient: QueryClient,
   scope: ReturnType<typeof useWorkspace>["scope"],
 ) {
-  for (const view of ["home", "home-attention", "home-items", "outstanding-late-fees"]) {
+  for (const view of [
+    "home",
+    "home-attention",
+    "home-items",
+    "outstanding-late-fees",
+    "outstanding-report-totals",
+    "open-fee-payment-targets",
+  ]) {
     void queryClient.invalidateQueries({ queryKey: scope.key(view) });
   }
 }
@@ -157,7 +320,9 @@ function useOpsRecoveryCommand(
   }: {
     expectedRevision: number;
     recoveryPayload: Record<string, unknown>;
-    dispatch: (idempotencyKey: string) => Promise<{ data?: T; error?: unknown }>;
+    dispatch: (
+      idempotencyKey: string,
+    ) => Promise<{ data?: T; error?: unknown; response: Response }>;
   }): Promise<{ ok: true; data?: T; attemptKey: string } | { ok: false; error?: unknown }> {
     if (status === "outcome_unknown" || activeAttemptRef.current !== null || unresolvedAttempt) {
       setErrorMessage(
@@ -230,6 +395,13 @@ function useOpsRecoveryCommand(
     try {
       const response = await dispatch(dispatchedKey);
       if (response.error) {
+        const problem = normalizeApiError(response.response.status, response.error);
+        if (
+          response.response.status >= 500 &&
+          !isStorageQuotaRejection(response.response.status, problem.code)
+        ) {
+          throw new Error(problem.message);
+        }
         try {
           const editable = await recoveryApi.returnToEditing(prepared.id, {
             expectedRevision: prepared.revision,
@@ -247,6 +419,18 @@ function useOpsRecoveryCommand(
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
         setStatus("rejected");
+        if (problem.code === "finance_revision_conflict") {
+          await Promise.all(
+            [
+              "lease-late-fee-policies",
+              "lease-late-fee-waiver",
+              "late-fee-assessment-detail",
+              "combined-receipt-open-rent",
+              "open-fee-payment-targets",
+              "money-record",
+            ].map((view) => queryClient.invalidateQueries({ queryKey: scope.key(view) })),
+          );
+        }
         setErrorMessage(extractApiError(response.error));
         return { ok: false, error: response.error };
       }
@@ -396,7 +580,10 @@ function useAutoLateFeeSync({
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
   const onCreatedRef = useRef(onCreated);
-  const lastKeyRef = useRef<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const syncKey = `${leaseId ?? ""}|${propertyId ?? ""}|${rentExpectationId ?? ""}|${triggerKey}|${attempt}`;
+  const [outcome, setOutcome] = useState<{ key: string; count: number | null }>();
+  const completedKey = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     onCreatedRef.current = onCreated;
@@ -404,9 +591,7 @@ function useAutoLateFeeSync({
 
   useEffect(() => {
     if (!enabled || !scope.canWrite) return;
-    const syncKey = `${leaseId ?? ""}|${propertyId ?? ""}|${rentExpectationId ?? ""}|${triggerKey}`;
-    if (lastKeyRef.current === syncKey) return;
-    lastKeyRef.current = syncKey;
+    if (completedKey.current === syncKey) return;
     const controller = new AbortController();
     void api
       .POST("/api/late-fees/sync", {
@@ -417,17 +602,49 @@ function useAutoLateFeeSync({
           rentExpectationId: rentExpectationId ?? null,
         },
       })
-      .then((res) => {
-        if (res.data && res.data.createdCount > 0) {
+      .then(readResult)
+      .then(({ createdCount }) => {
+        if (controller.signal.aborted) return;
+        completedKey.current = syncKey;
+        setOutcome({ key: syncKey, count: createdCount });
+        if (createdCount > 0) {
           invalidateLateFeeBalances(queryClient, scope);
           onCreatedRef.current();
         }
       })
       .catch(() => {
-        // Non-fatal catch-up; explicit reads and retries remain available.
+        if (controller.signal.aborted) return;
+        completedKey.current = syncKey;
+        setOutcome({ key: syncKey, count: null });
       });
     return () => controller.abort();
-  }, [enabled, scope, queryClient, leaseId, propertyId, rentExpectationId, triggerKey]);
+  }, [enabled, scope, queryClient, leaseId, propertyId, rentExpectationId, syncKey]);
+
+  if (!enabled || !scope.canWrite) return null;
+  const target = rentExpectationId
+    ? "this rent period"
+    : leaseId
+      ? "this lease"
+      : propertyId
+        ? "this property"
+        : "this workspace";
+  const count = outcome?.key === syncKey ? outcome.count : undefined;
+  return (
+    <div className="record-detail-note">
+      <p role="status">
+        {count === undefined
+          ? `Checking ${target} for late fees…`
+          : count === null
+            ? `Couldn’t complete the late-fee check for ${target}. Showing saved fees.`
+            : `Late-fee check complete for ${target}. ${count ? `${count} new ${count === 1 ? "fee was" : "fees were"} assessed.` : "No new fees were assessed."}`}
+      </p>
+      {count === null && (
+        <button type="button" onClick={() => setAttempt(attempt + 1)}>
+          Retry check
+        </button>
+      )}
+    </div>
+  );
 }
 
 function usd(minor: number): string {
@@ -891,17 +1108,17 @@ function LeaseLateFeeTerms({
       {policies.isSuccess && !current && (
         <p>
           {versions.length
-            ? "No late-fee policy in effect today. Late fees will not be assessed until a policy is in effect."
+            ? "No late-fee policy is in effect today. Older arrears can still use the rule in effect on their rent due date."
             : "No late-fee policy recorded. Late fees will not be assessed until a policy is set up."}
         </p>
       )}
-      {current && <LateFeePolicyTerms policy={current} />}
+      {current && <LateFeePolicyTerms policy={current} localDate={localDate} />}
       {otherVersions.length > 0 && (
         <details>
           <summary>Other policy versions ({otherVersions.length})</summary>
           {otherVersions.map((policy) => (
             <div key={policy.id}>
-              <LateFeePolicyTerms policy={policy} />
+              <LateFeePolicyTerms policy={policy} localDate={localDate} />
               {policy.voidReason && <p>Void reason · {policy.voidReason}</p>}
             </div>
           ))}
@@ -912,13 +1129,21 @@ function LeaseLateFeeTerms({
   );
 }
 
-function LateFeePolicyTerms({ policy }: { policy: Policy }) {
+function policyTimingLabel(policy: Policy, localDate?: string) {
+  if (policy.status === "voided") return "Voided";
+  if (localDate && policy.effectiveOn > localDate) return "Scheduled";
+  if (localDate && policy.endsOn && policy.endsOn <= localDate)
+    return policy.status === "superseded" ? "Superseded" : "Expired";
+  return localDate ? "Current" : policy.status === "superseded" ? "Superseded" : "Active version";
+}
+
+function LateFeePolicyTerms({ policy, localDate }: { policy: Policy; localDate?: string }) {
   return (
     <>
       <p className="lease-detail-note">
         <strong>Version {policy.versionNumber}</strong> · Effective {formatDate(policy.effectiveOn)}
-        {policy.endsOn && ` until ${formatDate(policy.endsOn)}`}
-        {policy.status === "voided" && " · Voided"}
+        {policy.endsOn && ` · Ends before ${formatDate(policy.endsOn)}`}
+        {` · ${policyTimingLabel(policy, localDate)}`}
       </p>
       <dl className="lease-detail-facts">
         <div>
@@ -972,6 +1197,7 @@ export function LeaseLateFeesSection({
   const queryClient = useQueryClient();
   const [showPolicyForm, setShowPolicyForm] = useState(false);
   const [supersedePolicyId, setSupersedePolicyId] = useState<string | null>(null);
+  const [selectedPolicyId, setSelectedPolicyId] = useState<string>();
   const policyButton = useRef<HTMLButtonElement>(null);
   const policyFormId = useId();
 
@@ -989,7 +1215,11 @@ export function LeaseLateFeesSection({
   };
 
   const policies = policiesQuery.data?.items ?? [];
-  const activePolicy = policies.find((item) => item.status === "active") ?? null;
+  const manageablePolicies = policies.filter((item) => item.status !== "voided");
+  const activePolicy = manageablePolicies.find((item) => item.status === "active") ?? null;
+  const selectedPolicy =
+    manageablePolicies.find((item) => item.id === selectedPolicyId) ?? activePolicy;
+  const changeTarget = selectedPolicy?.status === "active" ? selectedPolicy : null;
   const waiverQuery = useQuery({
     queryKey: scope.key("lease-late-fee-waiver", leaseId),
     enabled: leaseStatus !== "void",
@@ -1003,7 +1233,7 @@ export function LeaseLateFeesSection({
       ),
   });
 
-  useAutoLateFeeSync({
+  const syncStatus = useAutoLateFeeSync({
     leaseId,
     enabled: Boolean(activePolicy) && leaseStatus !== "void",
     triggerKey: activePolicy?.id ?? "",
@@ -1015,6 +1245,9 @@ export function LeaseLateFeesSection({
     setShowPolicyForm(false);
     policyButton.current?.focus();
   };
+  const supersedingPolicy = supersedePolicyId
+    ? (manageablePolicies.find((item) => item.id === supersedePolicyId) ?? null)
+    : null;
 
   return (
     <>
@@ -1026,31 +1259,53 @@ export function LeaseLateFeesSection({
           action={
             leaseStatus !== "void" &&
             policiesQuery.isSuccess && (
-              <button
-                ref={policyButton}
-                type="button"
-                aria-expanded={showPolicyForm}
-                aria-controls={showPolicyForm ? policyFormId : undefined}
-                onClick={() => {
-                  if (showPolicyForm) {
-                    closePolicyForm();
-                  } else {
-                    setSupersedePolicyId(activePolicy?.id ?? null);
-                    setShowPolicyForm(true);
-                  }
-                }}
-              >
-                {activePolicy ? "Change policy" : "Set up policy"}
-              </button>
+              <>
+                {!showPolicyForm && manageablePolicies.length > 1 && (
+                  <label>
+                    Policy version to manage
+                    <select
+                      value={selectedPolicy?.id ?? ""}
+                      onChange={(event) => setSelectedPolicyId(event.target.value)}
+                    >
+                      {manageablePolicies.map((policy) => (
+                        <option key={policy.id} value={policy.id}>
+                          Version {policy.versionNumber} · {policyTimingLabel(policy, localDate)} ·{" "}
+                          {formatDate(policy.effectiveOn)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button
+                  ref={policyButton}
+                  type="button"
+                  aria-expanded={showPolicyForm}
+                  aria-controls={showPolicyForm ? policyFormId : undefined}
+                  onClick={() => {
+                    if (showPolicyForm) {
+                      closePolicyForm();
+                    } else {
+                      setSupersedePolicyId(changeTarget?.id ?? null);
+                      setShowPolicyForm(true);
+                    }
+                  }}
+                >
+                  {changeTarget ? "Change policy" : "Set up policy"}
+                </button>
+              </>
             )
           }
         >
           {showPolicyForm ? (
             <div id={policyFormId}>
               <ConfigurePolicyForm
+                key={supersedePolicyId ?? "new"}
                 leaseId={leaseId}
                 expectedRevision={revision}
                 supersedesPolicyVersionId={supersedePolicyId}
+                supersedingPolicy={supersedingPolicy}
+                otherPolicies={manageablePolicies.filter((item) => item.id !== supersedePolicyId)}
+                localDate={localDate}
                 defaultEffectiveOn={defaultEffectiveOn}
                 defaultEndsOn={defaultEndsOn}
                 onCancel={closePolicyForm}
@@ -1062,15 +1317,15 @@ export function LeaseLateFeesSection({
             </div>
           ) : (
             leaseStatus !== "void" &&
-            activePolicy && (
-              <details>
+            selectedPolicy && (
+              <details key={selectedPolicy.id}>
                 <summary>
-                  Policy actions · Version {activePolicy.versionNumber}, effective{" "}
-                  {formatDate(activePolicy.effectiveOn)}
+                  Policy actions · Version {selectedPolicy.versionNumber}, effective{" "}
+                  {formatDate(selectedPolicy.effectiveOn)}
                 </summary>
                 <VoidPolicyControl
                   leaseId={leaseId}
-                  policy={activePolicy}
+                  policy={selectedPolicy}
                   expectedRevision={revision}
                   onCommitted={invalidateAll}
                 />
@@ -1083,6 +1338,7 @@ export function LeaseLateFeesSection({
       {leaseStatus !== "void" && (activePolicy || waiverQuery.data?.activeWaiver) && (
         <section className="lease-detail-section" aria-label="Manage late fees">
           <h3>Manage late fees</h3>
+          {syncStatus}
           <LeaseLevelWaiverPanel leaseId={leaseId} onMutated={invalidateAll} />
         </section>
       )}
@@ -1090,10 +1346,40 @@ export function LeaseLateFeesSection({
   );
 }
 
+function nextIsoDate(isoDate: string): string {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!parts) return isoDate;
+  const date = new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]) + 1));
+  return date.toISOString().slice(0, 10);
+}
+
+function minorToDollars(minor: number | null | undefined, fallback: string): string {
+  return typeof minor === "number" ? (minor / 100).toFixed(2) : fallback;
+}
+
+function bpsToPercent(bps: number | null | undefined, fallback: string): string {
+  return typeof bps === "number" ? (bps / 100).toFixed(2) : fallback;
+}
+
+function windowsOverlap(
+  aStart: string,
+  aEnd: string | null | undefined,
+  bStart: string,
+  bEnd: string | null | undefined,
+): boolean {
+  if (!aStart || !bStart) return false;
+  const aBeforeBEnds = !bEnd || aStart < bEnd;
+  const bBeforeAEnds = !aEnd || bStart < aEnd;
+  return aBeforeBEnds && bBeforeAEnds;
+}
+
 function ConfigurePolicyForm({
   leaseId,
   expectedRevision,
   supersedesPolicyVersionId,
+  supersedingPolicy = null,
+  otherPolicies = [],
+  localDate,
   defaultEffectiveOn = "",
   defaultEndsOn = "",
   onCancel,
@@ -1102,6 +1388,9 @@ function ConfigurePolicyForm({
   leaseId: string;
   expectedRevision: number;
   supersedesPolicyVersionId: string | null;
+  supersedingPolicy?: Policy | null;
+  otherPolicies?: Policy[];
+  localDate?: string;
   defaultEffectiveOn?: string;
   defaultEndsOn?: string;
   onCancel: () => void;
@@ -1114,31 +1403,90 @@ function ConfigurePolicyForm({
     "Configure late-fee policy",
     onCommitted,
   );
-  const [effectiveOn, setEffectiveOn] = useState(defaultEffectiveOn);
-  const [endsOn, setEndsOn] = useState(defaultEndsOn);
-  const [ruleBasis, setRuleBasis] = useState("");
+  const canReplaceEarlier = Boolean(supersedingPolicy && !supersedingPolicy.hasActiveAssessments);
+  const minEffectiveOn =
+    supersedingPolicy && !canReplaceEarlier
+      ? nextIsoDate(supersedingPolicy.effectiveOn)
+      : undefined;
+  const initialEndsOn = supersedingPolicy ? (supersedingPolicy.endsOn ?? "") : defaultEndsOn;
+  const initialEffectiveOn = supersedingPolicy
+    ? localDate &&
+      (canReplaceEarlier || localDate > supersedingPolicy.effectiveOn) &&
+      (!initialEndsOn || localDate < initialEndsOn)
+      ? localDate
+      : canReplaceEarlier
+        ? supersedingPolicy.effectiveOn
+        : (minEffectiveOn ?? defaultEffectiveOn)
+    : defaultEffectiveOn;
+  const [effectiveOn, setEffectiveOn] = useState(initialEffectiveOn);
+  const [endsOn, setEndsOn] = useState(
+    initialEndsOn && initialEffectiveOn && initialEndsOn <= initialEffectiveOn ? "" : initialEndsOn,
+  );
+  const [ruleBasis, setRuleBasis] = useState(supersedingPolicy?.ruleBasis ?? "");
   const ruleBasisSuggestion =
     effectiveOn || defaultEffectiveOn
       ? `Lease late-fee clause, effective ${effectiveOn || defaultEffectiveOn}`
       : "Lease Section 5(b)";
-  const [gracePeriodDays, setGracePeriodDays] = useState("5");
-  const [calculationBasis, setCalculationBasis] = useState<CalculationBasis>(
-    "unpaid_rent_at_grace_end",
+  const [gracePeriodDays, setGracePeriodDays] = useState(
+    supersedingPolicy ? String(supersedingPolicy.gracePeriodDays) : "5",
   );
-  const [formulaKind, setFormulaKind] = useState<FormulaKind>("fixed_flat");
-  const [flatDollars, setFlatDollars] = useState("50.00");
-  const [percentageText, setPercentageText] = useState("5.00");
-  const [dailyDollars, setDailyDollars] = useState("10.00");
-  const [maxAccrualDays, setMaxAccrualDays] = useState("10");
-  const [capDollars, setCapDollars] = useState("");
-  const [minDollars, setMinDollars] = useState("");
-  const [thresholdDollars, setThresholdDollars] = useState("0.00");
-  const [roundingMode, setRoundingMode] = useState<RoundingMode>("half_up");
-  const [appliesToProrated, setAppliesToProrated] = useState(false);
-  const [notes, setNotes] = useState("");
+  const [calculationBasis, setCalculationBasis] = useState<CalculationBasis>(
+    supersedingPolicy?.calculationBasis ?? "unpaid_rent_at_grace_end",
+  );
+  const [formulaKind, setFormulaKind] = useState<FormulaKind>(
+    supersedingPolicy?.formulaKind ?? "fixed_flat",
+  );
+  const [flatDollars, setFlatDollars] = useState(
+    minorToDollars(supersedingPolicy?.flatAmountMinor, "50.00"),
+  );
+  const [percentageText, setPercentageText] = useState(
+    bpsToPercent(supersedingPolicy?.percentageBps, "5.00"),
+  );
+  const [dailyDollars, setDailyDollars] = useState(
+    minorToDollars(supersedingPolicy?.dailyAmountMinor, "10.00"),
+  );
+  const [maxAccrualDays, setMaxAccrualDays] = useState(
+    supersedingPolicy?.maxAccrualDays != null ? String(supersedingPolicy.maxAccrualDays) : "10",
+  );
+  const [capDollars, setCapDollars] = useState(
+    minorToDollars(supersedingPolicy?.perPeriodCapMinor, ""),
+  );
+  const [minDollars, setMinDollars] = useState(
+    minorToDollars(supersedingPolicy?.perPeriodMinMinor, ""),
+  );
+  const [thresholdDollars, setThresholdDollars] = useState(
+    minorToDollars(supersedingPolicy?.minimumUnpaidThresholdMinor, "0.00"),
+  );
+  const [roundingMode, setRoundingMode] = useState<RoundingMode>(
+    supersedingPolicy?.roundingMode ?? "half_up",
+  );
+  const [appliesToProrated, setAppliesToProrated] = useState(
+    supersedingPolicy?.appliesToProratedPeriods ?? false,
+  );
+  const [notes, setNotes] = useState(supersedingPolicy?.notes ?? "");
   const [confirmed, setConfirmed] = useState(false);
   const [confirmError, setConfirmError] = useState(false);
   const confirmRef = useRef<HTMLInputElement>(null);
+
+  const overlappingPolicy = effectiveOn
+    ? (otherPolicies.find((item) =>
+        windowsOverlap(effectiveOn, endsOn || null, item.effectiveOn, item.endsOn),
+      ) ?? null)
+    : null;
+  const overlapHint = overlappingPolicy
+    ? (() => {
+        const range = overlappingPolicy.endsOn
+          ? `${formatDate(overlappingPolicy.effectiveOn)} – ${formatDate(overlappingPolicy.endsOn)}`
+          : `${formatDate(overlappingPolicy.effectiveOn)} onward`;
+        if (overlappingPolicy.hasActiveAssessments) {
+          return `These dates overlap Version ${overlappingPolicy.versionNumber} (${range}), which has active assessments and cannot be voided. Choose a non-overlapping date range.`;
+        }
+        const nonOverlapTip = overlappingPolicy.endsOn
+          ? `Choose an effective date on or after ${formatDate(overlappingPolicy.endsOn)}, or`
+          : "Choose a non-overlapping date range, or";
+        return `These dates overlap Version ${overlappingPolicy.versionNumber} (${range}). ${nonOverlapTip} select Version ${overlappingPolicy.versionNumber} in “Policy version to manage” and void it under Policy actions first.`;
+      })()
+    : null;
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -1148,8 +1496,18 @@ function ConfigurePolicyForm({
       recovery.setErrorMessage("Effective date and contractual rule basis are required.");
       return;
     }
+    if (supersedingPolicy && !canReplaceEarlier && effectiveOn <= supersedingPolicy.effectiveOn) {
+      recovery.setErrorMessage(
+        `New policy effective date must be after the current policy’s effective date (${formatDate(supersedingPolicy.effectiveOn)}) because Version ${supersedingPolicy.versionNumber} already has active assessments.`,
+      );
+      return;
+    }
     if (endsOn && endsOn <= effectiveOn) {
       recovery.setErrorMessage("Policy end date must be after its effective date.");
+      return;
+    }
+    if (overlapHint) {
+      recovery.setErrorMessage(overlapHint);
       return;
     }
     if (!confirmed) {
@@ -1185,6 +1543,19 @@ function ConfigurePolicyForm({
       thresholdMinor === undefined
     ) {
       recovery.setErrorMessage("Check numeric fee amounts and percentage (max 2 decimal places).");
+      return;
+    }
+    if (
+      (flatMinor !== null && flatMinor < 1) ||
+      (dailyMinor !== null && dailyMinor < 1) ||
+      (capMinor !== null && capMinor < 1) ||
+      (minMinor !== null && minMinor < 1)
+    ) {
+      recovery.setErrorMessage("Fee amounts, caps, and minimums must be at least USD 0.01.");
+      return;
+    }
+    if (pctBps !== null && (pctBps < 1 || pctBps > 10_000)) {
+      recovery.setErrorMessage("Percentage rate must be between 0.01% and 100.00%.");
       return;
     }
     if (
@@ -1259,6 +1630,7 @@ function ConfigurePolicyForm({
             <input
               type="date"
               required
+              min={minEffectiveOn}
               value={effectiveOn}
               onChange={(e) => setEffectiveOn(e.target.value)}
             />
@@ -1267,6 +1639,35 @@ function ConfigurePolicyForm({
             End date (optional, exclusive)
             <input type="date" value={endsOn} onChange={(e) => setEndsOn(e.target.value)} />
           </label>
+          {supersedingPolicy && !canReplaceEarlier && (
+            <p className="record-detail-note late-fee-policy-wide" role="note">
+              Version {supersedingPolicy.versionNumber} already has active assessments, so the new
+              version must start after {formatDate(supersedingPolicy.effectiveOn)}.
+            </p>
+          )}
+          {overlapHint && (
+            <p className="record-detail-note late-fee-policy-wide" role="alert">
+              {overlapHint}
+            </p>
+          )}
+          {supersedingPolicy &&
+            canReplaceEarlier &&
+            !overlapHint &&
+            effectiveOn &&
+            effectiveOn <= supersedingPolicy.effectiveOn && (
+              <p className="record-detail-note late-fee-policy-wide" role="note">
+                This effective date is on or before Version {supersedingPolicy.versionNumber}’s
+                effective date ({formatDate(supersedingPolicy.effectiveOn)}). Saving will void and
+                replace Version {supersedingPolicy.versionNumber} (it has no active assessments).
+              </p>
+            )}
+          {localDate && effectiveOn && effectiveOn < localDate && (
+            <p className="record-detail-note late-fee-policy-wide" role="note">
+              This effective date is in the past. Any unassessed overdue rent periods due on or
+              after {formatDate(effectiveOn)} will be evaluated under this policy; previously
+              assessed fees will not change.
+            </p>
+          )}
           <label className="late-fee-policy-wide">
             Contractual rule basis (required)
             <input
@@ -1673,19 +2074,15 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
   showLeaseLink = false,
   expectedRevision,
   onMutated,
-  onStartReplacement,
   defaultExpanded = false,
+  resumeFrom,
 }: {
   item: T;
   showLeaseLink?: boolean;
   expectedRevision: number;
   onMutated: (updatedItem?: T) => void;
-  onStartReplacement?: (target: {
-    id: string;
-    rentExpectationId: string;
-    asOfDate: string;
-  }) => void;
   defaultExpanded?: boolean;
+  resumeFrom?: string;
 }) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
@@ -1701,7 +2098,7 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
     target: "balance" | "status";
   } | null>(null);
   const [activeAction, setActiveAction] = useState<{
-    kind: "pay" | "waive" | "void" | "void_and_replace";
+    kind: "pay" | "waive" | "void";
     trigger: HTMLButtonElement;
   } | null>(null);
   const actionKind = activeAction?.kind;
@@ -1739,7 +2136,7 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
 
   const detail: AssessmentDetail | undefined = detailQuery.data;
   const rev = detail?.rentLedgerRevision ?? expectedRevision;
-  const waitingForRevision = expectedRevision === 0 && !detail && detailQuery.isFetching;
+  const waitingForRevision = !detailQuery.isSuccess;
   const assessment =
     confirmation?.refreshed && item === confirmation.previousItem && detail ? detail : item;
   const balanceHighlight =
@@ -1802,13 +2199,29 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
             : `${confirmation.message} The assessment details could not be refreshed.`)}
       </p>
       <nav className="late-fee-assessment-links" aria-label="Related records">
-        {showLeaseLink && <Link to={`/leases/${item.leaseId}`}>View lease</Link>}
-        <Link to={`/money?record=expectation&id=${item.rentExpectationId}`}>View rent due</Link>
+        {showLeaseLink && (
+          <Link
+            to={`/leases/${item.leaseId}`}
+            resumeFrom={resumeFrom}
+            id={`fee-lease-${item.id}`}
+            data-restore-record-focus
+          >
+            View lease
+          </Link>
+        )}
+        <Link
+          to={`/money?record=expectation&id=${item.rentExpectationId}`}
+          resumeFrom={resumeFrom}
+          id={`fee-rent-${item.id}`}
+          data-restore-record-focus
+        >
+          View rent due
+        </Link>
       </nav>
       {item.sourceDriftWarning && (
         <p role="alert">
           Rent receipts for this period changed after this fee was assessed. Review whether to keep,
-          waive, or void and replace this assessment.
+          waive, or void this assessment.
         </p>
       )}
       <dl className="lease-detail-facts">
@@ -1837,7 +2250,14 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
           </div>
         )}
       </dl>
-      {detailQuery.error && <p role="alert">Detail unavailable: {detailQuery.error.message}</p>}
+      {detailQuery.error && (
+        <p role="alert">
+          Detail unavailable: {detailQuery.error.message}{" "}
+          <button type="button" onClick={() => void detailQuery.refetch()}>
+            Retry loading assessment
+          </button>
+        </p>
+      )}
       <div ref={saveResultRef} className="late-fee-save-result">
         <p role="status" className="late-fee-save-status">
           {confirmation?.target === "balance" &&
@@ -1924,7 +2344,12 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
                       <span className="record-pill">
                         {payment.receiptLifecycleStatus === "voided" ? "Voided" : "Applied"}
                       </span>
-                      <Link to={`/money?record=late_fee_receipt&id=${payment.receiptId}`}>
+                      <Link
+                        to={`/money?record=late_fee_receipt&id=${payment.receiptId}`}
+                        resumeFrom={resumeFrom}
+                        id={`fee-payment-${payment.allocationId}`}
+                        data-restore-record-focus
+                      >
                         View receipt
                       </Link>
                     </div>
@@ -1935,79 +2360,48 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
           )}
         </>
       )}
-      {assessment.settlementStatus !== "voided"
-        ? (assessment.remainingBalanceMinor > 0 || assessment.paidAmountMinor === 0) && (
-            <footer className="command-form-actions">
-              {assessment.remainingBalanceMinor > 0 && (
-                <>
-                  <button
-                    type="button"
-                    className="command-primary-action"
-                    disabled={waitingForRevision}
-                    onClick={(event) =>
-                      setActiveAction({ kind: "pay", trigger: event.currentTarget })
-                    }
-                  >
-                    Record late-fee payment
-                  </button>
-                  <button
-                    type="button"
-                    disabled={waitingForRevision}
-                    onClick={(event) =>
-                      setActiveAction({ kind: "waive", trigger: event.currentTarget })
-                    }
-                  >
-                    Waive
-                  </button>
-                </>
-              )}
-              {assessment.paidAmountMinor === 0 && (
-                <>
-                  <button
-                    type="button"
-                    disabled={waitingForRevision}
-                    onClick={(event) =>
-                      setActiveAction({ kind: "void", trigger: event.currentTarget })
-                    }
-                  >
-                    Void assessment
-                  </button>
-                  {onStartReplacement && (
-                    <button
-                      type="button"
-                      disabled={waitingForRevision}
-                      onClick={(event) =>
-                        setActiveAction({ kind: "void_and_replace", trigger: event.currentTarget })
-                      }
-                    >
-                      Void and replace
-                    </button>
-                  )}
-                </>
-              )}
-            </footer>
-          )
-        : !item.replacedByAssessmentId &&
-          onStartReplacement && (
-            <footer className="command-form-actions">
+      {assessment.settlementStatus !== "voided" &&
+        (assessment.remainingBalanceMinor > 0 || assessment.paidAmountMinor === 0) && (
+          <footer className="command-form-actions">
+            {assessment.remainingBalanceMinor > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="command-primary-action"
+                  disabled={waitingForRevision}
+                  onClick={(event) =>
+                    setActiveAction({ kind: "pay", trigger: event.currentTarget })
+                  }
+                >
+                  Record late-fee payment
+                </button>
+                <button
+                  type="button"
+                  disabled={waitingForRevision}
+                  onClick={(event) =>
+                    setActiveAction({ kind: "waive", trigger: event.currentTarget })
+                  }
+                >
+                  Waive
+                </button>
+              </>
+            )}
+            {assessment.paidAmountMinor === 0 && (
               <button
                 type="button"
-                onClick={() =>
-                  onStartReplacement({
-                    id: item.id,
-                    rentExpectationId: item.rentExpectationId,
-                    asOfDate: item.asOfDate,
-                  })
-                }
+                disabled={waitingForRevision}
+                onClick={(event) => setActiveAction({ kind: "void", trigger: event.currentTarget })}
               >
-                Replace voided assessment
+                Void assessment
               </button>
-            </footer>
-          )}
+            )}
+          </footer>
+        )}
       {actionKind === "pay" && (
         <RecordStandaloneFeePaymentForm
           assessment={assessment}
           expectedRevision={rev}
+          unavailable={waitingForRevision}
           onCancel={cancelAction}
           onCommitted={() => void confirmSaved("Late-fee payment recorded.")}
         />
@@ -2020,22 +2414,13 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
           onCommitted={() => void confirmSaved("Late-fee waiver recorded.")}
         />
       )}
-      {(actionKind === "void" || actionKind === "void_and_replace") && (
+      {actionKind === "void" && (
         <VoidAssessmentForm
           assessment={assessment}
           expectedRevision={rev}
-          replaceAfterVoid={actionKind === "void_and_replace"}
           onCancel={cancelAction}
           onCommitted={() =>
-            void confirmSaved("Late-fee assessment voided.", "status").then(() => {
-              if (actionKind === "void_and_replace" && onStartReplacement) {
-                onStartReplacement({
-                  id: item.id,
-                  rentExpectationId: item.rentExpectationId,
-                  asOfDate: item.asOfDate,
-                });
-              }
-            })
+            void confirmSaved("Late-fee assessment voided. This action is final.", "status")
           }
         />
       )}
@@ -2047,17 +2432,41 @@ function RecordStandaloneFeePaymentForm({
   assessment,
   expectedRevision,
   replacesReceiptId = null,
+  previousReceivedOn,
+  originalAllocations = [],
+  unavailable = false,
   onCancel,
   onCommitted,
 }: {
   assessment: AssessmentSummary;
   expectedRevision: number;
   replacesReceiptId?: string | null;
+  previousReceivedOn?: string;
+  originalAllocations?: FeeAllocation[];
+  unavailable?: boolean;
   onCancel: () => void;
   onCommitted: (receiptId?: string) => void;
 }) {
-  const [receivedOn, setReceivedOn] = useState(assessment.asOfDate);
-  const [dollars, setDollars] = useState(cents(assessment.remainingBalanceMinor));
+  const [receivedOn, setReceivedOn] = useState("");
+  const [dollars, setDollars] = useState<string>();
+  const [additional, setAdditional] = useState<FeeAllocation[]>();
+  const [includeMore, setIncludeMore] = useState(false);
+  const openFees = useOpenFeeTargets(assessment.leaseId, includeMore || Boolean(replacesReceiptId));
+  const items = (openFees.data?.pages ?? []).flatMap((page) => page.items);
+  const original = originalAllocations.find((line) => line.assessmentId === assessment.id);
+  const amount =
+    dollars ??
+    cents(
+      Math.min(
+        original?.amountMinor ?? assessment.remainingBalanceMinor,
+        assessment.remainingBalanceMinor,
+      ),
+    );
+  const extras = (
+    additional ?? originalAllocations.filter((line) => line.assessmentId !== assessment.id)
+  ).filter((line) => line.assessmentId !== assessment.id);
+  const total =
+    (dollarCents(amount) ?? 0) + extras.reduce((sum, line) => sum + line.amountMinor, 0);
   const [method, setMethod] = useState<PaymentMethodKind>("check");
   const [maskedReference, setMaskedReference] = useState("");
   const [otherNote, setOtherNote] = useState("");
@@ -2067,13 +2476,19 @@ function RecordStandaloneFeePaymentForm({
     "Record late-fee payment",
     () => onCommitted(),
   );
+  const locked = recovery.status === "submitting" || recovery.status === "outcome_unknown";
+  const canSave =
+    !unavailable && (!extras.length || (openFees.isSuccess && validFeeAllocations(extras, items)));
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     recovery.setErrorMessage(null);
-    const minor = dollarCents(dollars);
-    if (!minor || minor <= 0) {
-      recovery.setErrorMessage("Enter a positive USD amount.");
+    if (!canSave || locked) return;
+    const minor = dollarCents(amount);
+    if (!minor || minor <= 0 || minor > assessment.remainingBalanceMinor || !receivedOn) {
+      recovery.setErrorMessage(
+        "Enter the received date and an amount within the remaining balance.",
+      );
       return;
     }
     if (method === "other" && !otherNote.trim()) {
@@ -2088,9 +2503,9 @@ function RecordStandaloneFeePaymentForm({
     const payloadBody = {
       expectedRevision,
       receivedOn,
-      amountMinor: minor,
+      amountMinor: total,
       currencyCode: "USD" as const,
-      allocations: [{ assessmentId: assessment.id, amountMinor: minor }],
+      allocations: [{ assessmentId: assessment.id, amountMinor: minor }, ...extras],
       paymentMethodKind: method,
       paymentMethodLabel: null,
       maskedReference: trimmedReference || null,
@@ -2120,6 +2535,12 @@ function RecordStandaloneFeePaymentForm({
       <h5>
         {replacesReceiptId ? "Record replacement late-fee payment" : "Record late-fee payment"}
       </h5>
+      {previousReceivedOn && (
+        <p>
+          Previous receipt date {formatDate(previousReceivedOn)}. Enter the actual date for this
+          payment.
+        </p>
+      )}
       {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
       <label>
         Received date (required)
@@ -2136,7 +2557,7 @@ function RecordStandaloneFeePaymentForm({
           type="text"
           inputMode="decimal"
           required
-          value={dollars}
+          value={amount}
           onChange={(e) => setDollars(e.target.value)}
         />
       </label>
@@ -2177,8 +2598,34 @@ function RecordStandaloneFeePaymentForm({
           />
         </label>
       )}
+      {includeMore || replacesReceiptId ? (
+        <>
+          <FeeTargetReadStatus query={openFees} />
+          <ExtraFeeAllocations
+            items={items}
+            allocations={extras}
+            primaryId={assessment.id}
+            onChange={setAdditional}
+            disabled={locked}
+          />
+          {openFees.hasNextPage && (
+            <button
+              type="button"
+              onClick={() => void openFees.fetchNextPage()}
+              disabled={locked || openFees.isFetching}
+            >
+              Load more allocation targets
+            </button>
+          )}
+          <p>Total received {usd(total)}</p>
+        </>
+      ) : (
+        <button type="button" onClick={() => setIncludeMore(true)}>
+          Allocate to more fees
+        </button>
+      )}
       <div className="command-form-actions">
-        <button type="submit" disabled={recovery.status === "submitting"}>
+        <button type="submit" disabled={!canSave || locked}>
           {recovery.status === "submitting" ? "Recording…" : "Save late-fee payment"}
         </button>
         {recovery.status === "outcome_unknown" && (
@@ -2317,22 +2764,21 @@ function WaiveAssessmentForm({
 function VoidAssessmentForm({
   assessment,
   expectedRevision,
-  replaceAfterVoid = false,
   onCancel,
   onCommitted,
 }: {
   assessment: AssessmentSummary;
   expectedRevision: number;
-  replaceAfterVoid?: boolean;
   onCancel: () => void;
   onCommitted: () => void;
 }) {
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const consequenceId = useId();
   const recovery = useOpsRecoveryCommand(
     assessment.leaseId,
     "finance.late_fee_assessment.void",
-    replaceAfterVoid ? "Void and replace late-fee assessment" : "Void late-fee assessment",
+    "Void late-fee assessment",
     onCommitted,
   );
 
@@ -2366,14 +2812,11 @@ function VoidAssessmentForm({
       onSubmit={(e) => void submit(e)}
       aria-label="Void late-fee assessment"
     >
-      <h5>
-        {replaceAfterVoid ? "Void and replace late-fee assessment" : "Void late-fee assessment"}
-      </h5>
-      {replaceAfterVoid && (
-        <p>
-          Voiding this assessment will immediately open a fresh preview linked as its replacement.
-        </p>
-      )}
+      <h5>Void late-fee assessment</h5>
+      <p id={consequenceId}>
+        Voiding is final. It removes this fee from the amount due and keeps it in history. Automatic
+        assessment will skip this rent period.
+      </p>
       {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
       <label className="late-fee-action-wide">
         Void reason (required)
@@ -2388,6 +2831,7 @@ function VoidAssessmentForm({
       <label className="late-fee-action-check">
         <input
           type="checkbox"
+          aria-describedby={consequenceId}
           checked={confirmed}
           onChange={(e) => setConfirmed(e.target.checked)}
         />{" "}
@@ -2395,11 +2839,7 @@ function VoidAssessmentForm({
       </label>
       <div className="command-form-actions">
         <button type="submit" disabled={recovery.status === "submitting"}>
-          {recovery.status === "submitting"
-            ? "Voiding…"
-            : replaceAfterVoid
-              ? "Confirm void and preview replacement"
-              : "Confirm void"}
+          {recovery.status === "submitting" ? "Voiding…" : "Confirm void"}
         </button>
         {recovery.status === "outcome_unknown" && (
           <button type="button" onClick={() => void recovery.checkOutcome()}>
@@ -2474,7 +2914,6 @@ export function SavedCombinedPayment({ result }: { result: CombinedPaymentResult
 
 export function CombinedReceiptForm({
   leaseId,
-  expectedRevision,
   initialReceivedOn = "",
   initialExpectationId = "",
   initialMethod = "check",
@@ -2484,7 +2923,6 @@ export function CombinedReceiptForm({
   onCommitted,
 }: {
   leaseId: string;
-  expectedRevision: number;
   initialReceivedOn?: string;
   initialExpectationId?: string;
   initialMethod?: PaymentMethodKind;
@@ -2494,11 +2932,14 @@ export function CombinedReceiptForm({
   onCommitted: (result: CombinedPaymentResult) => void;
 }) {
   const { scope } = useWorkspace();
+  const ledger = useLeaseLateFeePolicies(leaseId);
+  const expectedRevision = ledger.data?.rentLedgerRevision ?? 0;
   const [receivedOn, setReceivedOn] = useState(initialReceivedOn);
   const [selectedExpId, setSelectedExpId] = useState(initialExpectationId);
   const [rentDollars, setRentDollars] = useState("");
   const [selectedFeeId, setSelectedFeeId] = useState("");
   const [feeDollars, setFeeDollars] = useState("");
+  const [additionalFees, setAdditionalFees] = useState<FeeAllocation[]>([]);
   const [method, setMethod] = useState<PaymentMethodKind>(initialMethod);
   const [maskedReference, setMaskedReference] = useState(initialMaskedReference);
   const [otherNote, setOtherNote] = useState(initialOtherNote);
@@ -2538,22 +2979,7 @@ export function CombinedReceiptForm({
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 
-  const feePages = useInfiniteQuery({
-    queryKey: scope.key("combined-receipt-open-fees", leaseId),
-    initialPageParam: null as string | null,
-    retry: false,
-    queryFn: async ({ pageParam, signal }) =>
-      readResult(
-        await api.GET("/api/leases/{lease_id}/late-fee-assessments", {
-          signal,
-          params: {
-            path: { lease_id: leaseId },
-            query: { includeVoided: false, pageSize: 50, cursor: pageParam ?? undefined },
-          },
-        }),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-  });
+  const feePages = useOpenFeeTargets(leaseId);
 
   const openRent = (expPages.data?.pages ?? [])
     .flatMap((page) => page.items)
@@ -2562,9 +2988,10 @@ export function CombinedReceiptForm({
     .flatMap((page) => page.items)
     .filter((item) => item.remainingBalanceMinor > 0 && item.settlementStatus !== "voided");
 
-  const effectiveFeeId = selectedFeeId || (unpaidAssessments[0]?.id ?? "");
+  const soleFee =
+    !feePages.hasNextPage && unpaidAssessments.length === 1 ? unpaidAssessments[0] : undefined;
+  const effectiveFeeId = selectedFeeId || soleFee?.id || "";
   const effectiveFee = unpaidAssessments.find((x) => x.id === effectiveFeeId);
-  const effectiveReceivedOn = receivedOn || (effectiveFee?.asOfDate ?? "");
   const effectiveFeeDollars =
     feeDollars !== "" ? feeDollars : effectiveFee ? cents(effectiveFee.remainingBalanceMinor) : "";
   const effectiveExp = openRent.find((x) => x.id === selectedExpId);
@@ -2577,15 +3004,29 @@ export function CombinedReceiptForm({
 
   const rentMinor = dollarCents(effectiveRentDollars) ?? 0;
   const feeMinor = dollarCents(effectiveFeeDollars) ?? 0;
+  const feeAllocations = [
+    { assessmentId: effectiveFeeId, amountMinor: feeMinor },
+    ...additionalFees,
+  ];
+  const feeTotal = feeAllocations.reduce((sum, line) => sum + line.amountMinor, 0);
+  const canVerifyTargets =
+    ledger.isSuccess &&
+    expPages.isSuccess &&
+    feePages.isSuccess &&
+    Boolean(effectiveExp && effectiveFee);
+  const validAmounts =
+    Boolean(effectiveExp && rentMinor > 0 && rentMinor <= effectiveExp.outstandingAmountMinor) &&
+    validFeeAllocations(feeAllocations, unpaidAssessments);
+
   const splitKey = JSON.stringify([
     expectedRevision,
     selectedExpId,
     rentMinor,
     effectiveFeeId,
-    feeMinor,
+    feeAllocations,
   ]);
   const splitConfirmed = reviewedSplit === splitKey;
-  const duplicateSignature = `${effectiveReceivedOn}|${selectedExpId}|${rentMinor}`;
+  const duplicateSignature = `${receivedOn}|${selectedExpId}|${rentMinor}`;
   const needsDuplicateConfirm =
     duplicateMatchSig !== null && duplicateMatchSig === duplicateSignature;
   const inputsLocked = recovery.status === "submitting" || recovery.status === "outcome_unknown";
@@ -2594,9 +3035,9 @@ export function CombinedReceiptForm({
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     recovery.setErrorMessage(null);
-    if (!selectedExpId || !effectiveFeeId || rentMinor <= 0 || feeMinor <= 0) {
+    if (!receivedOn || !canVerifyTargets || !validAmounts) {
       recovery.setErrorMessage(
-        "Select an open rent period, an unpaid late fee, and positive USD amounts.",
+        "Enter the received date and allocate amounts within the open rent and late-fee balances.",
       );
       return;
     }
@@ -2622,10 +3063,10 @@ export function CombinedReceiptForm({
     const submittedSig = duplicateSignature;
     const payloadBody = {
       expectedRevision,
-      receivedOn: effectiveReceivedOn,
+      receivedOn: receivedOn,
       currencyCode: "USD" as const,
       rentAllocations: [{ expectationId: selectedExpId, amountMinor: rentMinor }],
-      lateFeeAllocations: [{ assessmentId: effectiveFeeId, amountMinor: feeMinor }],
+      lateFeeAllocations: feeAllocations,
       paymentMethodKind: method,
       paymentMethodLabel: null,
       maskedReference: trimmedReference || null,
@@ -2667,14 +3108,38 @@ export function CombinedReceiptForm({
         </div>
         <div>
           <dt>Late fee subtotal</dt>
-          <dd>{usd(feeMinor)}</dd>
+          <dd>{usd(feeTotal)}</dd>
         </div>
         <div>
           <dt>Total received</dt>
-          <dd>{usd(rentMinor + feeMinor)}</dd>
+          <dd>{usd(rentMinor + feeTotal)}</dd>
         </div>
       </dl>
       {recovery.errorMessage && <p role="alert">{recovery.errorMessage}</p>}
+      {ledger.isError && (
+        <p role="alert">
+          Couldn’t verify the current lease ledger.{" "}
+          <button type="button" onClick={() => void ledger.refetch()}>
+            Retry loading the ledger
+          </button>
+        </p>
+      )}
+      {expPages.isPending && <p role="status">Loading open rent periods…</p>}
+      {expPages.isError && (
+        <p role="alert">
+          Couldn’t load open rent periods.{" "}
+          <button type="button" onClick={() => void expPages.refetch()}>
+            Retry loading rent periods
+          </button>
+        </p>
+      )}
+      {expPages.isSuccess && !expPages.hasNextPage && !openRent.length && (
+        <p>No open rent periods on this lease.</p>
+      )}
+      <FeeTargetReadStatus query={feePages} />
+      {feePages.isSuccess && !feePages.hasNextPage && !unpaidAssessments.length && (
+        <p>No unpaid late fees on this lease.</p>
+      )}
       <div className="combined-receipt-grid">
         <label>
           Received date (required)
@@ -2682,7 +3147,7 @@ export function CombinedReceiptForm({
             type="date"
             required
             disabled={inputsLocked}
-            value={effectiveReceivedOn}
+            value={receivedOn}
             onChange={(e) => {
               setReceivedOn(e.target.value);
               clearDuplicateState();
@@ -2729,7 +3194,14 @@ export function CombinedReceiptForm({
               <option value="">Select open rent period…</option>
               {openRent.map((exp) => (
                 <option key={exp.id} value={exp.id}>
-                  Due {formatDate(exp.dueOn)} — {usd(exp.outstandingAmountMinor)} open
+                  {[
+                    exp.rentalName,
+                    rentPeriodLabel(exp),
+                    `due ${formatDate(exp.dueOn)}`,
+                    `${usd(exp.outstandingAmountMinor)} open`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </option>
               ))}
             </select>
@@ -2774,17 +3246,19 @@ export function CombinedReceiptForm({
               }}
             >
               <option value="">Select unpaid late fee…</option>
-              {unpaidAssessments.map((fee) => (
-                <option key={fee.id} value={fee.id}>
-                  As of {formatDate(fee.asOfDate)} — {usd(fee.remainingBalanceMinor)} open
-                </option>
-              ))}
+              {unpaidAssessments
+                .filter((fee) => !additionalFees.some((line) => line.assessmentId === fee.id))
+                .map((fee) => (
+                  <option key={fee.id} value={fee.id}>
+                    {assessmentOption(fee)}
+                  </option>
+                ))}
             </select>
           </label>
           {feePages.hasNextPage && (
             <button
               type="button"
-              disabled={feePages.isFetchingNextPage}
+              disabled={inputsLocked || feePages.isFetchingNextPage}
               onClick={() => void feePages.fetchNextPage()}
             >
               {feePages.isFetchingNextPage ? "Loading late fees…" : "Load more late fees"}
@@ -2805,6 +3279,16 @@ export function CombinedReceiptForm({
             }}
           />
         </label>
+        {(additionalFees.length > 0 ||
+          unpaidAssessments.some((fee) => fee.id !== effectiveFeeId)) && (
+          <ExtraFeeAllocations
+            items={unpaidAssessments}
+            allocations={additionalFees}
+            primaryId={effectiveFeeId}
+            onChange={setAdditionalFees}
+            disabled={inputsLocked}
+          />
+        )}
         <label className="combined-receipt-wide">
           Masked reference (optional, e.g. Check •••• 8888)
           <input
@@ -2860,7 +3344,13 @@ export function CombinedReceiptForm({
         <button
           type="submit"
           aria-describedby={showSplitHint ? splitHintId : undefined}
-          disabled={inputsLocked || recovery.recoveryCheckFailed || !splitConfirmed}
+          disabled={
+            inputsLocked ||
+            recovery.recoveryCheckFailed ||
+            !splitConfirmed ||
+            !canVerifyTargets ||
+            !validAmounts
+          }
         >
           {recovery.status === "submitting"
             ? "Recording combined payment…"
@@ -2891,13 +3381,11 @@ export function CombinedReceiptForm({
 
 export function IncludeAssessedLateFeesSection({
   leaseId,
-  expectedRevision,
   initialReceivedOn,
   initialExpectationId,
   onCommitted,
 }: {
   leaseId: string;
-  expectedRevision: number;
   initialReceivedOn?: string;
   initialExpectationId?: string;
   onCommitted: () => void;
@@ -2917,7 +3405,6 @@ export function IncludeAssessedLateFeesSection({
       {includeFees && (
         <CombinedReceiptForm
           leaseId={leaseId}
-          expectedRevision={expectedRevision}
           initialReceivedOn={initialReceivedOn}
           initialExpectationId={initialExpectationId}
           onCancel={() => setIncludeFees(false)}
@@ -2930,12 +3417,13 @@ export function IncludeAssessedLateFeesSection({
 
 export function LateFeeReceiptActions({
   receipt,
+  canVerify,
   onMutated,
 }: {
   receipt: Record<string, unknown>;
+  canVerify: boolean;
   onMutated: () => void;
 }) {
-  const { scope } = useWorkspace();
   const navigate = useNavigate();
   const receiptId = scalar(receipt.id, "");
   const leaseId = scalar(receipt.leaseId, "");
@@ -2951,7 +3439,12 @@ export function LateFeeReceiptActions({
   const [mode, setMode] = useState<"void" | "replace" | null>(null);
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [selectedAssessmentId, setSelectedAssessmentId] = useState("");
+  const [selectedAssessmentId, setSelectedAssessmentId] = useState<string>();
+  const originalAllocations = Array.isArray(receipt.allocations)
+    ? (receipt.allocations as FeeAllocation[])
+    : [];
+  const originalReceiptDate =
+    typeof receipt.receivedOn === "string" ? receipt.receivedOn : undefined;
 
   const voidRecovery = useOpsRecoveryCommand(
     leaseId,
@@ -2963,34 +3456,22 @@ export function LateFeeReceiptActions({
     },
   );
 
-  const openAssessments = useInfiniteQuery({
-    queryKey: scope.key("replace-fee-receipt-targets", leaseId),
-    enabled: mode === "replace",
-    initialPageParam: null as string | null,
-    retry: false,
-    queryFn: async ({ pageParam, signal }) =>
-      readResult(
-        await api.GET("/api/leases/{lease_id}/late-fee-assessments", {
-          signal,
-          params: {
-            path: { lease_id: leaseId },
-            query: { includeVoided: false, pageSize: 50, cursor: pageParam ?? undefined },
-          },
-        }),
-      ),
-    getNextPageParam: (page) => page.nextCursor ?? undefined,
-  });
+  const openAssessments = useOpenFeeTargets(leaseId, mode === "replace");
 
   const unpaid = (openAssessments.data?.pages ?? [])
     .flatMap((page) => page.items)
     .filter((item) => item.remainingBalanceMinor > 0 && item.settlementStatus !== "voided");
 
-  const chosenAssessment =
-    unpaid.find((item) => item.id === selectedAssessmentId) ?? unpaid[0] ?? null;
+  const defaultAssessmentId = originalAllocations[0]?.assessmentId ?? "";
+  const chosenAssessment = unpaid.find(
+    (item) => item.id === (selectedAssessmentId ?? defaultAssessmentId),
+  );
+  const pairedRentActive = Boolean(receipt.pairedRentReceiptId && !receipt.pairedRentVoided);
 
   async function submitVoid(event: React.FormEvent) {
     event.preventDefault();
     voidRecovery.setErrorMessage(null);
+    if (!canVerify) return;
     if (!confirmed || !reason.trim()) {
       voidRecovery.setErrorMessage("Provide a reason and confirm before voiding this receipt.");
       return;
@@ -3037,18 +3518,24 @@ export function LateFeeReceiptActions({
         </nav>
       )}
       {!voidedAt && mode !== "void" && (
-        <button type="button" onClick={() => setMode("void")}>
+        <button type="button" disabled={!canVerify} onClick={() => setMode("void")}>
           Void late-fee payment
         </button>
       )}
       {voidedAt && !replacedByReceiptId && mode !== "replace" && (
-        <button type="button" onClick={() => setMode("replace")}>
+        <button type="button" disabled={!canVerify} onClick={() => setMode("replace")}>
           Record replacement late-fee payment
         </button>
       )}
       {mode === "void" && (
         <form onSubmit={(e) => void submitVoid(e)} aria-label="Void late-fee payment">
           <h4>Void late-fee payment</h4>
+          {pairedRentActive && (
+            <p>
+              The linked rent receipt stays recorded. Review it separately if its amount also needs
+              correction.
+            </p>
+          )}
           {voidRecovery.errorMessage && <p role="alert">{voidRecovery.errorMessage}</p>}
           <label>
             Void reason (required)
@@ -3069,7 +3556,7 @@ export function LateFeeReceiptActions({
             Confirm voiding this late-fee payment
           </label>
           <div className="form-actions">
-            <button type="submit" disabled={voidRecovery.status === "submitting"}>
+            <button type="submit" disabled={!canVerify || voidRecovery.status === "submitting"}>
               {voidRecovery.status === "submitting" ? "Voiding…" : "Confirm void payment"}
             </button>
             {voidRecovery.status === "outcome_unknown" && (
@@ -3085,9 +3572,24 @@ export function LateFeeReceiptActions({
       )}
       {mode === "replace" && (
         <div className="child-record-card">
-          {openAssessments.isPending && <p role="status">Loading unpaid late fees…</p>}
-          {openAssessments.data && unpaid.length === 0 && (
+          <FeeTargetReadStatus query={openAssessments} />
+          {openAssessments.isSuccess && !openAssessments.hasNextPage && unpaid.length === 0 && (
             <p>No unpaid late-fee assessments remain on this lease.</p>
+          )}
+          {openAssessments.hasNextPage && (
+            <button
+              type="button"
+              disabled={openAssessments.isFetching}
+              onClick={() => void openAssessments.fetchNextPage()}
+            >
+              {openAssessments.isFetchingNextPage ? "Loading late fees…" : "Load more late fees"}
+            </button>
+          )}
+          {openAssessments.isSuccess && defaultAssessmentId && !chosenAssessment && (
+            <p>
+              The original assessment is outside the loaded results or has no unpaid balance. Load
+              more results if available or select an eligible assessment.
+            </p>
           )}
           {unpaid.length > 0 && (
             <>
@@ -3097,27 +3599,22 @@ export function LateFeeReceiptActions({
                   value={chosenAssessment?.id ?? ""}
                   onChange={(e) => setSelectedAssessmentId(e.target.value)}
                 >
+                  <option value="">Choose an assessment</option>
                   {unpaid.map((fee) => (
                     <option key={fee.id} value={fee.id}>
-                      As of {formatDate(fee.asOfDate)} — {usd(fee.remainingBalanceMinor)} open
+                      {assessmentOption(fee)}
                     </option>
                   ))}
                 </select>
               </label>
-              {openAssessments.hasNextPage && (
-                <button
-                  type="button"
-                  disabled={openAssessments.isFetchingNextPage}
-                  onClick={() => void openAssessments.fetchNextPage()}
-                >
-                  {openAssessments.isFetchingNextPage ? "Loading…" : "Load more late fees"}
-                </button>
-              )}
               {chosenAssessment && (
                 <RecordStandaloneFeePaymentForm
                   assessment={chosenAssessment}
                   expectedRevision={revision}
                   replacesReceiptId={receiptId}
+                  previousReceivedOn={originalReceiptDate}
+                  originalAllocations={originalAllocations}
+                  unavailable={!canVerify || !openAssessments.isSuccess}
                   onCancel={() => setMode(null)}
                   onCommitted={(newId) => {
                     setMode(null);
@@ -3175,22 +3672,39 @@ export function MoneyLateFeesQueue() {
   const cursor = params.get("cursor") ?? undefined;
   const propertyId = params.get("propertyId") ?? undefined;
   const leaseId = params.get("leaseId") ?? undefined;
+  const ownerScope = params.has("ownerId");
+  const needsScope = ownerScope && !propertyId && !leaseId;
+  const leases = useInfiniteQuery({
+    queryKey: scope.key("late-fee-scope-leases", propertyId),
+    initialPageParam: undefined as string | undefined,
+    retry: false,
+    queryFn: async ({ pageParam, signal }) =>
+      readResult(
+        await api.GET("/api/leases/directory", {
+          signal,
+          params: { query: { propertyId, limit: 50, cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const leaseChoices = (leases.data?.pages ?? []).flatMap((page) => page.items);
   const policyVersionId = params.get("policyVersionId") ?? undefined;
   const policies = useLeaseLateFeePolicies(leaseId ?? "", Boolean(leaseId && policyVersionId));
   const selectedPolicy = policies.data?.items.find((policy) => policy.id === policyVersionId);
   const settlementStatus = (params.get("settlementStatus") ?? undefined) as
     AssessmentSummary["settlementStatus"] | undefined;
   const filterKey = params.toString();
+  const restoredAssessment = params.get("feeReview");
   const [savedAssessment, setSavedAssessment] = useState<{
     filterKey: string;
     item: AssessmentListItem;
     index: number;
   } | null>(null);
 
-  useAutoLateFeeSync({
+  const syncStatus = useAutoLateFeeSync({
     leaseId,
     propertyId,
-    enabled: cursor === undefined,
+    enabled: !needsScope && cursor === undefined,
     onCreated: () => {
       void queryClient.invalidateQueries({
         queryKey: scope.key("portfolio-late-fee-assessments"),
@@ -3207,24 +3721,38 @@ export function MoneyLateFeesQueue() {
       settlementStatus,
       cursor,
     ),
+    enabled: !needsScope,
     retry: false,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/late-fee-assessments", {
-          signal,
-          params: {
-            query: {
-              propertyId,
-              leaseId,
-              policyVersionId,
-              settlementStatus,
-              cursor,
-              pageSize: MONEY_DIRECTORY_PAGE_SIZE,
-            },
+    queryFn: async ({ signal }) => {
+      const result = await api.GET("/api/late-fee-assessments", {
+        signal,
+        params: {
+          query: {
+            propertyId,
+            leaseId,
+            policyVersionId,
+            settlementStatus,
+            cursor,
+            pageSize: MONEY_DIRECTORY_PAGE_SIZE,
           },
-        }),
-      ),
+        },
+      });
+      if (!result.data)
+        throw new MutationFailure(
+          normalizeApiError(result.response.status, result.error),
+          false,
+          result.response.status,
+        );
+      return result.data;
+    },
   });
+  const expiredCursor = Boolean(
+    cursor &&
+    queue.error instanceof MutationFailure &&
+    ["cursor_expired", "cursor_filter_mismatch", "cursor_invalid"].includes(
+      queue.error.problem.code,
+    ),
+  );
 
   const assessmentsInView = [...(queue.data?.items ?? [])];
   if (
@@ -3258,6 +3786,12 @@ export function MoneyLateFeesQueue() {
     setSavedAssessment(null);
     const next = new URLSearchParams(params);
     next.delete("cursor");
+    next.delete("feeReview");
+    if (key === "propertyId" || key === "leaseId") {
+      next.delete("ownerId");
+      next.delete("policyVersionId");
+      if (key === "propertyId") next.delete("leaseId");
+    }
     if (value) next.set(key, value);
     else next.delete(key);
     setParams(next, { replace: true, preventScrollReset: true });
@@ -3272,6 +3806,16 @@ export function MoneyLateFeesQueue() {
       )}
       <h3>Assessed late fees</h3>
       {managedHostedMode() && <NightlyLateFeeStatus />}
+      {ownerScope && (
+        <p>
+          Late fees use property and lease scope. Choose a property or lease, or{" "}
+          <button type="button" onClick={() => updateFilter("ownerId", null)}>
+            Open workspace late fees
+          </button>
+          .
+        </p>
+      )}
+      {syncStatus}
       {policyVersionId && (
         <div className="child-record-heading">
           <p>
@@ -3293,6 +3837,52 @@ export function MoneyLateFeesQueue() {
         </div>
       )}
       <div className="money-directory-filters">
+        <MoneyPropertySelect
+          value={propertyId ?? ""}
+          onSelect={(id) => updateFilter("propertyId", id || null)}
+        />
+        <div>
+          <label>
+            Lease
+            <select
+              value={leaseId ?? ""}
+              onChange={(event) => updateFilter("leaseId", event.target.value || null)}
+            >
+              <option value="">All leases</option>
+              {leaseId && !leaseChoices.some((lease) => lease.id === leaseId) && (
+                <option value={leaseId}>Selected lease</option>
+              )}
+              {leaseChoices.map((lease) => (
+                <option key={lease.id} value={lease.id}>
+                  {[
+                    lease.propertyName,
+                    lease.rentalName,
+                    `from ${formatDate(lease.contractStartsOn)}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </option>
+              ))}
+            </select>
+          </label>
+          {leases.isError && (
+            <p role="alert">
+              Lease choices are unavailable.{" "}
+              <button type="button" onClick={() => void leases.refetch()}>
+                Retry loading leases
+              </button>
+            </p>
+          )}
+          {leases.hasNextPage && (
+            <button
+              type="button"
+              disabled={leases.isFetching}
+              onClick={() => void leases.fetchNextPage()}
+            >
+              Load more leases
+            </button>
+          )}
+        </div>
         <label>
           Payment status
           <select
@@ -3308,23 +3898,23 @@ export function MoneyLateFeesQueue() {
           </select>
         </label>
       </div>
-      {queue.isPending && <p role="status">Loading assessed late fees…</p>}
-      {queue.error && (
+      {!needsScope && queue.isPending && <p role="status">Loading assessed late fees…</p>}
+      {!needsScope && queue.error && (
         <div role="alert">
           <p>Assessed late fees are unavailable: {queue.error.message}</p>
-          <button type="button" onClick={() => void queue.refetch()}>
-            Retry
+          <button
+            type="button"
+            onClick={() => (expiredCursor ? updateFilter("cursor", null) : void queue.refetch())}
+          >
+            {expiredCursor ? "Back to first page" : "Retry"}
           </button>
         </div>
       )}
-      {queue.data && assessmentsInView.length === 0 && (
+      {!needsScope && queue.isSuccess && assessmentsInView.length === 0 && (
         <p>No assessed late fees match these filters.</p>
       )}
-      {assessmentsInView.length > 0 && (
+      {!needsScope && assessmentsInView.length > 0 && (
         <>
-          <p className="record-detail-note">
-            Click anywhere on an item’s summary bar to expand or collapse its details.
-          </p>
           {contexts.isError && (
             <p role="status">
               Property names could not be loaded.{" "}
@@ -3348,45 +3938,62 @@ export function MoneyLateFeesQueue() {
                     {groupId ? <Link to={`/properties/${groupId}/overview`}>{name}</Link> : name}
                   </h3>
                   <span>
-                    {assessments.length}{" "}
-                    {assessments.length === 1 ? "assessment" : "assessments"}{" "}
+                    {assessments.length} {assessments.length === 1 ? "assessment" : "assessments"}{" "}
+                    {(cursor || queue.data?.nextCursor) && "on this results page"}
                   </span>
                 </header>
-                <MoneyPropertyPages key={filterKey} items={assessments} name={name}>
+                <MoneyPropertyPages
+                  key={`${filterKey}:${assessments.some((item) => item.id === restoredAssessment)}`}
+                  items={assessments}
+                  name={name}
+                  initialPage={Math.max(
+                    0,
+                    Math.floor(
+                      assessments.findIndex((item) => item.id === restoredAssessment) /
+                        MONEY_PAGE_SIZE,
+                    ),
+                  )}
+                >
                   {(visibleAssessments) => (
                     <div className="money-record-list">
-                      {visibleAssessments.map((item) => (
-                        <AssessedLateFeeRow
-                          key={item.id}
-                          item={item}
-                          showLeaseLink={!leaseId}
-                          expectedRevision={0}
-                          onMutated={(updatedItem) => {
-                            if (updatedItem) {
-                              setSavedAssessment({
-                                filterKey,
-                                item: updatedItem,
-                                index: assessmentsInView.findIndex(
-                                  (assessment) => assessment.id === updatedItem.id,
-                                ),
+                      {visibleAssessments.map((item) => {
+                        const returnParams = new URLSearchParams(params);
+                        returnParams.set("feeReview", item.id);
+                        return (
+                          <AssessedLateFeeRow
+                            key={item.id}
+                            item={item}
+                            showLeaseLink={!leaseId}
+                            expectedRevision={0}
+                            defaultExpanded={item.id === restoredAssessment}
+                            resumeFrom={`/money?${returnParams.toString()}`}
+                            onMutated={(updatedItem) => {
+                              if (updatedItem) {
+                                setSavedAssessment({
+                                  filterKey,
+                                  item: updatedItem,
+                                  index: assessmentsInView.findIndex(
+                                    (assessment) => assessment.id === updatedItem.id,
+                                  ),
+                                });
+                              } else {
+                                setSavedAssessment((current) =>
+                                  current?.item.id === item.id ? null : current,
+                                );
+                              }
+                              void queryClient.invalidateQueries({
+                                queryKey: scope.key("portfolio-late-fee-assessments"),
                               });
-                            } else {
-                              setSavedAssessment((current) =>
-                                current?.item.id === item.id ? null : current,
-                              );
-                            }
-                            void queryClient.invalidateQueries({
-                              queryKey: scope.key("portfolio-late-fee-assessments"),
-                            });
-                            void queryClient.invalidateQueries({
-                              queryKey: scope.key("lease-late-fee-assessments", item.leaseId),
-                            });
-                            void queryClient.invalidateQueries({
-                              queryKey: scope.key("expectation-late-fee-assessments"),
-                            });
-                          }}
-                        />
-                      ))}
+                              void queryClient.invalidateQueries({
+                                queryKey: scope.key("lease-late-fee-assessments", item.leaseId),
+                              });
+                              void queryClient.invalidateQueries({
+                                queryKey: scope.key("expectation-late-fee-assessments"),
+                              });
+                            }}
+                          />
+                        );
+                      })}
                     </div>
                   )}
                 </MoneyPropertyPages>
@@ -3395,17 +4002,20 @@ export function MoneyLateFeesQueue() {
           })}
         </>
       )}
-      <MoneyResultsPager
-        cursor={cursor}
-        nextCursor={queue.data?.nextCursor}
-        onPage={(value) => {
-          setSavedAssessment(null);
-          const next = new URLSearchParams(params);
-          if (value) next.set("cursor", value);
-          else next.delete("cursor");
-          setParams(next);
-        }}
-      />
+      {!needsScope && (
+        <MoneyResultsPager
+          cursor={expiredCursor ? undefined : cursor}
+          nextCursor={queue.data?.nextCursor}
+          onPage={(value) => {
+            setSavedAssessment(null);
+            const next = new URLSearchParams(params);
+            next.delete("feeReview");
+            if (value) next.set("cursor", value);
+            else next.delete("cursor");
+            setParams(next);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -3459,6 +4069,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
   async function submitCreate(event: React.FormEvent) {
     event.preventDefault();
     createRecovery.setErrorMessage(null);
+    if (!waiverQuery.isSuccess) return;
     if (!reason.trim() || !confirmed) {
       createRecovery.setErrorMessage("Provide a reason and confirm the lease-level waiver.");
       return;
@@ -3495,6 +4106,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
   async function submitRevoke(event: React.FormEvent) {
     event.preventDefault();
     revokeRecovery.setErrorMessage(null);
+    if (!waiverQuery.isSuccess) return;
     if (!reason.trim() || !confirmed) {
       revokeRecovery.setErrorMessage("Provide a reason and confirm resuming auto-assessment.");
       return;
@@ -3529,7 +4141,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
     <div className="record-detail-panel" aria-label="Automatic late-fee assessment">
       <div className="child-record-heading">
         <h4>Automatic assessment &amp; lease-level waiver</h4>
-        {!activeWaiver && mode !== "waive" && (
+        {waiverQuery.isSuccess && !activeWaiver && mode !== "waive" && (
           <button
             type="button"
             onClick={() => {
@@ -3542,7 +4154,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             Waive late fees at lease level
           </button>
         )}
-        {activeWaiver && mode !== "revoke" && (
+        {waiverQuery.isSuccess && activeWaiver && mode !== "revoke" && (
           <button
             type="button"
             onClick={() => {
@@ -3557,7 +4169,12 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
       </div>
       {waiverQuery.isPending && <p role="status">Loading lease waiver status…</p>}
       {waiverQuery.error && (
-        <p role="alert">Lease waiver status unavailable: {waiverQuery.error.message}</p>
+        <p role="alert">
+          Lease waiver status unavailable: {waiverQuery.error.message}{" "}
+          <button type="button" onClick={() => void waiverQuery.refetch()}>
+            Retry loading lease waiver
+          </button>
+        </p>
       )}
       {waiverQuery.data && !activeWaiver && (
         <p>
@@ -3613,7 +4230,10 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             Confirm pausing automatic late-fee assessment for this lease (required)
           </label>
           <div className="form-actions">
-            <button type="submit" disabled={createRecovery.status === "submitting"}>
+            <button
+              type="submit"
+              disabled={!waiverQuery.isSuccess || createRecovery.status === "submitting"}
+            >
               {createRecovery.status === "submitting" ? "Saving…" : "Confirm lease-level waiver"}
             </button>
             {createRecovery.status === "outcome_unknown" && (
@@ -3658,7 +4278,10 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             Confirm resuming automatic late-fee assessment (required)
           </label>
           <div className="form-actions">
-            <button type="submit" disabled={revokeRecovery.status === "submitting"}>
+            <button
+              type="submit"
+              disabled={!waiverQuery.isSuccess || revokeRecovery.status === "submitting"}
+            >
               {revokeRecovery.status === "submitting" ? "Resuming…" : "Confirm resume"}
             </button>
             {revokeRecovery.status === "outcome_unknown" && (
@@ -3693,7 +4316,7 @@ export function ExpectationLateFeesPanel({
     sectionRef.current?.focus({ preventScroll: true });
   }, [hash, expectationId]);
 
-  useAutoLateFeeSync({
+  const syncStatus = useAutoLateFeeSync({
     leaseId,
     rentExpectationId: expectationId,
     enabled: Boolean(expectationId && leaseId),
@@ -3761,14 +4384,20 @@ export function ExpectationLateFeesPanel({
         <h4>Late fees</h4>
         <Link to={`/leases/${leaseId}`}>Manage late fees on lease →</Link>
       </div>
+      {syncStatus}
       {activeWaiver && (
         <p role="status">
           <strong>Late fees waived at lease level:</strong> {activeWaiver.reason}
         </p>
       )}
-      {assessmentsQuery.isPending && <p role="status">Checking late fees for this rent period…</p>}
+      {assessmentsQuery.isPending && <p role="status">Loading assessed late fees…</p>}
       {assessmentsQuery.error && (
-        <p role="alert">Late fees unavailable: {assessmentsQuery.error.message}</p>
+        <p role="alert">
+          Late fees unavailable: {assessmentsQuery.error.message}{" "}
+          <button type="button" onClick={() => void assessmentsQuery.refetch()}>
+            Retry loading assessed fees
+          </button>
+        </p>
       )}
       {assessmentsQuery.data && items.length === 0 && (
         <p className="record-detail-note">No late fees are assessed for this rent period.</p>

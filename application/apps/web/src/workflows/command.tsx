@@ -1,4 +1,19 @@
-import { createElement, useCallback, useId, useRef, useState, type ReactNode } from "react";
+import {
+  ExpenseDuplicateReview,
+  expenseDuplicateConflict,
+  expenseDuplicateInput,
+  expenseDuplicateKey,
+} from "./expense-duplicate-review";
+import { ReadableFacts } from "./readable-facts";
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useWatch } from "react-hook-form";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -25,6 +40,7 @@ import { Facts, readResult } from "./reads";
 import { MoneyFacts } from "./money-presentation";
 import type { ApprovalChange } from "./deposit-approval-review";
 import { TaskCreateFields, TaskReminderFields, TaskWaitingFields } from "./task-fields";
+import { ConcernIntake } from "./concern-intake";
 import { MaintenanceCreateFields } from "./maintenance-create-fields";
 import { GroupedCommandFields } from "./grouped-command-fields";
 import { WorkCommandFields, hasWorkCommandFields } from "./work-command-fields";
@@ -36,6 +52,7 @@ import { ownershipShareProblem } from "../shared/ownership-shares";
 import { SavedCommand } from "./saved-command";
 import { FormFeedback, fieldName, validateForm } from "./form-feedback";
 import { DraftSaveStatus, draftSaveLabel } from "../shared/draft-save-status";
+import { formatDate } from "../shared/presentation";
 
 const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "maintenance.issue.start": "Use the work journal to record progress after starting the issue.",
@@ -118,21 +135,19 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "finance.rent_receipt.create":
     "Choose the rent periods this payment covers. You can adjust the amount applied to each period.",
   "finance.rent_receipt.void":
-    "Give a reason for voiding the receipt and removing its payments from rent totals.",
+    "Rent receipts are immutable. Void this receipt to remove its payments from rent totals; if you are updating details such as a masked reference or note, the next screen lets you record a replacement pre-filled with the current details.",
   "finance.prepaid_check.deposit":
     "Record the deposit date. If you already recorded a payment for this check, select its existing receipt.",
   "finance.prepaid_check.return": "Record when the check was returned and why.",
   "finance.deposit_settlement.approve":
-    "Review the refund amount and attach evidence to each deduction before approving.",
-  "finance.deposit_settlement.complete":
-    "Complete the settlement after recording any refund due. Confirm a zero refund if nothing is owed.",
+    "Approval locks in the reviewed amounts and evidence. Record any refund separately after sending it.",
   "finance.deposit_refund.create": "Enter the amount and date of the refund you sent.",
   "owner_rent_report.create":
     "Use Received on for the date the owner received the payment. Only a verified rent receipt counts as income.",
   "owner_rent_report.patch": "Use Received on for the date the owner received the payment.",
   "owner_rent_report.reject": "Explain why you’re rejecting the report. It stays in history.",
   "lease.create":
-    "Use the dates in the lease agreement. Leave Last covered day blank for an open-ended lease.",
+    "Use the dates in the lease agreement. Leave Lease ends on blank for an open-ended lease.",
   "lease.participant.add":
     "Enter the dates this tenant participates in the lease. The end date is the first day they are no longer a participant.",
   "lease.participant.update":
@@ -143,6 +158,8 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
     "Enter the date the lease was signed. Occupancy follows the move-in date in the lease.",
   "lease.end":
     "Enter the tenant’s actual move-out date, even if it differs from the contract end date.",
+  "lease.early_move_out":
+    "Record verified vacancy while the lease and rent terms remain in effect.",
   "lease.terminate": "Record the actual move-out date and the reason the lease ended early.",
   "lease.void":
     "Use Void to correct an invalid lease record. Use Record lease end or Terminate lease to record a move-out.",
@@ -160,7 +177,7 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "inspection.report.create":
     "Pick the inspection type and walkthrough date. Select a template to start with its checklist.",
   "inspection.report.areas.replace":
-    "Review the full checklist before saving. This replaces the draft’s current areas and observations.",
+    "Review the checklist before saving. Renaming or moving an item keeps its evidence attached.",
   "inspection.report.acknowledge":
     "Record one acknowledgment for every lease participant active on the walkthrough date.",
   "inspection.report.finalize":
@@ -182,9 +199,9 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "portfolio.occupancy.cancel": "Remove the scheduled change and keep the current occupancy.",
   "portfolio.occupancy.replace":
     "Choose the occupancy status and date that should replace the scheduled change.",
-  "portfolio.occupancy.reschedule": "Choose a new effective date in the property’s time zone.",
-  "portfolio.occupancy.correct":
-    "Correct what was recorded for this period and explain why. To schedule a new change, use Change occupancy.",
+  "portfolio.occupancy.reschedule":
+    "Update the status or note, or choose another future date in the property’s time zone.",
+  "portfolio.occupancy.correct": "Correct the recorded status or note and explain why.",
 };
 
 export function workflowUrl(formKey: string, sourceId?: string, childId?: string) {
@@ -268,6 +285,14 @@ function toPayload(definition: Workflow, body: Record<string, unknown>, child?: 
   if (definition.childKey) payload[definition.childKey] = child;
   return payload;
 }
+function concernDuplicateKey(values: Record<string, unknown>) {
+  return JSON.stringify(
+    ["ownerPartyId", "propertyId", "concernType", "spaceId", "leaseId", "tenantPartyId"].map(
+      (field) => scalar(values[field]),
+    ),
+  );
+}
+
 function toBody(
   definition: Workflow,
   payload: Record<string, unknown>,
@@ -325,6 +350,7 @@ export function CommandLinks({
   labels = {},
   collapsible = true,
   asButtons = false,
+  buttonLinks = false,
   dropdown = false,
 }: {
   keys: string[];
@@ -334,6 +360,7 @@ export function CommandLinks({
   labels?: Record<string, string>;
   collapsible?: boolean;
   asButtons?: boolean;
+  buttonLinks?: boolean;
   dropdown?: boolean;
 }) {
   const { scope } = useWorkspace();
@@ -392,6 +419,7 @@ export function CommandLinks({
           ) : (
             <Link
               key={key}
+              className={buttonLinks ? "button-link" : undefined}
               to={workflowUrl(key, target, child)}
               state={{ returnTo: location.pathname + location.search }}
             >
@@ -415,6 +443,7 @@ export function CommandLinks({
 type SourceReview = {
   revision: number;
   value: unknown;
+  previousValue?: Record<string, unknown>;
   spaceRevision?: number;
   relatedRevisions?: Record<string, number>;
   approvalChanges?: ApprovalChange[];
@@ -425,6 +454,9 @@ type CommandHostBaseProps = {
   definition: Workflow;
   submitLabel?: string;
   propertyTimeZone?: string;
+  portfolioLocalDate?: string;
+  retainedOpeningDate?: string;
+  rentalKind?: string;
   timeZoneSource?: Record<string, unknown>;
   sourceId?: string;
   childId?: string;
@@ -445,6 +477,7 @@ type CommandHostBaseProps = {
     values: Record<string, unknown>,
     locked: boolean,
     onChange: (values: Record<string, unknown>) => void,
+    openExpenseSetup: (kind: "category" | "provider") => void,
   ) => ReactNode;
 };
 
@@ -467,6 +500,9 @@ export function CommandLoader({
   definition,
   submitLabel,
   propertyTimeZone,
+  portfolioLocalDate,
+  retainedOpeningDate,
+  rentalKind,
   timeZoneSource,
   sourceId,
   childId,
@@ -518,6 +554,9 @@ export function CommandLoader({
       definition={definition}
       submitLabel={submitLabel}
       propertyTimeZone={propertyTimeZone}
+      portfolioLocalDate={portfolioLocalDate}
+      retainedOpeningDate={retainedOpeningDate}
+      rentalKind={rentalKind}
       timeZoneSource={timeZoneSource}
       sourceId={sourceId}
       childId={selectedChild}
@@ -544,6 +583,9 @@ function CommandEditor({
   definition,
   submitLabel,
   propertyTimeZone,
+  portfolioLocalDate,
+  retainedOpeningDate,
+  rentalKind,
   timeZoneSource = {},
   sourceId,
   childId,
@@ -566,6 +608,7 @@ function CommandEditor({
   const { scope } = useWorkspace();
   const submitHintId = useId();
   const navigate = useNavigate();
+  const [concernEligibility, setConcernEligibility] = useState<string>();
   const [showSubmitted, setShowSubmitted] = useState(false);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const location = useLocation();
@@ -596,10 +639,6 @@ function CommandEditor({
           : definition.title;
   const editSubject = /^Edit (.+)$/i.exec(commandTitle)?.[1];
   const correctionSubject = /^Correct (.+)$/i.exec(commandTitle)?.[1];
-  const createsRecord =
-    /\.(create|add|record|admit|import|attach|upload|assign|designate|link)$/.test(
-      definition.formKey,
-    );
   const [id] = useState(() => recovered?.id ?? crypto.randomUUID());
   const [error, setError] = useState<string>();
   const [sourceCheckFailed, setSourceCheckFailed] = useState(false);
@@ -625,18 +664,56 @@ function CommandEditor({
     (definition.formKey.startsWith("finance.") && definition.formKey.endsWith(".delete"));
   const [candidates, setCandidates] = useState<string[]>([]);
   const [receiptCandidates, setReceiptCandidates] = useState<string[]>([]);
-  const [concernCandidates, setConcernCandidates] = useState<string[]>([]);
-  const [expenseCandidates, setExpenseCandidates] = useState<Record<string, unknown>[]>([]);
+  const creatingConcern = definition.formKey === "owner_concern.create";
+  const [concernReview, setConcernReview] = useState<
+    | {
+        key: string;
+        reviewToken: string;
+        candidates: Record<string, unknown>[];
+      }
+    | undefined
+  >(() => {
+    const stored = record(record(location.state).duplicateConcernReview);
+    return recovered?.id === stored.draftId &&
+      typeof stored.key === "string" &&
+      typeof stored.reviewToken === "string" &&
+      Array.isArray(stored.candidates)
+      ? {
+          key: stored.key,
+          reviewToken: stored.reviewToken,
+          candidates: stored.candidates.map(record),
+        }
+      : undefined;
+  });
+  const [concernSuccessor, setConcernSuccessor] = useState<string>();
+  const [expenseReview, setExpenseReview] = useState<{
+    key: string;
+    reviewToken: string;
+    candidates: Record<string, unknown>[];
+  }>();
   const revisionField =
     definition.sourceKind === "property" || definition.formKey === "portfolio.property.create"
       ? "expectedPropertyRevision"
       : definition.formKey.startsWith("lease.")
         ? "expectedLeaseRevision"
         : "expectedRevision";
+  const occupancyCorrection = definition.formKey === "portfolio.occupancy.correct";
+  const correctionDate = occupancyCorrection ? scalar(record(initial.occupancy).effectiveOn) : "";
+  const keepCorrectionDate = useCallback(
+    (values: Record<string, unknown>) =>
+      correctionDate
+        ? { ...values, occupancy: { ...record(values.occupancy), effectiveOn: correctionDate } }
+        : values,
+    [correctionDate],
+  );
   const project = useCallback(
     (values: { data: Record<string, unknown> }) =>
-      toPayload(definition, record(clean(definition.schema, values.data)), childId),
-    [definition, childId],
+      toPayload(
+        definition,
+        record(clean(definition.schema, keepCorrectionDate(values.data))),
+        childId,
+      ),
+    [definition, childId, keepCorrectionDate],
   );
   const { form, controller, state, blocker } = useRecoverableForm<{
     data: Record<string, unknown>;
@@ -661,9 +738,109 @@ function CommandEditor({
     project,
   });
   const values = useWatch({ control: form.control, name: "data" }) ?? {};
+  const creatingExpense = definition.formKey === "finance.expense.create";
+  const setupSelection = useRef(false);
+  useEffect(() => {
+    if (
+      !creatingExpense ||
+      !recovered ||
+      recovered.status !== "active" ||
+      state.editAuthority === "required" ||
+      setupSelection.current
+    )
+      return;
+    const params = new URLSearchParams(location.search);
+    const category = params.get("createdExpenseCategory");
+    const provider = params.get("createdExpenseProvider");
+    if (!category && !provider) return;
+    setupSelection.current = true;
+    form.setValue("data", {
+      ...form.getValues("data"),
+      ...(category ? { categoryId: category } : {}),
+      ...(provider
+        ? {
+            providerPartyId: provider,
+            payeeName: undefined,
+            duplicateConfirmed: false,
+            duplicateReviewToken: undefined,
+          }
+        : {}),
+    });
+    params.delete("createdExpenseCategory");
+    params.delete("createdExpenseProvider");
+    void controller
+      .flush()
+      .then(() => navigate(`/money?${params}`, { replace: true }))
+      .catch((failure: unknown) =>
+        setError(failure instanceof Error ? failure.message : "Could not save the expense draft."),
+      );
+  }, [
+    creatingExpense,
+    recovered,
+    state.editAuthority,
+    form,
+    controller,
+    location.search,
+    navigate,
+  ]);
+
+  const displayedExpenseReview =
+    creatingExpense && expenseReview?.key === expenseDuplicateKey(values)
+      ? expenseReview
+      : undefined;
+  const displayedConcernReview =
+    creatingConcern && concernReview?.key === concernDuplicateKey(values)
+      ? concernReview
+      : undefined;
+  const concernCandidates = displayedConcernReview?.candidates ?? [];
+  const currentConcernReview =
+    !!displayedConcernReview && displayedConcernReview.reviewToken === values.duplicateReviewToken;
+  function changeFields(next: Record<string, unknown>) {
+    if (creatingConcern && concernDuplicateKey(values) !== concernDuplicateKey(next)) {
+      setConcernReview(undefined);
+      form.setValue("data", {
+        ...next,
+        duplicateConfirmed: undefined,
+        duplicateReason: undefined,
+        duplicateReviewToken: undefined,
+      });
+      return;
+    }
+    if (creatingExpense && expenseDuplicateKey(values) !== expenseDuplicateKey(next)) {
+      setExpenseReview(undefined);
+      form.setValue("data", {
+        ...next,
+        duplicateConfirmed: false,
+        duplicateReviewToken: undefined,
+      });
+      return;
+    }
+    form.setValue("data", next);
+  }
+  async function reviewExpenseBeforeSave() {
+    const key = expenseDuplicateKey(values);
+    const review = readResult(
+      await api.POST("/api/expenses/duplicate-review", {
+        body: expenseDuplicateInput(values),
+      }),
+    );
+    const current = form.getValues("data");
+    if (key !== expenseDuplicateKey(current)) {
+      throw new Error("Payment details changed during review. Save again to check for duplicates.");
+    }
+    const token = review.reviewToken;
+    setExpenseReview(
+      token ? { key, reviewToken: token, candidates: review.candidates } : undefined,
+    );
+    if (token && (current.duplicateConfirmed !== true || current.duplicateReviewToken !== token))
+      throw new Error("Review the current matching expenses before recording a separate payment.");
+  }
+
   const leasingDocumentUpload =
     definition.formKey === "file.upload" &&
     ["lease", "lease_termination_case"].includes(scalar(values.entityType));
+  const concernAttachment =
+    definition.formKey === "file.upload" && values.entityType === "owner_concern";
   const leasingEvidence =
     leasingDocumentUpload || definition.formKey === "inspection.evidence.attach";
   const defaultZone = useFormTimeZone(
@@ -766,14 +943,18 @@ function CommandEditor({
       const identifiers = record(record(response.error).detail).candidatePartyIds;
       const detail = record(record(response.error).detail);
       if (
-        definition.formKey === "owner_concern.create" &&
-        Array.isArray(detail.candidateConcernIds)
-      )
-        setConcernCandidates(
-          detail.candidateConcernIds
-            .filter((id): id is string => typeof id === "string")
-            .slice(0, 20),
-        );
+        creatingConcern &&
+        typeof detail.reviewToken === "string" &&
+        Array.isArray(detail.candidates)
+      ) {
+        setConcernReview({
+          key: concernDuplicateKey(saved.payload),
+          reviewToken: detail.reviewToken,
+          candidates: detail.candidates.map(record),
+        });
+      }
+      if (creatingConcern && typeof detail.successorId === "string")
+        setConcernSuccessor(detail.successorId);
       if (definition.formKey === "owner_rent_report.verify") {
         const ids = record(detail.details).candidateReceiptIds;
         if (Array.isArray(ids))
@@ -781,12 +962,8 @@ function CommandEditor({
             ids.filter((id): id is string => typeof id === "string").slice(0, 10),
           );
       }
-      if (
-        definition.formKey === "finance.expense.create" &&
-        detail.code === "possible_duplicate_expense" &&
-        Array.isArray(detail.candidates)
-      )
-        setExpenseCandidates(detail.candidates.slice(0, 10).map(record));
+      const duplicate = creatingExpense ? expenseDuplicateConflict(response.error) : undefined;
+      if (duplicate) setExpenseReview({ ...duplicate, key: expenseDuplicateKey(saved.payload) });
       if (Array.isArray(identifiers))
         setCandidates(
           identifiers.filter((item): item is string => typeof item === "string").slice(0, 10),
@@ -794,6 +971,20 @@ function CommandEditor({
       return response;
     });
   }
+  function openExpenseSetup(kind: "category" | "provider") {
+    setRecoveryBusy(true);
+    void action(async () => {
+      await controller.flush();
+      const setup =
+        kind === "category"
+          ? "/money?workflow=finance.expense_category.create"
+          : "/providers?workflow=provider.create";
+      await navigate(`${setup}&expenseDraft=${controller.id}`, {
+        state: { returnTo: `/money?workflow=finance.expense.create&resume=${controller.id}` },
+      });
+    }).finally(() => setRecoveryBusy(false));
+  }
+
   async function action(operation: () => Promise<unknown>) {
     setError(undefined);
     try {
@@ -942,12 +1133,25 @@ function CommandEditor({
             ? "Check latest property record"
             : definition.formKey === "task.edit"
               ? "Review current task"
-              : settlementApproval
-                ? "Refresh approval review"
-                : "Refresh latest record"}
+              : definition.formKey.startsWith("owner_concern.")
+                ? "Review latest concern"
+                : settlementApproval
+                  ? "Refresh approval review"
+                  : "Refresh latest record"}
       </button>
     ) : null;
-  const submitHint = scope.canWrite ? submitBlockedReason?.(values) : undefined;
+  const submitValues =
+    creatingConcern && !currentConcernReview
+      ? {
+          ...values,
+          duplicateConfirmed: undefined,
+          duplicateReason: undefined,
+          duplicateReviewToken: undefined,
+        }
+      : values;
+  const submitHint = scope.canWrite
+    ? (concernEligibility ?? submitBlockedReason?.(submitValues))
+    : undefined;
   const saveActions = (
     <>
       <button
@@ -973,25 +1177,23 @@ function CommandEditor({
                   ? "Cancel issue"
                   : definition.formKey === "maintenance.quote.withdraw"
                     ? "Withdraw quote"
-                    : createsRecord || definition.formKey === "portfolio.space.archive"
-                      ? commandTitle
+                    : removingContact
+                      ? "Remove contact details"
                       : editingContact
                         ? "Save contact details"
-                        : removingContact
-                          ? "Remove contact details"
-                          : definition.formKey === "party.patch"
-                            ? "Save name and identity"
-                            : definition.formKey === "portfolio.ownerships.replace"
-                              ? "Save ownership change"
-                              : definition.formKey === "portfolio.availability.change"
-                                ? "Save availability"
-                                : definition.formKey === "portfolio.occupancy.change"
-                                  ? "Save occupancy"
-                                  : editSubject
-                                    ? `Save ${editSubject.toLowerCase()} changes`
-                                    : correctionSubject
-                                      ? `Save ${correctionSubject.toLowerCase()} correction`
-                                      : `Save ${definition.title.toLowerCase()}`)}
+                        : definition.formKey === "party.patch"
+                          ? "Save name and identity"
+                          : definition.formKey === "portfolio.ownerships.replace"
+                            ? "Save ownership change"
+                            : definition.formKey === "portfolio.availability.change"
+                              ? "Save availability"
+                              : definition.formKey === "portfolio.occupancy.change"
+                                ? "Save occupancy"
+                                : editSubject
+                                  ? `Save ${editSubject.toLowerCase()} changes`
+                                  : correctionSubject
+                                    ? `Save ${correctionSubject.toLowerCase()} correction`
+                                    : commandTitle)}
       </button>
       {submitHint && (
         <span id={submitHintId} className="command-submit-hint">
@@ -1154,8 +1356,10 @@ function CommandEditor({
       {((settlementApproval && !review) ||
         sourceCheckFailed ||
         state.draft === "conflicted" ||
+        state.problem?.code === "task_review_required" ||
         state.problem?.code === "recovery_source_changed" ||
         state.problem?.code === "stale_revision" ||
+        state.problem?.code === "finance_revision_conflict" ||
         state.problem?.code === "revision_conflict") &&
         currentSourceAction}
       <FormFeedback
@@ -1209,52 +1413,80 @@ function CommandEditor({
           </Link>
         </section>
       )}
+      {concernSuccessor && (
+        <Link to={`/maintenance?record=concern&id=${concernSuccessor}`}>
+          View replacement concern
+        </Link>
+      )}
       {concernCandidates.length > 0 && (
         <section aria-label="Possible duplicate concerns">
           <h3>Review existing Owner concerns</h3>
           <p>
-            Review the existing concerns first. If yours is separate, start an independent concern
-            review and explain why it needs its own record.
+            Open an existing concern to continue there. If yours is separate, explain why it needs
+            its own record.
           </p>
-          {concernCandidates.map((id, index) => (
-            <p key={id}>
-              <Link to={`/maintenance?record=concern&id=${id}`}>
-                Review existing concern{concernCandidates.length > 1 ? ` ${index + 1}` : ""}
+          {concernCandidates.map((candidate) => (
+            <article className="record-detail-row" key={scalar(candidate.id)}>
+              <Link
+                id={`similar-concern-${scalar(candidate.id)}`}
+                data-restore-record-focus
+                to={`/maintenance?record=concern&id=${scalar(candidate.id)}`}
+                resumeFrom={`/maintenance?workflow=owner_concern.create&resume=${id}`}
+                state={{ duplicateConcernReview: { draftId: id, ...displayedConcernReview } }}
+              >
+                {scalar(candidate.summary)}
               </Link>
-            </p>
-          ))}
-          <Link
-            state={{ concernReview: values }}
-            to="/maintenance?workflow=owner_concern.create&independentReview=true"
-          >
-            Start independent concern review
-          </Link>
-        </section>
-      )}
-      {expenseCandidates.length > 0 && (
-        <section aria-label="Possible duplicate expenses">
-          <h3>Review possible duplicate expenses</h3>
-          <p>
-            No new expense has been recorded. Review the existing spending before recording a
-            separate payment.
-          </p>
-          {expenseCandidates.map((candidate) => (
-            <article key={scalar(candidate.id)}>
-              <MoneyFacts
+              <ReadableFacts
                 value={candidate}
-                fields={["paidOn", "amount", "payeeName", "description"]}
+                fields={[
+                  "ownerDisplayNameSnapshot",
+                  "propertyDisplayNameSnapshot",
+                  "spaceDisplayNameSnapshot",
+                  "concernType",
+                  "status",
+                  "raisedAtUtc",
+                ]}
               />
-              <Link to={`/money?record=expense&id=${encodeURIComponent(scalar(candidate.id))}`}>
-                Open existing expense
-              </Link>
             </article>
           ))}
-          <Link to={returnTo ?? "/money?tab=expenses"}>Go back</Link>
-          <p>
-            The original submitted payload remains locked. Do not change or resend an unresolved
-            attempt.
-          </p>
+          {(!currentConcernReview || values.duplicateConfirmed === undefined) && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() =>
+                form.setValue("data", {
+                  ...values,
+                  duplicateConfirmed: false,
+                  duplicateReviewToken: displayedConcernReview?.reviewToken,
+                  duplicateReason: undefined,
+                })
+              }
+            >
+              Keep as a separate concern
+            </button>
+          )}
         </section>
+      )}
+      {displayedExpenseReview && (
+        <ExpenseDuplicateReview
+          candidates={displayedExpenseReview.candidates}
+          confirmed={
+            values.duplicateConfirmed === true &&
+            values.duplicateReviewToken === displayedExpenseReview.reviewToken
+          }
+          onConfirm={
+            locked
+              ? undefined
+              : () => {
+                  setError(undefined);
+                  form.setValue("data", {
+                    ...form.getValues("data"),
+                    duplicateConfirmed: true,
+                    duplicateReviewToken: displayedExpenseReview.reviewToken,
+                  });
+                }
+          }
+        />
       )}
       <form
         noValidate
@@ -1271,6 +1503,20 @@ function CommandEditor({
           void action(async () => {
             if (evidence && !attachment)
               throw new Error("Select the evidence file before submitting.");
+            if (portfolioLocalDate) {
+              const availability =
+                definition.formKey === "portfolio.space.classify"
+                  ? record(values.availability)
+                  : values;
+              if (availability.availabilityStatus === "available_on") {
+                const date = scalar(availability.availableOn);
+                if (!date) throw new Error("Available later requires an opening date.");
+                if (date < portfolioLocalDate && date !== retainedOpeningDate)
+                  throw new Error(
+                    "A leasing date cannot be in the past. Choose today or a future date for Available later.",
+                  );
+              }
+            }
             if (requiresRemovalConfirmation && !removalConfirmed)
               throw new Error("Confirm removal of this Lease participant.");
             if (
@@ -1281,10 +1527,21 @@ function CommandEditor({
               throw new Error("Enter a reason for the category change.");
             if (definition.formKey === "finance.rent_receipt.create" && checkSource)
               await checkSource(values);
+            if (creatingConcern && displayedConcernReview && !currentConcernReview)
+              throw new Error("Review the matching concerns before saving.");
+            if (creatingConcern && !currentConcernReview && values.duplicateReviewToken) {
+              form.setValue("data", {
+                ...values,
+                duplicateReviewToken: undefined,
+                duplicateConfirmed: undefined,
+                duplicateReason: undefined,
+              });
+            }
             validateForm(definition.schema, {
-              ...record(clean(definition.schema, values)),
+              ...record(clean(definition.schema, keepCorrectionDate(values))),
               idempotencyKey: crypto.randomUUID(),
             });
+            if (creatingExpense) await reviewExpenseBeforeSave();
             if (settlementApproval && reviewSource) {
               if (checkingApproval.current || review || submitHint) return;
               checkingApproval.current = true;
@@ -1292,6 +1549,8 @@ function CommandEditor({
                 const latest = await reviewSource();
                 if (
                   latest.revision !== Number(values[revisionField]) ||
+                  !values.approvalFingerprint ||
+                  record(latest.value).approvalFingerprint !== values.approvalFingerprint ||
                   latest.approvalChanges?.length
                 ) {
                   setReview(latest);
@@ -1306,7 +1565,7 @@ function CommandEditor({
             if (checkSource && definition.formKey !== "finance.rent_receipt.create") {
               try {
                 await checkSource({
-                  ...values,
+                  ...submitValues,
                   ...(definition.childKey && childId ? { [definition.childKey]: childId } : {}),
                 });
                 setSourceCheckFailed(false);
@@ -1336,7 +1595,7 @@ function CommandEditor({
           {evidence && (
             <>
               <p>
-                {leasingEvidence
+                {leasingEvidence || concernAttachment
                   ? recovered
                     ? "Reselect the original file to continue."
                     : "Keep the original file so you can reselect it if you resume this form."
@@ -1376,7 +1635,8 @@ function CommandEditor({
                   }}
                 />
               </label>
-              {definition.formKey === "file.upload" && values.entityType === "maintenance_issue" ? (
+              {definition.formKey === "file.upload" &&
+              (values.entityType === "maintenance_issue" || concernAttachment) ? (
                 values.originalName && (
                   <dl className="money-facts">
                     <div>
@@ -1493,8 +1753,15 @@ function CommandEditor({
               ))}
             </>
           )}
-          {renderFields ? (
-            renderFields(values, locked, (next) => form.setValue("data", next))
+          {concernAttachment ? null : renderFields ? (
+            renderFields(
+              creatingConcern && !currentConcernReview
+                ? { ...values, duplicateConfirmed: undefined, duplicateReason: undefined }
+                : values,
+              locked,
+              changeFields,
+              openExpenseSetup,
+            )
           ) : ["maintenance.appointment.create", "maintenance.appointment.update"].includes(
               definition.formKey,
             ) ? (
@@ -1537,14 +1804,29 @@ function CommandEditor({
               onChange={(next) => form.setValue("data", next)}
               disabled={locked}
             />
-          ) : ["maintenance.issue.create", "owner_concern.create"].includes(definition.formKey) ? (
+          ) : definition.formKey === "owner_concern.create" ? (
+            <ConcernIntake
+              schema={definition.schema}
+              value={
+                currentConcernReview
+                  ? values
+                  : {
+                      ...values,
+                      duplicateConfirmed: undefined,
+                      duplicateReason: undefined,
+                    }
+              }
+              disabled={locked}
+              onEligibilityChange={setConcernEligibility}
+              onChange={changeFields}
+            />
+          ) : definition.formKey === "maintenance.issue.create" ? (
             <MaintenanceCreateFields
               schema={definition.schema}
               value={values}
               onChange={(next) => form.setValue("data", record(next))}
               choices={choicesForValues?.(values) ?? choices}
               disabled={locked}
-              concern={definition.formKey === "owner_concern.create"}
             />
           ) : [
               "maintenance.issue.patch",
@@ -1593,6 +1875,7 @@ function CommandEditor({
               onChange={(next) => form.setValue("data", next)}
               disabled={locked}
               editing={definition.formKey === "portfolio.space.patch"}
+              kind={rentalKind}
             />
           ) : (
             <Fields
@@ -1633,6 +1916,55 @@ function CommandEditor({
               disabled={locked}
               showChangeControls={
                 definition.method.toLowerCase() === "patch" && !(addingContact || editingContact)
+              }
+              dateMinimums={
+                portfolioLocalDate
+                  ? {
+                      availableOn:
+                        values.availableOn === retainedOpeningDate && retainedOpeningDate
+                          ? retainedOpeningDate
+                          : portfolioLocalDate,
+                      effectiveOn: portfolioLocalDate,
+                    }
+                  : undefined
+              }
+              fieldHints={
+                portfolioLocalDate
+                  ? {
+                      availableOn: `Choose ${formatDate(portfolioLocalDate)} or a later date in the property’s time zone.`,
+                      ...(definition.formKey === "portfolio.occupancy.change" && {
+                        effectiveOn: "Choose a day without another occupancy transition.",
+                      }),
+                    }
+                  : undefined
+              }
+              renderField={
+                occupancyCorrection
+                  ? ({ key }) => {
+                      if (key !== "effectiveOn") return undefined;
+                      const submitted = state.command === "outcome_unknown";
+                      const date = submitted
+                        ? scalar(state.record?.payload.effectiveOn)
+                        : correctionDate;
+                      return (
+                        <>
+                          <p>
+                            {submitted ? "Submitted effective date" : "Recorded effective date"}{" "}
+                            <strong>
+                              <time dateTime={date}>{formatDate(date)}</time>
+                            </strong>
+                          </p>
+                          {!submitted && (
+                            <p className="field-hint">
+                              The occupancy record keeps this date.
+                              {back.startsWith("/leasing?workflow=lease.execute&") &&
+                                " The tenant’s actual move-in date comes from the lease draft."}
+                            </p>
+                          )}
+                        </>
+                      );
+                    }
+                  : undefined
               }
             />
           )}
@@ -1703,6 +2035,45 @@ function CommandEditor({
             ) : (
               <p>The latest review found no changes to the displayed settlement details.</p>
             ))}
+          {review.previousValue &&
+            ["owner_concern.resolved", "owner_concern.dismissed"].includes(definition.formKey) && (
+              <p>
+                Latest open follow-up count:{" "}
+                {scalar(record(review.value).activeFollowUpCount, "Unavailable")}.
+              </p>
+            )}
+          {review.previousValue && (
+            <div className="tidy-form-sections">
+              <section className="tidy-form-section">
+                <h4>When you opened the concern</h4>
+                <ReadableFacts
+                  value={review.previousValue}
+                  fields={[
+                    "summary",
+                    "description",
+                    "status",
+                    "priority",
+                    "resolutionSummary",
+                    "dismissalReason",
+                  ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
+                />
+              </section>
+              <section className="tidy-form-section">
+                <h4>Latest concern</h4>
+                <ReadableFacts
+                  value={review.value}
+                  fields={[
+                    "summary",
+                    "description",
+                    "status",
+                    "priority",
+                    "resolutionSummary",
+                    "dismissalReason",
+                  ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
+                />
+              </section>
+            </div>
+          )}
           {definition.formKey.startsWith("intake.") && (
             <>
               <Facts
@@ -1775,12 +2146,27 @@ function CommandEditor({
                 form.setValue("data", {
                   ...values,
                   [revisionField]: review.revision,
-                  ...(settlementApproval ? { confirmed: false } : {}),
+                  ...(settlementApproval
+                    ? {
+                        confirmed: false,
+                        approvalFingerprint: record(review.value).approvalFingerprint,
+                      }
+                    : review.previousValue && "confirmed" in values
+                      ? { confirmed: false }
+                      : {}),
+                  ...(["owner_concern.resolved", "owner_concern.dismissed"].includes(
+                    definition.formKey,
+                  )
+                    ? { taskReviewToken: record(review.value).taskReviewToken, confirmed: false }
+                    : {}),
                   ...(definition.formKey.startsWith("intake.")
                     ? {
                         expectedEvidenceRevisionId: record(review.value).evidenceRevisionId,
                         expectedStatus: record(review.value).attentionStatus,
                       }
+                    : {}),
+                  ...(definition.formKey === "finance.expense_refund.create"
+                    ? { duplicateConfirmed: false }
                     : {}),
                   ...review.relatedRevisions,
                   ...(review.spaceRevision === undefined

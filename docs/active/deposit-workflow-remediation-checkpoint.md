@@ -11,6 +11,17 @@
 
 The existing Finance rules continue to govern eligibility overrides, evidence, refund limits, zero-refund confirmation, and corrections.
 
+## Contextual settlement guidance
+
+- Preparation and edit forms explain the deadline and its source. Early preparation and deadline exceptions have field-level guidance. Deduction and credit forms explain what the entries represent, and the refund form explains which date to enter.
+- The settlement shows a next step for its current state. Approval blockers lead back to the affected deduction. Approval, sending and recording the refund, completing the settlement, and printing the statement have distinct instructions.
+- Saved drafts and deductions lead back to the settlement to finish review or add evidence. Approval and completion confirmations explain what to do after saving.
+- Seven focused Playwright tests passed, covering accessible field hints, evidence and approval, interest credits, partial refunds, zero-refund completion, and void and replacement. The tests used disposable workspaces.
+
+### Fully received deposits
+
+An account shows **Deposit fully received** when recorded receipts equal the agreed deposit. **Record deposit receipt** applies to a shortfall. Once the agreed amount is covered, **More deposit actions** offers **Record extra deposit payment** through the existing confirmation and reason for an overage. The focused Playwright settlement scenario passed, including the collection action, the fully received status, and the extra-payment form.
+
 ## Directory cards
 
 Each account card uses the rental name as its heading and shows the lease start and last covered day or “Month-to-month,” plus the agreed deposit. The deposit directory response supplies this context using the lease and rental reads it already performs.
@@ -81,3 +92,18 @@ Nine focused Playwright tests and 19 focused Finance tests passed. The web packa
 - Printable statements show lease dates, recorded move-out, and the approval or latest version timestamp in the property time zone. Selected evidence appears under its deduction. Receipts outside the approval have their own section and total, separate from the captured receipt list and approved refund.
 
 Eight focused Playwright tests passed, including concurrent changes at approval, unavailable evidence, fresh confirmation, void and replacement handoffs, and statement content in print mode. Sixteen focused Finance tests, the web package build, contract reproducibility, frontend lint, formatting and type checks, and Python lint and formatting checks also passed.
+
+## Shared Home queue
+
+- The Home preview, live summary, and View all use the same Finance-backed deposit source on the Home capture. One account yields one row with its next step, property, rental, and relevant date or amount. The row links to the settlement when available and the deposit account otherwise.
+- A future settlement deadline appears in Upcoming while it is the only reason to act. Refunds, completion, preparation, and reconciliation stay in Needs action when actionable. Unresolved obligations on archived properties stay visible with an Archived badge.
+- Standalone undated tasks appear under Needs review, after actionable work. Due tasks, reminders, and follow-ups keep their existing priority. Explicit linked follow-ups under active issues or owner concerns count with their parent.
+- Deposit balances, location, and revision are read together. Finance's draft evidence review is reused where it affects the next step. Each Home read reuses location names across its collections.
+
+Seven focused Playwright cases passed across the packaged run and the linked-task rerun. They cover the shared count and drill-down, one-row paging, linked task deduplication, future deposit deadlines, and the existing Home latency gates. One hundred Home contract, composition and API tests passed, plus the archived-property refund regression and 16 focused Finance tests. Build, contracts, lint, formatting and type checks passed.
+
+## Retained settlement command receipts
+
+The settlement review release added lease, receipt and evidence context to the live view. Startup validation incorrectly required that context in earlier immutable command receipts. Finance now validates both recorded settlement shapes and can return the original receipt on an idempotent replay or command recovery. The current settlement view still requires the review context. Validation still checks receipt fingerprints, account scope, and correlated audit history. Existing settlement records and the database schema require no changes.
+
+The corrected image initialized the workspace runtime on an isolated copy of Demo A. Ruff lint and formatting, frontend lint, formatting and type checking, and contract reproducibility passed. The Demo A deployment request skipped the smoke and UI suites.

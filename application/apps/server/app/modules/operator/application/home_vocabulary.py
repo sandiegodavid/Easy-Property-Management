@@ -21,3 +21,4 @@ class SourceKind(StrEnum):
     APPOINTMENT = "maintenance_appointment"
     COVERAGE = "coverage"
     LATE_FEE = "late_fee_assessment"
+    DEPOSIT = "deposit_account"

@@ -1,14 +1,16 @@
 """SQLite FIN-008 transaction adapter."""
 
+from collections import defaultdict
 from dataclasses import asdict
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.modules.finance.domain.models import FinanceConflictError
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
+    ExpenseRefundModel,
     RentExpectationModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
@@ -96,6 +98,13 @@ class _Transaction:
         portfolio_context = self.portfolio.context_for_space(self.connection, lease["space_id"])
         if portfolio_context is None:
             return None
+        return self._lease_context(context, portfolio_context)
+
+    @staticmethod
+    def _lease_context(context, portfolio_context):
+        if context is None or portfolio_context is None:
+            return None
+        lease = context["lease"]
         term = context["term"]
         return {
             "leaseId": lease["id"],
@@ -149,6 +158,100 @@ class _Transaction:
                     SecurityDepositAccountModel.id.desc(),
                 )
             ).mappings()
+        ]
+
+    def queue_accounts(self, **filters):
+        account = SecurityDepositAccountModel.__table__
+        settlement = SecurityDepositSettlementModel.__table__
+        active = settlement.alias("current_deposit_settlement")
+        prior = settlement.alias("prior_deposit_settlement")
+        successor = settlement.alias("next_deposit_settlement")
+        receipt = SecurityDepositReceiptModel.__table__
+        refund = SecurityDepositRefundModel.__table__
+        capture = SecurityDepositSettlementReceiptModel.__table__
+        predecessor = (
+            select(prior.c.id)
+            .where(
+                prior.c.account_id == account.c.id,
+                prior.c.status == "voided",
+                ~select(successor.c.id)
+                .where(successor.c.replaces_settlement_id == prior.c.id)
+                .exists(),
+            )
+            .order_by(prior.c.voided_at.desc(), prior.c.id.desc())
+            .limit(1)
+            .correlate(account)
+            .scalar_subquery()
+        )
+        receipts = select(func.coalesce(func.sum(receipt.c.amount_minor), 0)).where(
+            receipt.c.account_id == account.c.id, receipt.c.voided_at.is_(None)
+        )
+        columns = (
+            "id",
+            "status",
+            "settlement_due_on",
+            "refund_due_minor",
+            "eligibility_override_reason",
+            "deadline_override_reason",
+        )
+        query = select(
+            account,
+            *(active.c[field].label("settlement_" + field) for field in columns),
+            prior.c.id.label("replacement_id"),
+            prior.c.settlement_due_on.label("replacement_due"),
+            receipts.scalar_subquery().label("received"),
+            receipts.where(
+                ~select(capture.c.receipt_id)
+                .where(capture.c.settlement_id == active.c.id, capture.c.receipt_id == receipt.c.id)
+                .correlate(active, receipt)
+                .exists(),
+            )
+            .scalar_subquery()
+            .label("unsettled"),
+            select(func.coalesce(func.sum(refund.c.amount_minor), 0))
+            .where(refund.c.account_id == account.c.id, refund.c.voided_at.is_(None))
+            .scalar_subquery()
+            .label("refunded"),
+        ).select_from(
+            account.outerjoin(
+                active, and_(active.c.account_id == account.c.id, active.c.status != "voided")
+            ).outerjoin(prior, and_(active.c.id.is_(None), prior.c.id == predecessor))
+        )
+        for field, value in filters.items():
+            if value is not None:
+                query = query.where(account.c[field] == value)
+        accounts = self.connection.execute(query).mappings().all()
+        contexts = {}
+        locations = {}
+        for offset in range(0, len(accounts), 200):
+            batch = accounts[offset : offset + 200]
+            contexts.update(
+                self.leases.term_contexts(
+                    self.connection, {(row["lease_id"], row["lease_term_id"]) for row in batch}
+                )
+            )
+            locations.update(
+                self.portfolio.contexts_for_spaces(
+                    self.connection, {row["space_id"] for row in batch}
+                )
+            )
+        return [
+            (
+                row,
+                {
+                    **{field: row["settlement_" + field] for field in columns},
+                }
+                if row["settlement_id"]
+                else None,
+                {"id": row["replacement_id"], "settlement_due_on": row["replacement_due"]}
+                if row["replacement_id"]
+                else None,
+                self._lease_context(
+                    contexts.get((row["lease_id"], row["lease_term_id"])),
+                    locations.get(row["space_id"]),
+                ),
+            )
+            for row in accounts
         ]
 
     def receipt(self, record_id):
@@ -284,79 +387,146 @@ class _Transaction:
             .values(**item)
         )
 
-    def source_context(self, source_kind, source_id):
-        if source_kind == "rent_expectation":
-            row = (
-                self.connection.execute(
-                    select(RentExpectationModel.__table__).where(
-                        RentExpectationModel.id == source_id
-                    )
+    def queue_draft_evidence(self, settlement_ids):
+        deductions = self._rows_by(SecurityDepositDeductionModel, "settlement_id", settlement_ids)
+        credits = self._rows_by(SecurityDepositCreditModel, "settlement_id", settlement_ids)
+        deduction_ids = [row["id"] for rows in deductions.values() for row in rows]
+        source_model = SecurityDepositDeductionSourceModel
+        sources = self._rows_by(source_model, "deduction_id", deduction_ids)
+        ids_by_kind = defaultdict(set)
+        for rows in sources.values():
+            for row in rows:
+                ids_by_kind[row["source_kind"]].add(row["source_id"])
+        contexts = {}
+        for kind, ids in ids_by_kind.items():
+            ids = sorted(ids)
+            for offset in range(0, len(ids), 500):
+                contexts.update(
+                    ((kind, key), value)
+                    for key, value in self._source_contexts(
+                        kind, ids[offset : offset + 500]
+                    ).items()
                 )
-                .mappings()
-                .first()
+        expense_users = defaultdict(set)
+        for rows in self._rows_by(
+            source_model, "source_id", sorted(ids_by_kind["expense"])
+        ).values():
+            for row in rows:
+                if row["source_kind"] == "expense":
+                    expense_users[row["source_id"]].add(row["deduction_id"])
+        files = {}
+        for offset in range(0, len(deduction_ids), 500):
+            files.update(
+                {
+                    key: [asdict(link) for link in links]
+                    for key, links in self.files.links_for_entities(
+                        self.connection,
+                        "security_deposit_deduction",
+                        deduction_ids[offset : offset + 500],
+                    ).items()
+                }
             )
-            if row is None:
-                return None
-            received = self.connection.execute(
-                select(func.coalesce(func.sum(RentReceiptAllocationModel.amount_minor), 0))
-                .join(
-                    RentReceiptModel, RentReceiptModel.id == RentReceiptAllocationModel.receipt_id
-                )
+        return {
+            "deductions": deductions,
+            "credits": credits,
+            "sources": sources,
+            "contexts": contexts,
+            "expense_users": expense_users,
+            "files": files,
+        }
+
+    def _rows_by(self, model, field, ids):
+        grouped = defaultdict(list)
+        column = getattr(model, field)
+        for offset in range(0, len(ids), 500):
+            statement = select(model.__table__).where(column.in_(ids[offset : offset + 500]))
+            for row in self.connection.execute(statement).mappings():
+                grouped[row[field]].append(row)
+        return grouped
+
+    def source_context(self, source_kind, source_id):
+        return self._source_contexts(source_kind, [source_id]).get(source_id)
+
+    def _source_contexts(self, source_kind, source_ids):
+        if source_kind == "rent_expectation":
+            expectation = RentExpectationModel.__table__
+            allocation = RentReceiptAllocationModel.__table__
+            receipt = RentReceiptModel.__table__
+            received = (
+                select(func.coalesce(func.sum(allocation.c.amount_minor), 0))
+                .join(receipt, receipt.c.id == allocation.c.receipt_id)
                 .where(
-                    RentReceiptAllocationModel.expectation_id == source_id,
-                    RentReceiptModel.voided_at.is_(None),
+                    allocation.c.expectation_id == expectation.c.id, receipt.c.voided_at.is_(None)
                 )
-            ).scalar_one()
+                .correlate(expectation)
+                .scalar_subquery()
+            )
+            rows = self.connection.execute(
+                select(expectation, received.label("received")).where(
+                    expectation.c.id.in_(source_ids)
+                )
+            ).mappings()
             return {
-                "leaseId": row["lease_id"],
-                "summary": f"Rent expectation due {row['due_on']}",
-                "outstandingAmountMinor": max(0, row["expected_amount_minor"] - received),
-                "active": row["voided_at"] is None,
+                row["id"]: {
+                    "leaseId": row["lease_id"],
+                    "summary": f"Rent expectation due {row['due_on']}",
+                    "outstandingAmountMinor": max(
+                        0, row["expected_amount_minor"] - row["received"]
+                    ),
+                    "active": row["voided_at"] is None,
+                }
+                for row in rows
             }
         if source_kind == "expense":
-            row = (
-                self.connection.execute(
-                    select(ExpenseModel.__table__).where(ExpenseModel.id == source_id)
+            refunded = (
+                select(func.coalesce(func.sum(ExpenseRefundModel.amount_minor), 0))
+                .where(
+                    ExpenseRefundModel.expense_id == ExpenseModel.id,
+                    ExpenseRefundModel.voided_at.is_(None),
                 )
-                .mappings()
-                .first()
+                .scalar_subquery()
             )
-            return (
-                None
-                if row is None
-                else {
+            rows = self.connection.execute(
+                select(ExpenseModel.__table__, refunded.label("refunded")).where(
+                    ExpenseModel.id.in_(source_ids)
+                )
+            ).mappings()
+            return {
+                row["id"]: {
                     "propertyId": row["property_id"],
                     "spaceId": row["space_id"],
                     "summary": f"Expense {row['paid_on']}",
+                    "amountMinor": row["amount_minor"],
+                    "refundedMinor": row["refunded"],
+                    "updatedAt": row["updated_at"],
                     "active": row["voided_at"] is None,
                 }
-            )
+                for row in rows
+            }
         if source_kind == "inspection_comparison":
-            row = self.inspections.comparison_context(self.connection, source_id)
-            return (
-                None
-                if row is None
-                else {
+            rows = self.inspections.comparison_contexts(self.connection, source_ids)
+            return {
+                key: {
                     "leaseId": row["lease_id"],
                     "summary": f"Inspection comparison {row['comparison_state']}",
                     "active": row["pre_status"] == "finalized"
                     and row["post_status"] == "finalized",
                 }
-            )
+                for key, row in rows.items()
+            }
         if source_kind == "inspection_observation":
-            row = self.inspections.observation_context(self.connection, source_id)
-            return (
-                None
-                if row is None
-                else {
+            rows = self.inspections.observation_contexts(self.connection, source_ids)
+            return {
+                key: {
                     "leaseId": row["lease_id"],
                     "spaceId": row["space_id"],
                     "summary": f"Inspection observation {row['condition_state']}",
                     "reportId": row["report_id"],
                     "active": row["status"] == "finalized",
                 }
-            )
-        return None
+                for key, row in rows.items()
+            }
+        return {}
 
     def expense_source_used_elsewhere(self, expense_id, deduction_id):
         return (

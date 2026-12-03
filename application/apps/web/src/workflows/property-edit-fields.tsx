@@ -172,65 +172,74 @@ export function SpaceFields({
   onChange,
   disabled,
   editing = false,
+  kind = "suite",
 }: {
   schema: RequestSchema;
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   disabled: boolean;
   editing?: boolean;
+  kind?: string;
 }) {
   const id = useId();
+  const title = kind.charAt(0).toUpperCase() + kind.slice(1);
   function maxLen(key: string) {
     return fieldSchema(schema.properties?.[key] ?? {}).maxLength;
   }
   return (
-    <fieldset className="property-edit-group">
-      <legend>Suite details</legend>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-name`}>Suite name</label>
-        <input
-          id={`${id}-name`}
-          name="displayName"
-          required
-          disabled={disabled}
-          maxLength={maxLen("displayName")}
-          value={scalar(value.displayName)}
-          onChange={(event) => onChange({ ...value, displayName: event.target.value })}
-        />
-      </div>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-floor`}>Suite or floor (optional)</label>
-        <input
-          id={`${id}-floor`}
-          name="suiteOrFloor"
-          disabled={disabled}
-          maxLength={maxLen("suiteOrFloor")}
-          value={scalar(value.suiteOrFloor)}
-          onChange={(event) =>
-            onChange({
-              ...value,
-              suiteOrFloor: event.target.value || (editing ? null : undefined),
-            })
-          }
-        />
-      </div>
-      <div className="workflow-field">
-        <label htmlFor={`${id}-notes`}>Notes (optional)</label>
-        <textarea
-          id={`${id}-notes`}
-          name="notes"
-          rows={3}
-          disabled={disabled}
-          maxLength={maxLen("notes")}
-          value={scalar(value.notes)}
-          onChange={(event) =>
-            onChange({
-              ...value,
-              notes: event.target.value || (editing ? null : undefined),
-            })
-          }
-        />
-      </div>
-    </fieldset>
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label={`${title} details`}>
+        <h3>{title} details</h3>
+        <div className="tidy-form-grid tidy-form-grid--two-col">
+          <div className="workflow-field">
+            <label htmlFor={`${id}-name`}>{title} name</label>
+            <input
+              id={`${id}-name`}
+              name="displayName"
+              required
+              disabled={disabled}
+              maxLength={maxLen("displayName")}
+              value={scalar(value.displayName)}
+              onChange={(event) => onChange({ ...value, displayName: event.target.value })}
+            />
+          </div>
+          {kind === "suite" && (
+            <div className="workflow-field">
+              <label htmlFor={`${id}-floor`}>Suite or floor (optional)</label>
+              <input
+                id={`${id}-floor`}
+                name="suiteOrFloor"
+                disabled={disabled}
+                maxLength={maxLen("suiteOrFloor")}
+                value={scalar(value.suiteOrFloor)}
+                onChange={(event) =>
+                  onChange({
+                    ...value,
+                    suiteOrFloor: event.target.value || (editing ? null : undefined),
+                  })
+                }
+              />
+            </div>
+          )}
+          <div className="workflow-field" style={{ gridColumn: "1 / -1" }}>
+            <label htmlFor={`${id}-notes`}>Notes (optional)</label>
+            <textarea
+              id={`${id}-notes`}
+              name="notes"
+              rows={3}
+              disabled={disabled}
+              maxLength={maxLen("notes")}
+              value={scalar(value.notes)}
+              onChange={(event) =>
+                onChange({
+                  ...value,
+                  notes: event.target.value || (editing ? null : undefined),
+                })
+              }
+            />
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

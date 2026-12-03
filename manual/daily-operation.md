@@ -44,13 +44,13 @@ Home compares scheduled times in your browser's time zone. When a property's sch
 
 | Section | Meaning and next step |
 | --- | --- |
-| Needs action | Complete supported action list, including urgent repairs, due/late rent, due Tasks/follow-ups/reminders, ordinary unresolved work and reviews. Expand, inspect reasons and use the owning workflow. |
+| Needs action | One action queue and count for urgent repairs, due and overdue rent, deposit work, due tasks, follow-ups, reminders, and other reviews. Open a row to work in the owning record. Standalone tasks without a due date appear under Needs review. Tasks already grouped with an active issue or owner concern count with that record. |
 | Waiting | Explicitly awaiting a person/event. Verify whom/what and next follow-up; Not scheduled means no date is set. Waiting does not remove deadlines or urgency. |
-| Upcoming | Future work in the selected 7/30/90-day horizon. Some source-specific reviews can already be actionable. |
+| Upcoming | Future work in the selected 7/30/90-day horizon, including a future deposit deadline when the account has no immediate action. |
 | Calendar and appointments | Recorded Maintenance appointments. Completion of an appointment does not resolve the repair. |
 | Information review | Missing required information or review needs. Resolve the underlying record; acknowledgment cannot fill missing facts. |
 | Money | Recorded activity for the exact displayed inclusive dates, not bank balance, profit or owner entitlement. Open the metric's contributing records. |
-| Inventory | Vacant rental units and units with unknown occupancy in active properties. Unknown occupancy is not vacant. |
+| Inventory | Vacant rentals and rentals with unknown occupancy in active properties. **View upcoming vacancies** lists the next recorded vacancy for each rental before it takes effect. Open a result to see availability and go directly to the matching rental. **View upcoming leasing openings** lists rentals by their planned leasing date. |
 
 Home includes unresolved obligations on archived properties. All-properties scope also includes Tasks without a property; a property filter excludes those unlinked Tasks. Home provides a **Property** dropdown alongside horizon and money date filters; contextual links also preserve the selected property. Home and directory filters apply automatically: choices update immediately, and typed values and dates update after a short pause. There is no Apply or Search button. Correct an invalid date range or incomplete record ID to apply those filters.
 

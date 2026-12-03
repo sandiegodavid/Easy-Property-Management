@@ -89,4 +89,6 @@ class OverviewSources:
                 "task_context_references"
             )
             scope = ContextScope(scope.properties, references, scope.party_id)
+        if section == "leases" and subject.kind == "property":
+            return self.leases.page(connection, scope, window, property_id=subject.id)
         return readers[section].page(connection, scope, window)

@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { api } from "@epm/contracts";
 import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -49,6 +49,23 @@ export function MaintenanceContext({
 
 export function MaintenanceFilters() {
   const [params] = useSearchParams();
+  const hasActiveFilters = [
+    "propertyId",
+    "status",
+    "category",
+    "priority",
+    "spaceId",
+    "reporterPartyId",
+    "reporterRole",
+    "reporterSubjectKind",
+    "hasEvidence",
+    "hasLinkedExpense",
+    "hasActiveTask",
+    "reportedFrom",
+    "reportedTo",
+    "appointmentFrom",
+    "appointmentTo",
+  ].some((key) => Boolean(params.get(key)));
   return (
     <>
       <label>
@@ -143,9 +160,11 @@ export function MaintenanceFilters() {
           ))}
         </div>
       </details>
-      <button className="maintenance-clear-filters" type="reset">
-        Clear filters
-      </button>
+      {hasActiveFilters && (
+        <button className="maintenance-clear-filters" type="reset">
+          Clear filters
+        </button>
+      )}
     </>
   );
 }
@@ -183,13 +202,24 @@ export function MaintenancePropertyFilter() {
       ),
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
+  const selectRef = useRef<HTMLSelectElement>(null);
   const choices = results.data?.pages.flatMap((page) => page.items) ?? [];
+  const hasSelectedChoice = choices.some((item) => item.id === selected);
+  useLayoutEffect(() => {
+    if (selectRef.current) selectRef.current.value = selected;
+  }, [selected, hasSelectedChoice, choices.length]);
   return (
     <div className="maintenance-property-filter">
       <label htmlFor={id}>Property</label>
-      <select id={id} name="propertyId" defaultValue={selected} aria-busy={results.isFetching}>
+      <select
+        ref={selectRef}
+        id={id}
+        name="propertyId"
+        defaultValue={selected}
+        aria-busy={results.isFetching}
+      >
         <option value="">All properties</option>
-        {selected && !choices.some((item) => item.id === selected) && (
+        {selected && !hasSelectedChoice && (
           <option value={selected}>{property.data?.displayName ?? "Selected property"}</option>
         )}
         {choices.map((item) => (

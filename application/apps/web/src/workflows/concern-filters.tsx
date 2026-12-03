@@ -5,6 +5,9 @@ import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { leaseStatusLabel } from "../shared/leasing-status";
+import { formatDate } from "../shared/presentation";
+import { MaintenancePropertyFilter } from "./maintenance-context";
 import { readResult } from "./reads";
 
 function NameFilter({
@@ -15,7 +18,7 @@ function NameFilter({
 }: {
   name: string;
   label: string;
-  group: "properties" | "owners" | "tenants";
+  group: "owners" | "tenants";
   selected: string;
 }) {
   const { scope } = useWorkspace();
@@ -32,19 +35,12 @@ function NameFilter({
     queryKey: scope.key("concern-filter-name", group, selected),
     enabled: !!selected,
     queryFn: async ({ signal }) =>
-      group === "properties"
-        ? readResult(
-            await api.GET("/api/properties/{property_id}", {
-              signal,
-              params: { path: { property_id: selected } },
-            }),
-          )
-        : readResult(
-            await api.GET("/api/parties/{party_id}", {
-              signal,
-              params: { path: { party_id: selected } },
-            }),
-          ),
+      readResult(
+        await api.GET("/api/parties/{party_id}", {
+          signal,
+          params: { path: { party_id: selected } },
+        }),
+      ),
   });
   const results = useQuery({
     queryKey: scope.key("concern-filter-search", group, search),
@@ -79,16 +75,35 @@ function NameFilter({
           }
         }}
       />
-      {current.error && <p role="alert">Selected {label.toLowerCase()} details are unavailable.</p>}
+      {current.error && (
+        <p role="alert">
+          Selected {label.toLowerCase()} details are unavailable.{" "}
+          <button type="button" onClick={() => void current.refetch()}>
+            Retry name
+          </button>
+        </p>
+      )}
       {looking && (
         <div className="maintenance-property-results">
           {text.trim().length < 2 && <p>Enter at least 2 characters.</p>}
           {results.isFetching && <p role="status">Searching…</p>}
-          {results.error && <p role="alert">Search unavailable. Try again.</p>}
+          {results.error && (
+            <p role="alert">
+              Search unavailable.{" "}
+              <button type="button" onClick={() => void results.refetch()}>
+                Retry search
+              </button>
+            </p>
+          )}
           {search === text.trim() && search.length >= 2 && results.data && (
             <>
               {results.data.groups[group]?.availability === "unavailable" ? (
-                <p role="alert">Search unavailable. Try again.</p>
+                <p role="alert">
+                  Search unavailable.{" "}
+                  <button type="button" onClick={() => void results.refetch()}>
+                    Retry search
+                  </button>
+                </p>
               ) : (
                 <>
                   {results.data.groups[group]?.items?.map((item) => (
@@ -124,13 +139,14 @@ export function ConcernFilters() {
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const [resetCount, setResetCount] = useState(0);
   const propertyId = params.get("propertyId") ?? "";
   const ownerId = params.get("ownerId") ?? "";
   const spaceId = params.get("spaceId") ?? "";
   const leaseId = params.get("leaseId") ?? "";
   const type = params.get("concernType") ?? "";
   const [leasePage, setLeasePage] = useState<{ key: string; cursor?: string }>({ key: "" });
-  const contextKey = `${propertyId}:${ownerId}`;
+  const contextKey = `${propertyId}:${ownerId}:${spaceId}`;
   const cursor = leasePage.key === contextKey ? leasePage.cursor : undefined;
   const property = useQuery({
     queryKey: scope.key("concern-filter-property", propertyId),
@@ -145,33 +161,48 @@ export function ConcernFilters() {
   });
   const showSuite = property.data?.propertyType === "office";
   const showLease = type === "lease" || type === "tenant";
-  const leases = useQuery({
-    queryKey: scope.key("concern-filter-leases", propertyId, ownerId, cursor),
-    retry: false,
-    enabled: showLease && !!propertyId,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET(
-          ownerId
-            ? "/api/operator/owners/{subject_id}/overview"
-            : "/api/operator/properties/{subject_id}/overview",
-          {
-            signal,
-            params: {
-              path: { subject_id: ownerId || propertyId },
-              query: { section: "leases", relationshipScope: "all", sectionLimit: 25, cursor },
+  const membership = useQuery({
+    queryKey: scope.key("concern-filter-owner-property", ownerId, propertyId),
+    enabled: showLease && !!ownerId && !!propertyId,
+    queryFn: async ({ signal }) => {
+      const result = readResult(
+        await api.GET("/api/operator/owners/{subject_id}/overview", {
+          signal,
+          params: {
+            path: { subject_id: ownerId },
+            query: {
+              section: "relationships",
+              relationshipScope: "all",
+              relationshipPropertyId: propertyId,
+              sectionLimit: 1,
             },
           },
-        ),
+        }),
+      );
+      const section = result.sections.relationships;
+      if (section?.kind !== "relationships" || section.availability !== "available")
+        throw new Error("Ownership information unavailable.");
+      return !!section.items?.length;
+    },
+    retry: false,
+  });
+  const leases = useQuery({
+    queryKey: scope.key("concern-filter-leases", propertyId, spaceId, cursor),
+    retry: false,
+    enabled: showLease && !!propertyId && (!ownerId || membership.data === true),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/directory", {
+          signal,
+          params: { query: { propertyId, spaceId: spaceId || undefined, limit: 25, cursor } },
+        }),
       ),
   });
-  const rawSection = leases.data?.sections.leases;
-  const section = rawSection?.kind === "leases" ? rawSection : undefined;
   const periods =
-    section?.kind === "leases"
-      ? (section.items?.filter(
-          (item) => item.propertyId === propertyId && (!spaceId || item.spaceId === spaceId),
-        ) ?? [])
+    !ownerId || membership.data === true
+      ? (leases.data?.items ?? []).filter((item) =>
+          ["executed", "ended", "terminated"].includes(item.status),
+        )
       : [];
   const selectedLease = useQuery({
     queryKey: scope.key("concern-filter-selected-lease", leaseId),
@@ -184,16 +215,65 @@ export function ConcernFilters() {
         }),
       ),
   });
+  const participantIds = [
+    ...new Set(selectedLease.data?.participants.map((item) => item.tenantPartyId) ?? []),
+  ];
+  const participants = useQuery({
+    queryKey: scope.key("concern-filter-lease-participants", participantIds),
+    enabled: participantIds.length > 0,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/parties/names", {
+          signal,
+          params: { query: { ids: participantIds } },
+        }),
+      ),
+  });
   function periodLabel(item: {
     contractStartsOn: string;
     contractEndsOn: string | null;
     spaceId: string;
     status: string;
   }) {
-    return `${item.contractStartsOn} – ${leaseLastCoveredOn(item.contractEndsOn) ?? "Open-ended"} · ${property.data?.spaces.find((rental) => rental.id === item.spaceId)?.displayName ?? "Rental"} · ${item.status}`;
+    const end = leaseLastCoveredOn(item.contractEndsOn);
+    return `${formatDate(item.contractStartsOn)} – ${end ? formatDate(end) : "Open-ended"} · ${property.data?.spaces.find((rental) => rental.id === item.spaceId)?.displayName ?? "Rental"} · ${leaseStatusLabel(item.status)}`;
+  }
+  const advancedKeys = [
+    "tenantPartyId",
+    "priority",
+    "raisedLocalOnOrAfter",
+    "raisedLocalOnOrBefore",
+    "activeTask",
+    "linkedCommunication",
+  ];
+  const advancedCount = advancedKeys.filter((key) => params.has(key)).length;
+  const hasActiveFilters =
+    advancedCount > 0 ||
+    ["q", "queue", "ownerId", "propertyId", "spaceId", "concernType", "leaseId", "status"].some(
+      (key) => Boolean(params.get(key)),
+    );
+  const from = params.get("raisedLocalOnOrAfter");
+  const through = params.get("raisedLocalOnOrBefore");
+  const invalidDates = !!from && !!through && from > through;
+  const queue = params.get("queue") ?? (params.has("status") ? "all" : "");
+  const queueLabel =
+    {
+      "": "Active concerns",
+      needs_action: "Needs action",
+      waiting: "Waiting",
+      closed: "Closed concerns",
+      all: "All concerns",
+    }[queue] ?? "Owner concerns";
+  function resetFilters(keepScope: boolean) {
+    const next = new URLSearchParams({ tab: "concerns" });
+    if (keepScope && ownerId) next.set("ownerId", ownerId);
+    if (keepScope && propertyId) next.set("propertyId", propertyId);
+    setResetCount((count) => count + 1);
+    setParams(next, { replace: true, preventScrollReset: true, state: location.state as unknown });
   }
   return (
     <DynamicFilterForm
+      key={resetCount}
       className="maintenance-directory-filters"
       aria-label="Owner concern filters"
       onSubmit={(event) => {
@@ -207,7 +287,7 @@ export function ConcernFilters() {
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }
-        if (next.get("ownerId") !== params.get("ownerId")) {
+        if (next.get("ownerId") !== ownerId) {
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }
@@ -228,12 +308,30 @@ export function ConcernFilters() {
       }}
       onReset={(event) => {
         event.preventDefault();
-        setParams(
-          { tab: "concerns" },
-          { replace: true, preventScrollReset: true, state: location.state as unknown },
-        );
+        resetFilters(false);
       }}
     >
+      <p className="maintenance-date-hint">
+        Showing {queueLabel.toLowerCase()}
+        {hasActiveFilters ? " with the selected filters" : ""}.
+      </p>
+      <label>
+        Search concern subjects
+        <input type="search" name="q" maxLength={240} defaultValue={params.get("q") ?? ""} />
+      </label>
+      <label>
+        Show
+        <select
+          name="queue"
+          defaultValue={params.get("queue") ?? (params.has("status") ? "all" : "")}
+        >
+          <option value="">Active concerns</option>
+          <option value="needs_action">Needs action</option>
+          <option value="waiting">Waiting</option>
+          <option value="closed">Closed concerns</option>
+          <option value="all">All concerns</option>
+        </select>
+      </label>
       <NameFilter
         key={`owner:${ownerId}`}
         name="ownerId"
@@ -242,13 +340,7 @@ export function ConcernFilters() {
         selected={ownerId}
       />
       <div className="concern-filter-group">
-        <NameFilter
-          key={`property:${propertyId}`}
-          name="propertyId"
-          label="Property"
-          group="properties"
-          selected={propertyId}
-        />
+        <MaintenancePropertyFilter key={`property:${propertyId}`} />
         {showSuite && (
           <label>
             Suite
@@ -286,7 +378,12 @@ export function ConcernFilters() {
           <div>
             <label>
               Lease period
-              <select name="leaseId" key={leaseId} defaultValue={leaseId} disabled={!propertyId}>
+              <select
+                name="leaseId"
+                key={`${propertyId}:${spaceId}:${leaseId}`}
+                defaultValue={leaseId}
+                disabled={!propertyId}
+              >
                 <option value="">All lease periods</option>
                 {leaseId && !periods.some((item) => item.id === leaseId) && (
                   <option value={leaseId}>
@@ -302,17 +399,19 @@ export function ConcernFilters() {
             </label>
             {!propertyId ? (
               <p>Select a property to see lease periods.</p>
-            ) : leases.isFetching ? (
+            ) : leases.isFetching || membership.isFetching ? (
               <p role="status">Loading lease periods…</p>
-            ) : leases.error || section?.availability === "unavailable" ? (
+            ) : leases.error || membership.error ? (
               <p role="alert">Lease periods are unavailable. Try again.</p>
             ) : (
               !periods.length && <p>No matching lease periods on this page.</p>
             )}
-            {!!section?.nextCursor && (
+            {!!leases.data?.nextCursor && (
               <button
                 type="button"
-                onClick={() => setLeasePage({ key: contextKey, cursor: section.nextCursor! })}
+                onClick={() =>
+                  setLeasePage({ key: contextKey, cursor: leases.data?.nextCursor ?? undefined })
+                }
               >
                 More lease periods
               </button>
@@ -322,11 +421,11 @@ export function ConcernFilters() {
                 First lease periods
               </button>
             )}
-            {ownerId && propertyId && (
-              <p>Lease choices use this owner’s current and former property relationships.</p>
-            )}
-            {(leases.error || section?.availability === "unavailable") && (
-              <button type="button" onClick={() => void leases.refetch()}>
+            {(leases.error || membership.error) && (
+              <button
+                type="button"
+                onClick={() => void (membership.error ? membership.refetch() : leases.refetch())}
+              >
                 Retry lease periods
               </button>
             )}
@@ -334,13 +433,6 @@ export function ConcernFilters() {
           </div>
         )}
       </div>
-      <NameFilter
-        key={`tenant:${params.get("tenantPartyId") ?? ""}`}
-        name="tenantPartyId"
-        label="Tenant"
-        group="tenants"
-        selected={params.get("tenantPartyId") ?? ""}
-      />
       <label>
         Status
         <select
@@ -361,32 +453,111 @@ export function ConcernFilters() {
           ))}
         </select>
       </label>
-      <label>
-        Priority
-        <select name="priority" defaultValue={params.get("priority") ?? ""}>
-          <option value="">Any priority</option>
-          {["low", "normal", "high", "urgent"].map((value) => (
-            <option key={value}>{value}</option>
+      <details className="maintenance-more-filters" open={advancedCount > 0 || undefined}>
+        <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
+        <div className="maintenance-filter-details">
+          {leaseId ? (
+            <div>
+              <label>
+                Tenant
+                <select
+                  name="tenantPartyId"
+                  key={leaseId}
+                  value={params.get("tenantPartyId") ?? ""}
+                  onChange={(event) => {
+                    event.stopPropagation();
+                    event.currentTarget.form?.requestSubmit();
+                  }}
+                >
+                  <option value="">All lease participants</option>
+                  {!!params.get("tenantPartyId") &&
+                    !participants.data?.some((item) => item.id === params.get("tenantPartyId")) && (
+                      <option value={params.get("tenantPartyId")!}>Selected tenant</option>
+                    )}
+                  {participants.data?.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.displayName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {participants.isFetching && <p role="status">Loading lease participants…</p>}
+              {(selectedLease.error || participants.error) && (
+                <p role="alert">Lease participants unavailable.</p>
+              )}
+            </div>
+          ) : (
+            <NameFilter
+              key={`tenant:${params.get("tenantPartyId") ?? ""}`}
+              name="tenantPartyId"
+              label="Tenant"
+              group="tenants"
+              selected={params.get("tenantPartyId") ?? ""}
+            />
+          )}
+          <label>
+            Priority
+            <select name="priority" defaultValue={params.get("priority") ?? ""}>
+              <option value="">Any priority</option>
+              {[
+                ["low", "Low"],
+                ["normal", "Normal"],
+                ["high", "High"],
+                ["urgent", "Urgent"],
+              ].map(([value, title]) => (
+                <option key={value} value={value}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Recorded from
+            <input
+              type="date"
+              name="raisedLocalOnOrAfter"
+              defaultValue={params.get("raisedLocalOnOrAfter") ?? ""}
+            />
+          </label>
+          <label>
+            Recorded through
+            <input
+              type="date"
+              name="raisedLocalOnOrBefore"
+              defaultValue={params.get("raisedLocalOnOrBefore") ?? ""}
+            />
+          </label>
+          {[
+            ["activeTask", "Active follow-up tasks"],
+            ["linkedCommunication", "Linked conversations"],
+          ].map(([key, label]) => (
+            <label key={key}>
+              {label}
+              <select name={key} defaultValue={params.get(key) ?? ""}>
+                <option value="">Any</option>
+                <option value="true">Present</option>
+                <option value="false">None</option>
+              </select>
+            </label>
           ))}
-        </select>
-      </label>
-      <label>
-        Recorded from
-        <input
-          type="date"
-          name="raisedLocalOnOrAfter"
-          defaultValue={params.get("raisedLocalOnOrAfter") ?? ""}
-        />
-      </label>
-      <label>
-        Recorded through
-        <input
-          type="date"
-          name="raisedLocalOnOrBefore"
-          defaultValue={params.get("raisedLocalOnOrBefore") ?? ""}
-        />
-      </label>
-      <button type="reset">Clear filters</button>
+        </div>
+        {invalidDates && (
+          <p role="alert">The end of the date range must be on or after the start.</p>
+        )}
+      </details>
+      {hasActiveFilters && <button type="reset">Clear filters</button>}
+      {(ownerId || propertyId) &&
+      (advancedCount ||
+        params.has("q") ||
+        params.has("queue") ||
+        params.has("status") ||
+        type ||
+        spaceId ||
+        leaseId) ? (
+        <button type="button" onClick={() => resetFilters(true)}>
+          Keep owner and property only
+        </button>
+      ) : null}
     </DynamicFilterForm>
   );
 }

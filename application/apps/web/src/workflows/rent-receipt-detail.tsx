@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -7,19 +7,42 @@ import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { readResult } from "./reads";
+import { RentPrintSheet } from "./rent-print";
 
 export function RentReceiptVoidImpact({ receipt }: { receipt?: Record<string, unknown> }) {
+  const { scope } = useWorkspace();
+  const amounts = Array.isArray(receipt?.allocations) ? receipt.allocations.map(record) : [];
+  const current = useQueries({
+    queries: amounts.map((allocation) => {
+      const id = scalar(allocation.expectationId);
+      return {
+        queryKey: scope.key("receipt-void-impact", id),
+        enabled: Boolean(id),
+        retry: false,
+        queryFn: async ({ signal }: { signal: AbortSignal }) =>
+          readResult(
+            await api.GET("/api/rent-expectations/{expectation_id}", {
+              signal,
+              params: { path: { expectation_id: id } },
+            }),
+          ),
+      };
+    }),
+  });
   if (!receipt || !Array.isArray(receipt.allocations) || !receipt.allocations.length) return null;
   return (
-    <section aria-label="Effect of voiding this payment">
+    <section
+      className="record-detail-panel rent-void-impact"
+      aria-label="Effect of voiding this payment"
+    >
       <h3>Effect of voiding this payment</h3>
       <p>
         These amounts will be removed from the payments applied to rent. The original receipt stays
         in history.
       </p>
       <ul className="rent-payment-rows">
-        {receipt.allocations.map((value) => {
-          const allocation = record(value);
+        {amounts.map((allocation, index) => {
+          const period = current[index];
           return (
             <li key={scalar(allocation.id)} className="record-title-line">
               <strong>
@@ -29,10 +52,57 @@ export function RentReceiptVoidImpact({ receipt }: { receipt?: Record<string, un
                 })}
               </strong>
               <span>{formatUsd(cents(scalar(allocation.amountMinor)))} removed</span>
+              <span>
+                {period.data
+                  ? `Still due after voiding ${formatUsd(cents(period.data.outstandingAmountMinor + Number(allocation.amountMinor)))}`
+                  : period.isError
+                    ? "Resulting balance unavailable"
+                    : "Checking resulting balance…"}
+              </span>
             </li>
           );
         })}
       </ul>
+      <div className="form-actions">
+        {!!receipt.prepaidCheckId && (
+          <Link
+            to={`/money?record=check&id=${scalar(receipt.prepaidCheckId)}`}
+            target="_blank"
+            rel="noopener"
+          >
+            Review prepaid check (opens in a new tab)
+          </Link>
+        )}
+        {Array.isArray(receipt.ownerReportIds) &&
+          receipt.ownerReportIds.map((id) => (
+            <Link
+              key={scalar(id)}
+              to={`/money?record=report&id=${scalar(id)}`}
+              target="_blank"
+              rel="noopener"
+            >
+              Review owner report (opens in a new tab)
+            </Link>
+          ))}
+        {!!receipt.pairedLateFeeReceiptId && (
+          <Link
+            to={`/money?record=late_fee_receipt&id=${scalar(receipt.pairedLateFeeReceiptId)}`}
+            target="_blank"
+            rel="noopener"
+          >
+            Review linked late-fee payment (opens in a new tab)
+          </Link>
+        )}
+        {!!receipt.hasRelatedLateFeeAssessments && (
+          <Link
+            to={`/money?tab=late_fees&leaseId=${scalar(receipt.leaseId)}`}
+            target="_blank"
+            rel="noopener"
+          >
+            Review affected late-fee assessments (opens in a new tab)
+          </Link>
+        )}
+      </div>
     </section>
   );
 }
@@ -65,15 +135,42 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
         }),
       ),
   });
+  const lease = useQuery({
+    queryKey: scope.key("print-rent-lease", leaseId),
+    enabled: Boolean(leaseId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+        }),
+      ),
+  });
+  const spaceId = lease.data?.spaceId;
+  const rental = useQuery({
+    queryKey: scope.key("print-rent-space", spaceId),
+    enabled: Boolean(spaceId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/spaces/{space_id}/status", {
+          signal,
+          params: { path: { space_id: spaceId! } },
+        }),
+      ),
+  });
   const propertyId = context.data?.leaseProperties[leaseId];
   const allocations = Array.isArray(item.allocations) ? item.allocations.map(record) : [];
   return (
     <>
-      {propertyId && (
+      {(propertyId || leaseId) && (
         <p className="record-context-link">
-          <Link to={`/properties/${propertyId}/overview`}>
-            {context.data?.propertyNames[propertyId] ?? "View property"}
-          </Link>
+          {propertyId && (
+            <Link to={`/properties/${propertyId}/overview`}>
+              {context.data?.propertyNames[propertyId] ?? "View property"}
+            </Link>
+          )}
+          {propertyId && leaseId && " · "}
+          {leaseId && <Link to={`/leases/${leaseId}`}>View lease</Link>}
         </p>
       )}
       {context.error && (
@@ -158,6 +255,65 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
           </Link>
         </p>
       )}
+      {!!item.replacementReceiptId && (
+        <Link
+          to={`/money?record=receipt&id=${scalar(item.activeReplacementReceiptId || item.replacementReceiptId)}`}
+        >
+          View replacement payment
+        </Link>
+      )}
+      {!!item.prepaidCheckId && (
+        <p>
+          <Link to={`/money?record=check&id=${scalar(item.prepaidCheckId)}`}>
+            View prepaid check
+          </Link>
+        </p>
+      )}
+      {Array.isArray(item.ownerReportIds) &&
+        item.ownerReportIds.map((id) => (
+          <p key={scalar(id)}>
+            <Link to={`/money?record=report&id=${scalar(id)}`}>View verified owner report</Link>
+          </p>
+        ))}
+      {!!item.pairedLateFeeReceiptId && (
+        <section aria-label="Combined payment" className="record-detail-panel">
+          <h3>Combined payment</h3>
+          <p>
+            Rent {formatUsd(cents(scalar(item.amountMinor)))} · Late fees{" "}
+            {formatUsd(cents(scalar(item.pairedLateFeeAmountMinor)))}
+            {item.pairedLateFeeVoided ? " · Late-fee payment voided" : ""}
+          </p>
+          <Link to={`/money?record=late_fee_receipt&id=${scalar(item.pairedLateFeeReceiptId)}`}>
+            View late-fee receipt
+          </Link>
+        </section>
+      )}
+      <details className="record-detail-section">
+        <summary>Printable receipt</summary>
+        <RentPrintSheet title="Rent payment receipt">
+          <p>
+            {[propertyId && context.data?.propertyNames[propertyId], rental.data?.displayName]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <p>
+            {formatDate(scalar(item.receivedOn))} · {formatUsd(cents(scalar(item.amountMinor)))} ·{" "}
+            {item.voidedAt ? "Voided" : "Recorded"}
+          </p>
+          <ul>
+            {allocations.map((allocation) => (
+              <li key={scalar(allocation.id)}>
+                {rentPeriodLabel({
+                  periodStartsOn: scalar(allocation.expectationPeriodStartsOn),
+                  periodEndsOn: scalar(allocation.expectationPeriodEndsOn),
+                })}{" "}
+                · {formatUsd(cents(scalar(allocation.amountMinor)))}
+              </li>
+            ))}
+          </ul>
+          <p>Amounts on this receipt are for rent.</p>
+        </RentPrintSheet>
+      </details>
       <details className="record-detail-section">
         <summary>Record details</summary>
         <MoneyFacts

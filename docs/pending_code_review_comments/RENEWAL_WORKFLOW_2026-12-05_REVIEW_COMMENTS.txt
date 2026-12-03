@@ -1,0 +1,34 @@
+Lease lifecycle
+
+[P1] application/apps/server/app/modules/leases/application/service.py:928-943, 2169-2196, 2271-2276
+Apply the continuous-renewal handoff when a signed successor is entered after its start date. The historical path currently rejects the legitimate predecessor-owned period as a conflicting move-in. Apply the existing exact-boundary and same-party checks and keep write and readiness aligned.
+
+[P1] application/apps/server/app/modules/leases/infrastructure/unit_of_work.py:379-395; application/apps/server/app/modules/leases/application/service.py:324-339; application/apps/web/src/workflows/leasing.tsx:989-995
+Keep voided attempts in history and release their active successor slot. Voiding a draft or an eligible future signed successor leaves the original option exercised, but the next draft is blocked. Keep new drafts directly linked to the original and enforce uniqueness among active successors.
+
+[P1] application/apps/server/app/modules/leases/application/service.py:1300-1323, 2017-2023, 2185-2195
+Make termination acceptance safe in either order. An existing acceptance can block renewal signing, but accepting an existing proposal after signing succeeds and its actual earlier move-out cannot be completed. Check the affected occupancy before accepting and show a route to resolve a future successor when eligible.
+
+Status and renewal attention
+
+[P2] application/apps/server/app/modules/leases/infrastructure/summary_reader.py:33-61; application/apps/web/src/workflows/leasing.tsx:544-547, 669-683, 1027-1035
+Use the authoritative handoff and rental occupancy to classify current and former leases. After handoff, the predecessor can still pass Current leases only. When the successor later ends, the predecessor detail can offer Record lease end again. A linked successor installed after real vacancy also needs distinct wording from continuous renewal.
+
+[P2] application/apps/server/app/modules/leases/infrastructure/review_dates.py:12-52; application/apps/server/app/modules/leases/infrastructure/attention_reader.py:72-90, 118-123; application/apps/web/src/workflows/leasing.tsx:522-543
+Make Home and Leasing show the current next action and the type of deadline. Date-only review facts can still prompt for the old lease end after a future successor is signed. Distinguish notice, response, create draft, resume draft, and review signing, with a direct destination and bounded reads.
+
+Operator forms and follow-through
+
+[P2] application/apps/server/app/modules/leases/application/service.py:1779-1786, 1835-1856, 1902-1909; application/apps/web/src/workflows/leasing.tsx:953-1005
+Align renewal actions by state and display the decision date. The server allows recording options on ended leases and updating or deciding open options without a comparable parent-state guard, while the browser offers those actions only on executed leases. Provide an audited correction or supersession for mistaken decisions and validate the date of an actual decision against the property's day.
+
+[P2] application/apps/web/src/workflows/leasing.tsx:1670-1713, 1792-1799; application/apps/web/src/workflows/lease-renewal-fields.tsx:44-51, 91-96; application/apps/server/app/modules/leases/application/service.py:2185-2195
+Show which renewal terms qualify for continuous handoff during draft review. A missing fixed end, date gap or overlap, or a different primary party can be saved and only explained at signing. Give the operator the right next step and label an unset fixed end accurately.
+
+[P2] application/apps/web/src/workflows/leasing.tsx:724-817, 1045-1085
+After signing, show a renewal-specific Money handoff with prior rent coverage, relevant pending checks, and any deposit already held alongside successor setup links. An agreed deposit copied into the new terms is a contract amount. Show the held balance separately to reduce duplicate entry.
+
+Adjacent test maintenance
+
+[P2] application/apps/web/tests/leasing-inspections.spec.ts:1658-1662
+Update the two completion selectors to the rendered move-out date and confirmation labels. The checked-in test times out before submitting. A temporary copy with the current labels completed the same scenario and verified the terminated lease.

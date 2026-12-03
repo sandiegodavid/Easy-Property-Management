@@ -24,6 +24,9 @@ class SQLiteLeaseLocationRelation:
                 spaces.c.rental_name,
                 LeaseModel.contract_starts_on.label("lease_starts_on"),
                 LeaseModel.contract_ends_on.label("lease_ends_on"),
+                LeaseModel.status.label("lease_status"),
+                LeaseModel.occupancy_starts_on,
+                LeaseModel.actual_move_out_on,
                 properties.c.property_state,
                 properties.c.time_zone,
             )

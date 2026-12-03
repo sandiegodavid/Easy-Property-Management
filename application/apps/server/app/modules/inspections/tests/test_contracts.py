@@ -231,15 +231,24 @@ class InspectionContractTests(unittest.TestCase):
             conducted_by="Operator",
             areas=checklist,
         )
-        second = inspection_command(
-            service,
-            "create",
-            "lease",
-            report_kind="pre_move_in",
-            walkthrough_on="2099-01-01",
-            conducted_by="Operator",
-            areas=checklist,
-        )
+        with self.assertRaises(InspectionConflictError):
+            inspection_command(
+                service,
+                "create",
+                "lease",
+                report_kind="pre_move_in",
+                walkthrough_on="2099-01-01",
+                conducted_by="Operator",
+                areas=checklist,
+            )
         inspection_command(service, "finalize", first["id"], confirmed=True)
         with self.assertRaises(InspectionConflictError):
-            inspection_command(service, "finalize", second["id"], confirmed=True)
+            inspection_command(
+                service,
+                "create",
+                "lease",
+                report_kind="pre_move_in",
+                walkthrough_on="2099-01-01",
+                conducted_by="Operator",
+                areas=checklist,
+            )

@@ -1,5 +1,6 @@
 """SQL-filtered Task/reminder attention on one caller-owned snapshot."""
 
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -8,23 +9,23 @@ from sqlalchemy import and_, case, func, literal, or_, select
 
 from app.modules.tasks.application.attention_ports import TaskAttentionRelations
 from app.modules.tasks.domain.attention import (
-    deadline_bucket,
-    deadline_boundary,
-    in_horizon,
     at_or_before,
+    deadline_boundary,
+    deadline_bucket,
+    in_horizon,
     next_transition,
 )
 from app.modules.tasks.infrastructure.sqlalchemy_models import TaskModel, TaskReminderModel
 from app.platform.attention_reads import (
-    AttentionWindow,
-    AttentionPage,
+    AttentionChild,
+    AttentionDate,
     AttentionFact,
     AttentionKey,
-    AttentionDate,
+    AttentionPage,
     AttentionReasonFact,
-    AttentionChild,
     AttentionRelation,
     AttentionSourceContext,
+    AttentionWindow,
 )
 
 REVIEW_BOUNDARY = "9999-12-31T00:00:00+00:00"
@@ -32,8 +33,15 @@ WAITING_BOUNDARY = "0001-01-01T00:00:00+00:00"
 
 
 class SQLiteTaskAttentionReader:
-    def __init__(self, relations: TaskAttentionRelations):
+    def __init__(
+        self,
+        relations: TaskAttentionRelations,
+        *,
+        related_titles: Mapping[str, Callable[[object, tuple[str, ...], datetime], dict[str, str]]]
+        | None = None,
+    ):
         self.relations = relations
+        self.related_titles = related_titles or {}
 
     def hydrate(self, connection, identities, window):
         identities = tuple(dict.fromkeys(str(identity) for identity in identities))
@@ -58,7 +66,7 @@ class SQLiteTaskAttentionReader:
             "upcoming",
         ):
             raise ValueError("Task attention requires a Task primary collection.")
-        base = self.facts(connection, window)
+        base = self.facts(connection, window, standalone=True)
         if grouped_tasks is not None:
             base = (
                 select(base)
@@ -127,7 +135,15 @@ class SQLiteTaskAttentionReader:
             .all()
         )
         reminders = self._reminders(connection, tuple(row["id"] for row in rows), window)
-        candidates = tuple(_fact(row, reminders.get(row["id"], ()), window) for row in rows)
+        titles = {}
+        for kind, read_titles in self.related_titles.items():
+            identities = tuple(row["id"] for row in rows if row["related_entity_type"] == kind)
+            if identities:
+                titles.update(read_titles(connection, identities, window.as_of))
+        candidates = tuple(
+            _fact(row, reminders.get(row["id"], ()), window, title=titles.get(row["id"]))
+            for row in rows
+        )
         page = AttentionPage(
             counts["total"],
             candidates,
@@ -157,7 +173,7 @@ class SQLiteTaskAttentionReader:
         page.validate_window(window)
         return page
 
-    def facts(self, connection, window):
+    def facts(self, connection, window, *, standalone=False):
         if window.source_kind not in (None, "task") or window.collection not in (
             "needs_action",
             "waiting",
@@ -226,7 +242,10 @@ class SQLiteTaskAttentionReader:
             else_="future",
         )
         sort_priority = case(
-            (overdue, 1), (or_(today, follow_due, reminder_due), 2), (undated, 3), else_=0
+            (overdue, 1),
+            (or_(today, follow_due, reminder_due), 2),
+            (undated, 4 if standalone else 3),
+            else_=0,
         )
         boundary = func.task_attention_boundary(t.c.due_at_utc, t.c.due_timezone, t.c.is_all_day)
         sort_at = func.min(
@@ -352,7 +371,7 @@ def _temporal(value, zone, all_day=False):
     return AttentionDate(zone, at=instant)
 
 
-def _fact(row, reminders, window):
+def _fact(row, reminders, window, *, title=None):
     task_id = UUID(row["id"])
     reasons = []
     for code, priority in (
@@ -407,7 +426,7 @@ def _fact(row, reminders, window):
         ),
         str(row["revision"]),
         row["status"],
-        row["title"],
+        title or row["title"],
         tuple(reasons),
         property_id=UUID(row["property_id"]) if row["property_id"] else None,
         space_id=UUID(row["space_id"]) if row["space_id"] else None,

@@ -11,6 +11,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -294,7 +295,7 @@ class FinanceWorkflowTests(unittest.TestCase):
             leases,
             "execute",
             lease["id"],
-            executed_on=today,
+            executed_on=date.today(),
             confirmed=True,
             expected_revision=portfolio.get_space_status(space_id)["revision"],
             idempotency_key=str(uuid4()),
@@ -804,7 +805,12 @@ class FinanceWorkflowTests(unittest.TestCase):
 
         def clock():
             return datetime.combine(
-                date.fromisoformat(expectation["periodStartsOn"]), datetime.min.time(), UTC
+                max(
+                    date.fromisoformat(expectation["periodStartsOn"]),
+                    date.today() + timedelta(days=2),
+                ),
+                datetime.min.time(),
+                UTC,
             ) + timedelta(hours=12)
 
         prepaid = PrepaidCheckService(
@@ -818,6 +824,8 @@ class FinanceWorkflowTests(unittest.TestCase):
             ),
             now=clock,
         )
+        self.finance.now = clock
+        check_date = (date.today() + timedelta(days=1)).isoformat()
         check = prepaid_command(
             prepaid,
             "create",
@@ -825,24 +833,72 @@ class FinanceWorkflowTests(unittest.TestCase):
                 expectation["id"],
                 self.lease["participants"][0]["tenantPartyId"],
                 date.today().isoformat(),
-                (date.today() + timedelta(days=1)).isoformat(),
+                check_date,
                 "Check •••• 4321",
                 str(uuid4()),
             ),
         )
-        receipt = rent_command(
-            self.finance,
-            "record_receipt",
-            RecordReceiptCommand(
-                self.lease["id"],
-                str(uuid4()),
-                date.today().isoformat(),
-                expectation["expectedAmountMinor"],
-                "USD",
-                (ReceiptAllocationCommand(expectation["id"], expectation["expectedAmountMinor"]),),
-                "check",
-            ),
-        )
+
+        def record_check_receipt(received_on, reference=None):
+            return rent_command(
+                self.finance,
+                "record_receipt",
+                RecordReceiptCommand(
+                    self.lease["id"],
+                    str(uuid4()),
+                    received_on,
+                    expectation["expectedAmountMinor"],
+                    "USD",
+                    (
+                        ReceiptAllocationCommand(
+                            expectation["id"], expectation["expectedAmountMinor"]
+                        ),
+                    ),
+                    "check",
+                    masked_reference=reference,
+                ),
+            )
+
+        for received_on, reference in (
+            (date.today().isoformat(), None),
+            (check_date, "Check •••• 9876"),
+        ):
+            with self.subTest(received_on=received_on, reference=reference):
+                incompatible = record_check_receipt(received_on, reference)
+                view = prepaid.get(check["id"])
+                self.assertEqual(view["nextDepositAction"], "receipt_mismatch")
+                self.assertEqual(view["receiptToReview"]["id"], incompatible["id"])
+                with self.assertRaises(FinanceConflictError) as rejected:
+                    prepaid_command(
+                        prepaid,
+                        "deposit",
+                        check["id"],
+                        PrepaidCheckTransitionCommand(
+                            str(uuid4()), True, existing_receipt_id=incompatible["id"]
+                        ),
+                    )
+                self.assertEqual(rejected.exception.code, "prepaid_check_receipt_mismatch")
+                rent_command(
+                    self.finance,
+                    "void_receipt",
+                    incompatible["id"],
+                    VoidCommand(True, "Correct recorded check"),
+                )
+
+        receipt = record_check_receipt(check_date, "Check ** 4321")
+        with self.assertRaises(FinanceConflictError) as rejected:
+            prepaid_command(
+                prepaid,
+                "deposit",
+                check["id"],
+                PrepaidCheckTransitionCommand(
+                    str(uuid4()),
+                    True,
+                    occurred_on=(date.fromisoformat(check_date) + timedelta(days=1)).isoformat(),
+                    existing_receipt_id=receipt["id"],
+                ),
+            )
+        self.assertEqual(rejected.exception.code, "prepaid_check_receipt_mismatch")
         deposited = prepaid_command(
             prepaid,
             "deposit",
@@ -850,6 +906,7 @@ class FinanceWorkflowTests(unittest.TestCase):
             PrepaidCheckTransitionCommand(str(uuid4()), True, existing_receipt_id=receipt["id"]),
         )
         self.assertEqual(deposited["receiptId"], receipt["id"])
+        self.assertEqual(deposited["depositedOn"], check_date)
 
     def test_prepaid_check_restore_rejects_one_way_replacement_lineage(self):
         term = self.lease["terms"][0]
@@ -1073,6 +1130,39 @@ class FinanceWorkflowTests(unittest.TestCase):
                 self.deposits, "void_refund", refund["id"], VoidCommand(True, "Incorrect payment")
             )
 
+        deposit_command(
+            self.deposits, "void_settlement", approved["id"], VoidCommand(True, "Correction")
+        )
+        successor = deposit_command(
+            self.deposits,
+            "create_settlement",
+            account["id"],
+            SettlementCreateCommand(
+                date.today().isoformat(),
+                eligibility_override_confirmed=True,
+                eligibility_override_reason="Early documented closure",
+            ),
+        )
+        self.assertIsNone(successor["replacesSettlementId"])
+        deposit_command(self.deposits, "approve_settlement", successor["id"], True)
+        deposit_command(self.deposits, "complete_settlement", successor["id"], False)
+        self.assertEqual(
+            self.deposits.settlement(approved["id"])["refundVoidBlockedBySettlementId"],
+            successor["id"],
+        )
+        with self.assertRaises(FinanceConflictError):
+            deposit_command(
+                self.deposits, "void_refund", refund["id"], VoidCommand(True, "Incorrect payment")
+            )
+        self.assertEqual(self.deposits.account(account["id"])["activeRefundedAmount"], "1.00")
+        deposit_command(
+            self.deposits, "void_settlement", successor["id"], VoidCommand(True, "Correction")
+        )
+        deposit_command(
+            self.deposits, "void_refund", refund["id"], VoidCommand(True, "Incorrect payment")
+        )
+        self.assertEqual(self.deposits.account(account["id"])["activeRefundedAmount"], "0.00")
+
     def test_rent_expectation_source_snapshots_active_outstanding_balance(self):
         term = self.lease["terms"][0]
         expectation = rent_command(
@@ -1085,24 +1175,25 @@ class FinanceWorkflowTests(unittest.TestCase):
                 date.today().replace(day=1).isoformat(),
             ),
         )[0]
-        rent_command(
-            self.finance,
-            "record_receipt",
-            RecordReceiptCommand(
-                self.lease["id"],
-                str(uuid4()),
-                date.today().isoformat(),
-                expectation["expectedAmountMinor"],
-                "USD",
-                (ReceiptAllocationCommand(expectation["id"], expectation["expectedAmountMinor"]),),
-                "cash",
-            ),
-        )
         account = deposit_command(
             self.deposits,
             "create_account",
             self.lease["id"],
             DepositAccountCreateCommand(term["id"]),
+        )
+        deposit_command(
+            self.deposits,
+            "record_receipt",
+            account["id"],
+            DepositReceiptCommand(
+                str(uuid4()),
+                date.today().isoformat(),
+                "10.00",
+                "USD",
+                "local_operator",
+                overage_confirmed=True,
+                overage_reason="Documented receipt",
+            ),
         )
         settlement = deposit_command(
             self.deposits,
@@ -1127,7 +1218,35 @@ class FinanceWorkflowTests(unittest.TestCase):
             "rent_expectation",
             expectation["id"],
         )
-        self.assertEqual(source["outstandingAmount"], "0.00")
+        self.assertNotEqual(source["outstandingAmount"], "0.00")
+        reviewed = self.deposits.settlement(settlement["id"])["approvalFingerprint"]
+        revision = self.deposits.revision(account["id"])
+        rent_command(
+            self.finance,
+            "record_receipt",
+            RecordReceiptCommand(
+                self.lease["id"],
+                str(uuid4()),
+                date.today().isoformat(),
+                expectation["expectedAmountMinor"],
+                "USD",
+                (ReceiptAllocationCommand(expectation["id"], expectation["expectedAmountMinor"]),),
+                "cash",
+            ),
+        )
+        self.assertEqual(self.deposits.revision(account["id"]), revision)
+        with self.assertRaises(FinanceConflictError) as stale:
+            self.deposits.approve_settlement(
+                settlement["id"],
+                True,
+                expected_revision=revision,
+                idempotency_key=str(uuid4()),
+                approval_fingerprint=reviewed,
+            )
+        self.assertEqual(stale.exception.code, "deposit_approval_changed")
+        self.assertEqual(self.deposits.settlement(settlement["id"])["status"], "draft")
+        approved = deposit_command(self.deposits, "approve_settlement", settlement["id"], True)
+        self.assertEqual(approved["deductions"][0]["sources"][0]["outstandingAmount"], "0.00")
 
     def test_restore_validation_rejects_orphaned_deposit_foreign_key(self):
         raw = self.finance.unit_of_work.engine.raw_connection()
@@ -1721,6 +1840,34 @@ class FinanceWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(voided["allocationCount"], 1)
         self.assertEqual(voided["allocationSummaries"][0]["receiptLifecycleStatus"], "voided")
+
+    def test_exit_review_uses_the_same_gap_and_coverage_as_term_review(self):
+        term = self.lease["terms"][0]
+        lease_id = self.lease["id"]
+        command = SynchronizeExpectationsCommand(
+            term["id"], self.lease["contractEndsOn"], self.lease["contractStartsOn"]
+        )
+        rows = rent_command(self.finance, "synchronize", lease_id, command)
+        self.assertGreater(len(rows), 1)
+        rent_command(
+            self.finance, "void_expectation", rows[0]["id"], VoidCommand(True, "Review gap")
+        )
+        baseline = self.finance.rent_coverage(lease_id, term["id"])
+        summary = self.finance.lease_exit_review(lease_id, [term["id"]])
+        coverage = summary["terms"][0]
+        for field in ("hasPeriods", "coveredThrough", "firstUncoveredOn"):
+            self.assertEqual(coverage[field], baseline[field])
+        self.assertEqual(summary["chargesBeyondEnd"], baseline["chargesBeyondEnd"])
+        self.assertEqual(summary["scheduledChecks"], 0)
+        self.assertIsNone(summary["deposit"])
+        proposed = date.fromisoformat(rows[0]["periodEndsOn"])
+        proposed_review = self.finance.lease_exit_review(
+            lease_id, [term["id"]], proposed_rent_through=proposed
+        )
+        self.assertEqual(proposed_review["terms"][0]["responsibilityThrough"], proposed)
+        self.assertEqual(proposed_review["chargesBeyondEnd"], len(rows) - 1)
+        self.assertEqual(set(proposed_review["affectedPeriodIds"]), {row["id"] for row in rows[1:]})
+        self.assertEqual(self.finance.lease_exit_review(lease_id, [term["id"]]), summary)
 
     def test_ops_recovery_reader_returns_finance_owned_rent_receipt(self):
         term = self.lease["terms"][0]
@@ -2317,6 +2464,12 @@ class FinanceWorkflowTests(unittest.TestCase):
             datetime(2026, 1, 1, tzinfo=UTC),
         )
         self.assertEqual(rows[-1].period_ends_on, "2026-02-09")
+        normally_ended = _schedule(
+            replace(snapshot, lease_status="ended"),
+            SynchronizeExpectationsCommand(str(uuid4()), "2026-04-01", "2026-01-01"),
+            datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        self.assertEqual(normally_ended[-1].period_ends_on, "2026-03-31")
 
     def test_shortened_first_stub_is_emitted_and_one_day_stub_is_rejected(self):
         snapshot = LeaseTermFinanceSnapshot(

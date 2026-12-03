@@ -23,6 +23,7 @@ class PropertyDirectoryQuery:
     availability: str | None = None
     needs_attention: bool | None = None
     limit: int = 50
+    property_id: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.text, str) or len(self.text) > MAX_DIRECTORY_TEXT:

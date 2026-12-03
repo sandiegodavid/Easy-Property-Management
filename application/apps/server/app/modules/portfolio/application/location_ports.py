@@ -16,7 +16,7 @@ class PortfolioLocationRelations(Protocol):
         ...
 
     def spaces(self) -> FromClause:
-        """Columns: space_id, property_id; includes every retained space."""
+        """Columns: space_id, property_id, rental_name; includes every retained space."""
         ...
 
 

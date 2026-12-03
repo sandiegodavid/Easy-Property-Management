@@ -22,13 +22,27 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 
 Each functional backlog includes its own UI and browser acceptance. DATA-002/003 own import; INGEST-002 owns issue review; ASST-001 owns shared assistant setup with MCP-001/ASST-FILE-001 transport diagnostics and ASST-INTAKE-001 source controls; AI-DRAFT-001 owns drafting; LEGAL-001 and HOA-001 own their post-MVP workflows. The former UI-002/003/004 plans are archived as superseded allocation history, not separate delivery gates.
 
+- [Operator product feedback](OPERATOR_FEEDBACK_DESIGN.md) proposes an in-app form, private Google Sheets intake and email alerts.
 - [Leasing workflow remediation](leasing-workflow-remediation.md) covers drafting, signing, tracking money, renewing, and moving out, with implementation status in the linked checkpoint.
-- [Rent workflow remediation](rent-workflow-remediation.md) proposes improvements to rent-period navigation, payment entry, corrections, and schedule setup.
+- [Lease ending workflow follow-up](lease-ending-workflow-follow-up.md) covers actual departure, termination, corrections, and the post-move-out handoff.
+- [Early termination workflow follow-up](early-termination-workflow-follow-up.md) tracks the remaining agreement, vacancy correction, and final-rent gaps.
+- [Vacancy workflow follow-up](vacancy-workflow-follow-up.md) prioritizes occupancy classification, scheduled changes, lease handoffs, and finding the exact vacant rental.
+- [Availability workflow follow-up](availability-workflow-follow-up.md) proposes clearer leasing status changes, opening-date tracking, inventory counts, and lease handoffs.
+- [Renewal workflow follow-up](renewal-workflow-follow-up.md) proposes continuity, successor recovery, deadline, and Money improvements based on the December 5 review.
+- [Lease workflow follow-up](leasing-workflow-follow-up.md) prioritizes the remaining signing, renewal, move-out, Money and inspection improvements for review.
+- [Inspection workflow follow-up](inspection-workflow-follow-up.md) prioritizes report setup, walkthroughs, evidence, finalization, comparisons, and deposit and maintenance handoffs.
+- [Rent workflow remediation](rent-workflow-remediation.md) covers delivered changes to rent-period navigation, payment entry, corrections, and schedule setup. See the [rent workflow follow-up](rent-workflow-follow-up.md) for remaining work.
+- [Expense workflow follow-up](expense-workflow-follow-up.md) covers paid expense recording, duplicate review and recovery, refunds, corrections, and reporting.
 - [Security deposit workflow improvements](deposit-workflow-remediation.md) covers deposit collection, move-out settlement, refunds, and corrections. See the [implementation checkpoint](deposit-workflow-remediation-checkpoint.md) for status and verification.
 - [Security deposit workflow follow-up](deposit-workflow-follow-up.md) covers settlement review, payment checks, corrections, named account setup, and the Home, reporting, and statement views.
+- [Security deposit audit follow-up](deposit-workflow-audit-follow-up.md) records the approval, refund correction, queue, and statement improvements and their [delivery checkpoint](deposit-workflow-audit-follow-up.md#delivery-checkpoint).
+- [Scheduled checks workflow follow-up](scheduled-check-workflow-follow-up.md) records the receipt-link, property-date, queue and reminder changes, with an audit and [delivery checkpoint](scheduled-check-workflow-follow-up.md#delivery-checkpoint).
+- [Owner concerns workflow improvements](owner-concern-workflow-remediation.md) covers intake, triage, linked conversations, follow-up, and resolution. The [first follow-up plan](owner-concern-workflow-follow-up.md) and [delivery checkpoint](owner-concern-workflow-remediation-checkpoint.md) record the 12 delivered improvements. The [December 5 audit](../ui/owner-concern-workflow-test-results-2026-12-05.md) and [second follow-up plan](owner-concern-workflow-second-follow-up.md) document the remaining gaps.
 - [Money snapshot, Reports, and OWNER-005](OWNER-005_AND_MONEY_REPORTS_DESIGN.md) records the delivered Home and Reports changes and the planned management fee collection workflows.
 - [Money Reports layout remediation](MONEY_REPORTS_LAYOUT_REMEDIATION.md) records layout changes and the local browser results.
+- [Money Reports improvement review](MONEY_REPORTS_IMPROVEMENT_REVIEW.md) and [implementation checkpoint](MONEY_REPORTS_IMPROVEMENT_CHECKPOINT.md) track report refinements and remaining decisions.
 - [Home late-fee live remediation](HOME_LATE_FEE_LIVE_REMEDIATION.md) records the verification disposition and links to the browser evidence.
+- [Late-fee workflow follow-up](late-fee-workflow-follow-up.md) records FIN-009 assessment, waiver, payment and scope improvements for review and links to the verification matrix.
 
 ## Proposed domain and integration changes
 

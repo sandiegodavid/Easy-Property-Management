@@ -1,10 +1,13 @@
 """Bounded lease facts, without notes, reports, or full lease hydration."""
 
 from datetime import UTC
-from sqlalchemy import and_, func, or_, select, literal
+from sqlalchemy import exists, func, or_, select, literal
 
 from app.modules.leases.application.location_ports import LeaseLocationRelation
-from app.modules.leases.application.summary_ports import LEASE_TENANT_PREVIEW_LIMIT
+from app.modules.leases.application.summary_ports import (
+    LEASE_TENANT_PREVIEW_LIMIT,
+    PropertyLeasePage,
+)
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseRenewalOptionModel
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseParticipantModel
 from app.modules.parties.application.identity_relations import PartyIdentityRelations
@@ -13,9 +16,12 @@ from app.platform.sql_context_reads import bounded_page
 
 
 class SQLiteLeaseSummaryReader:
-    def __init__(self, locations: LeaseLocationRelation, parties: PartyIdentityRelations):
+    def __init__(
+        self, locations: LeaseLocationRelation, parties: PartyIdentityRelations, occupancy
+    ):
         self.locations = locations
         self.parties = parties
+        self.occupancy = occupancy
 
     def references(self, properties):
         locations = self.locations.locations()
@@ -27,15 +33,22 @@ class SQLiteLeaseSummaryReader:
             .subquery("lease_context_references")
         )
 
-    def page(self, connection, scope, window):
+    def page(self, connection, scope, window, *, property_id=None):
         lease, locations = LeaseModel.__table__, self.locations.locations()
         day = func.portfolio_local_day(
             locations.c.time_zone, window.as_of.astimezone(UTC).isoformat()
         )
-        current = and_(
-            lease.c.status.in_(("executed", "ended", "terminated")),
-            lease.c.occupancy_starts_on <= day,
-            or_(lease.c.actual_move_out_on.is_(None), lease.c.actual_move_out_on > day),
+        periods = self.occupancy.occupancy_periods()
+        current = exists(
+            select(1).where(
+                periods.c.space_id == lease.c.space_id,
+                periods.c.source_id == lease.c.id,
+                periods.c.source_kind == "lease",
+                periods.c.record_state == "valid",
+                periods.c.occupancy_status == "occupied",
+                periods.c.starts_on <= day,
+                or_(periods.c.ends_on.is_(None), periods.c.ends_on > day),
+            )
         )
         selection = (
             select(
@@ -58,17 +71,68 @@ class SQLiteLeaseSummaryReader:
             selection = selection.where(current)
         page = bounded_page(connection, selection, window, descending=True)
         tenants = self._tenant_previews(connection, [row["id"] for row in page.items])
-        return ReadPage(
+        items = [
+            {
+                **row,
+                "tenants": tenants.get(row["id"], []),
+                "tenant_count": tenants[row["id"]][0]["total"] if row["id"] in tenants else 0,
+            }
+            for row in page.items
+        ]
+        if property_id is None:
+            return ReadPage(page.total, items, page.next_key)
+        past = or_(lease.c.contract_starts_on < day, lease.c.occupancy_starts_on < day)
+        recency = (lease.c.created_at.desc(), lease.c.id.desc())
+        ranked = (
+            select(
+                lease.c.space_id,
+                lease.c.id,
+                past.label("past"),
+                func.row_number()
+                .over(partition_by=lease.c.space_id, order_by=recency)
+                .label("latest"),
+                func.row_number()
+                .over(partition_by=(lease.c.space_id, past), order_by=recency)
+                .label("past_rank"),
+            )
+            .join(locations, lease.c.id == locations.c.lease_id)
+            .where(locations.c.property_id == property_id, lease.c.status == "draft")
+            .subquery()
+        )
+        latest = select(literal("draft"), ranked.c.space_id, ranked.c.id).where(
+            ranked.c.latest == 1
+        )
+        past_drafts = select(literal("past_draft"), ranked.c.space_id, ranked.c.id).where(
+            ranked.c.past, ranked.c.past_rank == 1
+        )
+        vacancies = (
+            select(literal("vacancy"), lease.c.id, lease.c.status)
+            .join(locations, lease.c.id == locations.c.lease_id)
+            .where(
+                locations.c.property_id == property_id,
+                exists(
+                    select(1).where(
+                        periods.c.space_id == lease.c.space_id,
+                        periods.c.source_id == lease.c.id,
+                        periods.c.source_kind == "lease",
+                        periods.c.record_state == "valid",
+                        periods.c.occupancy_status == "vacant",
+                        periods.c.starts_on <= day,
+                        or_(periods.c.ends_on.is_(None), periods.c.ends_on > day),
+                    )
+                ),
+            )
+        )
+        actions: dict[str, dict[str, str]] = {"draft": {}, "past_draft": {}, "vacancy": {}}
+        for kind, key, value in connection.execute(latest.union_all(past_drafts, vacancies)):
+            actions[kind][key] = value
+        return PropertyLeasePage(
             page.total,
-            [
-                {
-                    **row,
-                    "tenants": tenants.get(row["id"], []),
-                    "tenant_count": tenants[row["id"]][0]["total"] if row["id"] in tenants else 0,
-                }
-                for row in page.items
-            ],
+            items,
             page.next_key,
+            actions["past_draft"],
+            actions["draft"],
+            actions["vacancy"],
         )
 
     def _tenant_previews(self, connection, lease_ids):

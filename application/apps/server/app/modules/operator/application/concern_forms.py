@@ -32,6 +32,8 @@ class ConcernCreateForm(Contract):
     historicalSelectionConfirmed: StrictBool | None = None
     historicalSelectionReason: str | None = Field(None, max_length=1000)
     duplicateConfirmed: StrictBool | None = None
+    duplicateReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    correctionReason: str | None = Field(None, max_length=1000)
     duplicateReason: str | None = Field(None, max_length=1000)
     replacesConcernId: UUID | None = None
     followUp: ConcernFollowUpFields | None = None
@@ -45,6 +47,7 @@ class ConcernPatchForm(Contract):
 
 
 class ConcernTransitionForm(Contract):
+    taskReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     expectedRevision: StrictInt | None = Field(None, ge=1)
     confirmed: StrictBool | None = None
     summary: str | None = Field(None, min_length=1, max_length=4000)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from uuid import uuid4
@@ -11,6 +12,7 @@ from app.modules.finance.domain.models import (
     FinanceConflictError,
     FinanceError,
     FinanceNotFoundError,
+    PrepaidCheck,
     RecordReceiptCommand,
     RentReceipt,
 )
@@ -177,39 +179,53 @@ def void_receipt_in_transaction(
     return updated
 
 
-def compatible_prepaid_receipt(
-    tx, *, receipt_id: str, lease_id: str, expectation_id: str, amount_minor: int
-) -> RentReceipt:
+def compatible_prepaid_receipt(tx, *, receipt_id: str, check: PrepaidCheck) -> RentReceipt:
     receipt = tx.receipt(receipt_id)
     return validate_prepaid_receipt_match(
         receipt,
         allocations=tx.receipt_allocations(receipt_id) if receipt is not None else [],
         already_linked=tx.prepaid_check_by_receipt(receipt_id) is not None,
-        lease_id=lease_id,
-        expectation_id=expectation_id,
-        amount_minor=amount_minor,
+        check=check,
     )
 
 
 def validate_prepaid_receipt_match(
-    receipt, *, allocations, already_linked, lease_id, expectation_id, amount_minor
+    receipt, *, allocations, already_linked, check: PrepaidCheck
 ) -> RentReceipt:
     if (
         receipt is None
         or receipt.voided_at is not None
-        or receipt.lease_id != lease_id
-        or receipt.amount_minor != amount_minor
+        or receipt.lease_id != check.lease_id
+        or receipt.amount_minor != check.amount_minor
         or receipt.currency_code != "USD"
         or receipt.payment_method_kind != "check"
         or already_linked
     ):
-        raise FinanceConflictError("Selected receipt is not compatible with this prepaid check.")
+        raise FinanceConflictError(
+            "Selected receipt is not compatible with this prepaid check.",
+            code="prepaid_check_lifecycle_conflict",
+        )
     if (
         len(allocations) != 1
-        or allocations[0]["expectation_id"] != expectation_id
-        or allocations[0]["amount_minor"] != amount_minor
+        or allocations[0]["expectation_id"] != check.expectation_id
+        or allocations[0]["amount_minor"] != check.amount_minor
     ):
         raise FinanceConflictError(
-            "Selected receipt must fully allocate this expectation exactly once."
+            "Selected receipt must fully allocate this expectation exactly once.",
+            code="prepaid_check_lifecycle_conflict",
         )
+    if receipt.received_on < check.check_dated_on:
+        raise FinanceConflictError(
+            "The receipt was recorded before the check date. Review and correct the receipt before linking.",
+            code="prepaid_check_receipt_mismatch",
+        )
+    receipt_tail = re.search(r"[0-9]+$", receipt.masked_reference or "")
+    check_tail = re.search(r"[0-9]+$", check.masked_reference or "")
+    if receipt_tail and check_tail:
+        left, right = receipt_tail.group(), check_tail.group()
+        if not (left.endswith(right) or right.endswith(left)):
+            raise FinanceConflictError(
+                "The masked references identify different checks. Review the receipt before linking.",
+                code="prepaid_check_receipt_mismatch",
+            )
     return receipt

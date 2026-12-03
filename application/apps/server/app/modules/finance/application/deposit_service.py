@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
+from json import dumps
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -305,25 +306,51 @@ class DepositService:
         if type(page_size) is not int or not 1 <= page_size <= 500:
             raise FinanceError("Page size must be from 1 through 500.")
 
+        instant = self.now()
+        filters = (
+            lease_id,
+            property_id,
+            space_id,
+            settlement_state,
+            deadline_state,
+            unresolved_balance,
+            queue_stage,
+            due_within_days,
+            attention_horizon_days,
+        )
+
         def operation(tx):
             rows = []
-            accounts = tx.accounts(lease_id=lease_id, property_id=property_id, space_id=space_id)
+            accounts = tx.queue_accounts(
+                lease_id=lease_id, property_id=property_id, space_id=space_id
+            )
             revisions = {}
             for offset in range(0, len(accounts), 500):
                 revisions.update(
                     tx.commands.command_revisions(
                         [
                             FinanceScope("deposit_account", item["id"])
-                            for item in accounts[offset : offset + 500]
+                            for item, _, _, _ in accounts[offset : offset + 500]
                         ]
                     )
                 )
-            for item in accounts:
-                view = self._account_view(
+            draft_data = tx.queue_draft_evidence(
+                [
+                    settlement["id"]
+                    for _, settlement, _, _ in accounts
+                    if settlement and settlement["status"] == "draft"
+                ]
+            )
+            for item, settlement, replacement, context in accounts:
+                view = self._queue_account_view(
                     tx,
                     item,
-                    revision=revisions[FinanceScope("deposit_account", item["id"])],
-                    include_lease_details=True,
+                    settlement,
+                    replacement,
+                    context,
+                    instant,
+                    revisions[FinanceScope("deposit_account", item["id"])],
+                    draft_data,
                 )
                 if settlement_state is not None and view["settlementStatus"] != settlement_state:
                     continue
@@ -349,9 +376,18 @@ class DepositService:
             if queue_stage is not None:
                 rows = [row for row in rows if row["queueStage"] == queue_stage]
             rows.sort(key=_queue_order)
+            fingerprint = sha256(
+                dumps((filters, queue_counts, rows), sort_keys=True, default=str).encode()
+            ).hexdigest()
             if cursor:
+                version, _, key = cursor.partition("|")
+                if version != fingerprint:
+                    raise FinanceConflictError(
+                        "The deposit queue changed. Restart with these filters.",
+                        code="deposit_cursor_changed",
+                    )
                 try:
-                    stage, due, stamp, record_id = cursor.split("|")
+                    stage, due, stamp, record_id = key.split("|")
                     after = (_QUEUE_ORDER[stage], due, stamp, record_id)
                 except (ValueError, KeyError) as error:
                     raise FinanceError("Cursor is invalid.") from error
@@ -360,7 +396,7 @@ class DepositService:
             next_cursor = None
             if len(rows) > page_size:
                 last = page[-1]
-                next_cursor = "|".join((last["queueStage"], *_queue_order(last)[1:]))
+                next_cursor = "|".join((fingerprint, last["queueStage"], *_queue_order(last)[1:]))
             return {"items": page, "nextCursor": next_cursor, "queueCounts": queue_counts}
 
         return self.unit_of_work.read(operation)
@@ -1192,6 +1228,7 @@ class DepositService:
         expected_revision: int,
         idempotency_key: str,
         zero_dollar_closure_confirmed: bool = False,
+        approval_fingerprint: str | None = None,
     ):
         if type(confirmed) is not bool or not confirmed:
             raise FinanceError("Approval confirmation is required.")
@@ -1204,6 +1241,14 @@ class DepositService:
         def operation(tx, command_context):
             nonlocal effective
             old = self._draft(tx, settlement_id)
+            if (
+                approval_fingerprint is None
+                or approval_fingerprint != self._settlement_view(tx, old)["approvalFingerprint"]
+            ):
+                raise FinanceConflictError(
+                    "The settlement or its supporting facts changed. Review the latest proposal and confirm again.",
+                    code="deposit_approval_changed",
+                )
             receipts = tx.receipts(old["account_id"], active_only=True)
             deductions = tx.deductions(settlement_id)
             credits = tx.credits(settlement_id)
@@ -1291,6 +1336,11 @@ class DepositService:
             payload={
                 "confirmed": confirmed,
                 "zero_dollar_closure_confirmed": zero_dollar_closure_confirmed,
+                **(
+                    {"approval_fingerprint": approval_fingerprint}
+                    if approval_fingerprint is not None
+                    else {}
+                ),
             },
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
@@ -1487,9 +1537,11 @@ class DepositService:
                 tx.settlement(old["authorized_by_settlement_id"]),
                 "Refund authorization settlement was not found.",
             )
-            if authorization["status"] == "completed":
+            if authorization["status"] == "completed" or any(
+                row["status"] == "completed" for row in tx.settlements(old["account_id"])
+            ):
                 raise FinanceConflictError(
-                    "Void and replace the completed settlement before voiding its refund."
+                    "Void the completed settlement that counted this refund before correcting the payment."
                 )
             new = {**old, "voided_at": _stamp(instant), "void_reason": command.reason}
             tx.replace("refund", new)
@@ -1594,7 +1646,7 @@ class DepositService:
         if problem := _settlement_timing_problem(context, settlement):
             raise FinanceConflictError(problem)
 
-    def _account_view(self, tx, item, *, instant=None, revision=None, include_lease_details=False):
+    def _account_view(self, tx, item, *, instant=None, revision=None):
         view = _account_view(item)
         receipts = tx.receipts(item["id"], active_only=True)
         refunds = tx.refunds(item["id"], active_only=True)
@@ -1655,72 +1707,126 @@ class DepositService:
                 else settlement["status"] != "completed" or unsettled > 0 or remaining != 0
             ),
         )
-        if not include_lease_details:
-            view["settlementHistory"] = [
-                {
-                    "id": row["id"],
-                    "status": row["status"],
-                    "updatedAt": row["updated_at"],
-                    "reason": row["void_reason"],
-                    "createdAt": row["created_at"],
-                    "approvedAt": row["approved_at"],
-                    "completedAt": row["completed_at"],
-                    "voidedAt": row["voided_at"],
-                }
-                for row in sorted(
-                    settlements, key=lambda row: (row["updated_at"], row["id"]), reverse=True
-                )
-            ]
-        if include_lease_details:
-            draft_blockers = []
-            if settlement and settlement["status"] == "draft":
-                deductions, _ = self._deduction_reviews(tx, account=item, settlement=settlement)
-                draft_blockers = _draft_approval_blockers(
-                    context,
-                    settlement,
-                    deductions,
-                    tx.credits(settlement["id"]),
-                    received,
-                    refunded,
-                )
-            stage, reason, amount = _deposit_queue_step(
-                context,
-                settlement,
-                replacement_source,
-                variance,
-                received,
-                refunded,
-                unsettled,
-                remaining,
-                draft_blockers,
+        view["settlementHistory"] = [
+            {
+                "id": row["id"],
+                "status": row["status"],
+                "updatedAt": row["updated_at"],
+                "reason": row["void_reason"],
+                "createdAt": row["created_at"],
+                "approvedAt": row["approved_at"],
+                "completedAt": row["completed_at"],
+                "voidedAt": row["voided_at"],
+            }
+            for row in sorted(
+                settlements, key=lambda row: (row["updated_at"], row["id"]), reverse=True
             )
-            deadline = settlement or replacement_source
-            view.update(
-                propertyName=context["propertyName"],
-                rentalName=context["rentalName"],
-                leaseStartsOn=context["leaseStartsOn"],
-                leaseEndsOn=context["leaseEndsOn"],
-                settlementDueOn=deadline["settlement_due_on"] if deadline else None,
-                propertyLocalDate=today,
-                queueStage=stage,
-                queueReason=reason,
-                queueAmount=money(amount) if amount is not None else None,
-            )
+        ]
         return view
 
-    def _deduction_reviews(self, tx, *, account, settlement):
+    def _queue_account_view(
+        self, tx, item, settlement, replacement, context, instant, revision, draft_data
+    ):
+        context = _required(context, "Lease context was not found.")
+        today = instant.astimezone(ZoneInfo(context["timeZone"])).date().isoformat()
+        received, refunded, unsettled = (item["received"], item["refunded"], item["unsettled"])
+        variance = received - item["agreed_amount_minor"]
+        status = settlement["status"] if settlement else None
+        approved_refund = settlement["refund_due_minor"] if settlement else None
+        remaining = approved_refund - refunded if approved_refund is not None else None
+        blockers = []
+        if status == "draft":
+            deductions, _ = self.deduction_reviews(
+                tx, account=item, settlement=settlement, batch=draft_data
+            )
+            blockers = draft_approval_blockers(
+                context,
+                settlement,
+                deductions,
+                draft_data["credits"].get(settlement["id"], []),
+                received,
+                refunded,
+            )
+        stage, reason, amount = deposit_queue_step(
+            context,
+            settlement,
+            replacement,
+            variance,
+            received,
+            refunded,
+            unsettled,
+            remaining,
+            blockers,
+        )
+        deadline = settlement or replacement
+        due_on = deadline["settlement_due_on"] if deadline else None
+        deadline_state = (
+            (
+                "complete"
+                if status == "completed"
+                else "overdue"
+                if due_on < today
+                else "due_today"
+                if due_on == today
+                else "due"
+            )
+            if settlement
+            else None
+        )
+        return {
+            **_account_view(item),
+            "depositAccountRevision": revision,
+            "activeReceivedAmount": money(received),
+            "activeRefundedAmount": money(refunded),
+            "varianceAmount": signed_money(variance),
+            "settlementId": settlement["id"] if settlement else None,
+            "settlementStatus": status,
+            "replacementSourceSettlementId": replacement["id"] if replacement else None,
+            "deadlineState": deadline_state,
+            "actualMoveOutOn": context["actualMoveOutOn"],
+            "leaseStatus": context["status"],
+            "unresolvedBalance": bool(received or refunded)
+            if settlement is None
+            else status != "completed" or unsettled > 0 or remaining != 0,
+            "propertyName": context["propertyName"],
+            "rentalName": context["rentalName"],
+            "leaseStartsOn": context["leaseStartsOn"],
+            "leaseEndsOn": context["leaseEndsOn"],
+            "settlementDueOn": due_on,
+            "propertyLocalDate": today,
+            "queueStage": stage,
+            "queueReason": reason,
+            "queueAmount": money(amount) if amount is not None else None,
+        }
+
+    @staticmethod
+    def deduction_reviews(tx, *, account, settlement, batch=None, source_facts=None):
         item = settlement
         source_warnings = []
+        rows = (
+            tx.deductions(item["id"]) if batch is None else batch["deductions"].get(item["id"], [])
+        )
         deductions = [
             {
                 **_line_view(row),
-                "sources": [_source_view(source) for source in tx.deduction_sources(row["id"])],
+                "sources": [
+                    _source_view(source)
+                    for source in (
+                        tx.deduction_sources(row["id"])
+                        if batch is None
+                        else batch["sources"].get(row["id"], [])
+                    )
+                ],
                 "evidence": [
                     _evidence_view(link)
-                    for link in tx.evidence("security_deposit_deduction", row["id"])
+                    for link in (
+                        tx.evidence("security_deposit_deduction", row["id"])
+                        if batch is None
+                        else batch["files"].get(row["id"], [])
+                    )
                 ],
             }
-            for row in tx.deductions(item["id"])
+            for row in rows
         ]
         for deduction in deductions:
             issues = []
@@ -1728,7 +1834,10 @@ class DepositService:
             files = [link for link in deduction["evidence"] if not link["archivedAt"]]
             draft = item["status"] == "draft"
             for source in sources:
-                current = tx.source_context(source["sourceKind"], source["sourceId"])
+                key = (source["sourceKind"], source["sourceId"])
+                current = tx.source_context(*key) if batch is None else batch["contexts"].get(key)
+                if source_facts is not None:
+                    source_facts[source["id"]] = current
                 source["sourceHref"] = _deduction_source_href(source, current)
                 if current is None:
                     source_warnings.append(f"missing_source:{source['id']}")
@@ -1748,6 +1857,7 @@ class DepositService:
                             "duplicate_use_confirmed": source["duplicateUseConfirmed"],
                         },
                         current,
+                        None if batch is None else batch["expense_users"],
                     )
                     if problem:
                         code, message = problem
@@ -1789,8 +1899,10 @@ class DepositService:
         account = _required(
             tx.account(item["account_id"]), "Security-deposit account was not found."
         )
-        view["deductions"], source_warnings = self._deduction_reviews(
-            tx, account=account, settlement=item
+        draft = item["status"] == "draft"
+        source_facts = {} if draft else None
+        view["deductions"], source_warnings = self.deduction_reviews(
+            tx, account=account, settlement=item, source_facts=source_facts
         )
         credits = tx.credits(item["id"])
         view["credits"] = [_line_view(x) for x in credits]
@@ -1811,7 +1923,6 @@ class DepositService:
             tx.lease_context(account["lease_id"], account["lease_term_id"]),
             "Lease context was not found.",
         )
-        draft = item["status"] == "draft"
         received = sum(row["amount_minor"] for row in receipts)
         refunded = sum(
             int(row["amount"].replace(".", "")) for row in view["refunds"] if not row["voidedAt"]
@@ -1835,7 +1946,7 @@ class DepositService:
             leaseEndsOn=context["leaseEndsOn"],
             propertyTimeZone=context["timeZone"],
             proposedReceiptTotal=money(received) if draft else None,
-            approvalBlockers=_draft_approval_blockers(
+            approvalBlockers=draft_approval_blockers(
                 context, item, view["deductions"], credits, received, refunded
             )
             if draft
@@ -1851,6 +1962,26 @@ class DepositService:
                 if item["approved_at"] and row["id"] not in captured
             ],
         )
+        view["approvalFingerprint"] = (
+            sha256(
+                dumps(
+                    {
+                        "proposal": view,
+                        "leaseStatus": context["status"],
+                        "sourceFacts": source_facts,
+                    },
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            ).hexdigest()
+            if draft
+            else None
+        )
+        view["accountActivityAsOf"] = _stamp(self.now())
+        view["refundVoidBlockedBySettlementId"] = next(
+            (row["id"] for row in tx.settlements(account["id"]) if row["status"] == "completed"),
+            None,
+        )
         return view
 
     def _audit(self, tx, entity_type, entity_id, action, before, after, correlation):
@@ -1865,7 +1996,7 @@ class DepositService:
         )
 
 
-def _deduction_source_problem(tx, account, deduction_id, source, current):
+def _deduction_source_problem(tx, account, deduction_id, source, current, expense_users=None):
     if current is None:
         return "source_unavailable", "The linked source is unavailable."
     if any(
@@ -1882,7 +2013,11 @@ def _deduction_source_problem(tx, account, deduction_id, source, current):
     if (
         source["source_kind"] == "expense"
         and not source["duplicate_use_confirmed"]
-        and tx.expense_source_used_elsewhere(source["source_id"], deduction_id)
+        and (
+            tx.expense_source_used_elsewhere(source["source_id"], deduction_id)
+            if expense_users is None
+            else bool(expense_users.get(source["source_id"], set()) - {deduction_id})
+        )
     ):
         return "source_ineligible", "This expense is used on another deduction. Review its reuse."
     return None
@@ -1938,7 +2073,7 @@ def _settlement_timing_problem(context, settlement):
     return None
 
 
-def _draft_approval_blockers(context, settlement, deductions, credits, received, refunded):
+def draft_approval_blockers(context, settlement, deductions, credits, received, refunded):
     blockers = [
         {
             "description": line["description"],
@@ -1983,7 +2118,7 @@ def _draft_approval_blockers(context, settlement, deductions, credits, received,
     return blockers
 
 
-def _deposit_queue_step(
+def deposit_queue_step(
     context,
     settlement,
     replacement,

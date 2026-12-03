@@ -128,3 +128,5 @@ all three tiles, and verified that period changes retain the selection.
 Frontend lint, formatting, and type checks passed.
 
 The [Reports layout checkpoint](MONEY_REPORTS_LAYOUT_REMEDIATION.md) records the consolidated filter panel, summary cards, and property comparison.
+
+The [Reports improvement checkpoint](MONEY_REPORTS_IMPROVEMENT_CHECKPOINT.md) records scope and navigation corrections, deposit account views, and current balance totals for the existing reports.

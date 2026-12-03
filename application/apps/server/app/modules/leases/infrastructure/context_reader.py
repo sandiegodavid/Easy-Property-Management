@@ -3,7 +3,7 @@
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseModel,
@@ -124,14 +124,14 @@ class SQLiteLeaseContextReader:
         statement = (
             select(
                 LeaseTerminationCaseModel.lease_id,
-                LeaseTerminationProposalModel.rent_responsibility_ends_on,
+                _termination_rent_boundary().label("rent_responsibility_ends_on"),
                 LeaseTerminationProposalModel.created_at,
             )
             .join(LeaseTerminationCaseModel)
+            .join(LeaseModel, LeaseModel.id == LeaseTerminationCaseModel.lease_id)
             .where(
                 LeaseTerminationCaseModel.lease_id.in_(lease_ids),
-                LeaseTerminationCaseModel.status.in_(("accepted", "completed")),
-                LeaseTerminationProposalModel.status == "accepted",
+                _effective_termination_agreement(),
             )
             .order_by(
                 LeaseTerminationCaseModel.lease_id, LeaseTerminationProposalModel.created_at.desc()
@@ -233,12 +233,12 @@ class SQLiteLeaseContextReader:
     @staticmethod
     def _rent_responsibility_ends_on(connection: Any, lease_id: str) -> str | None:
         return connection.execute(
-            select(LeaseTerminationProposalModel.rent_responsibility_ends_on)
+            select(_termination_rent_boundary())
             .join(LeaseTerminationCaseModel)
+            .join(LeaseModel, LeaseModel.id == LeaseTerminationCaseModel.lease_id)
             .where(
                 LeaseTerminationCaseModel.lease_id == lease_id,
-                LeaseTerminationCaseModel.status.in_(("accepted", "completed")),
-                LeaseTerminationProposalModel.status == "accepted",
+                _effective_termination_agreement(),
             )
             .order_by(
                 LeaseTerminationProposalModel.created_at.desc(),
@@ -246,3 +246,21 @@ class SQLiteLeaseContextReader:
             )
             .limit(1)
         ).scalar_one_or_none()
+
+
+def _termination_rent_boundary():
+    return func.coalesce(
+        LeaseTerminationProposalModel.rent_responsibility_ends_on,
+        LeaseTerminationProposalModel.proposed_termination_on,
+    )
+
+
+def _effective_termination_agreement():
+    case = LeaseTerminationCaseModel
+    return and_(
+        LeaseTerminationProposalModel.status == "accepted",
+        or_(
+            and_(LeaseModel.status == "executed", case.status == "accepted"),
+            and_(LeaseModel.status == "terminated", case.status == "completed"),
+        ),
+    )

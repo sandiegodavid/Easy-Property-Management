@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validato
 from decimal import Decimal
 
 from app.modules.finance.application.money_models import MoneySummary
+from app.modules.owner_management.api.router import FollowUpSummary
 from app.modules.operator.api.directory_contracts import Availability, Occupancy
 from app.modules.operator.domain.models import Contract
 from app.modules.operator.application.coverage_models import CoverageResult
@@ -172,6 +173,7 @@ class CommunicationItem(Contract):
 
 
 class ConcernItem(Contract):
+    nextFollowUp: FollowUpSummary | None = None
     id: UUID
     ownerPartyId: UUID
     propertyId: UUID
@@ -254,6 +256,11 @@ class SpaceSection(CollectionSection):
 class LeaseSection(CollectionSection):
     kind: Literal["leases"]
     items: list[LeaseItem] | None = Field(None, max_length=50)
+    pastStartDrafts: dict[UUID, UUID] | None = None
+    latestDrafts: dict[UUID, UUID] | None = None
+    vacancyLeases: (
+        dict[UUID, Literal["draft", "executed", "ended", "terminated", "void"]] | None
+    ) = None
 
 
 class TaskSection(CollectionSection):

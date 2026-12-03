@@ -1,3 +1,12 @@
+import { useRef, useState } from "react";
+import { findExpenseReplacement } from "./expense-form-values";
+
+import { ConcernNextStep } from "./concern-next-step";
+import {
+  ConcernFiles,
+  LinkConcernConversation,
+  UnlinkConcernConversation,
+} from "./concern-evidence";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { CoverageLinks } from "../shared/coverage";
@@ -17,6 +26,7 @@ import { CommandLinks, workflowUrl } from "./command";
 import { History, readResult } from "./reads";
 import { TaskOutcome } from "./task-controls";
 import { useRelatedRecordMeta } from "./task-related-record";
+import { prepaidCheckNextStep } from "./check-context";
 import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
 
@@ -99,7 +109,57 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
             value[prior] && Date.parse(scalar(value[prior])) === Date.parse(scalar(value[key])),
         ),
   );
+  const origins = useQuery({
+    queryKey: scope.key("concern-conversation-origins", id),
+    enabled:
+      kind === "communication" &&
+      scope.canWrite &&
+      value?.status === "recorded" &&
+      value.direction === "inbound",
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/owner-concerns/conversation-origins/{communication_id}", {
+          signal,
+          params: { path: { communication_id: id } },
+        }),
+      ),
+  });
+  const [conversationPage, setConversationPage] = useState({ id, offset: 0 });
+  const offset = conversationPage.id === id ? conversationPage.offset : 0;
+  const conversationsHeading = useRef<HTMLHeadingElement>(null);
+  const [unlinkedConcern, setUnlinkedConcern] = useState<string>();
+  const laterConversations = useQuery({
+    queryKey: scope.key("concern-linked-conversations", id, offset),
+    enabled: kind === "concern" && offset > 0,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/owner-concerns/{concern_id}/conversations", {
+          signal,
+          params: { path: { concern_id: id }, query: { offset } },
+        }),
+      ),
+  });
+  function concernFromConversation(origin: { propertyId: string; ownerId: string }) {
+    return `/maintenance?${new URLSearchParams({
+      workflow: "owner_concern.create",
+      propertyId: origin.propertyId,
+      ownerId: origin.ownerId,
+      originatingCommunicationId: id,
+    })}`;
+  }
   const active = value && ["open", "in_progress"].includes(scalar(value.status));
+  const checkTask = kind === "task" && active && value.relatedEntityType === "prepaid_check";
+  const checkMeta = useRelatedRecordMeta(
+    checkTask ? "prepaid_check" : "",
+    checkTask ? scalar(value.relatedEntityId) : "",
+  );
+  const check = checkMeta.data?.check;
+  const title =
+    check?.reminderTaskId === id && check.reminderReviewTitle
+      ? check.reminderReviewTitle
+      : checkTask && !check && value.title === "Deposit prepaid check"
+        ? "Review prepaid check"
+        : scalar(value?.summary ?? value?.subject ?? value?.title);
   return (
     <section
       aria-label="Work record"
@@ -133,15 +193,26 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
         </ParentBackLink>
       </p>
       {result.isPending && <p role="status">Loading current record…</p>}
-      {result.error && <p role="alert">Current record unavailable: {result.error.message}</p>}
+      {result.error && (
+        <div role="alert">
+          <p>Current record unavailable: {result.error.message}</p>
+          {kind === "concern" && (
+            <button type="button" onClick={() => void result.refetch()}>
+              Retry concern
+            </button>
+          )}
+        </div>
+      )}
       {value && (
         <>
-          {kind === "issue" || kind === "task" ? (
+          {kind === "issue" || kind === "task" || kind === "concern" ? (
             <header className="issue-detail-heading">
-              <h2>{scalar(value.summary ?? value.subject ?? value.title)}</h2>
+              <h2>{title}</h2>
               <div className="issue-detail-badges">
                 <span className="record-pill">{humanWorkLabel(value.status)}</span>
-                <span className="record-pill">{humanWorkLabel(value.priority)}</span>
+                {(kind !== "concern" || value.priority !== "normal") && (
+                  <span className="record-pill">{humanWorkLabel(value.priority)}</span>
+                )}
                 {kind === "task" && !!value.isWaiting && (
                   <span className="record-pill">Waiting</span>
                 )}
@@ -230,6 +301,30 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                         : []
                   }
                 />
+                {origins.data?.length === 1 && (
+                  <Link className="button-link" to={concernFromConversation(origins.data[0])}>
+                    Record owner concern
+                  </Link>
+                )}
+                {origins.data && origins.data.length > 1 && (
+                  <details>
+                    <summary>Record owner concern</summary>
+                    <ul>
+                      {origins.data.map((origin) => (
+                        <li key={`${origin.propertyId}:${origin.ownerId}`}>
+                          <Link to={concernFromConversation(origin)}>
+                            {origin.propertyName} · {origin.ownerName}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {origins.isError && (
+                  <button type="button" onClick={() => void origins.refetch()}>
+                    Retry owner concern options
+                  </button>
+                )}
                 {value.status !== "superseded" && (
                   <Link
                     className="button-link"
@@ -257,10 +352,11 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   <ul>
                     {workChildren(value, "followUpTasks").map((item) => (
                       <li key={scalar(item.id)}>
-                        <Link to={workUrl("task", scalar(item.id))}>{scalar(item.title)}</Link> ·{" "}
-                        {humanWorkLabel(item.status)}
+                        <Link to={workUrl("task", scalar(item.id))}>{scalar(item.title)}</Link>{" "}
+                        <span className="record-pill">{humanWorkLabel(item.status)}</span>
                         {!!item.dueAtUtc && (
-                          <p>
+                          <p className="record-detail-note">
+                            Due:{" "}
                             {formatScheduledTime(
                               scalar(item.dueAtUtc),
                               scalar(item.dueTimezone, ""),
@@ -317,17 +413,24 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
           )}
           {kind === "concern" && (
             <>
-              <p>
-                A concern records what an owner reported, not a confirmed property status. Follow-up
-                completion does not resolve it.
-              </p>
+              {active ? (
+                <p>
+                  <strong>Next step</strong> <ConcernNextStep value={value} />
+                </p>
+              ) : (
+                <p>
+                  <strong>{value.status === "resolved" ? "Resolved" : "Dismissed"}</strong>{" "}
+                  {scalar(value.resolutionSummary ?? value.dismissalReason)}
+                </p>
+              )}
               <section className="record-detail-panel concern-detail-panel">
                 <h3>Reported concern</h3>
+                {!!value.description && (
+                  <p className="record-narrative">{scalar(value.description)}</p>
+                )}
                 <ReadableFacts
                   value={value}
                   fields={[
-                    "status",
-                    "priority",
                     "concernType",
                     "ownerDisplayNameSnapshot",
                     "propertyDisplayNameSnapshot",
@@ -339,23 +442,50 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     "observedOccupancyStatus",
                     "observedAvailabilityStatus",
                     "observedAvailableOn",
-                    "resolutionSummary",
-                    "dismissalReason",
                   ]}
                 />
-                {!!value.description && (
-                  <p className="record-narrative">{scalar(value.description)}</p>
-                )}
               </section>
               {value.status === "dismissed" && !record(value.successor).id && (
-                <p>
-                  <Link to={`${workflowUrl("owner_concern.create")}&replacesConcernId=${id}`}>
+                <div className="lease-detail-actions">
+                  <Link
+                    className="button-link"
+                    to={`${workflowUrl("owner_concern.create")}&replacesConcernId=${id}`}
+                  >
                     Correct dismissed concern context
                   </Link>
-                </p>
+                </div>
               )}
               <details className="record-detail-block">
                 <summary>Current property and lease information</summary>
+                <div className="lease-detail-actions">
+                  <Link to={`/owners/${scalar(value.ownerPartyId)}/overview`}>View owner</Link>
+                  <Link to={`/properties/${scalar(value.propertyId)}/overview`}>View property</Link>
+                  {!!value.spaceId && (
+                    <Link
+                      to={`/properties/${scalar(value.propertyId)}/units#rental-${scalar(value.spaceId)}`}
+                    >
+                      View rental
+                    </Link>
+                  )}
+                  {!!value.leaseId && (
+                    <Link to={`/leases/${scalar(value.leaseId)}`}>View lease</Link>
+                  )}
+                  {!!value.tenantPartyId && (
+                    <Link to={`/tenants?identity=${scalar(value.tenantPartyId)}`}>View tenant</Link>
+                  )}
+                </div>
+                {!record(value.currentSourceState).propertyDisplayName && (
+                  <p>Current property details are unavailable.</p>
+                )}
+                {record(value.currentSourceState).ownerRelationshipCurrent === false && (
+                  <p>The recorded owner no longer owns this property.</p>
+                )}
+                {!!value.observedOccupancyStatus &&
+                  !!record(value.currentSourceState).occupancyStatus &&
+                  value.observedOccupancyStatus !==
+                    record(value.currentSourceState).occupancyStatus && (
+                    <p>Occupancy has changed since the concern was recorded.</p>
+                  )}
                 <ReadableFacts
                   value={{
                     ...record(value.currentSourceState),
@@ -379,12 +509,18 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     "leaseStatus",
                     "leaseActualMoveOutOn",
                     "tenantDisplayName",
-                    ...(value.tenantPartyId
-                      ? ["tenantArchived", "tenantProfileActive", "tenantParticipationActive"]
-                      : []),
-                    ...(record(value.currentSourceState).ownerArchived ? ["ownerArchived"] : []),
                   ]}
                 />
+                {!!record(value.currentSourceState).leaseActualMoveOutOn && (
+                  <p>The lease now has a recorded move-out date.</p>
+                )}
+                {!!record(value.currentSourceState).ownerArchived && (
+                  <p>The recorded owner is archived.</p>
+                )}
+                {!!value.tenantPartyId &&
+                  record(value.currentSourceState).tenantParticipationActive === false && (
+                    <p>The recorded tenant is no longer an active participant on this lease.</p>
+                  )}
               </details>
               {!!value.originatingCommunicationId && (
                 <p>
@@ -409,57 +545,101 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   </Link>
                 </p>
               )}
-              <CommandLinks
-                target={id}
-                asButtons
-                collapsible={false}
-                keys={
-                  active
-                    ? [
-                        "owner_concern.patch",
-                        ...(value.status === "open" ? ["owner_concern.in_progress"] : []),
-                        "owner_concern.resolved",
-                        "owner_concern.dismissed",
-                        "owner_concern.follow_up",
-                      ]
-                    : ["owner_concern.open"]
-                }
-              />
+              {!active && record(value.successor).id ? (
+                <p>
+                  This concern was replaced.{" "}
+                  <Link to={workUrl("concern", scalar(record(value.successor).id))}>
+                    View replacement concern
+                  </Link>
+                </p>
+              ) : (
+                !active &&
+                record(value.currentSourceState).propertyStatus !== "active" && (
+                  <p>
+                    {record(value.currentSourceState).propertyStatus === "archived"
+                      ? "This concern cannot be reopened while the property is archived."
+                      : "Check the property's status before reopening this concern."}
+                  </p>
+                )
+              )}
+              {(active ||
+                (!record(value.successor).id &&
+                  record(value.currentSourceState).propertyStatus === "active")) && (
+                <CommandLinks
+                  target={id}
+                  asButtons
+                  title="Concern actions"
+                  labels={
+                    value.status === "in_progress"
+                      ? { "owner_concern.open": "Return to open" }
+                      : undefined
+                  }
+                  dropdown
+                  keys={
+                    active
+                      ? [
+                          "owner_concern.patch",
+                          value.status === "open"
+                            ? "owner_concern.in_progress"
+                            : "owner_concern.open",
+                          "owner_concern.resolved",
+                          "owner_concern.dismissed",
+                        ]
+                      : record(value.currentSourceState).propertyStatus === "active" &&
+                          !record(value.successor).id
+                        ? ["owner_concern.open"]
+                        : []
+                  }
+                />
+              )}
               <section className="record-detail-block">
-                <h3>Follow-up tasks</h3>
+                <div className="record-detail-heading">
+                  <h3>Follow-up tasks</h3>
+                  <div className="lease-detail-actions">
+                    {active && scope.canWrite && (
+                      <Link className="button-link" to={workflowUrl("owner_concern.follow_up", id)}>
+                        Add follow-up task
+                      </Link>
+                    )}
+                    {!!workChildren(value, "followUpTasks").length && (
+                      <Link to={`/tasks?entityType=owner_concern&entityId=${id}`}>
+                        View all follow-up tasks
+                      </Link>
+                    )}
+                  </div>
+                </div>
                 {!workChildren(value, "followUpTasks").length && (
                   <p>No follow-up tasks recorded.</p>
                 )}
                 {workChildren(value, "followUpTasks").map((item) => (
                   <div className="record-detail-row" key={scalar(item.id)}>
-                    <Link to={workUrl("task", scalar(item.id))}>{scalar(item.title)}</Link> ·{" "}
-                    {humanWorkLabel(item.status)}
-                    <ReadableFacts value={item} fields={["dueAtUtc", "priority"]} />
+                    <Link to={workUrl("task", scalar(item.id))}>{scalar(item.title)}</Link>{" "}
+                    <span className="record-pill">{humanWorkLabel(item.status)}</span>{" "}
+                    <span>{item.concernFollowUp ? "Concern follow-up" : "Related task"}</span>{" "}
+                    {!!item.priority && (
+                      <span className="record-pill">{humanWorkLabel(item.priority)}</span>
+                    )}
+                    <p className="record-detail-note">
+                      {item.followUpAtUtc
+                        ? `Follow up ${formatScheduledTime(scalar(item.followUpAtUtc), scalar(item.followUpTimezone))}`
+                        : item.dueAtUtc
+                          ? `Due ${taskDeadlineLabel(item)}`
+                          : "No due date."}
+                    </p>
                   </div>
-                ))}
-              </section>
-              <section aria-label="Recent concern conversations">
-                <p>
-                  {scalar(value.linkedCommunicationCount, "0")} retained conversation links; recent
-                  preview only.
-                </p>
-                {workChildren(value, "recentCommunications").map((item) => (
-                  <p key={scalar(item.id)}>
-                    <Link to={workUrl("communication", scalar(item.id))}>
-                      {scalar(item.subject)}
-                    </Link>{" "}
-                    <span className="record-pill">{humanWorkLabel(item.status)}</span>
-                  </p>
                 ))}
               </section>
               {["predecessor", "successor"].map(
                 (key) =>
                   record(value[key]).id && (
                     <p key={key}>
-                      {key}:{" "}
+                      {key === "predecessor" ? "Previous concern" : "Replacement concern"}:{" "}
                       <Link to={workUrl("concern", scalar(record(value[key]).id))}>
-                        Related concern
-                      </Link>
+                        {scalar(record(value[key]).summary)}
+                      </Link>{" "}
+                      <span className="record-pill">
+                        {humanWorkLabel(record(value[key]).status)}
+                      </span>
                     </p>
                   ),
               )}
@@ -474,42 +654,142 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
               }}
             />
           )}
+          {kind === "concern" && <ConcernFiles id={id} />}
           {(kind === "issue" || kind === "concern") && (
             <>
               <section
                 className={kind === "issue" ? "issue-detail-section" : undefined}
                 aria-label="Linked conversations"
               >
-                {kind === "issue" && <h3>Conversations</h3>}
-                <Link
-                  to={`/conversations?entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
-                >
-                  All linked conversations
-                </Link>
-                <p>
-                  <Link
-                    to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
-                  >
-                    Record linked conversation
-                  </Link>
-                </p>
-                {workChildren(
-                  value,
-                  kind === "issue" ? "communications" : "recentCommunications",
+                <div className="record-detail-heading">
+                  <h3 ref={conversationsHeading} tabIndex={-1}>
+                    Conversations
+                  </h3>
+                  <div className="lease-detail-actions">
+                    <Link
+                      className="button-link"
+                      to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
+                    >
+                      {kind === "concern" ? "Log conversation" : "Record linked conversation"}
+                    </Link>
+                    <Link
+                      className="button-link"
+                      to={`/conversations?entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
+                    >
+                      All linked conversations
+                    </Link>
+                  </div>
+                </div>
+                {kind === "concern" && <LinkConcernConversation id={id} />}
+                {unlinkedConcern === id && <p role="status">Conversation unlinked.</p>}
+                {kind === "concern" && offset > 0 && laterConversations.isPending && (
+                  <p role="status">Loading linked conversations…</p>
+                )}
+                {kind === "concern" && offset > 0 && laterConversations.isError && (
+                  <p role="alert">
+                    Linked conversations are unavailable.{" "}
+                    <button type="button" onClick={() => void laterConversations.refetch()}>
+                      Retry conversations
+                    </button>
+                  </p>
+                )}
+                {kind === "concern" && (
+                  <p className="record-detail-note">
+                    {scalar(value.linkedCommunicationCount, "0")}{" "}
+                    {value.linkedCommunicationCount === 1
+                      ? "linked conversation"
+                      : "linked conversations"}
+                  </p>
+                )}
+                {(kind === "concern" && offset > 0
+                  ? (laterConversations.data ?? []).map(record)
+                  : workChildren(
+                      value,
+                      kind === "issue" ? "communications" : "recentCommunications",
+                    )
                 ).map((item) => (
-                  <p key={scalar(item.id)}>
+                  <div className="record-detail-row" key={scalar(item.id)}>
                     <Link to={workUrl("communication", scalar(item.id))}>
                       {scalar(item.subject)}
                     </Link>{" "}
                     <span className="record-pill">{humanWorkLabel(item.status)}</span>
-                  </p>
+                    {kind === "concern" &&
+                      !!item.occurredAtUtc &&
+                      ` · ${formatHomeTime(scalar(item.occurredAtUtc))}`}
+                    {kind === "concern" && !!item.channel && ` · ${humanWorkLabel(item.channel)}`}
+                    {kind === "concern" && item.id === value.originatingCommunicationId && (
+                      <span className="record-pill">Original conversation</span>
+                    )}
+                    {kind === "concern" &&
+                      item.id ===
+                        record(value.originatingCommunicationState).supersededByCommunicationId && (
+                        <span className="record-pill">Corrected conversation</span>
+                      )}
+                    {kind === "concern" &&
+                      (item.canUnlink ? (
+                        <UnlinkConcernConversation
+                          id={id}
+                          communicationId={scalar(item.id)}
+                          linkId={scalar(item.linkId)}
+                          onUnlinked={() => {
+                            setUnlinkedConcern(id);
+                            conversationsHeading.current?.focus();
+                            if (offset >= Number(value.linkedCommunicationCount) - 1)
+                              setConversationPage({ id, offset: Math.max(0, offset - 20) });
+                          }}
+                        />
+                      ) : (
+                        <p className="record-detail-note">
+                          {item.id === value.originatingCommunicationId
+                            ? "To change the original conversation, correct the concern."
+                            : "To change a link recorded with the conversation, use Correct record in Conversations."}
+                        </p>
+                      ))}
+                  </div>
                 ))}
+                {kind === "concern" &&
+                  (offset > 0 || Number(value.linkedCommunicationCount) > 20) && (
+                    <nav aria-label="Linked conversation pages">
+                      {offset > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setConversationPage({ id, offset: offset - 20 })}
+                        >
+                          Newer conversations
+                        </button>
+                      )}
+                      <span> Page {offset / 20 + 1} </span>
+                      {offset + 20 < Number(value.linkedCommunicationCount) && (
+                        <button
+                          type="button"
+                          onClick={() => setConversationPage({ id, offset: offset + 20 })}
+                        >
+                          Older conversations
+                        </button>
+                      )}
+                    </nav>
+                  )}
               </section>
             </>
           )}
           {kind !== "issue" && kind !== "task" && (
             <History
-              presentation={kind === "communication" ? "timeline" : undefined}
+              presentation="timeline"
+              snapshotFields={
+                kind === "concern"
+                  ? [
+                      "summary",
+                      "description",
+                      "priority",
+                      "status",
+                      "resolutionSummary",
+                      "dismissalReason",
+                      "correctionReason",
+                      "reopenReason",
+                      "resolvedAtUtc",
+                    ]
+                  : undefined
+              }
               kind={
                 {
                   concern: "owner_concern",
@@ -667,8 +947,11 @@ function IssueDetails({
                   </h4>
                   <span className="record-pill">{humanWorkLabel(item.status)}</span>
                 </header>
-                <ReadableFacts value={item} fields={["dueAtUtc", "dueTimezone"]} />
-                {!item.dueAtUtc && <p>No due date.</p>}
+                {item.dueAtUtc ? (
+                  <p className="record-detail-note">Due: {taskDeadlineLabel(item)}</p>
+                ) : (
+                  <p>No due date.</p>
+                )}
               </article>
             ))}
           </section>
@@ -960,11 +1243,12 @@ function LinkedExpenseCard({
   active: boolean;
 }) {
   const { scope } = useWorkspace();
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const expenseId = scalar(item.expenseId);
   const summary = record(item.expense);
   const detail = useQuery({
     queryKey: scope.key("linked-expense-detail", expenseId),
-    enabled: !!expenseId,
+    enabled: detailsOpen && !!expenseId,
     retry: false,
     queryFn: async ({ signal }) =>
       readResult(
@@ -975,6 +1259,7 @@ function LinkedExpenseCard({
       ),
   });
   const expense = detail.data;
+  const replacement = expense ? findExpenseReplacement(expense) : undefined;
   const payeeName = expense?.payeeName ?? scalar(summary.payeeSnapshot, "Paid expense");
   const hasRefunds =
     Boolean(expense?.activeRefundedAmount) && expense?.activeRefundedAmount !== "0.00";
@@ -1005,39 +1290,45 @@ function LinkedExpenseCard({
           </div>
         )}
       </header>
-      {expense?.description && <p className="record-narrative">{expense.description}</p>}
-      {expense ? (
-        <MoneyFacts
-          value={{
-            amount: expense.amount,
-            activeRefundedAmount: expense.activeRefundedAmount,
-            netAmount: expense.netAmount,
-            paidOn: expense.paidOn,
-            category: expense.category.displayName,
-            reference: expense.reference,
-            notes: expense.notes,
-          }}
-          fields={[
-            ...(hasRefunds ? ["amount", "activeRefundedAmount", "netAmount"] : ["amount"]),
-            "paidOn",
-            "category",
-            ...(expense.reference ? ["reference"] : []),
-            ...(expense.notes ? ["notes"] : []),
-          ]}
-          labels={{
-            amount: "Paid",
-            activeRefundedAmount: "Refunded",
-            netAmount: "Net expense",
-            paidOn: "Paid on",
-          }}
-        />
-      ) : (
-        <MoneyFacts
-          value={summary}
-          fields={["netAmountMinor", "occurredOn"]}
-          labels={{ netAmountMinor: "Paid", occurredOn: "Paid on" }}
-        />
-      )}
+      <MoneyFacts
+        value={summary}
+        fields={["netAmountMinor", "occurredOn"]}
+        labels={{ netAmountMinor: "Net expense", occurredOn: "Paid on" }}
+      />
+      <details onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
+        <summary>Payment details</summary>
+        {detailsOpen && detail.isPending && <p role="status">Loading payment details…</p>}
+        {detail.isError && (
+          <p role="alert">
+            Payment details are unavailable.{" "}
+            <button type="button" onClick={() => void detail.refetch()}>
+              Retry payment details
+            </button>
+          </p>
+        )}
+        {expense?.description && <p className="record-narrative">{expense.description}</p>}
+        {expense && (
+          <MoneyFacts
+            value={{ ...expense, category: expense.category.displayName }}
+            fields={[
+              "amount",
+              ...(hasRefunds ? ["activeRefundedAmount", "netAmount"] : []),
+              "category",
+              "reference",
+              "notes",
+            ]}
+            labels={{ amount: "Paid", activeRefundedAmount: "Refunded", netAmount: "Net expense" }}
+          />
+        )}
+        {active && !item.archivedAt && !!replacement?.id && (
+          <Link
+            className="button-link"
+            to={`${workflowUrl("maintenance.expense.link", issueId)}&replacesLinkId=${scalar(item.id)}&expenseId=${scalar(replacement.id)}`}
+          >
+            Review replacement link
+          </Link>
+        )}
+      </details>
       {!!item.archivedAt && <ReadableFacts value={item} fields={["archivedAt", "archiveReason"]} />}
       <EvidenceLinks items={workChildren(item, "files")} />
     </article>
@@ -1130,7 +1421,11 @@ function TaskDetailSections({
           </p>
         )}
         {!!value.notes && <p className="record-narrative">{scalar(value.notes)}</p>}
-        <RelatedLink kind={scalar(value.relatedEntityType)} id={scalar(value.relatedEntityId)} />
+        <RelatedLink
+          kind={scalar(value.relatedEntityType)}
+          id={scalar(value.relatedEntityId)}
+          showCheckReview={active}
+        />
         <TaskOutcome value={value} />
         <div className="task-primary-actions">
           {active && value.status === "open" && (
@@ -1212,8 +1507,20 @@ function TaskDetailSections({
           {value.isWaiting ? (
             <>
               <ReadableFacts
-                value={value}
-                fields={["waitingForLabel", "followUpAt", "followUpTimezone", "followUpState"]}
+                value={{
+                  ...value,
+                  followUpAt: value.followUpAt
+                    ? formatScheduledTime(
+                        scalar(value.followUpAt),
+                        scalar(value.followUpTimezone, ""),
+                      )
+                    : null,
+                }}
+                fields={[
+                  "waitingForLabel",
+                  ...(value.followUpAt ? ["followUpAt"] : []),
+                  "followUpState",
+                ]}
               />
               {!value.followUpAt && <p>Follow-up not scheduled.</p>}
             </>
@@ -1353,7 +1660,20 @@ function TaskReminders({
             </h4>
             <span className="record-pill">{humanWorkLabel(item.status)}</span>
           </header>
-          <ReadableFacts value={item} fields={["acknowledgedAtUtc", "dismissedAtUtc"]} />
+          {(item.acknowledgedAtUtc || item.dismissedAtUtc) && (
+            <ReadableFacts
+              value={{
+                acknowledgedAtUtc: item.acknowledgedAtUtc
+                  ? formatHomeTime(item.acknowledgedAtUtc)
+                  : null,
+                dismissedAtUtc: item.dismissedAtUtc ? formatHomeTime(item.dismissedAtUtc) : null,
+              }}
+              fields={[
+                ...(item.acknowledgedAtUtc ? ["acknowledgedAtUtc"] : []),
+                ...(item.dismissedAtUtc ? ["dismissedAtUtc"] : []),
+              ]}
+            />
+          )}
           {active && item.status === "pending" && (
             <div className="task-primary-actions">
               <button
@@ -1406,7 +1726,15 @@ function EvidenceLinks({ items, issueId }: { items: Record<string, unknown>[]; i
     </section>
   );
 }
-function RelatedLink({ kind, id }: { kind: string; id: string }) {
+function RelatedLink({
+  kind,
+  id,
+  showCheckReview = false,
+}: {
+  kind: string;
+  id: string;
+  showCheckReview?: boolean;
+}) {
   const meta = useRelatedRecordMeta(kind, id);
   if (!id) return null;
   const fallbackUrl =
@@ -1441,16 +1769,28 @@ function RelatedLink({ kind, id }: { kind: string; id: string }) {
   const kindLabel = kind.replaceAll("_", " ");
   const displayName = meta.data?.label;
   const leaseId = meta.data?.leaseId;
+  const check = meta.data?.check;
   return url ? (
-    <p>
-      Related {kindLabel}: <Link to={url}>{displayName ?? `View ${kindLabel}`}</Link>
-      {leaseId && (
-        <>
-          {" · "}
-          <Link to={`/leases/${leaseId}`}>View lease</Link>
-        </>
+    <>
+      {showCheckReview && check?.reminderReviewTitle && <p>{prepaidCheckNextStep(check)}</p>}
+      {showCheckReview && kind === "prepaid_check" && meta.isError && (
+        <p role="alert">
+          Current check status is unavailable.{" "}
+          <button type="button" onClick={() => void meta.refetch()}>
+            Retry check status
+          </button>
+        </p>
       )}
-    </p>
+      <p>
+        Related {kindLabel}: <Link to={url}>{displayName ?? `View ${kindLabel}`}</Link>
+        {leaseId && (
+          <>
+            {" · "}
+            <Link to={`/leases/${leaseId}`}>View lease</Link>
+          </>
+        )}
+      </p>
+    </>
   ) : (
     <p>
       Related {kindLabel}: {displayName ?? id}

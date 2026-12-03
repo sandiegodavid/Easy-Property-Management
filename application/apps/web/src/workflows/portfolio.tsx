@@ -11,13 +11,20 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
-import { Facts, readResult } from "./reads";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PortfolioStatusSummary, statusLabel } from "./portfolio-status";
-import { PageAsOf } from "../shared/page-as-of";
 import { propertyUnitsLabel, rentableUnitLabel } from "../shared/property-labels";
+import {
+  availabilityText,
+  hasCurrentLeaseOccupancy,
+  leaseStatusLabel,
+} from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
 import { useWorkflowRecovery } from "./use-workflow-recovery";
+import { usePropertyRecord } from "../shared/use-property-record";
+import { History, readResult } from "./reads";
+
+const editableAvailability = ["available_now", "available_on", "not_available"];
 
 type Space = components["schemas"]["SpaceStatusResponse"];
 export function PortfolioEntry() {
@@ -49,179 +56,114 @@ export function PropertyCreateButton() {
     </button>
   );
 }
-export function PortfolioRecord({ id, view = "setup" }: { id: string; view?: "setup" | "spaces" }) {
+export function PortfolioRecord({ id }: { id: string; view?: "setup" | "spaces" }) {
   const { scope } = useWorkspace();
-  const result = useQuery({
-    queryKey: scope.key("portfolio-record", id),
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/properties/{property_id}", {
+  const result = usePropertyRecord(id);
+  const { hash } = useLocation();
+  const loaded = !!result.data;
+  useEffect(() => {
+    if (!loaded || !hash.startsWith("#rental-")) return;
+    const frame = requestAnimationFrame(() => {
+      const rental = document.getElementById(hash.slice(1));
+      const heading = rental?.querySelector("h4");
+      rental?.scrollIntoView({ block: "start" });
+      heading?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hash, loaded]);
+  const canManageLeases =
+    scope.canWrite &&
+    result.data?.status === "active" &&
+    result.data.spaces.some((space) => space.status === "active");
+  const leaseDrafts = useQuery({
+    queryKey: scope.key("property-rental-lease-drafts", id),
+    enabled:
+      canManageLeases ||
+      !!result.data?.spaces.some((space) => space.currentOccupancy.sourceKind === "lease"),
+    queryFn: async ({ signal }) => {
+      const data = readResult(
+        await api.GET("/api/operator/properties/{subject_id}/overview", {
           signal,
-          params: { path: { property_id: id } },
+          params: { path: { subject_id: id }, query: { section: "leases", sectionLimit: 1 } },
         }),
-      ),
+      );
+      const section = data.sections.leases;
+      if (section?.kind !== "leases" || section.availability !== "available") {
+        throw new Error("Lease actions are temporarily unavailable.");
+      }
+      return section;
+    },
   });
-  const navigate = useNavigate();
-  const location = useLocation();
-  if (result.isPending) return <p role="status">Loading property setup…</p>;
+  if (result.isPending) return <p role="status">Loading property units…</p>;
   if (result.error) return <p role="alert">{result.error.message}</p>;
   const item = result.data;
-  if (view === "spaces") {
-    const summary = item.statusSummary;
-    const unitLabel = propertyUnitsLabel(item.inventoryLayout);
-    const isOfficeSuites = item.inventoryLayout === "office_suites";
-    return (
-      <section aria-label={`Property ${unitLabel.toLowerCase()}`} className="property-spaces">
-        <PageAsOf asOf={item.asOf} priority={1} />
-        {isOfficeSuites && item.status === "active" && (
-          <div className="property-setup-actions" data-status={item.status}>
-            <CommandLinks
-              target={id}
-              keys={["portfolio.space.create"]}
-              title="Suite actions"
-              labels={{ "portfolio.space.create": "Add suite" }}
-              collapsible={false}
-              asButtons
-            />
-          </div>
-        )}
-        {item.spaces.length > 1 && (
-          <dl className="property-space-summary">
-            {[
-              [
-                unitLabel === "Suites" ? "Active suites" : `Active ${unitLabel.toLowerCase()}`,
-                summary.activeSpaceCount,
-              ],
-              ["Occupied", summary.occupiedCount],
-              ["Vacant", summary.vacantCount],
-              [
-                "Needs review",
-                item.spaces.filter((space) => space.attentionReasons.length > 0).length,
-              ],
-              ["Available now", summary.availableNowCount],
-              ["Available later", summary.availableLaterCount],
-            ].map(([name, count]) => (
-              <div key={name}>
-                <dt>{name}</dt>
-                <dd>{count}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        <div className="property-space-grid">
-          {item.spaces.map((space) => (
-            <SpaceRecord
-              key={space.id}
-              space={space}
-              propertyId={id}
-              isOfficeSuites={isOfficeSuites}
-            />
-          ))}
-        </div>
-        {!item.spaces.length && <p>No {unitLabel.toLowerCase()} recorded.</p>}
-      </section>
-    );
-  }
+  const summary = item.statusSummary;
+  const unitLabel = propertyUnitsLabel(item.inventoryLayout);
+  const isOfficeSuites = item.inventoryLayout === "office_suites";
   return (
-    <section aria-label="Property setup" className="context-section property-details">
-      <PageAsOf asOf={item.asOf} priority={1} />
-      <section className="property-details-panel" aria-label="Property information">
+    <section aria-label={`Property ${unitLabel.toLowerCase()}`} className="property-spaces">
+      {isOfficeSuites && item.status === "active" && (
         <div className="property-setup-actions" data-status={item.status}>
           <CommandLinks
             target={id}
-            keys={
-              item.status === "archived"
-                ? ["portfolio.property.restore"]
-                : [
-                    "portfolio.property.patch",
-                    ...(item.inventoryLayout === "office_suites" ? ["portfolio.space.create"] : []),
-                    "portfolio.property.archive",
-                  ]
-            }
-            title="Property actions"
-            labels={{
-              "portfolio.property.patch": "Edit property",
-              "portfolio.space.create": "Add suite",
-            }}
+            keys={["portfolio.space.create"]}
+            title="Suite actions"
+            labels={{ "portfolio.space.create": "Add suite" }}
             collapsible={false}
             asButtons
           />
         </div>
-        <Facts
-          value={{
-            propertyType: statusLabel(item.propertyType),
-            inventoryLayout: statusLabel(item.inventoryLayout),
-            timeZone: item.timeZone,
-            status: statusLabel(item.status),
-          }}
-          fields={["propertyType", "inventoryLayout", "timeZone", "status"]}
-        />
-        {item.notes && <p className="property-details-notes">{item.notes}</p>}
-      </section>
-      {item.inventoryLayout === "office_suites" && (
-        <section className="property-details-panel" aria-label="Suites">
-          <h3>Suites</h3>
-          {item.spaces.length > 0 ? (
-            <div className="property-space-grid">
-              {item.spaces.map((space) => (
-                <article
-                  key={space.id}
-                  className="property-space-card"
-                  aria-label={space.displayName}
-                >
-                  <header className="property-space-header">
-                    <div>
-                      <div className="property-space-title-row">
-                        <h4>{space.displayName}</h4>
-                        {space.status === "active" && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={!scope.canWrite}
-                              onClick={() => {
-                                void navigate(workflowUrl("portfolio.space.patch", id, space.id), {
-                                  state: { returnTo: location.pathname + location.search },
-                                });
-                              }}
-                            >
-                              Edit suite
-                            </button>
-                            <CommandLinks
-                              collapsible={false}
-                              asButtons
-                              target={id}
-                              child={space.id}
-                              keys={["portfolio.space.archive"]}
-                              title={`Actions for ${space.displayName}`}
-                              labels={{ "portfolio.space.archive": "Archive suite" }}
-                            />
-                          </>
-                        )}
-                        {space.status === "archived" && (
-                          <CommandLinks
-                            collapsible={false}
-                            asButtons
-                            target={id}
-                            child={space.id}
-                            keys={["portfolio.space.restore"]}
-                            title="Restore suite"
-                            labels={{ "portfolio.space.restore": "Restore suite" }}
-                          />
-                        )}
-                      </div>
-                      {space.suiteOrFloor && <p>{space.suiteOrFloor}</p>}
-                    </div>
-                    <span className="property-space-lifecycle">{statusLabel(space.status)}</span>
-                  </header>
-                  {space.notes && <p className="property-space-note">{space.notes}</p>}
-                </article>
-              ))}
-            </div>
-          ) : (
-            <p>No suites recorded.</p>
-          )}
-        </section>
       )}
+      {item.spaces.length > 1 && (
+        <dl className="property-space-summary">
+          {[
+            [
+              unitLabel === "Suites" ? "Active suites" : `Active ${unitLabel.toLowerCase()}`,
+              summary.activeSpaceCount,
+            ],
+            ["Occupied", summary.occupiedCount],
+            ["Vacant", summary.vacantCount],
+            [
+              "Needs review",
+              item.spaces.filter((space) => space.attentionReasons.length > 0).length,
+            ],
+            ["Available now", summary.availableNowCount],
+            ["Available later", summary.availableLaterCount],
+          ].map(([name, count]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{count}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {canManageLeases && leaseDrafts.isError && (
+        <p role="status">
+          Lease actions are unavailable.{" "}
+          <button type="button" onClick={() => void leaseDrafts.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      <div className="property-space-grid">
+        {item.spaces.map((space) => (
+          <SpaceRecord
+            key={space.id}
+            space={space}
+            propertyId={id}
+            isOfficeSuites={isOfficeSuites}
+            draftId={
+              (space.currentOccupancy.occupancyStatus === "vacant"
+                ? leaseDrafts.data?.latestDrafts?.[space.id]
+                : undefined) ?? leaseDrafts.data?.pastStartDrafts?.[space.id]
+            }
+            vacancyLeaseStatus={
+              leaseDrafts.data?.vacancyLeases?.[space.currentOccupancy.sourceId ?? ""]
+            }
+          />
+        ))}
+      </div>
+      {!item.spaces.length && <p>No {unitLabel.toLowerCase()} recorded.</p>}
     </section>
   );
 }
@@ -229,10 +171,14 @@ function SpaceRecord({
   space,
   propertyId,
   isOfficeSuites = false,
+  draftId,
+  vacancyLeaseStatus,
 }: {
   space: Space;
   propertyId: string;
   isOfficeSuites?: boolean;
+  draftId?: string;
+  vacancyLeaseStatus?: string;
 }) {
   const { scope } = useWorkspace();
   const navigate = useNavigate();
@@ -244,7 +190,6 @@ function SpaceRecord({
     missing_status_record: "A required status record is missing.",
   };
   const unknownOccupancy = space.currentOccupancy.occupancyStatus === "unknown";
-  const unknownLeasing = space.availability.effectiveStatus === "unknown";
   const manualOccupancy = space.currentOccupancy.sourceKind === "manual";
   const manualLeasing = space.availability.sourceKind === "manual";
   const occupancyNeedsReview = space.attentionReasons.some(
@@ -253,15 +198,26 @@ function SpaceRecord({
   const leasingNeedsReview = space.attentionReasons.some(
     (reason) => reason.code === "availability_unknown",
   );
+  const canContinueDraft = draftId && !hasCurrentLeaseOccupancy(space.currentOccupancy);
+  const readyForLeasing =
+    space.status === "active" &&
+    space.currentOccupancy.occupancyStatus === "vacant" &&
+    space.availability.effectiveStatus === "available_now" &&
+    (manualOccupancy || vacancyLeaseStatus === "ended" || vacancyLeaseStatus === "terminated");
   const otherAttentionReasons = space.attentionReasons.filter(
     (reason) => reason.code !== "occupancy_unknown" && reason.code !== "availability_unknown",
   );
+  const editableStatus = space.status === "active" && otherAttentionReasons.length === 0;
   return (
-    <article className="property-space-card" aria-label={space.displayName}>
+    <article
+      className="property-space-card"
+      id={`rental-${space.id}`}
+      aria-label={space.displayName}
+    >
       <header className="property-space-header">
         <div>
           <div className="property-space-title-row">
-            <h4>{space.displayName}</h4>
+            <h4 tabIndex={-1}>{space.displayName}</h4>
             {isOfficeSuites && space.status === "active" && (
               <>
                 <button
@@ -308,7 +264,6 @@ function SpaceRecord({
         </div>
         <span className="property-space-lifecycle">{statusLabel(space.status)}</span>
       </header>
-      {isOfficeSuites && space.notes && <p className="property-space-note">{space.notes}</p>}
       {otherAttentionReasons.length > 0 && (
         <div className="property-space-attention">
           <div>
@@ -319,20 +274,15 @@ function SpaceRecord({
               ))}
             </ul>
           </div>
-          {space.status === "active" && (
-            <button
-              type="button"
-              disabled={!scope.canWrite}
-              className="property-space-primary"
-              onClick={() => {
-                void navigate(workflowUrl("portfolio.space.classify", space.id), {
-                  state: { returnTo: location.pathname + location.search },
-                });
-              }}
-            >
-              Review status for {space.displayName}
-            </button>
-          )}
+          <Link
+            to={
+              space.currentOccupancy.sourceKind === "lease" && space.currentOccupancy.sourceId
+                ? `/leases/${space.currentOccupancy.sourceId}`
+                : `/coverage/space/${space.id}/occupancy`
+            }
+          >
+            Review status for {space.displayName}
+          </Link>
         </div>
       )}
       <dl className="property-space-status">
@@ -346,7 +296,7 @@ function SpaceRecord({
               <span>
                 {unknownOccupancy ? "Not set" : statusLabel(space.currentOccupancy.occupancyStatus)}
               </span>
-              {space.status === "active" && manualOccupancy && !occupancyNeedsReview && (
+              {editableStatus && manualOccupancy && !occupancyNeedsReview && (
                 <div className="property-space-value-actions">
                   <div className="property-space-occupancy-update">
                     <CommandLinks
@@ -377,16 +327,19 @@ function SpaceRecord({
             {occupancyNeedsReview && (
               <>
                 <span className="property-space-note">{attentionLabels.occupancy_unknown}</span>
-                {space.status === "active" && manualOccupancy && (
+                {editableStatus && manualOccupancy && (
                   <div className="property-space-callout-action">
                     <button
                       type="button"
                       disabled={!scope.canWrite}
                       className="property-space-primary"
                       onClick={() => {
-                        void navigate(workflowUrl("portfolio.occupancy.change", space.id), {
-                          state: { returnTo: location.pathname + location.search },
-                        });
+                        void navigate(
+                          `${workflowUrl("portfolio.space.classify", space.id)}&axis=occupancy`,
+                          {
+                            state: { returnTo: location.pathname + location.search },
+                          },
+                        );
                       }}
                     >
                       Set occupancy
@@ -397,18 +350,32 @@ function SpaceRecord({
             )}
             {space.currentOccupancy.sourceKind === "lease" && (
               <p className="property-space-note">
-                From active lease
+                {vacancyLeaseStatus
+                  ? `${leaseStatusLabel(vacancyLeaseStatus)} lease recorded this vacancy`
+                  : "Occupancy recorded by lease"}
                 {space.currentOccupancy.sourceId && (
                   <>
                     {" · "}
                     <Link
                       className="property-space-lease"
-                      to={`/leases/${space.currentOccupancy.sourceId}`}
+                      to={`/leases/${space.currentOccupancy.sourceId}${space.currentOccupancy.occupancyStatus === "vacant" ? "#move-out" : ""}`}
                     >
-                      View lease
+                      {space.currentOccupancy.occupancyStatus === "vacant"
+                        ? "Review recorded move-out"
+                        : "View lease"}
                     </Link>
                   </>
                 )}
+              </p>
+            )}
+            <span className="property-space-note">
+              Since {formatDate(space.currentOccupancy.startsOn)}
+              {manualOccupancy && " · Recorded manually"}
+            </span>
+            {vacancyLeaseStatus === "executed" && (
+              <p className="property-space-note">
+                Move-out is recorded. End the prior lease or complete its termination before signing
+                a new lease for this rental.
               </p>
             )}
           </dd>
@@ -421,9 +388,20 @@ function SpaceRecord({
           <dd>
             <div className="property-space-value-row">
               <span>
-                {unknownLeasing ? "Not set" : statusLabel(space.availability.effectiveStatus)}
+                {space.availability.availableOn &&
+                space.availability.effectiveStatus === "available_now"
+                  ? "Available since "
+                  : availabilityText(space.availability.effectiveStatus)}
+                {space.availability.availableOn && (
+                  <>
+                    {space.availability.effectiveStatus === "available_on" ? " · From " : ""}
+                    <time dateTime={space.availability.availableOn}>
+                      {formatDate(space.availability.availableOn)}
+                    </time>
+                  </>
+                )}
               </span>
-              {space.status === "active" && manualLeasing && !leasingNeedsReview && (
+              {editableStatus && manualLeasing && !leasingNeedsReview && (
                 <button
                   type="button"
                   disabled={!scope.canWrite}
@@ -434,14 +412,16 @@ function SpaceRecord({
                     });
                   }}
                 >
-                  Change availability
+                  {space.availability.effectiveStatus === "available_on"
+                    ? "Change opening date"
+                    : "Change availability"}
                 </button>
               )}
             </div>
             {leasingNeedsReview && (
               <>
                 <span className="property-space-note">{attentionLabels.availability_unknown}</span>
-                {space.status === "active" && manualLeasing && (
+                {editableStatus && manualLeasing && (
                   <div className="property-space-callout-action">
                     <button
                       type="button"
@@ -459,24 +439,76 @@ function SpaceRecord({
                 )}
               </>
             )}
-            {space.availability.effectiveStatus === "available_on" &&
-              space.availability.availableOn && (
-                <time className="property-space-date" dateTime={space.availability.availableOn}>
-                  {formatDate(space.availability.availableOn)}
-                </time>
-              )}
+            {!manualLeasing && (
+              <p className="property-space-note">
+                {space.availability.sourceKind === "lease" && space.availability.sourceId ? (
+                  <Link to={`/leases/${space.availability.sourceId}`}>
+                    Review the lease that manages availability
+                  </Link>
+                ) : (
+                  "Availability is managed by the listing source."
+                )}
+              </p>
+            )}
             {space.availability.note && (
               <span className="property-space-note">{space.availability.note}</span>
             )}
-            {space.availability.recordedStatus !== space.availability.effectiveStatus && (
-              <span className="property-space-note">
-                Saved availability: {statusLabel(space.availability.recordedStatus)}
-              </span>
-            )}
+            <History
+              kind="space_availability"
+              id={space.id}
+              summary="Availability history"
+              snapshotFields={["availabilityStatus", "availableOn", "note", "sourceKind"]}
+            />
           </dd>
         </div>
       </dl>
       {space.notes && <p className="property-space-note">{space.notes}</p>}
+      {scope.canWrite && space.status === "active" && canContinueDraft && (
+        <div className="property-space-callout-action">
+          <Link
+            className="button-link"
+            to={`/leases/${draftId}`}
+            state={{ returnTo: location.pathname + location.search }}
+          >
+            Continue draft
+          </Link>
+        </div>
+      )}
+      {scope.canWrite && readyForLeasing && !draftId && (
+        <Link to={`/properties/${propertyId}/leases`}>Go to Leases to start a draft</Link>
+      )}
+      <details>
+        <summary>Occupancy history</summary>
+        <History
+          kind="space_occupancy"
+          id={space.currentOccupancy.id}
+          summary="Current occupancy changes and reasons"
+        />
+        {!!space.occupancyHistory?.length && (
+          <ul>
+            {space.occupancyHistory.map((period) => (
+              <li key={period.id}>
+                <strong>{statusLabel(period.occupancyStatus)}</strong> from{" "}
+                {formatDate(period.startsOn)}
+                {period.endsOn && ` until ${formatDate(period.endsOn)}`}
+                {" · "}
+                {period.sourceKind === "lease" && period.sourceId ? (
+                  <Link to={`/leases/${period.sourceId}`}>Recorded by lease</Link>
+                ) : (
+                  "Recorded manually"
+                )}
+                {period.recordState !== "valid" && ` · ${statusLabel(period.recordState)}`}
+                {period.note && <p>{period.note}</p>}
+                <History
+                  kind="space_occupancy"
+                  id={period.id}
+                  summary="Recorded changes and reasons"
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
       {space.scheduledOccupancyTimeline.length > 0 && (
         <section className="property-space-scheduled" aria-label="Scheduled occupancy">
           <h5>Scheduled occupancy</h5>
@@ -493,9 +525,17 @@ function SpaceRecord({
                 )}
               </p>
               {period.note && <p className="property-space-note">{period.note}</p>}
+              {period.sourceKind === "manual" &&
+                period !== space.scheduledOccupancyTimeline.at(-1) && (
+                  <p className="property-space-note">
+                    Review the later transition on{" "}
+                    {formatDate(space.scheduledOccupancyTimeline.at(-1)!.startsOn)} before changing
+                    this entry.
+                  </p>
+                )}
               {period.sourceKind === "lease" && (
                 <p className="property-space-note">
-                  From active lease
+                  Occupancy scheduled by lease
                   {period.sourceId && (
                     <>
                       {" · "}
@@ -506,21 +546,19 @@ function SpaceRecord({
                   )}
                 </p>
               )}
-              {space.status === "active" && period.sourceKind === "manual" && (
-                <CommandLinks
-                  collapsible={false}
-                  asButtons
-                  target={space.id}
-                  child={period.id}
-                  keys={[
-                    "portfolio.occupancy.cancel",
-                    "portfolio.occupancy.replace",
-                    "portfolio.occupancy.reschedule",
-                    "portfolio.occupancy.correct",
-                  ]}
-                  title={`Scheduled transition ${period.startsOn}`}
-                />
-              )}
+              {editableStatus &&
+                period.sourceKind === "manual" &&
+                period === space.scheduledOccupancyTimeline.at(-1) && (
+                  <CommandLinks
+                    collapsible={false}
+                    asButtons
+                    target={space.id}
+                    child={period.id}
+                    keys={["portfolio.occupancy.reschedule", "portfolio.occupancy.cancel"]}
+                    title={`Scheduled transition ${period.startsOn}`}
+                    labels={{ "portfolio.occupancy.reschedule": "Edit scheduled occupancy" }}
+                  />
+                )}
             </article>
           ))}
         </section>
@@ -631,19 +669,91 @@ export function PortfolioCommand() {
           ownerships: [{ ownerKind: "local_operator" }],
         }
       : { ...source.data?.initial };
-  if (definition.formKey === "portfolio.occupancy.correct") {
-    const space = source.data?.space;
-    const period =
-      space && space.currentOccupancy.id === child
-        ? space.currentOccupancy
-        : space?.scheduledOccupancyTimeline.find((item) => item.id === child);
-    if (!completed && !period)
+  const space = source.data?.space;
+  const changingLeasing = definition.formKey === "portfolio.availability.change";
+  const savedAvailability = space?.availability;
+  const retainedOpeningDate =
+    changingLeasing && savedAvailability?.recordedStatus === "available_on"
+      ? (savedAvailability.availableOn ?? undefined)
+      : undefined;
+  if (changingLeasing && space && savedAvailability) {
+    // A resumed form takes precedence over these new-editor defaults.
+    if (
+      (!resume || recovery.data?.status === "active") &&
+      !completed &&
+      (space.status !== "active" || savedAvailability.sourceKind !== "manual")
+    ) {
       return (
         <>
-          <ParentBackLink to={space ? `/properties/${space.propertyId}/units` : "/properties"} />
+          <ParentBackLink to={`/properties/${space.propertyId}/units#rental-${space.id}`} />
+          <p role="status">
+            {space.status !== "active" ? (
+              "Restore this rental before changing its availability."
+            ) : savedAvailability.sourceKind === "lease" && savedAvailability.sourceId ? (
+              <Link to={`/leases/${savedAvailability.sourceId}`}>
+                Review availability on the owning lease
+              </Link>
+            ) : (
+              "The listing source manages this rental’s availability."
+            )}
+          </p>
+        </>
+      );
+    }
+    if (savedAvailability.recordedStatus !== "unknown")
+      initial.availabilityStatus = savedAvailability.recordedStatus;
+    if (retainedOpeningDate) initial.availableOn = retainedOpeningDate;
+    if (savedAvailability.note) initial.note = savedAvailability.note;
+  }
+  if (
+    definition.formKey === "portfolio.space.classify" &&
+    space &&
+    params.get("axis") === "occupancy"
+  ) {
+    initial.occupancy = { effectiveOn: space.effectiveLocalDate };
+  }
+  if (definition.formKey === "portfolio.occupancy.reschedule" && space) {
+    const period = space.scheduledOccupancyTimeline.at(-1);
+    if (
+      !resume &&
+      !completed &&
+      (!period ||
+        period.id !== child ||
+        period.sourceKind !== "manual" ||
+        space.status !== "active")
+    ) {
+      return (
+        <>
+          <ParentBackLink to={`/properties/${space.propertyId}/units#rental-${space.id}`} />
           <p role="alert">
-            This occupancy period is no longer available. Choose a period from the rental’s
-            occupancy history.
+            Only the latest scheduled manual occupancy can be edited. Review the rental’s scheduled
+            occupancy to continue.
+          </p>
+        </>
+      );
+    }
+    if (period?.id === child && period)
+      Object.assign(initial, {
+        occupancyStatus: period.occupancyStatus,
+        effectiveOn: period.startsOn,
+        note: period.note ?? "",
+      });
+  }
+  if (definition.formKey === "portfolio.occupancy.correct") {
+    const period = space?.currentOccupancy.id === child ? space?.currentOccupancy : undefined;
+    if (
+      !completed &&
+      !resume &&
+      (!period || period.sourceKind !== "manual" || space?.status !== "active")
+    )
+      return (
+        <>
+          <ParentBackLink
+            to={space ? `/properties/${space.propertyId}/units#rental-${space.id}` : "/properties"}
+          />
+          <p role="alert">
+            Only the current manual occupancy record can be corrected. Open the rental to review its
+            current status and occupancy history.
           </p>
         </>
       );
@@ -655,14 +765,23 @@ export function PortfolioCommand() {
       item.partyId && item.party ? [{ id: item.partyId, label: item.party.displayName }] : [],
     ) ?? [];
   const classifying = definition.formKey === "portfolio.space.classify";
-  const changingLeasing = definition.formKey === "portfolio.availability.change";
   const changingOccupancy = definition.formKey === "portfolio.occupancy.change";
+  const otherOccupancyCommand = [
+    "portfolio.occupancy.cancel",
+    "portfolio.occupancy.replace",
+    "portfolio.occupancy.reschedule",
+    "portfolio.occupancy.correct",
+  ].includes(definition.formKey);
   const statusCommand = classifying || changingLeasing || changingOccupancy;
+  const creatingRental = definition.formKey === "portfolio.space.create";
   const editingRental = definition.formKey === "portfolio.space.patch";
+  const archivingRental = definition.formKey === "portfolio.space.archive";
+  const restoringRental = definition.formKey === "portfolio.space.restore";
   const editingProperty = definition.formKey === "portfolio.property.patch";
   const creatingProperty = definition.formKey === "portfolio.property.create";
+  const archivingProperty = definition.formKey === "portfolio.property.archive";
+  const restoringProperty = definition.formKey === "portfolio.property.restore";
   const changingOwners = definition.formKey === "portfolio.ownerships.replace";
-  const archivingRental = definition.formKey === "portfolio.space.archive";
   const selectedUnit =
     source.data?.space ?? source.data?.property?.spaces.find((item) => item.id === child);
   const unit = selectedUnit ? rentableUnitLabel(selectedUnit.spaceKind) : "suite";
@@ -672,6 +791,7 @@ export function PortfolioCommand() {
     "portfolio.space.archive": `Archive ${unit}`,
     "portfolio.space.restore": `Restore ${unit}`,
     "portfolio.space.classify": `Classify ${unit}`,
+    "portfolio.occupancy.reschedule": "Edit scheduled occupancy",
   };
   const formDefinition =
     changingLeasing || changingOccupancy
@@ -698,12 +818,46 @@ export function PortfolioCommand() {
                   }),
               note: definition.schema.properties!.note,
               ...definition.schema.properties,
+              ...(changingLeasing && {
+                availabilityStatus: {
+                  ...definition.schema.properties?.availabilityStatus,
+                  enum: editableAvailability,
+                },
+              }),
             },
           },
         }
-      : unitCommandTitles[definition.formKey]
-        ? { ...definition, title: unitCommandTitles[definition.formKey] }
-        : definition;
+      : classifying
+        ? {
+            ...definition,
+            title: unitCommandTitles[definition.formKey],
+            schema: {
+              ...definition.schema,
+              properties: {
+                ...definition.schema.properties,
+                availability: {
+                  ...definition.schema.properties?.availability,
+                  anyOf: definition.schema.properties?.availability.anyOf?.map((option) =>
+                    option.properties?.availabilityStatus
+                      ? {
+                          ...option,
+                          properties: {
+                            ...option.properties,
+                            availabilityStatus: {
+                              ...option.properties.availabilityStatus,
+                              enum: editableAvailability,
+                            },
+                          },
+                        }
+                      : option,
+                  ),
+                },
+              },
+            },
+          }
+        : unitCommandTitles[definition.formKey]
+          ? { ...definition, title: unitCommandTitles[definition.formKey] }
+          : definition;
   return (
     <div
       className={
@@ -711,8 +865,15 @@ export function PortfolioCommand() {
           ? "space-status-command ownership-command"
           : editingProperty || creatingProperty
             ? `space-status-command property-edit-command${creatingProperty ? " property-create-command" : ""}`
-            : statusCommand || editingRental || archivingRental
-              ? `space-status-command${archivingRental ? " space-archive-command space-status-single-form" : editingRental ? " space-edit-command space-status-single-form" : changingLeasing ? " space-leasing-command space-status-single-form" : changingOccupancy ? " space-occupancy-command space-status-single-form" : ""}`
+            : statusCommand ||
+                otherOccupancyCommand ||
+                creatingRental ||
+                editingRental ||
+                archivingRental ||
+                restoringRental ||
+                archivingProperty ||
+                restoringProperty
+              ? `space-status-command${archivingRental || archivingProperty ? " space-archive-command space-status-single-form" : creatingRental || editingRental || restoringRental || restoringProperty ? " space-edit-command space-status-single-form" : changingLeasing ? " space-leasing-command space-status-single-form" : changingOccupancy || otherOccupancyCommand ? " space-occupancy-command space-status-single-form" : ""}`
               : undefined
       }
     >
@@ -737,9 +898,36 @@ export function PortfolioCommand() {
               </section>
             </>
           )}
-          {editingProperty && source.data?.property && (
+          {(editingProperty || archivingProperty || restoringProperty) && source.data?.property && (
             <>
               <ParentBackLink to={`/properties/${source.data.property.id}/overview`}>
+                ← Back to {source.data.property.displayName}
+              </ParentBackLink>
+              <section className="property-edit-context" aria-label="Selected property">
+                <h2>{source.data.property.displayName}</h2>
+                {archivingProperty && (
+                  <div className="space-archive-notice">
+                    <p>
+                      Archiving hides this property from active views while preserving all leases,
+                      rent, expense, and maintenance history.
+                    </p>
+                    <p>End active leases and clear scheduled occupancy changes before archiving.</p>
+                  </div>
+                )}
+                {restoringProperty && (
+                  <div className="space-archive-notice">
+                    <p>
+                      Restoring returns this property to active views with its existing history
+                      intact.
+                    </p>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+          {creatingRental && source.data?.property && (
+            <>
+              <ParentBackLink to={`/properties/${source.data.property.id}/units`}>
                 ← Back to {source.data.property.displayName}
               </ParentBackLink>
               <section className="property-edit-context" aria-label="Selected property">
@@ -747,33 +935,37 @@ export function PortfolioCommand() {
               </section>
             </>
           )}
-          {(editingRental || archivingRental) && source.data?.property && selectedUnit && (
-            <>
-              <ParentBackLink to={`/properties/${source.data.property.id}/units`}>
-                ← Back to {source.data.property.displayName}
-              </ParentBackLink>
-              <section
-                className="space-classification-context"
-                aria-label="Selected property and rental"
-              >
-                <p className="space-classification-property">{source.data.property.displayName}</p>
-                <h2>{selectedUnit.displayName}</h2>
-                {archivingRental && (
-                  <div className="space-archive-notice">
-                    <p>
-                      The property and its other suites remain active. This suite’s history stays
-                      available.
-                    </p>
-                    <p>
-                      Wait until any occupant moves out and cancel scheduled occupancy changes
-                      before archiving. To retire the last active suite, archive the property.
-                    </p>
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-          {statusCommand && source.data?.space && (
+          {(editingRental || archivingRental || restoringRental) &&
+            source.data?.property &&
+            selectedUnit && (
+              <>
+                <ParentBackLink to={`/properties/${source.data.property.id}/units`}>
+                  ← Back to {source.data.property.displayName}
+                </ParentBackLink>
+                <section
+                  className="space-classification-context"
+                  aria-label="Selected property and rental"
+                >
+                  <p className="space-classification-property">
+                    {source.data.property.displayName}
+                  </p>
+                  <h2>{selectedUnit.displayName}</h2>
+                  {archivingRental && (
+                    <div className="space-archive-notice">
+                      <p>
+                        The property and its other suites remain active. This suite’s history stays
+                        available.
+                      </p>
+                      <p>
+                        Wait until any occupant moves out and cancel scheduled occupancy changes
+                        before archiving. To retire the last active suite, archive the property.
+                      </p>
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+          {(statusCommand || otherOccupancyCommand) && source.data?.space && (
             <>
               <ParentBackLink to={`/properties/${source.data.space.propertyId}/units`}>
                 ← Back to {source.data.property?.displayName ?? "property"}
@@ -784,26 +976,51 @@ export function PortfolioCommand() {
               >
                 <p className="space-classification-property">{source.data.property?.displayName}</p>
                 <h2>{source.data.space.displayName}</h2>
-                <dl>
-                  <div>
-                    <dt>Current occupancy</dt>
-                    <dd>{statusLabel(source.data.space.currentOccupancy.occupancyStatus)}</dd>
-                  </div>
-                  <div>
-                    <dt>Current availability</dt>
-                    <dd>{statusLabel(source.data.space.availability.effectiveStatus)}</dd>
-                    {source.data.space.availability.effectiveStatus === "available_on" &&
-                      source.data.space.availability.availableOn && (
-                        <dd>
-                          <time dateTime={source.data.space.availability.availableOn}>
-                            {formatDate(source.data.space.availability.availableOn)}
-                          </time>
-                        </dd>
-                      )}
-                  </div>
-                </dl>
+                {statusCommand && (
+                  <dl>
+                    <div>
+                      <dt>Current occupancy</dt>
+                      <dd>{statusLabel(source.data.space.currentOccupancy.occupancyStatus)}</dd>
+                    </div>
+                    <div>
+                      <dt>Current availability</dt>
+                      <dd>
+                        {availabilityText(
+                          source.data.space.availability.effectiveStatus,
+                          source.data.space.availability.availableOn,
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                )}
                 {changingOccupancy && source.data.space.currentOccupancy.sourceKind === "lease" && (
                   <p>Use Leasing to change occupancy recorded by a lease.</p>
+                )}
+                {changingOccupancy && source.data.space.currentOccupancy.sourceKind !== "lease" && (
+                  <p className="field-hint">
+                    Each rental can have one occupancy transition per day. Choose a future date to
+                    schedule a change.
+                    {source.data.space.currentOccupancy.startsOn ===
+                      source.data.space.effectiveLocalDate &&
+                      " Today already has an occupancy record."}
+                    {source.data.space.currentOccupancy.startsOn ===
+                      source.data.space.effectiveLocalDate &&
+                      source.data.space.currentOccupancy.occupancyStatus !== "unknown" && (
+                        <>
+                          {" "}
+                          <Link
+                            to={workflowUrl(
+                              "portfolio.occupancy.correct",
+                              source.data.space.id,
+                              source.data.space.currentOccupancy.id,
+                            )}
+                          >
+                            Correct today’s recorded occupancy
+                          </Link>{" "}
+                          if the entry was wrong.
+                        </>
+                      )}
+                  </p>
                 )}
               </section>
             </>
@@ -812,9 +1029,14 @@ export function PortfolioCommand() {
             <ParentBackLink to="/properties">← Back to Properties</ParentBackLink>
           )}
           {!statusCommand &&
+            !otherOccupancyCommand &&
+            !creatingRental &&
             !editingRental &&
             !archivingRental &&
+            !restoringRental &&
             !editingProperty &&
+            !archivingProperty &&
+            !restoringProperty &&
             !changingOwners &&
             !creatingProperty &&
             (source.data?.property || selectedUnit) && (
@@ -826,24 +1048,57 @@ export function PortfolioCommand() {
                 <h2>{selectedUnit?.displayName ?? source.data?.property?.displayName}</h2>
               </section>
             )}
-          {source.data?.space && (
-            <>
-              <PageAsOf asOf={source.data.space.asOf} />
-              {statusCommand && (
-                <p className="space-classification-date">
-                  {classifying ? "Classification takes effect today" : "Property-local date"}:{" "}
-                  {formatDate(source.data.space.effectiveLocalDate)} ·{" "}
-                  {source.data.property?.timeZone}.
-                </p>
-              )}
-            </>
+          {source.data?.space && statusCommand && (
+            <p className="space-classification-date">
+              {classifying ? "Classification takes effect today" : "Property-local date"}:{" "}
+              {formatDate(source.data.space.effectiveLocalDate)} · {source.data.property?.timeZone}.
+            </p>
           )}
         </>
       )}
       <CommandLoader
         onSaved={onSaved}
         definition={formDefinition}
+        retainedOpeningDate={retainedOpeningDate}
+        renderContext={
+          changingLeasing && space
+            ? (values) => {
+                const choice =
+                  typeof values.availabilityStatus === "string" ? values.availabilityStatus : "";
+                const date = typeof values.availableOn === "string" ? values.availableOn : null;
+                if (!choice || (choice === "available_on" && !date)) return null;
+                if (
+                  choice === "available_on" &&
+                  date &&
+                  date < space.effectiveLocalDate &&
+                  date !== retainedOpeningDate
+                )
+                  return null;
+                const result =
+                  choice === "available_on" && date && date <= space.effectiveLocalDate
+                    ? "available_now"
+                    : choice;
+                return (
+                  <p>
+                    After saving:{" "}
+                    {availabilityText(
+                      result,
+                      choice === "available_on" && date !== space.effectiveLocalDate ? date : null,
+                    )}
+                    .
+                  </p>
+                );
+              }
+            : undefined
+        }
         propertyTimeZone={source.data?.property?.timeZone}
+        portfolioLocalDate={statusCommand ? space?.effectiveLocalDate : undefined}
+        rentalKind={unit}
+        submitLabel={
+          definition.formKey === "portfolio.occupancy.reschedule"
+            ? "Save scheduled occupancy"
+            : undefined
+        }
         sourceId={target}
         childId={child}
         revision={source.data?.revision ?? 0}
@@ -851,10 +1106,12 @@ export function PortfolioCommand() {
         choices={{ partyId: owners }}
         returnTo={
           source.data?.space
-            ? `/properties/${source.data.space.propertyId}/units`
-            : (editingProperty || changingOwners) && source.data?.property
+            ? `/properties/${source.data.space.propertyId}/units${changingLeasing ? `#rental-${source.data.space.id}` : ""}`
+            : (editingProperty || archivingProperty || restoringProperty || changingOwners) &&
+                source.data?.property
               ? `/properties/${source.data.property.id}/overview`
-              : (editingRental || archivingRental) && source.data?.property
+              : (creatingRental || editingRental || archivingRental || restoringRental) &&
+                  source.data?.property
                 ? `/properties/${source.data.property.id}/units`
                 : undefined
         }

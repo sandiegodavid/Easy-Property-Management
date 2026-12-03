@@ -19,14 +19,8 @@ import { expect, test, type Page } from "@playwright/test";
 // expenses, nine funded security deposits and no scheduled checks. Settlement
 // counts are stable over time; timeliness states are not asserted.
 
-const MONEY_TABS = ["Rent", "Expenses", "Deposits", "Reporting"];
-const RENT_TABS = [
-  "Rent due",
-  "Received payments",
-  "Late fees",
-  "Scheduled checks",
-  "Owner-reported rent",
-];
+const MONEY_TABS = ["Rent", "Expenses", "Deposits", "Reports"];
+const RENT_TABS = ["Rent periods", "Late fees", "Scheduled checks", "Owner-reported rent"];
 
 function moneyViews(page: Page) {
   return page.getByRole("navigation", { name: "Money views", exact: true });
@@ -52,9 +46,11 @@ test("money workspace shows its views and rent filters", async ({ page }) => {
     "page",
   );
   const records = page.getByRole("region", { name: "Rent records", exact: true });
+  await expect(records.getByRole("combobox", { name: "Due status", exact: true })).toBeVisible();
   await expect(
     records.getByRole("combobox", { name: "Payment status", exact: true }),
   ).toBeVisible();
+  await records.getByText("More filters", { exact: true }).click();
   await expect(
     records.getByRole("combobox", { name: "Payment timing", exact: true }),
   ).toBeVisible();
@@ -120,7 +116,7 @@ test("birch townhome shows its rent expectations including unpaid current month"
   await page.getByLabel("Money through").fill(dueTo);
   await page.getByRole("link", { name: "View transactions", exact: true }).click();
   await expect(page).toHaveURL(`/money?${new URLSearchParams({ propertyId, dueFrom, dueTo })}`);
-  await expect(page.getByText(/Showing this property.s records./)).toBeVisible(); // regex, non-exact: the notice shares its paragraph with a Remove-filter button, and the source uses a curly apostrophe.
+  await expect(page.getByRole("button", { name: "Clear filters", exact: true })).toBeVisible();
   const context = page.getByRole("region", { name: "Property context", exact: true });
   await expect(
     context.getByRole("link", { name: "Birch Townhome — Rent Follow-up", exact: true }),
@@ -148,12 +144,12 @@ test("willow house prepayment is a paid future expectation", async ({ page }) =>
   await expect(rent.getByRole("article")).toHaveCount(2);
   await expect(rent.getByText("USD 2,350.00", { exact: true }).first()).toBeVisible();
 
-  await rentViews(page).getByRole("link", { name: "Received payments", exact: true }).click();
-  await expect(page).toHaveURL(/tab=receipts/);
-  const receipts = page.getByRole("region", { name: "Received rent records", exact: true });
-  await expect(receipts.getByRole("article")).toHaveCount(2);
-  await expect(receipts.locator("article h4 a time")).toHaveCount(2);
-  await expect(receipts.locator("article time")).toHaveCount(2);
+  await rent.getByRole("article").getByRole("link").first().click();
+  await page
+    .getByRole("region", { name: "Applied payments", exact: true })
+    .getByRole("link", { name: "View receipt", exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "Rent payment", exact: true })).toBeVisible();
 });
 
 test("expenses tab lists the seeded paid expenses", async ({ page }) => {

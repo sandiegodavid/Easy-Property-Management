@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -44,12 +47,25 @@ class SQLiteInspectionUnitOfWork:
         space_time_zones=None,
         lease_context_reader=None,
         file_link_reader=None,
+        lease_locations=None,
     ) -> None:
         self.engine = create_sqlite_engine(database)
         self.recorder = recorder
         self._space_time_zones = space_time_zones
         self._lease_context_reader = lease_context_reader
         self._file_link_reader = file_link_reader
+        self._lease_locations = lease_locations
+
+    def read(self, operation: Callable[[Any], Result]) -> Result:
+        with self.engine.connect() as connection, connection.begin():
+            return operation(
+                _Transaction(
+                    connection,
+                    self.recorder,
+                    lease_context_reader=self._lease_context_reader,
+                    file_link_reader=self._file_link_reader,
+                )
+            )
 
     def write(self, operation: Callable[[Any], Result]) -> Result:
         try:
@@ -76,6 +92,112 @@ class SQLiteInspectionUnitOfWork:
                     "The inspection changed concurrently; reload it and try again."
                 ) from error
             raise
+
+    def work_page(self, *, property_id, space_id, cursor, limit, as_of):
+        if self._lease_locations is None:
+            raise RuntimeError("Inspection lease locations are unavailable.")
+        lease = self._lease_locations.locations()
+        report = ConditionReportModel.__table__
+        comparisons = ConditionComparisonModel.__table__
+
+        def report_id(kind, status):
+            return (
+                select(report.c.id)
+                .where(
+                    report.c.lease_id == lease.c.lease_id,
+                    report.c.report_kind == kind,
+                    report.c.status == status,
+                )
+                .order_by(report.c.created_at.desc(), report.c.id)
+                .limit(1)
+                .correlate(lease)
+                .scalar_subquery()
+            )
+
+        def base(kind, action, report_id, on):
+            query = (
+                select(
+                    (lease.c.lease_id + ":" + kind).label("key"),
+                    lease.c.lease_id.label("leaseId"),
+                    lease.c.property_name.label("propertyName"),
+                    lease.c.rental_name.label("rentalName"),
+                    literal(kind).label("kind"),
+                    action.label("action"),
+                    report_id.label("reportId"),
+                    on.label("date"),
+                )
+                .select_from(lease)
+                .where(
+                    lease.c.lease_status.in_(("executed", "ended", "terminated")),
+                    lease.c.property_state == "active",
+                )
+            )
+            if property_id:
+                query = query.where(lease.c.property_id == property_id)
+            if space_id:
+                query = query.where(lease.c.space_id == space_id)
+            return query
+
+        pre = report_id("pre_move_in", "finalized")
+        post = report_id("post_move_out", "finalized")
+        drafts = []
+        for kind, final, boundary, relevant in (
+            (
+                "pre_move_in",
+                pre,
+                lease.c.occupancy_starts_on,
+                and_(
+                    lease.c.lease_status == "executed",
+                    lease.c.occupancy_starts_on
+                    <= func.inspection_local_day(lease.c.time_zone, as_of),
+                ),
+            ),
+            (
+                "post_move_out",
+                post,
+                lease.c.actual_move_out_on,
+                lease.c.actual_move_out_on.is_not(None),
+            ),
+        ):
+            draft = report_id(kind, "draft")
+            drafts.append(
+                base(
+                    kind,
+                    case((draft.is_not(None), "continue"), else_="start"),
+                    draft,
+                    boundary,
+                ).where(or_(draft.is_not(None), and_(final.is_(None), relevant)))
+            )
+
+        reviewed = (
+            select(comparisons.c.id)
+            .where(
+                comparisons.c.lease_id == lease.c.lease_id,
+                comparisons.c.pre_report_id == pre,
+                comparisons.c.post_report_id == post,
+            )
+            .correlate(lease)
+            .exists()
+        )
+        review = base(
+            "comparison", literal("review"), literal(None), lease.c.actual_move_out_on
+        ).where(pre.is_not(None), post.is_not(None), ~reviewed)
+        work = drafts[0].union_all(drafts[1], review).subquery()
+        query = select(work).order_by(work.c.key).limit(limit + 1)
+        if cursor:
+            query = query.where(work.c.key > cursor)
+        with self.engine.connect() as connection:
+            connection.connection.driver_connection.create_function(
+                "inspection_local_day",
+                2,
+                _inspection_local_day,
+                deterministic=True,
+            )
+            rows = [dict(row) for row in connection.execute(query).mappings()]
+        return {
+            "items": rows[:limit],
+            "nextCursor": rows[limit - 1]["key"] if len(rows) > limit else None,
+        }
 
     def command_lookup(self, *, operation_id=None, idempotency_key=None):
         model = InspectionCommandOperationModel
@@ -299,6 +421,7 @@ class _Transaction:
             self.connection.execute(
                 select(
                     ConditionObservationModel.id.label("observation_id"),
+                    ConditionReportModel.id.label("report_id"),
                     ConditionReportModel.lease_id,
                     ConditionReportModel.space_id,
                     ConditionReportModel.report_kind,
@@ -318,21 +441,13 @@ class _Transaction:
             .first()
         )
 
-    def has_evidence(self, report_id):
-        if self._file_link_reader is None:
-            return False
-        obs_ids = list(
-            self.connection.execute(
-                select(ConditionObservationModel.id)
-                .join(
-                    ConditionAreaModel,
-                    ConditionAreaModel.id == ConditionObservationModel.condition_area_id,
-                )
-                .where(ConditionAreaModel.condition_report_id == report_id)
-            ).scalars()
-        )
-        return self._file_link_reader.has_active_link_for_any(
-            self.connection, "condition_observation", obs_ids
+    def observations_have_evidence(self, observation_ids):
+        return bool(
+            observation_ids
+            and self._file_link_reader
+            and self._file_link_reader.has_active_link_for_any(
+                self.connection, "condition_observation", sorted(observation_ids)
+            )
         )
 
     def acknowledgments(self, report_id):
@@ -352,6 +467,80 @@ class _Transaction:
             ConditionComparisonModel.lease_id == lease_id,
             ConditionComparisonModel.created_at,
         )
+
+    def evidence_choices(self, lease_id, kind, include_historical, cursor, limit):
+        report = ConditionReportModel.__table__
+        observation = ConditionObservationModel.__table__
+        area = ConditionAreaModel.__table__
+        if kind == "observation":
+            record_id, when = observation.c.id, observation.c.observed_on
+            active = report.c.status == "finalized"
+            statement = (
+                select(
+                    record_id,
+                    when.label("on"),
+                    area.c.display_name.label("areaName"),
+                    observation.c.item_name.label("itemName"),
+                    report.c.status.label("status"),
+                    observation.c.condition_state.label("condition"),
+                )
+                .select_from(
+                    observation.join(area, observation.c.condition_area_id == area.c.id).join(
+                        report, area.c.condition_report_id == report.c.id
+                    )
+                )
+                .where(
+                    report.c.lease_id == lease_id, report.c.status.in_(("finalized", "superseded"))
+                )
+            )
+        else:
+            comparison = ConditionComparisonModel.__table__
+            pre, post = report.alias("pre_report"), report.alias("post_report")
+            before, after = observation.alias("pre_item"), observation.alias("post_item")
+            before_area, after_area = area.alias("pre_area"), area.alias("post_area")
+            record_id, when = comparison.c.id, post.c.walkthrough_on
+            active = and_(pre.c.status == "finalized", post.c.status == "finalized")
+            statement = (
+                select(
+                    record_id,
+                    when.label("on"),
+                    func.coalesce(after_area.c.display_name, before_area.c.display_name).label(
+                        "areaName"
+                    ),
+                    func.coalesce(after.c.item_name, before.c.item_name).label("itemName"),
+                    case((active, "finalized"), else_="superseded").label("status"),
+                    comparison.c.comparison_state.label("condition"),
+                )
+                .select_from(
+                    comparison.join(pre, comparison.c.pre_report_id == pre.c.id)
+                    .join(post, comparison.c.post_report_id == post.c.id)
+                    .outerjoin(before, comparison.c.pre_observation_id == before.c.id)
+                    .outerjoin(after, comparison.c.post_observation_id == after.c.id)
+                    .outerjoin(before_area, before.c.condition_area_id == before_area.c.id)
+                    .outerjoin(after_area, after.c.condition_area_id == after_area.c.id)
+                )
+                .where(comparison.c.lease_id == lease_id)
+            )
+        if not include_historical:
+            statement = statement.where(active)
+        if cursor is not None:
+            on, after_id = cursor
+            statement = statement.where(or_(when < on, and_(when == on, record_id < after_id)))
+        return (
+            self.connection.execute(statement.order_by(when.desc(), record_id.desc()).limit(limit))
+            .mappings()
+            .all()
+        )
+
+    def recent_comparison_results(self, lease_id):
+        model = InspectionCommandOperationModel
+        snapshots = self.connection.scalars(
+            select(model.result_json)
+            .where(model.lease_id == lease_id, model.action == "comparison.review")
+            .order_by(model.revision.desc())
+            .limit(10)
+        )
+        return [item for snapshot in snapshots for item in json.loads(snapshot)["comparisons"]]
 
     def termination_accepted(self, lease_id):
         if self._lease_context_reader is None:
@@ -388,20 +577,34 @@ class _Transaction:
             model.__table__.update().where(model.id == item.id).values(**item.__dict__)
         )
 
-    def delete_report_children(self, report_id):
-        area_ids = select(ConditionAreaModel.id).where(
-            ConditionAreaModel.condition_report_id == report_id
-        )
-        self.connection.execute(
-            ConditionObservationModel.__table__.delete().where(
-                ConditionObservationModel.condition_area_id.in_(area_ids)
+    def delete_observations(self, ids):
+        if ids:
+            self.connection.execute(
+                ConditionObservationModel.__table__.delete().where(
+                    ConditionObservationModel.id.in_(ids)
+                )
             )
-        )
-        self.connection.execute(
-            ConditionAreaModel.__table__.delete().where(
-                ConditionAreaModel.condition_report_id == report_id
+
+    def delete_areas(self, ids):
+        if ids:
+            self.connection.execute(
+                ConditionAreaModel.__table__.delete().where(ConditionAreaModel.id.in_(ids))
             )
-        )
+
+    def stage_checklist_names(self, area_ids, observation_ids, prefix):
+        for model, ids in (
+            (ConditionAreaModel, area_ids),
+            (ConditionObservationModel, observation_ids),
+        ):
+            if ids:
+                self.connection.execute(
+                    model.__table__.update()
+                    .where(model.id.in_(ids))
+                    .values(normalized_name=prefix + model.id)
+                )
+
+    def replace_area(self, item):
+        self.replace(ConditionAreaModel, item)
 
     def insert_template(self, item):
         self.insert(ConditionChecklistTemplateModel, item)
@@ -460,6 +663,12 @@ class _Transaction:
     def report_view(self, item_id):
         with Session(bind=self.connection) as session:
             return _report_view(session, item_id, file_link_reader=self._file_link_reader)
+
+
+def _inspection_local_day(zone, instant):
+    if not zone:
+        return None
+    return datetime.fromisoformat(instant).astimezone(ZoneInfo(zone)).date().isoformat()
 
 
 def _one(connection, model, item_id):

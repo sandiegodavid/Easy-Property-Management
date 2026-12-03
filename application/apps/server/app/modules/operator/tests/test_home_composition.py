@@ -111,6 +111,33 @@ def test_full_home_live_parity_capture_and_read_only(context):
         assert connection.execute(text("SELECT count(*) FROM audit_events")).scalar_one() == before
 
 
+def test_archived_property_refund_remains_in_home_needs_action():
+    fixture = finance_fixtures.MoneySummaryTests()
+    fixture.setUp()
+    try:
+        fixture.record_sources()
+        uow = SQLiteHomeUnitOfWork(fixture.db, compose_home_sources(), SQLiteAuditReadMarker())
+        with uow.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE properties SET status='archived', archived_at=:now WHERE id=:id"),
+                {"id": fixture.property_id, "now": NOW.isoformat()},
+            )
+        identity = RuntimeIdentity("ready", *fixture.identity, True)
+        service = HomeCompositionService(uow, runtime=lambda: identity, now=lambda: NOW)
+        scope = HomeScope(kind="property", property_id=fixture.property_id)
+        live = service.attention(AttentionQuery(scope=scope, limit=10))
+        assert live.needs_action.status == "available"
+        (deposit,) = (
+            item for item in live.needs_action.items if item.source.kind == "deposit_account"
+        )
+        assert deposit.property_archived
+        assert deposit.source.settlement_id == UUID(fixture.settlement["id"])
+        assert deposit.title == "Record deposit refund"
+        assert deposit.outstanding_minor == 50000
+    finally:
+        fixture.tearDown()
+
+
 def test_all_source_streams_and_sections_respect_query_budgets(record_property):
     fixture = finance_fixtures.MoneySummaryTests()
     fixture.setUp()

@@ -1,14 +1,25 @@
 import { record, scalar } from "@epm/contracts/workflows";
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { formatHomeTime } from "../shared/home-time";
+import { formatDate, formatUsd } from "../shared/presentation";
+import { CommandLinks, workflowUrl } from "./command";
 import { readResult } from "./reads";
+import { expenseRefundReportUrl } from "./expense-form-values";
+import { ReplacementExpenseEvidence } from "./replacement-expense-evidence";
 import { MoneyFacts } from "./money-presentation";
 
 export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
   const { scope } = useWorkspace();
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!hash.startsWith("#expense-refund-")) return;
+    document.getElementById(hash.slice(1))?.focus();
+  }, [hash, item.id]);
   const payerId = scalar(item.paidByPartyId);
   const payer = useQuery({
     queryKey: scope.key("expense-payer", payerId),
@@ -39,6 +50,12 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
   const providerPartyId = scalar(item.providerPartyId);
   const hasRefunds =
     Boolean(item.activeRefundedAmount) && scalar(item.activeRefundedAmount) !== "0.00";
+  const refunds = Array.isArray(item.refunds) ? item.refunds.map(record) : [];
+  const correctionChain = Array.isArray(item.correctionChain)
+    ? item.correctionChain.map(record)
+    : [];
+  const replacesExpenseId = scalar(item.replacesExpenseId);
+  const showCorrectionHistory = correctionChain.length > 1 || Boolean(replacesExpenseId);
   return (
     <>
       <p className="record-detail-subtitle">
@@ -50,16 +67,36 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
       <section className="record-detail-panel" aria-label="Expense summary">
         <h3>{scalar(item.description, "Recorded payment")}</h3>
         <MoneyFacts
-          value={item}
-          fields={hasRefunds ? ["amount", "activeRefundedAmount", "netAmount"] : ["amount"]}
-          labels={{ amount: "Paid", activeRefundedAmount: "Refunded", netAmount: "Net expense" }}
+          value={{ ...item, refundable: item.voidedAt ? "0.00" : item.netAmount }}
+          fields={[
+            "amount",
+            ...(hasRefunds ? ["activeRefundedAmount", "netAmount"] : []),
+            "refundable",
+          ]}
+          labels={{
+            amount: "Paid",
+            activeRefundedAmount: "Refunded",
+            netAmount: "Net expense",
+            refundable: "Remaining refundable",
+          }}
         />
+        {!item.voidedAt && hasRefunds && (
+          <p className="record-detail-note">Void any active refunds before voiding this expense.</p>
+        )}
         {providerPartyId && (
           <p className="record-detail-note">
             Paid to:{" "}
             <Link to={`/providers/${providerPartyId}/details`}>
               {scalar(item.payeeName, "View provider")}
             </Link>
+          </p>
+        )}
+        {linkedIssues.isError && (
+          <p role="alert">
+            The linked issue is unavailable.{" "}
+            <button type="button" onClick={() => void linkedIssues.refetch()}>
+              Retry linked issue
+            </button>
           </p>
         )}
         {linkedIssue && (
@@ -96,6 +133,155 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
           labels={{ payeeName: "Paid to", lifecycleStatus: "Record status" }}
         />
       </section>
+      {refunds.length > 0 && (
+        <section className="record-detail-section" aria-label="Refunds">
+          <h3>Refunds</h3>
+          <div className="receipt-allocation-scroll">
+            <table className="receipt-allocation-table">
+              <caption>Recorded refunds for this expense</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Date received</th>
+                  <th scope="col">Amount</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Notes</th>
+                  {!item.voidedAt && <th scope="col">Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {refunds.map((refund) => {
+                  const refundId = scalar(refund.id);
+                  const isVoided = Boolean(refund.voidedAt);
+                  const original = scalar(refund.replacesRefundId);
+                  const replacement = refunds.find((entry) => entry.replacesRefundId === refundId);
+                  return (
+                    <tr key={refundId} id={`expense-refund-${refundId}`} tabIndex={-1}>
+                      <th scope="row">{formatDate(scalar(refund.receivedOn))}</th>
+                      <td>{formatUsd(scalar(refund.amount, "0.00"))}</td>
+                      <td>
+                        <span className="record-pill">{isVoided ? "Voided" : "Active"}</span>
+                        {isVoided && !!refund.voidReason && (
+                          <div className="field-hint">{scalar(refund.voidReason)}</div>
+                        )}
+                      </td>
+                      <td>
+                        {scalar(refund.notes, "—")}
+                        {original && (
+                          <div>
+                            <Link
+                              to={`/money?record=expense&id=${expenseId}#expense-refund-${original}`}
+                            >
+                              View original refund
+                            </Link>
+                          </div>
+                        )}
+                        {replacement && (
+                          <div>
+                            <Link
+                              to={`/money?record=expense&id=${expenseId}#expense-refund-${scalar(replacement.id)}`}
+                            >
+                              View replacement refund
+                            </Link>
+                          </div>
+                        )}
+                        {!isVoided && (
+                          <div>
+                            <Link
+                              to={expenseRefundReportUrl(
+                                scalar(item.propertyId),
+                                scalar(refund.receivedOn),
+                              )}
+                            >
+                              View refund in Reports
+                            </Link>
+                          </div>
+                        )}
+                      </td>
+                      {!item.voidedAt && (
+                        <td>
+                          {!isVoided ? (
+                            <CommandLinks
+                              asButtons
+                              collapsible={false}
+                              keys={["finance.expense_refund.void"]}
+                              target={expenseId}
+                              child={refundId}
+                            />
+                          ) : !replacement && Number(item.netAmount) > 0 ? (
+                            <Link
+                              className="button-link"
+                              to={`${workflowUrl("finance.expense_refund.create", expenseId)}&replacesRefundId=${refundId}`}
+                            >
+                              Record replacement refund
+                            </Link>
+                          ) : null}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {showCorrectionHistory && (
+        <section className="record-detail-section" aria-label="Correction history">
+          <h3>Correction history</h3>
+          {correctionChain.length > 1 ? (
+            <div className="receipt-allocation-scroll">
+              <table className="receipt-allocation-table">
+                <caption>Expense correction chain</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Paid on</th>
+                    <th scope="col">Amount</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Record</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {correctionChain.map((entry) => {
+                    const entryId = scalar(entry.id);
+                    const isCurrent = entryId === expenseId;
+                    const isVoided = entry.lifecycleStatus === "voided";
+                    return (
+                      <tr key={entryId}>
+                        <th scope="row">{formatDate(scalar(entry.paidOn))}</th>
+                        <td>{formatUsd(scalar(entry.amount, "0.00"))}</td>
+                        <td>
+                          <span className="record-pill">{isVoided ? "Voided" : "Active"}</span>
+                          {isVoided && !!entry.voidReason && (
+                            <div className="field-hint">{scalar(entry.voidReason)}</div>
+                          )}
+                        </td>
+                        <td>
+                          {isCurrent ? (
+                            "Viewing"
+                          ) : (
+                            <Link to={`/money?record=expense&id=${entryId}`}>View expense</Link>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="record-detail-note">
+              Replaces{" "}
+              <Link to={`/money?record=expense&id=${replacesExpenseId}`}>
+                the original voided expense
+              </Link>
+              .
+            </p>
+          )}
+        </section>
+      )}
+      {scope.canWrite && !item.voidedAt && replacesExpenseId && (
+        <ReplacementExpenseEvidence expense={item} />
+      )}
       <details className="record-detail-section">
         <summary>Record details</summary>
         <MoneyFacts
@@ -118,7 +304,11 @@ export function ExpenseCategoryDetail({ item }: { item: Record<string, unknown> 
         {item.archivedAt ? "Archived category" : "Active category"}
       </p>
       <p>{scalar(item.description, "No description recorded.")}</p>
-      <MoneyFacts value={item} fields={["displayOrder"]} labels={{ displayOrder: "List order" }} />
+      <MoneyFacts
+        value={item}
+        fields={["displayOrder", "expenseCount"]}
+        labels={{ displayOrder: "List order", expenseCount: "Linked expenses" }}
+      />
       <p className="record-detail-note">
         This category groups paid expenses. Editing it does not change recorded amounts.
       </p>

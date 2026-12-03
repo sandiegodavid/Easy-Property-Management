@@ -19,8 +19,11 @@ class InventorySpace:
     property_name: str
     space_id: UUID
     space_name: str
-    occupancy: Literal["vacant", "unknown"]
+    occupancy: Literal["occupied", "vacant", "unknown"]
     time_zone: str
+    availability: Literal["available_now", "available_on", "not_available", "unknown"] | None = None
+    available_on: str | None = None
+    scheduled_vacancy_on: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,7 @@ class PortfolioAttentionReader(Protocol):
         connection: object,
         property_id: UUID | None,
         as_of: datetime,
-        occupancy: Literal["vacant", "unknown"],
+        occupancy: Literal["vacant", "unknown", "scheduled", "opening"],
         *,
         limit: int = 50,
         after: tuple[str, str] | None = None,

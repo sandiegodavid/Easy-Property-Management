@@ -23,10 +23,6 @@ class DemoSeedError(RuntimeError):
     """A seed failure with a recovery step for the operator."""
 
 
-class HistoricalMoveInRejected(RuntimeError):
-    """The API rejected execution because the draft's move-in date passed."""
-
-
 def save_json(path, value):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
@@ -119,18 +115,6 @@ class Seeder:
             if response.status_code < HTTPStatus.INTERNAL_SERVER_ERROR:
                 del self.journal[label]
                 save_json(self.path, self.journal)
-            if (
-                response.status_code == HTTPStatus.BAD_REQUEST
-                and path.startswith("/api/leases/")
-                and path.endswith("/execute")
-                and response.headers.get("content-type", "").startswith("application/json")
-                and response.json().get("detail")
-                == {
-                    "code": "lease_validation",
-                    "message": "Lease execution cannot create historical occupancy.",
-                }
-            ):
-                raise HistoricalMoveInRejected
             raise RuntimeError(f"{label}: {response.status_code} {response.text}")
         result = response.json()
         self.journal[label]["result"] = result
@@ -419,23 +403,16 @@ class Seeder:
                 method="patch",
                 label=f"{key}-move-in-{property_today}",
             )
-        try:
-            self.write(
-                f"{lease_path}/execute",
-                {
-                    "expectedLeaseRevision": current["leaseRevision"],
-                    "expectedRevision": space["revision"],
-                    "confirmed": True,
-                    "executedOn": max(self.today.isoformat(), property_today),
-                },
-                label=execute_label,
-            )
-        except HistoricalMoveInRejected as error:
-            raise DemoSeedError(
-                f"The move-in date for {name} ({current['occupancyStartsOn']}) has passed "
-                "in the property's time zone. Rerun the same seed command to resume "
-                "with an updated move-in date. Completed setup steps are saved."
-            ) from error
+        self.write(
+            f"{lease_path}/execute",
+            {
+                "expectedLeaseRevision": current["leaseRevision"],
+                "expectedRevision": space["revision"],
+                "confirmed": True,
+                "executedOn": max(self.today.isoformat(), property_today),
+            },
+            label=execute_label,
+        )
 
     def money(self, record, contract_start):
         if record.get("dueToday"):
@@ -937,6 +914,7 @@ class Seeder:
             f"/api/security-deposit-settlements/{office_settlement['id']}/approve",
             {
                 "expectedRevision": office_settlement["depositAccountRevision"],
+                "approvalFingerprint": office_settlement["approvalFingerprint"],
                 "confirmed": True,
             },
             label="op-office-deposit-settlement-approve",
@@ -981,6 +959,7 @@ class Seeder:
             f"/api/security-deposit-settlements/{condo2_settlement['id']}/approve",
             {
                 "expectedRevision": condo2_settlement["depositAccountRevision"],
+                "approvalFingerprint": condo2_settlement["approvalFingerprint"],
                 "confirmed": True,
             },
             label="o2-condo-102-deposit-settlement-approve",

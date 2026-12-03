@@ -16,6 +16,7 @@ from app.modules.operator.infrastructure.unit_of_work import (
 from app.modules.operator.application.directory_service import OperatorDirectoryService
 from app.modules.parties.infrastructure.identity_relations import SQLitePartyIdentityRelations
 from app.modules.leases.infrastructure.participant_relations import SQLiteLeaseParticipantRelations
+from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.directory_reader import SQLitePortfolioDirectoryReader
 from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
@@ -40,6 +41,7 @@ from app.modules.operator.application.search_service import OperatorSearchServic
 from app.bootstrap.operator_coverage import compose_coverage_sources
 from app.modules.operator.application.coverage_service import OperatorCoverageService
 from app.bootstrap.operator_home import compose_home_sources
+from app.bootstrap.owner_concern_context import SQLiteOwnerConcernContext
 from app.modules.operator.application.home_service import HomeCompositionService
 from app.modules.operator.infrastructure.home_unit_of_work import SQLiteHomeUnitOfWork
 
@@ -65,6 +67,8 @@ def compose_operator(workspace, runtime, recorder, sources, *, allow_writes=True
         commands=compose_recovery_bindings(),
     )
     locations = SQLitePortfolioLocationRelations()
+    home_sources = compose_home_sources()
+    concern_attention = SQLiteOwnerConcernContext(None, home_sources.concerns)
     marker = SQLiteAuditReadMarker()
     lease_locations = SQLiteLeaseLocationRelation(locations)
     unit_of_work = SQLiteOperatorUnitOfWork(
@@ -86,16 +90,20 @@ def compose_operator(workspace, runtime, recorder, sources, *, allow_writes=True
                 portfolio=SQLiteOwnerContextReader(SQLitePartyIdentityRelations()),
                 locations=locations,
                 lease_locations=lease_locations,
-                leases=SQLiteLeaseSummaryReader(lease_locations, SQLitePartyIdentityRelations()),
+                leases=SQLiteLeaseSummaryReader(
+                    lease_locations,
+                    SQLitePartyIdentityRelations(),
+                    SQLitePortfolioAttentionReader(),
+                ),
                 issues=SQLiteIssueSummaryReader(),
                 communications=SQLiteCommunicationSummaryReader(),
                 tasks=SQLiteTaskSummaryReader(),
-                concerns=SQLiteOwnerConcernSummaryReader(),
+                concerns=SQLiteOwnerConcernSummaryReader(concern_attention.attention_previews),
                 finance_references=SQLiteFinanceContextRelations(lease_locations),
             ),
         ),
     )
-    home_uow = SQLiteHomeUnitOfWork(workspace.paths.database, compose_home_sources(), marker)
+    home_uow = SQLiteHomeUnitOfWork(workspace.paths.database, home_sources, marker)
     return (
         OperatorService(
             unit_of_work,

@@ -76,6 +76,7 @@ class OperatorDirectoryService:
                 "sourceRevision": revision,
                 "query": {
                     "q": query.text,
+                    "propertyId": query.property_id,
                     "status": query.status,
                     "ownershipContext": query.ownership_context,
                     "occupancy": query.occupancy,

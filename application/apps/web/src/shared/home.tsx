@@ -1,4 +1,4 @@
-import { HomeDepositWork } from "./home-deposits";
+import { InspectionWork } from "../workflows/inspection-work";
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -57,7 +57,7 @@ function DayHeading({
 }
 
 function HomeTransport() {
-  const { bootstrap, scope } = useWorkspace();
+  const { bootstrap } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const defaults = homeFilters(new URLSearchParams(), bootstrap.serverTimeUtc);
   const filters = homeFilters(params, bootstrap.serverTimeUtc);
@@ -90,9 +90,6 @@ function HomeTransport() {
             onClick={() => {
               if (!refreshing) {
                 reads.refresh();
-                void scope.client.invalidateQueries({
-                  queryKey: scope.key("home-deposit-work", filters.propertyId, filters.horizonDays),
-                });
               }
             }}
           >
@@ -251,9 +248,9 @@ function HomeTransport() {
                 filters={filters}
               />
               {tab === "Needs action" && (
-                <HomeDepositWork
-                  propertyId={filters.propertyId}
-                  horizonDays={filters.horizonDays}
+                <InspectionWork
+                  key={filters.propertyId ?? ""}
+                  propertyId={filters.propertyId ?? undefined}
                 />
               )}
             </section>

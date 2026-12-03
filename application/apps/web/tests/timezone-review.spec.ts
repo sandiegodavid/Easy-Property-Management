@@ -33,7 +33,7 @@ test("follow-up entry uses the property zone and rescheduling preserves instants
   const creation = page.waitForResponse(
     (r) => r.request().method() === "POST" && r.url().endsWith(`/api/tasks/${task.id}/waiting`),
   );
-  await page.getByRole("button", { name: "Save set waiting context", exact: true }).click();
+  await page.getByRole("button", { name: "Set waiting context", exact: true }).click();
   const created = await creation;
   expect(created.ok(), await created.text()).toBe(true);
   const submitted = created.request().postDataJSON() as {
@@ -53,7 +53,7 @@ test("follow-up entry uses the property zone and rescheduling preserves instants
       r.request().method() === "POST" &&
       r.url().endsWith(`/api/tasks/${task.id}/waiting/follow-up`),
   );
-  await page.getByRole("button", { name: "Save reschedule follow-up", exact: true }).click();
+  await page.getByRole("button", { name: "Reschedule follow-up", exact: true }).click();
   const saved = await reschedule;
   expect(saved.ok(), await saved.text()).toBe(true);
   const current = (await (
@@ -90,7 +90,7 @@ test("a follow-up in a daylight-saving gap stays on screen and is not submitted"
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().endsWith(`/api/tasks/${task.id}/waiting`)) writes++;
   });
-  await page.getByRole("button", { name: "Save set waiting context", exact: true }).click();
+  await page.getByRole("button", { name: "Set waiting context", exact: true }).click();
   await expect(time).toHaveValue("2027-03-14T02:30");
   await expect(time).toHaveAttribute("aria-invalid", "true");
   expect(writes).toBe(0);

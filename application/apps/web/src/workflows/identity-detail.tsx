@@ -99,6 +99,7 @@ function ContactRow({
       ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: scope.key("identity-record", partyId) });
+      await queryClient.invalidateQueries({ queryKey: scope.key("owner-identity", partyId) });
       await queryClient.invalidateQueries({ queryKey: scope.key("tenant-record", partyId) });
     },
   });
@@ -281,29 +282,52 @@ export function IdentityDetail({
               ))}
           </div>
         </div>
-        <CommandLinks
-          target={party.id}
-          keys={[
-            ...(party.archivedAt ? ["party.restore"] : ["party.patch"]),
-            ...(tenant ? [tenant.profile.archivedAt ? "tenant.restore" : "tenant.archive"] : []),
-          ]}
-          labels={{
-            "party.patch": "Edit name and identity",
-            "party.contact.add": "Add contact details",
-            "party.restore": "Restore person or organization",
-            "tenant.archive": "Archive tenant",
-            "tenant.restore": "Restore tenant",
-          }}
-          title="Contact record actions"
-          asButtons
-          collapsible={false}
-        />
+        <div className="lease-detail-actions">
+          <CommandLinks
+            target={party.id}
+            keys={[
+              ...(party.archivedAt ? ["party.restore"] : ["party.patch"]),
+              ...(tenant ? [tenant.profile.archivedAt ? "tenant.restore" : "tenant.archive"] : []),
+            ]}
+            labels={{
+              "party.patch": "Edit name and identity",
+              "party.contact.add": "Add contact details",
+              "party.restore": "Restore person or organization",
+              "tenant.archive": "Archive tenant",
+              "tenant.restore": "Restore tenant",
+            }}
+            title="Contact record actions"
+            asButtons
+            collapsible={false}
+          />
+          {isTenant && !archived && scope.canWrite && (
+            <>
+              <Link
+                className="button-link"
+                to={`/conversations?workflow=communication.create&entityType=party&entityId=${party.id}&participantId=${party.id}`}
+              >
+                Record conversation
+              </Link>
+              <Link
+                className="button-link"
+                to={`/tasks?workflow=task.create&relatedEntityType=party&relatedEntityId=${party.id}`}
+              >
+                Add task
+              </Link>
+            </>
+          )}
+        </div>
       </header>
       <ContactList party={party} allowAdd linkContacts={tenantPage} />
       {isTenant && (
         <section className="person-detail-panel" aria-label="Properties and leases">
           <header className="person-detail-section-heading">
             <h3>Properties &amp; leases</h3>
+            {!archived && scope.canWrite && (
+              <Link className="button-link" to="/leasing?workflow=lease.create">
+                Start lease draft
+              </Link>
+            )}
           </header>
           {tenantLeases.isPending ? (
             <p role="status">Loading properties and leases…</p>
@@ -348,6 +372,13 @@ export function IdentityDetail({
               ))}
             </ul>
           )}
+          {tenantLeases.data?.nextCursor && (
+            <p>
+              <Link to={`/leasing?tenantPartyId=${party.id}`}>
+                View all {tenantLeases.data.matchingTotal} leases
+              </Link>
+            </p>
+          )}
         </section>
       )}
       {tenantLoading && <p role="status">Loading tenant preferences…</p>}
@@ -360,8 +391,12 @@ export function IdentityDetail({
               <CommandLinks
                 target={party.id}
                 keys={["tenant.profile.patch"]}
-                labels={{ "tenant.profile.patch": "Add official ID" }}
-                title="Add official ID"
+                labels={{
+                  "tenant.profile.patch": tenant.profile.officialIds.length
+                    ? "Edit official IDs"
+                    : "Add official ID",
+                }}
+                title={tenant.profile.officialIds.length ? "Edit official IDs" : "Add official ID"}
                 asButtons
                 collapsible={false}
               />

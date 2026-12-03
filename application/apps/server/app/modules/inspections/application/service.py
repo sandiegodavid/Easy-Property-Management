@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 import hashlib
 
@@ -84,6 +84,7 @@ class ObservationInput:
     observed_on: str | None = None
     is_completed: bool = False
     notes: str | None = None
+    existing_id: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "item_name", _text(self.item_name, "Item name", 160, True))
@@ -101,6 +102,7 @@ class AreaInput:
     display_name: str
     observations: tuple[ObservationInput, ...]
     notes: str | None = None
+    existing_id: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "display_name", _text(self.display_name, "Area name", 160, True))
@@ -109,6 +111,19 @@ class AreaInput:
             not isinstance(x, ObservationInput) for x in self.observations
         ):
             raise InspectionError("Area observations must be valid.")
+
+
+def checklist_payload(areas):
+    if areas is None:
+        return None
+    result = [asdict(area) for area in areas]
+    for area in result:
+        if area["existing_id"] is None:
+            del area["existing_id"]
+        for observation in area["observations"]:
+            if observation["existing_id"] is None:
+                del observation["existing_id"]
+    return result
 
 
 class InspectionService:
@@ -217,6 +232,83 @@ class InspectionService:
         if value is None:
             raise InspectionNotFoundError("Condition report was not found.")
         return value
+
+    def work_page(self, *, property_id, space_id, cursor, limit):
+        return self.unit_of_work.work_page(
+            property_id=property_id, space_id=space_id, cursor=cursor, limit=limit, as_of=_now()
+        )
+
+    def evidence_choices(self, lease_id, kind, *, include_historical, cursor, limit):
+        if not self.unit_of_work.lease_exists(lease_id):
+            raise InspectionNotFoundError("Lease was not found.")
+        key = None
+        if cursor:
+            try:
+                on, record_id = cursor.split("|")
+                key = (date.fromisoformat(on).isoformat(), str(UUID(record_id)))
+            except ValueError as error:
+                raise InspectionError("Evidence continuation is invalid.") from error
+        rows = self.unit_of_work.read(
+            lambda tx: tx.evidence_choices(lease_id, kind, include_historical, key, limit + 1)
+        )
+        items = rows[:limit]
+        return {
+            "items": [dict(row) for row in items],
+            "nextCursor": f"{items[-1]['on']}|{items[-1]['id']}" if len(rows) > limit else None,
+        }
+
+    def finalization_readiness(self, report_id):
+        def read(tx):
+            report = tx.report(report_id)
+            if report is None:
+                raise InspectionNotFoundError("Condition report was not found.")
+            return self._finalization_facts(tx, report)
+
+        return self.unit_of_work.read(read)
+
+    def _finalization_facts(self, tx, report):
+        lease = tx.lease(report.lease_id)
+        move_in = report.report_kind == "pre_move_in"
+        boundary = lease["occupancy_starts_on" if move_in else "actual_move_out_on"]
+        observations = [item for area in tx.areas(report.id) for item in tx.observations(area.id)]
+        active = {
+            participant["id"]
+            for participant in tx.participants(report.lease_id)
+            if participant["starts_on"] <= report.walkthrough_on
+            and (participant["ends_on"] is None or participant["ends_on"] > report.walkthrough_on)
+        }
+        decisions = {
+            item.lease_participant_id
+            for item in tx.acknowledgments(report.id)
+            if item.status != "pending"
+        }
+        siblings = tx.reports(report.lease_id)
+        conflicting = any(
+            item.report_kind == report.report_kind
+            and item.status == "finalized"
+            and item.id != report.supersedes_report_id
+            for item in siblings
+        )
+        return {
+            "boundaryOn": boundary,
+            "moveOutMissing": not move_in and boundary is None,
+            "timingReasonRequired": bool(
+                boundary
+                and (
+                    report.walkthrough_on > boundary
+                    if move_in
+                    else report.walkthrough_on < boundary
+                )
+            ),
+            "hasObservations": bool(observations),
+            "incompleteObservationIds": [item.id for item in observations if not item.is_completed],
+            "pendingParticipantIds": sorted(active - decisions),
+            "activeParticipantIds": sorted(active),
+            "recordedParticipantIds": sorted(active & decisions),
+            "participantScopeChanged": bool(decisions - active),
+            "conflictingFinalizedReport": conflicting,
+            "draft": report.status == "draft",
+        }
 
     def report_for_observation(self, observation_id):
         value = self.unit_of_work.observation_report_view(observation_id)
@@ -332,7 +424,7 @@ class InspectionService:
                 "display_name": name,
                 "applicability": applicability,
                 "notes": notes,
-                "areas": areas,
+                "areas": checklist_payload(areas),
             },
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
@@ -436,7 +528,7 @@ class InspectionService:
                 "applicability": applicability,
                 "notes": notes,
                 "notes_provided": notes_provided,
-                "areas": areas,
+                "areas": checklist_payload(areas),
             },
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
@@ -500,6 +592,18 @@ class InspectionService:
                 correction_reason, "Correction reason", 1000, True
             ):
                 raise InspectionError("A correction reason is required.")
+            siblings = tx.reports(lease_id)
+            if any(
+                sibling.report_kind == report_kind
+                and (
+                    sibling.status == "draft"
+                    or (sibling.status == "finalized" and correction_of is None)
+                )
+                for sibling in siblings
+            ):
+                raise InspectionConflictError(
+                    "An inspection of this kind already exists. Continue the draft or review the finalized report."
+                )
             copied_areas = areas
             if template_id is not None:
                 template = tx.template(template_id)
@@ -507,12 +611,30 @@ class InspectionService:
                     raise InspectionNotFoundError("Checklist template was not found.")
                 grouped = {}
                 for item in tx.template_items(template_id):
-                    grouped.setdefault(item.area_display_name, []).append(
-                        ObservationInput(item.item_name, "not_tested")
+                    key = _normalized(item.area_display_name, "Area name")
+                    if key not in grouped:
+                        grouped[key] = AreaInput(item.area_display_name, ())
+                    area = grouped[key]
+                    grouped[key] = replace(
+                        area,
+                        observations=(
+                            *area.observations,
+                            ObservationInput(item.item_name, "not_tested"),
+                        ),
                     )
-                copied_areas = tuple(
-                    AreaInput(name, tuple(items)) for name, items in grouped.items()
-                )
+                custom_names = set()
+                for area in areas:
+                    key = _normalized(area.display_name, "Area name")
+                    if key in custom_names:
+                        raise InspectionError("Custom area names must be unique.")
+                    custom_names.add(key)
+                    base = grouped.get(key)
+                    grouped[key] = (
+                        replace(area, observations=(*base.observations, *area.observations))
+                        if base
+                        else area
+                    )
+                copied_areas = tuple(grouped.values())
             now = _now()
             report = ConditionReport(
                 str(uuid4()),
@@ -550,7 +672,7 @@ class InspectionService:
                 "conducted_by": conducted_by,
                 "tenant_presence": tenant_presence,
                 "general_notes": general_notes,
-                "areas": areas,
+                "areas": checklist_payload(areas),
                 "template_id": template_id,
                 "correction_of": correction_of,
                 "correction_reason": correction_reason,
@@ -568,26 +690,8 @@ class InspectionService:
 
         def write(tx):
             report = self._draft(tx, report_id)
-            if tx.has_evidence(report.id):
-                raise InspectionConflictError(
-                    "Evidence-linked observations cannot be removed from a checklist."
-                )
-            for area in tx.areas(report.id):
-                for observation in tx.observations(area.id):
-                    self._audit(
-                        tx,
-                        "condition_observation",
-                        observation.id,
-                        "removed",
-                        observation.to_dict(),
-                        None,
-                        correlation,
-                    )
-                self._audit(
-                    tx, "condition_area", area.id, "removed", area.to_dict(), None, correlation
-                )
-            tx.delete_report_children(report.id)
-            self._replace_areas(tx, report, areas, correlation)
+            if self._replace_areas(tx, report, areas, correlation, edit=True):
+                self._refresh_acknowledgments(tx, report, correlation, reset=True)
             return tx.report_view(report.id)
 
         return self._write_command(
@@ -595,7 +699,7 @@ class InspectionService:
             action="report.areas",
             target_kind="report",
             target_id=report_id,
-            request={"areas": areas},
+            request={"areas": checklist_payload(areas)},
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             correlation=correlation,
@@ -657,6 +761,8 @@ class InspectionService:
                 updated.to_dict(),
                 correlation,
             )
+            if replace(updated, updated_at=report.updated_at) != report:
+                self._refresh_acknowledgments(tx, updated, correlation, reset=True)
             return tx.report_view(report.id)
 
         return self._write_command(
@@ -755,6 +861,8 @@ class InspectionService:
                 updated.to_dict(),
                 correlation,
             )
+            if observation != updated:
+                self._refresh_acknowledgments(tx, report, correlation, reset=True)
             return tx.report_view(report.id)
 
         return self._write_command(
@@ -854,46 +962,23 @@ class InspectionService:
 
         def write(tx):
             report = self._draft(tx, report_id)
-            lease = tx.lease(report.lease_id)
-            if report.report_kind == "post_move_out" and not lease["actual_move_out_on"]:
+            facts = self._finalization_facts(tx, report)
+            if facts["moveOutMissing"]:
                 raise InspectionConflictError(
                     "Post-move-out finalization requires confirmed move-out."
                 )
-            normal = (
-                report.walkthrough_on <= lease["occupancy_starts_on"]
-                if report.report_kind == "pre_move_in"
-                else report.walkthrough_on >= lease["actual_move_out_on"]
-            )
             reason = _text(timing_exception_reason, "Timing exception", 1000)
-            if not normal and not reason:
+            if facts["timingReasonRequired"] and not reason:
                 raise InspectionError(
                     "An out-of-window walkthrough requires a timing exception reason."
                 )
-            observations = [o for a in tx.areas(report.id) for o in tx.observations(a.id)]
-            if not observations or any(not o.is_completed for o in observations):
+            if not facts["hasObservations"] or facts["incompleteObservationIds"]:
                 raise InspectionError("Every observation must be completed before finalization.")
-            active = {
-                x["id"]
-                for x in tx.participants(report.lease_id)
-                if x["starts_on"] <= report.walkthrough_on
-                and (x["ends_on"] is None or x["ends_on"] > report.walkthrough_on)
-            }
-            if active != {
-                x.lease_participant_id
-                for x in tx.acknowledgments(report.id)
-                if x.status != "pending"
-            }:
+            if facts["pendingParticipantIds"] or facts["participantScopeChanged"]:
                 raise InspectionError(
                     "Every active participant must acknowledge or decline the report."
                 )
-            current = [
-                item
-                for item in tx.reports(report.lease_id)
-                if item.report_kind == report.report_kind
-                and item.status == "finalized"
-                and item.id != report.supersedes_report_id
-            ]
-            if current:
+            if facts["conflictingFinalizedReport"]:
                 raise InspectionConflictError(
                     "A current finalized report of this kind already exists."
                 )
@@ -948,17 +1033,30 @@ class InspectionService:
             raise InspectionNotFoundError("Lease was not found.")
         reports = self.unit_of_work.report_views(lease_id)
         current = {item["reportKind"]: item for item in reports if item["status"] == "finalized"}
+        stored, prior_results = self.unit_of_work.read(
+            lambda tx: (tx.comparisons(lease_id), tx.recent_comparison_results(lease_id))
+        )
+        pre = current.get("pre_move_in")
+        post = current.get("post_move_out")
         comparisons = [
             item.to_dict()
-            for item in self.unit_of_work.write(lambda tx: tx.comparisons(lease_id))
-            if item.pre_report_id == (current.get("pre_move_in") or {}).get("id")
-            and item.post_report_id == (current.get("post_move_out") or {}).get("id")
+            for item in stored
+            if pre
+            and post
+            and item.pre_report_id == pre["id"]
+            and item.post_report_id == post["id"]
         ]
+        out_of_date = bool(pre and post and stored and not comparisons)
+        history = {item["id"]: item for item in prior_results}
+        history.update((item.id, item.to_dict()) for item in stored)
+        for current_item in comparisons:
+            history.pop(current_item["id"], None)
         return {
-            "preReport": current.get("pre_move_in"),
-            "postReport": current.get("post_move_out"),
+            "preReport": pre,
+            "postReport": post,
             "comparisons": comparisons,
-            "requiresFreshReview": bool(current) and not comparisons,
+            "previousComparisons": list(history.values()),
+            "requiresFreshReview": out_of_date,
             "revision": self.unit_of_work.command_revision("lease", lease_id),
         }
 
@@ -1122,6 +1220,9 @@ class InspectionService:
                 {"fileId": item.id, "purpose": purpose},
                 correlation,
             )
+            report = tx.report(context["report_id"])
+            if report is not None:
+                self._refresh_acknowledgments(tx, report, correlation, reset=True)
             return item.to_dict() | {"available": item.storage_state == "available"}
 
         try:
@@ -1163,68 +1264,188 @@ class InspectionService:
             raise InspectionConflictError("Finalized or superseded reports are immutable.")
         return report
 
-    def _replace_areas(self, tx, report, areas, correlation):
-        seen = set()
+    def _replace_areas(self, tx, report, areas, correlation, *, edit=False):
+        prior_areas = {area.id: area for area in tx.areas(report.id)} if edit else {}
+        prior_items = {
+            item.id: item for area in prior_areas.values() for item in tx.observations(area.id)
+        }
+        retained_areas, retained_items = set(), set()
+        area_names = set()
+        planned_areas, planned_items = [], []
         for area_index, source in enumerate(areas):
             normalized = _normalized(source.display_name, "Area name")
-            if normalized in seen:
+            if normalized in area_names:
                 raise InspectionError("Area names must be unique.")
-            seen.add(normalized)
-            area = ConditionArea(
-                str(uuid4()), report.id, source.display_name, normalized, area_index, source.notes
+            area_names.add(normalized)
+            if source.existing_id and (
+                source.existing_id not in prior_areas or source.existing_id in retained_areas
+            ):
+                raise InspectionError("Select unique areas from this inspection.")
+            area_id = source.existing_id or str(uuid4())
+            retained_areas.add(area_id)
+            planned_areas.append(
+                ConditionArea(
+                    area_id, report.id, source.display_name, normalized, area_index, source.notes
+                )
             )
-            tx.insert_area(area)
-            self._audit(tx, "condition_area", area.id, "created", None, area.to_dict(), correlation)
-            items = set()
+            item_names = set()
             for item_index, source_item in enumerate(source.observations):
                 name = _normalized(source_item.item_name, "Item name")
-                if name in items:
-                    raise InspectionError("Item names must be unique within an area.")
-                items.add(name)
+                if name in item_names:
+                    raise InspectionError(
+                        "Item names must be unique within an area, including template items."
+                    )
+                item_names.add(name)
+                prior = prior_items.get(source_item.existing_id)
+                if source_item.existing_id and (prior is None or prior.id in retained_items):
+                    raise InspectionError("Select unique observations from this inspection.")
+                observation_id = source_item.existing_id or str(uuid4())
+                retained_items.add(observation_id)
                 observed = _date(source_item.observed_on or report.walkthrough_on, "Observed date")
-                completed_at = _now() if source_item.is_completed else None
-                observation = ConditionObservation(
-                    str(uuid4()),
-                    area.id,
-                    source_item.item_name,
-                    name,
-                    source_item.condition_state,
-                    source_item.cleanliness_state,
-                    observed,
-                    source_item.is_completed,
-                    completed_at,
-                    source_item.notes,
-                    item_index,
+                completed_at = (prior.completed_at if prior else None) or _now()
+                planned_items.append(
+                    ConditionObservation(
+                        observation_id,
+                        area_id,
+                        source_item.item_name,
+                        name,
+                        source_item.condition_state,
+                        source_item.cleanliness_state,
+                        observed,
+                        source_item.is_completed,
+                        completed_at if source_item.is_completed else None,
+                        source_item.notes,
+                        item_index,
+                    )
                 )
-                tx.insert_observation(observation)
-                self._audit(
-                    tx,
-                    "condition_observation",
-                    observation.id,
-                    "created",
-                    None,
-                    observation.to_dict(),
-                    correlation,
-                )
-
-    def _ensure_acknowledgments(self, tx, report, correlation):
-        for participant in tx.participants(report.lease_id):
-            if participant["starts_on"] <= report.walkthrough_on and (
-                participant["ends_on"] is None or participant["ends_on"] > report.walkthrough_on
+        if not edit:
+            for items, insert, kind in (
+                (planned_areas, tx.insert_area, "condition_area"),
+                (planned_items, tx.insert_observation, "condition_observation"),
             ):
-                item = ConditionAcknowledgment(
-                    str(uuid4()), report.id, participant["id"], "pending", None, None
+                for item in items:
+                    insert(item)
+                    self._audit(tx, kind, item.id, "created", None, item.to_dict(), correlation)
+            return bool(planned_areas)
+        removed_items = prior_items.keys() - retained_items
+        removed_areas = prior_areas.keys() - retained_areas
+        if tx.observations_have_evidence(removed_items):
+            raise InspectionConflictError(
+                "Archive or retain the attached evidence before removing its observation."
+            )
+        tx.delete_observations(removed_items)
+        for item_id in removed_items:
+            self._audit(
+                tx,
+                "condition_observation",
+                item_id,
+                "removed",
+                prior_items[item_id].to_dict(),
+                None,
+                correlation,
+            )
+        # Temporarily free names so renames and moves can swap unique values in one transaction.
+        tx.stage_checklist_names(
+            [
+                area.id
+                for area in planned_areas
+                if area.id in prior_areas
+                and area.normalized_name != prior_areas[area.id].normalized_name
+            ]
+            + list(removed_areas),
+            [
+                item.id
+                for item in planned_items
+                if item.id in prior_items
+                and (
+                    item.normalized_name != prior_items[item.id].normalized_name
+                    or item.condition_area_id != prior_items[item.id].condition_area_id
                 )
-                tx.insert_acknowledgment(item)
+            ],
+            str(uuid4()),
+        )
+        changed = bool(removed_items or removed_areas)
+        for items, prior, insert, update, kind in (
+            (planned_areas, prior_areas, tx.insert_area, tx.replace_area, "condition_area"),
+            (
+                planned_items,
+                prior_items,
+                tx.insert_observation,
+                tx.replace_observation,
+                "condition_observation",
+            ),
+        ):
+            for item in items:
+                before = prior.get(item.id)
+                if before == item:
+                    continue
+                changed = True
+                if before is None:
+                    insert(item)
+                else:
+                    update(item)
                 self._audit(
                     tx,
-                    "condition_report_acknowledgment",
+                    kind,
                     item.id,
-                    "requested",
-                    None,
+                    "updated" if before else "created",
+                    before.to_dict() if before else None,
                     item.to_dict(),
                     correlation,
                 )
+        tx.delete_areas(removed_areas)
+        for area_id in removed_areas:
+            self._audit(
+                tx,
+                "condition_area",
+                area_id,
+                "removed",
+                prior_areas[area_id].to_dict(),
+                None,
+                correlation,
+            )
+        return changed
+
+    def _ensure_acknowledgments(self, tx, report, correlation):
+        self._refresh_acknowledgments(tx, report, correlation)
+
+    def _refresh_acknowledgments(self, tx, report, correlation, *, reset=False):
+        active = {
+            participant["id"]
+            for participant in tx.participants(report.lease_id)
+            if participant["starts_on"] <= report.walkthrough_on
+            and (participant["ends_on"] is None or participant["ends_on"] > report.walkthrough_on)
+        }
+        for previous in tx.acknowledgments(report.id):
+            if previous.lease_participant_id not in active or (
+                reset and previous.status != "pending"
+            ):
+                tx.delete_acknowledgment(previous.id)
+                self._audit(
+                    tx,
+                    "condition_report_acknowledgment",
+                    previous.id,
+                    "replaced",
+                    previous.to_dict(),
+                    None,
+                    correlation,
+                )
+            else:
+                active.remove(previous.lease_participant_id)
+        for participant_id in sorted(active):
+            item = ConditionAcknowledgment(
+                str(uuid4()), report.id, participant_id, "pending", None, None
+            )
+            tx.insert_acknowledgment(item)
+            self._audit(
+                tx,
+                "condition_report_acknowledgment",
+                item.id,
+                "requested",
+                None,
+                item.to_dict(),
+                correlation,
+            )
 
     def _audit(self, tx, entity_type, entity_id, action, before, after, correlation):
         tx.record_change(

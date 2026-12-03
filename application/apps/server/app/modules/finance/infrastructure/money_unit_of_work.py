@@ -20,10 +20,14 @@ from app.modules.finance.application.money_models import (
     MoneyUnavailable,
     Scope,
 )
+from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
+    LateFeeAssessmentModel,
     LateFeeReceiptModel,
+    RentExpectationModel,
+    RentReceiptAllocationModel,
     RentReceiptModel,
     SecurityDepositAccountModel,
     SecurityDepositReceiptModel,
@@ -73,6 +77,7 @@ class SQLiteMoneyReadTransaction:
     def __init__(self, connection, portfolio, leases, marker, property_scope=None):
         self.connection, self.marker = connection, marker
         self.properties = portfolio.properties()
+        self.spaces = portfolio.spaces()
         self.locations = leases.locations()
         self.property_scope = property_scope
 
@@ -432,33 +437,114 @@ class SQLiteMoneyReadTransaction:
             .cte("account_components")
         )
 
-    def _obligation_group(self, query, *, by_property=False):
+    @staticmethod
+    def _account_view(accounts, view):
+        a = accounts.c
+        match view:
+            case "held":
+                return and_(
+                    a.obligation > 0,
+                    or_(a.settlement_status.is_(None), a.settlement_status == "draft"),
+                )
+            case "refund_due":
+                return and_(a.settlement_status == "approved", a.refund_due_minor > a.refunds)
+            case "negative":
+                return a.obligation < 0
+            case "unresolved":
+                return a.unresolved
+            case "all":
+                return literal(True)
+            case _:
+                raise ValueError("Unknown deposit account view.")
+
+    def _obligation_group(self, query, *, by_property=False, view="all"):
         a = self._accounts(query)
         columns = [a.c.property_id] if by_property else []
-        return select(
-            *columns,
-            func.coalesce(func.sum(case((a.c.obligation > 0, a.c.obligation), else_=0)), 0).label(
-                "positive"
-            ),
-            func.coalesce(func.sum(case((a.c.obligation < 0, a.c.obligation), else_=0)), 0).label(
-                "negative"
-            ),
-            func.coalesce(func.sum(a.c.obligation), 0).label("net"),
-            func.count().label("accounts"),
-            func.coalesce(func.sum(case((a.c.obligation < 0, 1), else_=0)), 0).label(
-                "negative_accounts"
-            ),
-            func.coalesce(func.sum(case((a.c.unresolved, 1), else_=0)), 0).label(
-                "unresolved_accounts"
-            ),
-            *(
-                func.coalesce(func.sum(a.c[name]), 0).label(name)
-                for name in ("receipts", "refunds", "credits", "deductions")
-            ),
-        ).group_by(*columns)
+        return (
+            select(
+                *columns,
+                func.coalesce(
+                    func.sum(case((a.c.obligation > 0, a.c.obligation), else_=0)), 0
+                ).label("positive"),
+                func.coalesce(
+                    func.sum(case((a.c.obligation < 0, a.c.obligation), else_=0)), 0
+                ).label("negative"),
+                func.coalesce(func.sum(a.c.obligation), 0).label("net"),
+                func.count().label("accounts"),
+                func.coalesce(func.sum(case((a.c.obligation < 0, 1), else_=0)), 0).label(
+                    "negative_accounts"
+                ),
+                func.coalesce(func.sum(case((a.c.unresolved, 1), else_=0)), 0).label(
+                    "unresolved_accounts"
+                ),
+                *(
+                    func.coalesce(func.sum(a.c[name]), 0).label(name)
+                    for name in ("receipts", "refunds", "credits", "deductions")
+                ),
+            )
+            .where(self._account_view(a, view))
+            .group_by(*columns)
+        )
 
-    def obligation_totals(self, query):
-        return self.connection.execute(self._obligation_group(query)).mappings().one()
+    def obligation_totals(self, query, view="all"):
+        return self.connection.execute(self._obligation_group(query, view=view)).mappings().one()
+
+    def outstanding_totals(self, query, as_of):
+        e = RentExpectationModel.__table__
+        a = RentReceiptAllocationModel.__table__
+        r = RentReceiptModel.__table__
+        locations = self.locations
+        scoped_locations = (
+            select(locations.c.lease_id, locations.c.time_zone)
+            .join(self.properties, self.properties.c.property_id == locations.c.property_id)
+            .where(self._scope(query))
+            .cte("outstanding_locations")
+        )
+        received = (
+            select(a.c.expectation_id, func.sum(a.c.amount_minor).label("amount"))
+            .join(r, a.c.receipt_id == r.c.id)
+            .where(r.c.voided_at.is_(None))
+            .group_by(a.c.expectation_id)
+            .subquery()
+        )
+        outstanding = e.c.expected_amount_minor - func.coalesce(received.c.amount, 0)
+        today = func.property_local_date(as_of, scoped_locations.c.time_zone)
+        due = (
+            select(outstanding.label("amount"), (e.c.due_on < today).label("overdue"))
+            .select_from(
+                e.join(scoped_locations, scoped_locations.c.lease_id == e.c.lease_id).outerjoin(
+                    received, received.c.expectation_id == e.c.id
+                )
+            )
+            .where(e.c.voided_at.is_(None), outstanding > 0, e.c.due_on <= today)
+            .subquery()
+        )
+        totals = {"due_today": AmountCount(), "overdue": AmountCount()}
+        for overdue, amount, count in self.connection.execute(
+            select(due.c.overdue, func.sum(due.c.amount), func.count()).group_by(due.c.overdue)
+        ):
+            totals["overdue" if overdue else "due_today"] = AmountCount(amount, count)
+        assessment = LateFeeAssessmentModel.__table__
+        fees, _, _, remaining = with_late_fee_balance(
+            select(assessment.c.id)
+            .select_from(assessment)
+            .join(scoped_locations, scoped_locations.c.lease_id == assessment.c.lease_id)
+        )
+        open_fees = (
+            fees.add_columns(remaining.label("amount"))
+            .where(assessment.c.voided_at.is_(None), remaining > 0)
+            .subquery()
+        )
+        totals["fees"] = AmountCount(
+            *self.connection.execute(
+                select(func.coalesce(func.sum(open_fees.c.amount), 0), func.count())
+            ).one()
+        )
+        totals["rent"] = AmountCount(
+            sum(totals[key].amount_minor for key in ("due_today", "overdue")),
+            sum(totals[key].record_count for key in ("due_today", "overdue")),
+        )
+        return totals
 
     def property_page(self, query, after):
         p = self.properties.c
@@ -551,23 +637,35 @@ class SQLiteMoneyReadTransaction:
                     ),
                 )
             )
-        rows = self.connection.execute(
+        page = (
             statement.order_by(
                 selected.c.business_on.desc(), selected.c.source_kind, selected.c.source_id
-            ).limit(query.page_size + 1)
+            )
+            .limit(query.page_size + 1)
+            .subquery()
+        )
+        rows = self.connection.execute(
+            select(page, self.properties.c.property_name, self.spaces.c.rental_name)
+            .join(self.properties, page.c.property_id == self.properties.c.property_id)
+            .outerjoin(self.spaces, page.c.space_id == self.spaces.c.space_id)
+            .order_by(page.c.business_on.desc(), page.c.source_kind, page.c.source_id)
         ).mappings()
         return AmountCount(*total), list(rows)
 
-    def account_page(self, query, after):
+    def account_page(self, query, after, view="all"):
         accounts = self._accounts(query)
-        statement = select(
-            accounts,
-            self.locations.c.property_name,
-            self.locations.c.rental_name,
-            self.locations.c.lease_starts_on,
-            self.locations.c.lease_ends_on,
-        ).select_from(
-            accounts.join(self.locations, accounts.c.lease_id == self.locations.c.lease_id)
+        statement = (
+            select(
+                accounts,
+                self.locations.c.property_name,
+                self.locations.c.rental_name,
+                self.locations.c.lease_starts_on,
+                self.locations.c.lease_ends_on,
+            )
+            .select_from(
+                accounts.join(self.locations, accounts.c.lease_id == self.locations.c.lease_id)
+            )
+            .where(self._account_view(accounts, view))
         )
         if after:
             statement = statement.where(accounts.c.account_id > after)

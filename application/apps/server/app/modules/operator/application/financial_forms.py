@@ -41,6 +41,7 @@ class ExpenseCreateForm(MoneyForm):
     reference: str | None = Field(None, max_length=200)
     replacesExpenseId: UUID | None = None
     duplicateConfirmed: StrictBool = False
+    duplicateReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     historicalEntryConfirmed: StrictBool = False
     historicalEntryReason: str | None = Field(None, max_length=1000)
 
@@ -58,6 +59,7 @@ class ExpensePatchForm(FinancialForm):
 
 
 class ExpenseRefundForm(MoneyForm):
+    duplicateConfirmed: StrictBool = False
     receivedOn: date | None = None
     replacesRefundId: UUID | None = None
 
@@ -157,6 +159,7 @@ class DeductionSourceForm(DepositTargetForm):
 class SettlementApproveForm(DepositTargetForm):
     confirmed: StrictBool | None = None
     zeroDollarClosureConfirmed: StrictBool = False
+    approvalFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class SettlementCompleteForm(DepositTargetForm):

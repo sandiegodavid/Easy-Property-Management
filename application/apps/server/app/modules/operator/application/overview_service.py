@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from app.modules.finance.application.money_models import MoneyQuery, MoneyError
+from app.modules.leases.application.summary_ports import PropertyLeasePage
 from app.modules.operator.application.cursors import ReadCursor, decode_cursor, read_revision
 from app.modules.operator.application.ports import OperatorUnitOfWork
 from app.modules.operator.domain.models import (
@@ -245,6 +246,15 @@ def _read_section(tx, base, context):
         if base["kind"] == "coverage"
         else [item_view(base["kind"], row) for row in page.items],
         "nextCursor": cursor,
+        **(
+            {
+                "pastStartDrafts": page.past_start_drafts,
+                "latestDrafts": page.latest_drafts,
+                "vacancyLeases": page.vacancy_leases,
+            }
+            if isinstance(page, PropertyLeasePage)
+            else {}
+        ),
     }
 
 

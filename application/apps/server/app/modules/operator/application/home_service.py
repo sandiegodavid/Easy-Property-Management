@@ -190,7 +190,7 @@ class HomeCompositionService:
                     identity=(identity.workspace_id, identity.epoch),
                     source_revision=marker,
                     now=now,
-                    sort_kind="identity",
+                    sort_kind="date" if query.occupancy == "opening" else "identity",
                     allow_start=True,
                 )
                 instant, after = datetime.fromisoformat(cursor.as_of), cursor.last
@@ -220,6 +220,9 @@ class HomeCompositionService:
                         space_name=item.space_name,
                         occupancy=item.occupancy,
                         time_zone=item.time_zone,
+                        availability=item.availability,
+                        available_on=item.available_on,
+                        scheduled_vacancy_on=item.scheduled_vacancy_on,
                         effective_local_date=instant.astimezone(ZoneInfo(item.time_zone)).date(),
                     )
                     for item in page.items

@@ -25,6 +25,12 @@ test("hosted fee queue shows the last nightly outcome independently of its ledge
   await page.route("**/api/operator/changes", (route) =>
     route.fulfill({ json: { workspaceId, runtimeEpoch: "current-runtime", sourceRevision: "1" } }),
   );
+  await page.route("**/api/operator/properties?*", (route) =>
+    route.fulfill({ json: { items: [], nextCursor: null } }),
+  );
+  await page.route("**/api/leases/directory?*", (route) =>
+    route.fulfill({ json: { items: [], nextCursor: null } }),
+  );
   await page.route("**/api/late-fee-assessments?*", (route) => {
     const params = new URL(route.request().url()).searchParams;
     const cursor = params.get("cursor");

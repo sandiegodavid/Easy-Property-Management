@@ -11,10 +11,12 @@ export function MaintenanceEvidenceArchive() {
   const [params] = useSearchParams();
   const target = params.get("target"),
     issueId = params.get("issueId");
+  const concernId = params.get("concernId");
+  const parent = `/maintenance?record=${concernId ? "concern" : "issue"}&id=${concernId ?? issueId}`;
   const { scope } = useWorkspace();
   const link = useQuery({
-    queryKey: scope.key("maintenance-evidence-archive", target, issueId),
-    enabled: !!target && !!issueId,
+    queryKey: scope.key("maintenance-evidence-archive", target, issueId, concernId),
+    enabled: !!target && !!(issueId || concernId),
     queryFn: async ({ signal }) => {
       const value = readResult(
         await api.GET("/api/file-links/{link_id}", {
@@ -22,6 +24,11 @@ export function MaintenanceEvidenceArchive() {
           params: { path: { link_id: target! } },
         }),
       );
+      if (concernId) {
+        if (value.entityType !== "owner_concern" || value.entityId !== concernId)
+          throw new Error("Select an attachment from this concern.");
+        return value;
+      }
       const issue = readResult(
         await api.GET("/api/maintenance-issues/{issue_id}", {
           signal,
@@ -57,17 +64,21 @@ export function MaintenanceEvidenceArchive() {
       return value;
     },
   });
-  if (!target || !issueId)
+  if (!target || (!issueId && !concernId))
     return <p role="alert">Select the issue's evidence association first.</p>;
   if (link.isPending) return <p role="status">Loading retained evidence association…</p>;
   if (link.error) return <p role="alert">{link.error.message}</p>;
   return (
     <>
-      <ParentBackLink to={`/maintenance?record=issue&id=${issueId}`} />
-      <p>
-        Archive only this evidence association. The issue, child record, file bytes and contextual
-        reason remain retained. This does not resolve a repair or erase evidence history.
-      </p>
+      <ParentBackLink to={parent} />
+      {concernId ? (
+        <p>The file and its history stay available in file details.</p>
+      ) : (
+        <p>
+          Archive only this evidence association. The issue, child record, file bytes and contextual
+          reason remain retained. This does not resolve a repair or erase evidence history.
+        </p>
+      )}
       {link.data.archivedAt && (
         <p>
           This association is already archived; its file and history remain retained. Reconcile the
@@ -77,10 +88,11 @@ export function MaintenanceEvidenceArchive() {
       <CommandLoader
         showParentLink={false}
         definition={workflows.find((item) => item.formKey === "file.link.archive")!}
+        submitLabel={concernId ? "Remove attachment" : undefined}
         sourceId={target}
         revision={link.data.revision}
         canSubmit={() => !link.data.archivedAt}
-        returnTo={`/maintenance?record=issue&id=${issueId}`}
+        returnTo={parent}
         reviewSource={async () => {
           const current = readResult(
             await api.GET("/api/file-links/{link_id}", { params: { path: { link_id: target } } }),

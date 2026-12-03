@@ -1,13 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
-import { record, type RequestSchema } from "@epm/contracts/workflows";
+import { fieldSchema, record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { partyNames } from "../shared/party-names";
 import { formatDate } from "../shared/presentation";
 import { Fields, type Choices } from "./fields";
+import { InspectionPhoto } from "./inspection-evidence";
 import { readResult } from "./reads";
+import {
+  InspectionFinalizationSummary,
+  useInspectionReadiness,
+  type InspectionReport,
+} from "./inspection-review";
 
 type ComparisonResponse = components["schemas"]["ComparisonResponse"];
 
@@ -95,6 +101,7 @@ export function InspectionReportFields({
   onChange,
   choices,
   isCreate,
+  templateItems,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
@@ -102,7 +109,9 @@ export function InspectionReportFields({
   onChange: (next: Record<string, unknown>) => void;
   choices?: Choices;
   isCreate: boolean;
+  templateItems?: components["schemas"]["TemplateResponse"][];
 }) {
+  const selectedTemplate = templateItems?.find((template) => template.id === values.templateId);
   function fields(keys: string[]) {
     return (
       <Fields
@@ -112,6 +121,7 @@ export function InspectionReportFields({
         choices={choices}
         disabled={disabled}
         showChangeControls={false}
+        renderField={({ key }) => (key === "existingId" ? null : undefined)}
       />
     );
   }
@@ -123,7 +133,7 @@ export function InspectionReportFields({
         <div className="tidy-form-grid">
           {fields(
             isCreate
-              ? ["reportKind", "walkthroughOn", "templateId", "conductedBy", "tenantPresence"]
+              ? ["reportKind", "walkthroughOn", "conductedBy", "tenantPresence"]
               : ["walkthroughOn", "conductedBy", "tenantPresence"],
           )}
           {fields(["generalNotes"])}
@@ -132,6 +142,35 @@ export function InspectionReportFields({
       {isCreate && schema.properties?.areas && (
         <section className="tidy-form-section" aria-label="Areas and checklist">
           <h3>Areas and checklist</h3>
+          <label>
+            Checklist template
+            <select
+              disabled={disabled}
+              value={scalar(values.templateId)}
+              onChange={(event) =>
+                onChange({ ...values, templateId: event.target.value || undefined })
+              }
+            >
+              <option value="">Start blank</option>
+              {(choices?.templateId ?? []).map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {selectedTemplate && (
+            <details>
+              <summary>Preview {selectedTemplate.displayName}</summary>
+              <ul>
+                {selectedTemplate.items.map((item) => (
+                  <li key={item.id}>
+                    {item.areaDisplayName} · {item.itemName}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {Boolean(values.templateId) && (
             <p className="field-hint">
               Areas will be copied from the selected template; you can leave custom areas empty or
@@ -150,31 +189,46 @@ export function InspectionFinalizeFields({
   values,
   disabled,
   onChange,
-  reportKind,
+  report,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
   disabled: boolean;
   onChange: (next: Record<string, unknown>) => void;
-  reportKind?: "pre_move_in" | "post_move_out";
+  report?: InspectionReport | null;
 }) {
+  const readiness = useInspectionReadiness(report);
+  const reportKind = report?.reportKind;
   const timingLabel =
     reportKind === "pre_move_in"
-      ? "Reason walkthrough was after move-in (optional)"
+      ? "Reason walkthrough was after move-in (required)"
       : reportKind === "post_move_out"
-        ? "Reason walkthrough was before move-out (optional)"
-        : "Reason for off-schedule walkthrough (optional)";
+        ? "Reason walkthrough was before move-out (required)"
+        : "Reason for off-schedule walkthrough (required)";
 
   return (
     <div className="tidy-form-sections">
+      {report && <InspectionFinalizationSummary report={report} query={readiness} />}
       <section className="tidy-form-section" aria-label="Finalize report">
+        <p>
+          Finalizing locks the checklist, acknowledgments and attached evidence. Later corrections
+          create a new version.
+        </p>
         <Fields
-          schema={subset(schema, ["timingExceptionReason", "confirmed"])}
+          schema={subset(
+            schema,
+            readiness.data?.timingReasonRequired
+              ? ["timingExceptionReason", "confirmed"]
+              : ["confirmed"],
+          )}
           value={values}
           onChange={(next) => onChange(record(next))}
           disabled={disabled}
           showChangeControls={false}
-          fieldLabels={{ timingExceptionReason: timingLabel }}
+          fieldLabels={{
+            timingExceptionReason: timingLabel,
+            confirmed: "I confirm this inspection is ready to finalize",
+          }}
         />
       </section>
     </div>
@@ -200,59 +254,172 @@ export function InspectionComparisonFields({
   const postAreas = comparison?.postReport?.areas ?? [];
   const canAutoMatch = preAreas.length > 0 && postAreas.length > 0;
 
-  function autoMatch() {
-    const postByKey = new Map<string, { id: string; conditionState: string }>();
-    for (const area of postAreas) {
-      for (const obs of area.observations) {
-        const key = `${area.displayName.trim().toLowerCase()}::${obs.itemName.trim().toLowerCase()}`;
-        if (!postByKey.has(key))
-          postByKey.set(key, { id: obs.id, conditionState: obs.conditionState });
-      }
-    }
-    const existing = Array.isArray(values.comparisons)
-      ? (values.comparisons as Record<string, unknown>[])
-      : [];
-    const pairedPre = new Set(
-      existing.map((row) => (typeof row.preObservationId === "string" ? row.preObservationId : "")),
+  const observations = (areas: typeof preAreas) =>
+    areas.flatMap((area) =>
+      area.observations.map((observation) => ({
+        ...observation,
+        key: `${area.displayName.trim().toLowerCase()}::${observation.itemName.trim().toLowerCase()}`,
+        name: `${area.displayName}: ${observation.itemName}`,
+      })),
     );
-    const added: Record<string, unknown>[] = [];
-    for (const area of preAreas) {
-      for (const obs of area.observations) {
-        if (pairedPre.has(obs.id)) continue;
-        const key = `${area.displayName.trim().toLowerCase()}::${obs.itemName.trim().toLowerCase()}`;
-        const match = postByKey.get(key);
-        if (!match) continue;
-        added.push({
-          preObservationId: obs.id,
-          postObservationId: match.id,
-          comparisonState:
-            obs.conditionState === match.conditionState ? "unchanged" : "normal_wear",
-          operatorNotes: null,
-        });
-      }
-    }
-    if (added.length > 0) {
-      onChange({ ...values, comparisons: [...existing, ...added] });
-    }
+  const moveIn = observations(preAreas);
+  const moveOut = observations(postAreas);
+  const existing = Array.isArray(values.comparisons)
+    ? (values.comparisons as Record<string, unknown>[]).map(record)
+    : [];
+  const preIds = new Set(existing.map((row) => row.preObservationId));
+  const postIds = new Set(existing.map((row) => row.postObservationId));
+  const pairs = moveIn.flatMap((observation) => {
+    if (
+      preIds.has(observation.id) ||
+      moveIn.filter(({ key }) => key === observation.key).length !== 1
+    )
+      return [];
+    const matches = moveOut.filter(({ key }) => key === observation.key);
+    if (matches.length !== 1 || postIds.has(matches[0].id)) return [];
+    return [{ before: observation, after: matches[0] }];
+  });
+
+  const observedById = new Map([...moveIn, ...moveOut].map((row) => [row.id, row]));
+  const byCondition = (id: unknown) => (typeof id === "string" ? observedById.get(id) : undefined);
+  function autoMatch() {
+    const added = pairs.map(({ before, after }) => ({
+      preObservationId: before.id,
+      postObservationId: after.id,
+      comparisonState:
+        before.conditionState === after.conditionState &&
+        before.cleanlinessState === after.cleanlinessState &&
+        before.notes === after.notes &&
+        before.files.length === 0 &&
+        after.files.length === 0
+          ? "unchanged"
+          : undefined,
+    }));
+    if (added.length) onChange({ ...values, comparisons: [...existing, ...added] });
   }
 
   return (
     <div className="tidy-form-sections">
       {canAutoMatch && (
         <div className="command-form-actions">
-          <button type="button" disabled={disabled} onClick={autoMatch}>
+          <button type="button" disabled={disabled || !pairs.length} onClick={autoMatch}>
             Auto-match by room &amp; item
           </button>
+          <p>Matching pairs items by name. Choose the condition result for every difference.</p>
+          {(moveIn.length > preIds.size + pairs.length ||
+            moveOut.length > postIds.size + pairs.length) && (
+            <p>
+              Some items have no unique match. Review those items and pair them manually if
+              appropriate.
+            </p>
+          )}
         </div>
       )}
-      <Fields
-        schema={schema}
-        value={values}
-        onChange={(next) => onChange(record(next))}
-        choices={choices}
-        disabled={disabled}
-        showChangeControls={false}
-      />
+      {(moveIn.some((row) => !preIds.has(row.id)) ||
+        moveOut.some((row) => !postIds.has(row.id))) && (
+        <details>
+          <summary>Unpaired observations</summary>
+          <div className="tidy-form-grid">
+            {[
+              { title: "Move-in", rows: moveIn, paired: preIds },
+              { title: "Move-out", rows: moveOut, paired: postIds },
+            ].map(({ title, rows, paired }) => (
+              <div key={title}>
+                <h4>{title}</h4>
+                <ul>
+                  {rows
+                    .filter((item) => !paired.has(item.id))
+                    .map((item) => (
+                      <li key={item.id}>{item.name}</li>
+                    ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+      {existing.map((row, index) => {
+        const before = byCondition(row.preObservationId);
+        const after = byCondition(row.postObservationId);
+        const comparisons = fieldSchema(schema.properties?.comparisons ?? {});
+        return (
+          <fieldset className="tidy-form-section" key={index}>
+            <legend>{after?.name ?? before?.name ?? `Comparison ${index + 1}`}</legend>
+            <div className="tidy-form-grid">
+              {[
+                { title: "Move-in", item: before },
+                { title: "Move-out", item: after },
+              ].map(({ title, item }) => (
+                <div key={title} className="record-detail-panel">
+                  <h4>{title}</h4>
+                  {item ? (
+                    <>
+                      <p>
+                        {item.name} · {item.conditionState.replaceAll("_", " ")}
+                        {item.cleanlinessState &&
+                          ` · ${item.cleanlinessState.replaceAll("_", " ")}`}
+                      </p>
+                      {item.notes && <p>{item.notes}</p>}
+                      {item.files.map((file) => (
+                        <div key={file.id}>
+                          {file.originalName}
+                          {!file.available && " · Unavailable"}
+                          <InspectionPhoto file={file} />
+                        </div>
+                      ))}
+                    </>
+                  ) : (
+                    <p>No current observation selected.</p>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="tidy-form-grid">
+              <Fields
+                schema={comparisons.items ?? {}}
+                value={row}
+                onChange={(next) => {
+                  const changes = record(next);
+                  if (
+                    changes.preObservationId !== row.preObservationId ||
+                    changes.postObservationId !== row.postObservationId
+                  ) {
+                    delete changes.comparisonState;
+                  }
+                  onChange({
+                    ...values,
+                    comparisons: existing.map((old, position) =>
+                      index === position ? changes : old,
+                    ),
+                  });
+                }}
+                choices={choices}
+                disabled={disabled}
+                showChangeControls={false}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                onChange({
+                  ...values,
+                  comparisons: existing.filter((_, position) => position !== index),
+                })
+              }
+            >
+              Remove comparison {index + 1}
+            </button>
+          </fieldset>
+        );
+      })}
+      <button
+        type="button"
+        disabled={disabled || existing.length >= 100}
+        onClick={() => onChange({ ...values, comparisons: [...existing, {}] })}
+      >
+        Add comparisons entry
+      </button>
     </div>
   );
 }

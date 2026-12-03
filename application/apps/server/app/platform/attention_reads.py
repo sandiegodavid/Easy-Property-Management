@@ -111,6 +111,7 @@ class AttentionWindow:
             "task",
             "rent_expectation",
             "late_fee_assessment",
+            "deposit_account",
             "maintenance_issue",
             "owner_rent_report",
             "owner_concern",
@@ -140,6 +141,7 @@ class AttentionWindow:
             "task",
             "rent_expectation",
             "late_fee_assessment",
+            "deposit_account",
             "maintenance_issue",
             "owner_rent_report",
             "owner_concern",
@@ -195,6 +197,7 @@ class AttentionFact:
     property_name: str | None = None
     space_name: str | None = None
     related_source: AttentionSourceContext | None = None
+    settlement_id: UUID | None = None
 
     def __post_init__(self):
         if (

@@ -67,4 +67,4 @@ Retaining evidence does not automatically create a Maintenance issue or recorded
 4. Open metadata/history and download only when content is available.
 5. Archive the association with required reason/confirmation when incorrect or no longer active. This is not a general permanent-delete action.
 
-Do not place files manually into managed `files/` or edit database rows. Recovery saves the expected name/size/hash, not bytes; reselect the original file after restart. Use the available contextual file actions for evidence and installer commands for workspace administration, not the general Property Documents placeholder.
+Do not place files manually into managed `files/` or edit database rows. Recovery saves the expected name, size, and hash. Reselect the original file after restart. Use the file actions on the source record for evidence and installer commands for workspace administration.

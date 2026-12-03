@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AsyncRegion } from "@epm/ui";
 import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -30,7 +29,6 @@ import {
 import { PreferencesProvider, PreferenceSettings, usePreferences } from "./preferences";
 import { RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
-import { CommandLinks } from "../workflows/command";
 import {
   PortfolioCommand,
   PortfolioEntry,
@@ -61,6 +59,7 @@ import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { hostedMode } from "./hosted-session-state";
+import { feedbackSection, ProductFeedback, useFeedbackAvailability } from "./product-feedback";
 
 function NavigationIcon({ kind }: { kind: (typeof destinations)[number]["icon"] }) {
   const paths = {
@@ -193,6 +192,11 @@ function LeasingPage() {
   );
 }
 
+function OwnersPage() {
+  const [params] = useSearchParams();
+  return params.has("workflow") ? <WorkflowPage kind="identity" /> : <Directory kind="owner" />;
+}
+
 function PropertiesPage() {
   const [params] = useSearchParams();
   return params.has("workflow") ? (
@@ -233,42 +237,6 @@ function SharedIdentityPage() {
   );
 }
 
-function PendingPage({ title, showHeading = true }: { title: string; showHeading?: boolean }) {
-  const [params, setParams] = useSearchParams();
-  return (
-    <>
-      {showHeading && <h2>{title}</h2>}
-      {["propertyId", "ownerId"].map(
-        (key) =>
-          params.get(key) && (
-            <p key={key}>
-              {key === "propertyId" ? "Property" : "Owner"} filter: {params.get(key)}{" "}
-              <button
-                onClick={() => {
-                  const next = new URLSearchParams(params);
-                  next.delete(key);
-                  next.delete("cursor");
-                  setParams(next);
-                }}
-              >
-                Remove {key === "propertyId" ? "property" : "owner"} filter
-              </button>
-            </p>
-          ),
-      )}
-      <AsyncRegion
-        title={`${title} availability`}
-        showHeading={showHeading}
-        state={{
-          kind: "unavailable",
-          message: "This workflow is scheduled for a later UI slice. No records have been loaded.",
-        }}
-      />
-      {title === "Maintenance" && <Link to="/providers">Providers</Link>}
-    </>
-  );
-}
-
 function Unavailable() {
   return (
     <>
@@ -305,27 +273,26 @@ function useContextOwner(id: string, enabled: boolean) {
   });
 }
 function OwnerDetails() {
+  const { scope } = useWorkspace();
   const owner = useOutletContext<ReturnType<typeof useContextOwner>>();
   if (owner.error)
     return <p role="alert">Could not load contact details. Reload the page to try again.</p>;
   if (!owner.data) return <p role="status">Loading contact details…</p>;
   return (
-    <section className="property-details-panel" aria-label="Owner contact details">
+    <div aria-label="Owner contact details">
       <ContactList party={owner.data} allowAdd allowEditName linkContacts />
-      <div className="person-tenant-lifecycle">
-        <CommandLinks
-          target={owner.data.id}
-          keys={owner.data.archivedAt ? ["party.restore"] : ["party.archive"]}
-          labels={{
-            "party.archive": "Archive owner",
-            "party.restore": "Restore owner",
-          }}
-          title="Owner lifecycle"
-          asButtons
-          collapsible={false}
-        />
-      </div>
-    </section>
+      {scope.canWrite && (
+        <div className="person-tenant-lifecycle">
+          <Link
+            className="button-link"
+            to={`/owners?workflow=${owner.data.archivedAt ? "party.restore" : "party.archive"}&target=${owner.data.id}`}
+            state={{ returnTo: `/owners/${owner.data.id}/overview` }}
+          >
+            {owner.data.archivedAt ? "Restore owner" : "Archive owner"}
+          </Link>
+        </div>
+      )}
+    </div>
   );
 }
 function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
@@ -359,6 +326,11 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
                 ? (property.data?.displayName ?? "Property")
                 : (owner.data?.displayName ?? "Owner")}
             </h2>
+            {kind === "property" && property.data?.status === "archived" && (
+              <div className="record-badges">
+                <span className="record-pill">Archived</span>
+              </div>
+            )}
             {kind === "owner" && owner.data && (
               <div className="record-badges">
                 <span className="record-pill">
@@ -393,6 +365,7 @@ function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
   );
 }
 function Layout() {
+  const feedback = useFeedbackAvailability();
   useParentScroll();
   const { bootstrap, scope } = useWorkspace();
   const shellNavigate = useNavigate();
@@ -473,6 +446,25 @@ function Layout() {
             <NavigationIcon kind="settings" />
             Settings
           </NavLink>
+          {feedback.data?.enabled && (
+            <NavLink
+              to="/settings/feedback"
+              state={{
+                feedbackFrom: feedbackSection(location.pathname),
+                feedbackUrl:
+                  location.pathname === "/settings/feedback"
+                    ? undefined
+                    : `${window.location.origin}${location.pathname}${location.search}`,
+              }}
+            >
+              Send feedback
+            </NavLink>
+          )}
+          {feedback.data?.inviteRequestUrl && (
+            <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
+              Request invite
+            </a>
+          )}
           <div className="sidebar-status" aria-label="Workspace and backup status">
             <p role="status">
               {hostedMode() ? "Demo workspace connected." : "Local workspace connected."}
@@ -557,7 +549,7 @@ export function ApplicationShell() {
                   ) : item.id === "properties" ? (
                     <PropertiesPage />
                   ) : item.id === "owners" ? (
-                    <Directory kind="owner" />
+                    <OwnersPage />
                   ) : item.id === "renters" ? (
                     <WorkflowPage kind="identity" />
                   ) : item.id === "providers" ? (
@@ -576,6 +568,7 @@ export function ApplicationShell() {
                 {item.id === "settings" && (
                   <>
                     <Route index element={<PreferenceSettings />} />
+                    <Route path="feedback" element={<ProductFeedback />} />
                     <Route path="recovery" element={<RecoveryPage />} />
                     {["appearance", "navigation"].map((section) => (
                       <Route key={section} path={section} element={<PreferenceSettings />} />
@@ -622,8 +615,6 @@ export function ApplicationShell() {
                     element={
                       kind === "property" && section === "units" ? (
                         <PropertyDetails tab={section} />
-                      ) : section === "documents" ? (
-                        <PendingPage title={section} showHeading={false} />
                       ) : kind === "owner" && section === "overview" ? (
                         <>
                           <OwnerDetails />

@@ -63,12 +63,12 @@ test("dynamic dropdowns preserve pending text and browser Back restores the filt
 for (const directory of [
   {
     menu: "Properties",
-    search: "Property name or address",
-    select: "State",
+    search: null,
+    select: "Status",
     key: "state",
     option: "archived",
   },
-  { menu: "Owners", search: "Search", select: "State", key: "state", option: "archived" },
+  { menu: "Owners", search: "Search owners", select: "Status", key: "state", option: "archived" },
   { menu: "Maintenance", search: null, select: "Status", key: "status", option: "resolved" },
 ]) {
   test(`${directory.menu} filters replace history and browser Forward restores all controls`, async ({

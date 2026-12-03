@@ -193,8 +193,20 @@ class LateFeePolicySlice1Tests(unittest.TestCase):
             self.assertEqual(bad_supersede.status_code, 409)
             self.assertEqual(bad_supersede.json()["detail"]["code"], "late_fee_policy_not_active")
 
-            # Superseding with effectiveOn <= prior.effectiveOn fails with 422.
-            early_supersede = client.post(
+            # Replacing an unassessed active policy with an earlier date overlapping v1 fails with 409.
+            overlap_replace = client.post(
+                f"/api/leases/{self.lease_id}/late-fee-policies",
+                json=self._fixed_payload(
+                    expectedRevision=4,
+                    effectiveOn="2026-05-01",
+                    supersedesPolicyVersionId=v3.json()["id"],
+                ),
+            )
+            self.assertEqual(overlap_replace.status_code, 409)
+            self.assertEqual(overlap_replace.json()["detail"]["code"], "late_fee_policy_overlap")
+
+            # Replacing an unassessed active policy on the same effective date auto-voids v3.
+            same_date_replace = client.post(
                 f"/api/leases/{self.lease_id}/late-fee-policies",
                 json=self._fixed_payload(
                     expectedRevision=4,
@@ -202,13 +214,24 @@ class LateFeePolicySlice1Tests(unittest.TestCase):
                     supersedesPolicyVersionId=v3.json()["id"],
                 ),
             )
-            self.assertEqual(early_supersede.status_code, 422)
+            self.assertEqual(same_date_replace.status_code, 201, same_date_replace.text)
+            v4 = same_date_replace.json()
+            self.assertEqual(v4["versionNumber"], 4)
+            self.assertEqual(v4["rentLedgerRevision"], 5)
+            after_replace = {
+                item["id"]: item
+                for item in client.get(f"/api/leases/{self.lease_id}/late-fee-policies").json()[
+                    "items"
+                ]
+            }
+            self.assertEqual(after_replace[v3.json()["id"]]["status"], "voided")
+            self.assertEqual(after_replace[v4["id"]]["status"], "active")
 
             # Voiding an already-voided policy fails with 409.
             double_void = client.post(
                 f"/api/leases/{self.lease_id}/late-fee-policies/{v2['id']}/void",
                 json={
-                    "expectedRevision": 4,
+                    "expectedRevision": 5,
                     "idempotencyKey": str(uuid4()),
                     "confirmed": True,
                     "reason": "Already voided.",
@@ -223,7 +246,7 @@ class LateFeePolicySlice1Tests(unittest.TestCase):
             bad_term = client.post(
                 f"/api/leases/{self.lease_id}/late-fee-policies",
                 json=self._fixed_payload(
-                    expectedRevision=4,
+                    expectedRevision=5,
                     effectiveOn="2027-01-01",
                     leaseTermId=str(uuid4()),
                 ),

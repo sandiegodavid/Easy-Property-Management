@@ -307,6 +307,7 @@ class LateFeeService:
                 existing = tx.late_fee_policies(lease_id)
                 superseded_before: LateFeePolicyVersion | None = None
                 superseded_after: LateFeePolicyVersion | None = None
+                auto_void_prior = False
                 if command.supersedes_policy_version_id is not None:
                     superseded_before = next(
                         (
@@ -326,20 +327,29 @@ class LateFeeService:
                             code="late_fee_policy_not_active",
                         )
                     if command.effective_on <= superseded_before.effective_on:
-                        raise FinanceValidationError(
-                            "Superseding policy effective date must be after the prior policy effective date."
+                        if tx.late_fee_policy_has_active_assessments(superseded_before.id):
+                            raise FinanceValidationError(
+                                "Superseding policy effective date must be after the prior policy effective date because the prior policy has active assessments."
+                            )
+                        auto_void_prior = True
+                        superseded_after = replace(
+                            superseded_before,
+                            status="voided",
+                            voided_at=context.committed_at,
+                            void_reason="Replaced by new policy version with earlier or same effective date.",
                         )
-                    prior_ends_on = (
-                        command.effective_on
-                        if (
-                            superseded_before.ends_on is None
-                            or superseded_before.ends_on > command.effective_on
+                    else:
+                        prior_ends_on = (
+                            command.effective_on
+                            if (
+                                superseded_before.ends_on is None
+                                or superseded_before.ends_on > command.effective_on
+                            )
+                            else superseded_before.ends_on
                         )
-                        else superseded_before.ends_on
-                    )
-                    superseded_after = replace(
-                        superseded_before, status="superseded", ends_on=prior_ends_on
-                    )
+                        superseded_after = replace(
+                            superseded_before, status="superseded", ends_on=prior_ends_on
+                        )
                 for item in existing:
                     candidate = (
                         superseded_after
@@ -360,16 +370,28 @@ class LateFeeService:
                         )
                 next_version = max((item.version_number for item in existing), default=0) + 1
                 if superseded_before is not None and superseded_after is not None:
-                    tx.supersede_late_fee_policy(superseded_after)
-                    tx.record_change(
-                        entity_type="late_fee_policy_version",
-                        entity_id=superseded_after.id,
-                        action="superseded",
-                        before=superseded_before.to_dict(),
-                        after=superseded_after.to_dict(),
-                        reason="late_fee_policy_superseded",
-                        correlation_id=context.correlation_id,
-                    )
+                    if auto_void_prior:
+                        tx.void_late_fee_policy(superseded_after)
+                        tx.record_change(
+                            entity_type="late_fee_policy_version",
+                            entity_id=superseded_after.id,
+                            action="voided",
+                            before=superseded_before.to_dict(),
+                            after=superseded_after.to_dict(),
+                            reason=superseded_after.void_reason or "late_fee_policy_replaced",
+                            correlation_id=context.correlation_id,
+                        )
+                    else:
+                        tx.supersede_late_fee_policy(superseded_after)
+                        tx.record_change(
+                            entity_type="late_fee_policy_version",
+                            entity_id=superseded_after.id,
+                            action="superseded",
+                            before=superseded_before.to_dict(),
+                            after=superseded_after.to_dict(),
+                            reason="late_fee_policy_superseded",
+                            correlation_id=context.correlation_id,
+                        )
                 created = LateFeePolicyVersion(
                     id=str(uuid4()),
                     lease_id=lease_id,
@@ -1065,7 +1087,9 @@ class LateFeeService:
                     return []
                 if lease_id is not None and owning_lease != lease_id:
                     return []
-                return tx.leases_with_active_late_fee_policies(lease_id=owning_lease)
+                return tx.leases_with_active_late_fee_policies(
+                    lease_id=owning_lease, property_id=property_id
+                )
             return tx.leases_with_active_late_fee_policies(
                 lease_id=lease_id, property_id=property_id, after_lease_id=cursor, limit=page_size
             )
@@ -1511,6 +1535,10 @@ class LateFeeService:
             if lease_id is not None:
                 if tx.lease_status(lease_id) is None:
                     raise FinanceNotFoundError("Lease was not found.")
+                if property_id is not None and lease_id not in tx.lease_ids_for_property(
+                    property_id
+                ):
+                    return {"items": [], "nextCursor": None, "asOf": captured_at.isoformat()}
             elif property_id is not None:
                 lease_ids_filter = tx.lease_ids_for_property(property_id)
 
@@ -1989,8 +2017,16 @@ class LateFeeService:
             receipt = tx.late_fee_receipt(receipt_id)
             if receipt is None:
                 raise FinanceNotFoundError("Late-fee receipt was not found.")
+            paired = (
+                tx.rent_receipt_by_batch(receipt.payment_batch_id)
+                if receipt.payment_batch_id
+                else None
+            )
             return {
                 **receipt.to_dict(),
+                "pairedRentReceiptId": paired.id if paired else None,
+                "pairedRentAmountMinor": paired.amount_minor if paired else None,
+                "pairedRentVoided": paired.voided_at is not None if paired else None,
                 "replacedByReceiptId": tx.late_fee_receipt_replaced_by(receipt.id),
                 "rentLedgerRevision": tx.commands.command_revision(
                     FinanceScope("rent_ledger", receipt.lease_id)

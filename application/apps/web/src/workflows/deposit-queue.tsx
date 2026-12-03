@@ -5,6 +5,7 @@ import type { components } from "@epm/contracts/generated";
 import { useWorkspace } from "../app/workspace-gate";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { usePropertyRecord } from "../shared/use-property-record";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { CommandLinks, workflowUrl } from "./command";
 import { DepositFilters } from "./deposit-context";
@@ -15,6 +16,7 @@ import {
   MoneyResultsPager,
 } from "./money-property-pages";
 import { moneyRecordUrl } from "./money-records";
+import { MONEY_PAGE_SIZE } from "./money-presentation";
 import { readResult } from "./reads";
 
 type Deposit = components["schemas"]["DepositDirectoryItem"];
@@ -164,6 +166,7 @@ export function DepositQueue() {
   const pages = new URLSearchParams(params.get("depositPages") ?? "");
   const leaseId = params.get("leaseId") ?? undefined;
   const propertyId = params.get("propertyId") ?? undefined;
+  const property = usePropertyRecord(propertyId ?? "");
   const ownerId = params.get("ownerId") ?? undefined;
   const cursor = params.get("cursor") ?? undefined;
   const queueStage = depositQueueStages.find(
@@ -216,6 +219,17 @@ export function DepositQueue() {
   };
   return (
     <>
+      {propertyId && !leaseId && (
+        <p>
+          Whole-property deposit queue for {property.data?.displayName ?? "the selected property"}.
+        </p>
+      )}
+      {ownerId && (
+        <nav aria-label="Deposit scope links">
+          <Link to={`/owners/${ownerId}/money`}>Back to owner money</Link>{" "}
+          <Link to="/money?tab=deposits">Open workspace deposits</Link>
+        </nav>
+      )}
       <DepositFilters />
       {attentionHorizon !== undefined && (
         <p>
@@ -224,10 +238,7 @@ export function DepositQueue() {
         </p>
       )}
       {ownerId && !propertyId ? (
-        <p>
-          Select a related property to view its deposit accounts.{" "}
-          <Link to={`/owners/${ownerId}/money`}>Owner money context</Link>
-        </p>
+        <p>Select a property to view its deposit accounts.</p>
       ) : (
         <>
           {leaseId && <Link to={`/leases/${leaseId}`}>Lease and rent terms</Link>}
@@ -257,18 +268,27 @@ export function DepositQueue() {
               const accounts = result.data?.items.filter((item) => item.queueStage === value) ?? [];
               if (!accounts.length) return null;
               const count = result.data?.queueCounts[value] ?? accounts.length;
+              const page = Math.min(
+                Math.floor((accounts.length - 1) / MONEY_PAGE_SIZE),
+                Math.max(0, parseInt(pages.get(value) ?? "", 10) || 0),
+              );
+              const visibleCount = Math.min(
+                MONEY_PAGE_SIZE,
+                accounts.length - page * MONEY_PAGE_SIZE,
+              );
               return (
                 <section key={value} aria-label={label} className="money-property-group">
                   <header className="money-property-group-heading">
                     <h3>{label}</h3>
                     <span>
+                      {visibleCount < count ? `Showing ${visibleCount} of ` : ""}
                       {count} {count === 1 ? "account" : "accounts"}
                     </span>
                   </header>
                   <MoneyPropertyPages
                     items={accounts}
                     name={label}
-                    page={Math.max(0, parseInt(pages.get(value) ?? "", 10) || 0)}
+                    page={page}
                     onPage={(page) => {
                       const next = new URLSearchParams(params);
                       if (page) pages.set(value, String(page));

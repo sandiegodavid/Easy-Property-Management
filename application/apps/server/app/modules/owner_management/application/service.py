@@ -37,15 +37,18 @@ class OwnerConcernService:
         self.now = now
 
     def create(self, command: ConcernCreateCommand, *, expected_revision: int) -> dict[str, object]:
-        fingerprint = _fingerprint(command)
         payload = asdict(command)
         payload.pop("idempotency_key")
+        for field in ("duplicate_review_token", "correction_reason"):
+            if payload[field] is None:
+                payload.pop(field)
+        fingerprint = _fingerprint(payload | {"idempotency_key": command.idempotency_key})
         receipt = ConcernCommand(
             "create", None, expected_revision, command.idempotency_key, payload
         )
 
         def operation(tx):
-            retry = start(tx, receipt, self._view)
+            retry = start(tx, receipt, self._current_view)
             if retry is not None:
                 return retry
             stamp = _stamp(self.now())
@@ -58,29 +61,53 @@ class OwnerConcernService:
                 raise OwnerConcernError(
                     "Originating communication is not compatible with the selected owner and property."
                 )
-            candidates = tx.duplicate_candidates(
-                owner_party_id=command.owner_party_id,
-                property_id=command.property_id,
-                concern_type=command.concern_type,
-                space_id=command.space_id,
-                lease_id=command.lease_id,
-                tenant_party_id=command.tenant_party_id,
-            )
-            if candidates and not command.duplicate_confirmed:
-                raise OwnerConcernConflictError(
-                    "Likely duplicate owner concerns require independent-concern confirmation.",
-                    "duplicate_review_required",
-                    {"candidateConcernIds": candidates[:20]},
-                )
             if command.replaces_concern_id:
                 source = _required(tx.concern(command.replaces_concern_id))
-                if source.status != "dismissed" or tx.duplicate_candidates(
-                    replaces_concern_id=source.id
-                ):
+                replacements = tx.duplicate_candidates(replaces_concern_id=source.id)
+                if source.status != "dismissed" or replacements:
                     raise OwnerConcernConflictError(
                         "A replacement requires one dismissed concern without an existing replacement.",
                         "replacement_conflict",
+                        {"successorId": replacements[0].id} if replacements else {},
                     )
+                if all(
+                    getattr(command, field) == getattr(source, field)
+                    for field in (
+                        "owner_party_id",
+                        "property_id",
+                        "concern_type",
+                        "space_id",
+                        "lease_id",
+                        "tenant_party_id",
+                        "originating_communication_id",
+                    )
+                ):
+                    raise OwnerConcernError(
+                        "The concern context is unchanged. Reopen the original concern to continue there."
+                    )
+            match = {
+                "owner_party_id": command.owner_party_id,
+                "property_id": command.property_id,
+                "concern_type": command.concern_type,
+                "space_id": command.space_id,
+                "lease_id": command.lease_id,
+                "tenant_party_id": command.tenant_party_id,
+            }
+            versions = tx.duplicate_versions(**match)
+            review_token = _fingerprint([match, versions])
+            if versions and (
+                not command.duplicate_confirmed or command.duplicate_review_token != review_token
+            ):
+                candidates = tx.duplicate_candidates(**match)
+                raise OwnerConcernConflictError(
+                    "Likely duplicate owner concerns require independent-concern confirmation.",
+                    "duplicate_review_required",
+                    {
+                        "reviewToken": review_token,
+                        "candidateConcernIds": [candidate.id for candidate in candidates],
+                        "candidates": [self._summary(candidate, 0, 0) for candidate in candidates],
+                    },
+                )
             item = Concern(
                 str(uuid4()),
                 command.owner_party_id,
@@ -119,6 +146,11 @@ class OwnerConcernService:
             audit_after = item.to_dict() | {
                 "historicalSelectionReason": command.historical_selection_reason,
                 "duplicateReason": command.duplicate_reason,
+                **(
+                    {"correctionReason": command.correction_reason}
+                    if command.correction_reason
+                    else {}
+                ),
             }
             tx.record_change(
                 entity_type="owner_concern",
@@ -159,7 +191,7 @@ class OwnerConcernService:
         receipt = ConcernCommand("patch", concern_id, expected_revision, idempotency_key, values)
 
         def operation(tx):
-            retry = start(tx, receipt, self._view)
+            retry = start(tx, receipt, self._current_view)
             if retry is not None:
                 return retry
             current = _required(tx.concern(concern_id))
@@ -220,6 +252,7 @@ class OwnerConcernService:
         *,
         confirmed: bool,
         narrative: str | None = None,
+        task_review_token: str | None = None,
         expected_revision: int,
         idempotency_key: str,
     ) -> dict[str, object]:
@@ -233,11 +266,12 @@ class OwnerConcernService:
             concern_id,
             expected_revision,
             idempotency_key,
-            {"confirmed": confirmed, "narrative": narrative},
+            {"confirmed": confirmed, "narrative": narrative}
+            | ({"task_review_token": task_review_token} if task_review_token is not None else {}),
         )
 
         def operation(tx):
-            retry = start(tx, receipt, self._view)
+            retry = start(tx, receipt, self._current_view)
             if retry is not None:
                 return retry
             current = _required(tx.concern(concern_id))
@@ -251,7 +285,22 @@ class OwnerConcernService:
                 raise OwnerConcernConflictError(
                     "Requested concern transition is not allowed.", "lifecycle_conflict"
                 )
+            if target in TERMINAL_STATUSES:
+                tasks = tx.active_task_versions(concern_id)
+                if (tasks or task_review_token is not None) and task_review_token != _fingerprint(
+                    [concern_id, tasks]
+                ):
+                    raise OwnerConcernConflictError(
+                        "Related tasks changed or need review. Review the latest concern before closing.",
+                        "task_review_required",
+                    )
             if target == "open" and current.status in TERMINAL_STATUSES:
+                replacements = tx.duplicate_candidates(replaces_concern_id=current.id)
+                if replacements:
+                    raise OwnerConcernConflictError(
+                        "This concern has a replacement. Continue in the replacement concern.",
+                        "replacement_conflict",
+                    )
                 try:
                     # A reopen creates active work, but must not re-adjudicate
                     # historical owner, space, lease, or tenant lifecycle facts.
@@ -315,10 +364,15 @@ class OwnerConcernService:
         )
 
         def operation(tx):
-            prior = start(tx, receipt, self._view)
+            prior = start(tx, receipt, self._current_view)
             if prior is not None:
                 return prior
             concern = _required(tx.concern(concern_id))
+            if concern.status not in ACTIVE_STATUSES:
+                raise OwnerConcernConflictError(
+                    "This concern is closed. Reopen it before adding a follow-up task.",
+                    "lifecycle_conflict",
+                )
             correlation = str(uuid4())
             stamp = _stamp(self.now())
             updated = replace(concern, revision=concern.revision + 1, updated_at_utc=stamp)
@@ -356,7 +410,103 @@ class OwnerConcernService:
 
     def get(self, concern_id: str) -> dict[str, object]:
         uuid(concern_id, "Concern ID")
-        return self.unit_of_work.read(lambda tx: self._view(tx, _required(tx.concern(concern_id))))
+        return self.unit_of_work.read(
+            lambda tx: self._view(tx, _required(tx.concern(concern_id)), live=True)
+        )
+
+    def files(self, concern_id: str, *, history=False, offset=0):
+        return self.unit_of_work.read(
+            lambda tx: tx.files(
+                _required(tx.concern(concern_id)).id, history=history, offset=offset
+            )
+        )
+
+    def linked_conversations(self, concern_id, offset):
+        return self.unit_of_work.read(
+            lambda tx: tx.linked_conversations(_required(tx.concern(concern_id)), offset)
+        )
+
+    def conversation_origins(self, communication_id: str):
+        return self.unit_of_work.read(
+            lambda tx: tx.conversation_origins(communication_id, self.now())
+        )
+
+    def conversation_choices(
+        self,
+        query: str,
+        cursor: str | None,
+        limit: int,
+        *,
+        concern_id: str | None = None,
+        property_id: str | None = None,
+        owner_id: str | None = None,
+    ):
+        query = query.strip()
+        scope = [concern_id, property_id, owner_id, query]
+        after = None
+        if cursor:
+            try:
+                cursor_scope, marker, stamp, item_id = loads(urlsafe_b64decode(cursor).decode())
+                if cursor_scope != scope:
+                    raise ValueError
+                timestamp(stamp, "Conversation cursor time")
+                uuid(item_id, "Conversation cursor record")
+                after = (stamp, item_id)
+            except Exception as error:
+                raise OwnerConcernError(
+                    "Conversation choices changed. Start the search again."
+                ) from error
+
+        def read(tx):
+            source_marker = tx.read_marker()
+            if cursor and source_marker != marker:
+                raise OwnerConcernConflictError(
+                    "Conversation choices changed. Start the search again.",
+                    "concern_cursor_changed",
+                )
+            target = _required(tx.concern(concern_id)).property_id if concern_id else property_id
+            rows = tx.conversation_choices((target, concern_id, owner_id), query, after, limit + 1)
+            last = rows[limit - 1] if len(rows) > limit else None
+            return {
+                "items": rows[:limit],
+                "nextCursor": urlsafe_b64encode(
+                    dumps(
+                        [scope, source_marker, last["occurredAtUtc"], last["id"]],
+                        separators=(",", ":"),
+                    ).encode()
+                ).decode()
+                if last
+                else None,
+            }
+
+        return self.unit_of_work.read(read)
+
+    def unlink_conversation(
+        self, concern_id: str, communication_id: str, link_id: str, reason: str
+    ) -> None:
+        reason = text(reason, "Reason for unlinking", 1000, required=True)
+
+        def write(tx):
+            try:
+                tx.unlink_conversation(
+                    _required(tx.concern(concern_id)), communication_id, (link_id, reason)
+                )
+            except ValueError as error:
+                raise OwnerConcernError(str(error)) from error
+
+        self.unit_of_work.write(write)
+
+    def link_conversation(self, concern_id: str, communication_id: str) -> None:
+        def write(tx):
+            concern = _required(tx.concern(concern_id))
+            try:
+                tx.link_conversation(concern, communication_id)
+            except KeyError as error:
+                raise OwnerConcernNotFoundError("Conversation not found.") from error
+            except ValueError as error:
+                raise OwnerConcernError(str(error)) from error
+
+        self.unit_of_work.write(write)
 
     def list(
         self, *, page_size: int = 100, cursor: str | None = None, **filters
@@ -367,6 +517,7 @@ class OwnerConcernService:
             ("concern_type", {"general_rental", "lease", "tenant", "vacancy"}),
             ("priority", PRIORITIES),
             ("status", ACTIVE_STATUSES | TERMINAL_STATUSES),
+            ("queue", {"active", "closed", "needs_action", "waiting", "all"}),
         ):
             if filters.get(field) is not None and filters[field] not in values:
                 raise OwnerConcernError(f"{field} is invalid.")
@@ -385,65 +536,106 @@ class OwnerConcernService:
             and filters["raised_local_on_or_after"] > filters["raised_local_on_or_before"]
         ):
             raise OwnerConcernError("Raised local-date range is invalid.")
-        cursor_values = _cursor(cursor) if cursor else None
+        capture = self.now().astimezone(UTC).replace(second=0, microsecond=0)
+        binding = sha256(dumps([page_size, filters], sort_keys=True).encode()).hexdigest()
+        cursor_values = None
+        if cursor:
+            try:
+                cursor_binding, captured, marker, boundary = loads(
+                    urlsafe_b64decode(cursor).decode()
+                )
+                cursor_values = _cursor(boundary)
+                if cursor_binding != binding or (
+                    filters.get("queue") in {"waiting", "needs_action"}
+                    and captured != capture.isoformat()
+                ):
+                    raise ValueError
+            except Exception as error:
+                raise OwnerConcernConflictError(
+                    "The concern queue changed. Return to the first page with the current filters.",
+                    "concern_cursor_changed",
+                ) from error
+        if filters.get("queue") in ("needs_action", "waiting"):
+            filters["queue_as_of"] = capture
         date_filters = {
             key: filters.pop(key, None)
             for key in ("raised_local_on_or_after", "raised_local_on_or_before")
         }
-        scanned_cursor = None
-        scan_limited = False
-        if any(date_filters.values()):
-            rows = []
-            scan_cursor = cursor_values
-            scanned = 0
-            while len(rows) <= page_size and scanned < 2_000:
-                batch = self.unit_of_work.read(
-                    lambda tx: tx.concern_page(limit=200, cursor=scan_cursor, **filters)
-                )
-                if not batch:
-                    break
-                scanned += len(batch)
-                scan_cursor = _cursor(_encode_cursor(batch[-1]))
-                scanned_cursor = scan_cursor
-                rows.extend(
-                    item
-                    for item in batch
-                    if (
-                        not date_filters["raised_local_on_or_after"]
-                        or _local_date(item.raised_at_utc, item.property_timezone_snapshot)
-                        >= date_filters["raised_local_on_or_after"]
-                    )
-                    and (
-                        not date_filters["raised_local_on_or_before"]
-                        or _local_date(item.raised_at_utc, item.property_timezone_snapshot)
-                        <= date_filters["raised_local_on_or_before"]
-                    )
-                )
-                if len(batch) < 200:
-                    break
-            scan_limited = scanned >= 2_000 and len(rows) <= page_size
-        else:
-            rows = self.unit_of_work.read(
-                lambda tx: tx.concern_page(limit=page_size + 1, cursor=cursor_values, **filters)
-            )
-        items = rows[:page_size]
 
-        def summaries(tx):
-            ids = [item.id for item in items]
-            task_counts = tx.active_task_counts(ids)
-            communications = tx.communication_counts(ids)
-            return [
-                self._summary(item, task_counts.get(item.id, 0), communications.get(item.id, 0))
-                for item in items
-            ]
+        def read(tx):
+            source_marker = tx.read_marker()
+            if cursor and source_marker != marker:
+                raise OwnerConcernConflictError(
+                    "The concern queue changed. Return to the first page with the current filters.",
+                    "concern_cursor_changed",
+                )
+            scanned_cursor = None
+            scan_limited = False
+            if any(date_filters.values()):
+                rows = []
+                scan_cursor = cursor_values
+                scanned = 0
+                while len(rows) <= page_size and scanned < 2_000:
+                    batch = tx.concern_page(limit=200, cursor=scan_cursor, **filters)
+                    if not batch:
+                        break
+                    scanned += len(batch)
+                    scan_cursor = _cursor(_encode_cursor(batch[-1]))
+                    scanned_cursor = scan_cursor
+                    rows.extend(
+                        item
+                        for item in batch
+                        if (
+                            not date_filters["raised_local_on_or_after"]
+                            or _local_date(item.raised_at_utc, item.property_timezone_snapshot)
+                            >= date_filters["raised_local_on_or_after"]
+                        )
+                        and (
+                            not date_filters["raised_local_on_or_before"]
+                            or _local_date(item.raised_at_utc, item.property_timezone_snapshot)
+                            <= date_filters["raised_local_on_or_before"]
+                        )
+                    )
+                    if len(batch) < 200:
+                        break
+                scan_limited = scanned >= 2_000 and len(rows) <= page_size
+            else:
+                rows = tx.concern_page(limit=page_size + 1, cursor=cursor_values, **filters)
+            items = rows[:page_size]
 
-        views = self.unit_of_work.read(summaries)
-        next_cursor = _encode_cursor(items[-1]) if len(rows) > page_size and items else None
-        if next_cursor is None and scan_limited and scanned_cursor is not None:
-            next_cursor = urlsafe_b64encode(
-                dumps(list(scanned_cursor), separators=(",", ":")).encode()
-            ).decode()
-        return views, next_cursor
+            def summaries(tx):
+                ids = [item.id for item in items]
+                task_counts = tx.active_task_counts(ids)
+                communications = tx.communication_counts(ids)
+                previews = tx.attention_previews(
+                    ids, filters.get("queue_as_of") or self.now().astimezone(UTC)
+                )
+                return [
+                    {
+                        **self._summary(
+                            item, task_counts.get(item.id, 0), communications.get(item.id, 0)
+                        ),
+                        "nextFollowUp": previews.get(item.id),
+                    }
+                    for item in items
+                ]
+
+            views = summaries(tx)
+            next_cursor = _encode_cursor(items[-1]) if len(rows) > page_size and items else None
+            if next_cursor is None and scan_limited and scanned_cursor is not None:
+                next_cursor = urlsafe_b64encode(
+                    dumps(list(scanned_cursor), separators=(",", ":")).encode()
+                ).decode()
+            if next_cursor:
+                next_cursor = urlsafe_b64encode(
+                    dumps(
+                        [binding, capture.isoformat(), source_marker, next_cursor],
+                        separators=(",", ":"),
+                    ).encode()
+                ).decode()
+            return views, next_cursor
+
+        return self.unit_of_work.read(read)
 
     def _context(self, tx, command):
         try:
@@ -526,11 +718,28 @@ class OwnerConcernService:
         )
         return task
 
-    def _view(self, tx, concern):
+    def _current_view(self, tx, concern):
+        return self._view(tx, concern, live=True)
+
+    def _view(self, tx, concern, *, live=False):
         data = concern.to_dict()
-        data["followUpTasks"] = tx.task_views([concern.id]).get(concern.id, [])
+        tasks = tx.task_views([concern.id]).get(concern.id, [])
+        data["followUpTasks"] = (
+            tasks
+            if live
+            else [
+                {key: task[key] for key in ("id", "status", "title", "dueAtUtc")} for task in tasks
+            ]
+        )
         data["linkedCommunicationCount"] = tx.communication_counts([concern.id]).get(concern.id, 0)
-        data.update(tx.detail_projection(concern))
+        data.update(tx.detail_projection(concern, live=live))
+        if live:
+            active_tasks = tx.active_task_versions(concern.id)
+            data["activeFollowUpCount"] = len(active_tasks)
+            data["taskReviewToken"] = _fingerprint([concern.id, active_tasks])
+            data["nextFollowUp"] = tx.attention_previews(
+                [concern.id], self.now().astimezone(UTC)
+            ).get(concern.id)
         return data
 
     def _summary(self, concern, active_task_count, communication_count):
@@ -542,6 +751,7 @@ class OwnerConcernService:
             "propertyDisplayNameSnapshot": concern.property_display_name_snapshot,
             "spaceId": concern.space_id,
             "spaceDisplayNameSnapshot": concern.space_display_name_snapshot,
+            "leaseDisplaySnapshot": concern.lease_display_snapshot,
             "concernType": concern.concern_type,
             "summary": concern.summary,
             "priority": concern.priority,

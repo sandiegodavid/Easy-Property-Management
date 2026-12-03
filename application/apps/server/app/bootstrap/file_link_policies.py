@@ -26,6 +26,9 @@ from app.modules.owner_accounting.infrastructure.file_link_facts import (
     SQLiteOwnerRentReportFileLinkFacts,
 )
 
+from app.modules.owner_management.application.file_links import OwnerConcernFileLinkValidator
+from app.modules.owner_management.infrastructure.unit_of_work import concern_exists
+
 
 def build_file_link_policy_registry() -> FileLinkPolicyRegistry:
     links = SQLiteFileLinkReader()
@@ -38,5 +41,6 @@ def build_file_link_policy_registry() -> FileLinkPolicyRegistry:
             OwnerRentReportFileLinkValidator(SQLiteOwnerRentReportFileLinkFacts(), links),
             ConditionObservationFileLinkValidator(),
             IntakeSourceFileLinkValidator(),
+            OwnerConcernFileLinkValidator(concern_exists, links),
         )
     )

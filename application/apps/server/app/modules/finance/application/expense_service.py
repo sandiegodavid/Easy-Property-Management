@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
-from json import loads
+from hashlib import sha256
+from json import dumps, loads
 from datetime import UTC, date, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -36,6 +37,8 @@ from app.modules.finance.domain.expense_models import (
     RefundCreateCommand,
     amount_text,
     category_normalized_name,
+    expense_create_payload,
+    expense_refund_payload,
     expense_request_fingerprint,
     normalized_label,
     text,
@@ -49,9 +52,11 @@ from app.modules.finance.domain.models import (
 
 
 class PossibleDuplicateExpenseError(FinanceConflictError):
-    def __init__(self, candidates: list[dict[str, object]]) -> None:
-        super().__init__("A possible duplicate expense requires operator review.")
-        self.candidates = candidates
+    def __init__(self, review: dict[str, object]) -> None:
+        super().__init__(
+            "Review the current matching expenses before recording a separate payment."
+        )
+        self.review = review
 
 
 class ExpenseService:
@@ -61,16 +66,27 @@ class ExpenseService:
 
     def review_duplicates(self, command: ExpenseDuplicateReviewCommand):
         """Read-only, bounded review before preparing an immutable create attempt."""
-        return self.unit_of_work.read(
-            lambda tx: {
-                "candidates": [_duplicate_summary(item) for item in tx.duplicate_expenses(command)]
-            }
-        )
+        return self.unit_of_work.read(lambda tx: _duplicate_review(tx, command))
 
     def list_categories(self, *, include_archived: bool = False):
-        return self.unit_of_work.read(
-            lambda tx: [item.to_dict() for item in tx.categories(include_archived)]
-        )
+        def read(tx):
+            counts = tx.category_expense_counts()
+            categories = tx.categories(include_archived)
+            active_names = {
+                item.normalized_name: item.id for item in categories if not item.archived_at
+            }
+            return [
+                item.to_dict()
+                | {
+                    "expenseCount": counts.get(item.id, 0),
+                    "restoreConflictCategoryId": active_names.get(item.normalized_name)
+                    if item.archived_at
+                    else None,
+                }
+                for item in categories
+            ]
+
+        return self.unit_of_work.read(read)
 
     def create_category(
         self, command: CategoryCreateCommand, *, expected_revision: int, idempotency_key: str
@@ -363,15 +379,12 @@ class ExpenseService:
                     raise FinanceConflictError("A replacement must target a voided expense.")
                 if tx.replacement_expense_exists(replaced.id):
                     raise FinanceConflictError("A replacement expense already exists.")
-            candidates = [
-                candidate
-                for candidate in tx.duplicate_expenses(item)
-                if _same_payee_identity(candidate, item)
-            ][:10]
-            if candidates and not command.duplicate_confirmed:
-                raise PossibleDuplicateExpenseError(
-                    [_duplicate_summary(candidate) for candidate in candidates]
-                )
+            review = _duplicate_review(tx, item)
+            if review["candidates"] and (
+                not command.duplicate_confirmed
+                or command.duplicate_review_token != review["reviewToken"]
+            ):
+                raise PossibleDuplicateExpenseError(review)
             tx.insert_expense(item)
             snapshot = _expense_snapshot(item)
             snapshot["duplicateConfirmed"] = command.duplicate_confirmed
@@ -417,6 +430,10 @@ class ExpenseService:
             old = tx.expense(expense_id)
             if old is None:
                 raise FinanceNotFoundError("Expense was not found.")
+            if old.voided_at is not None:
+                raise FinanceConflictError(
+                    "A voided expense cannot be edited. Record a replacement instead."
+                )
             category_id = (
                 command.category_id if "category_id" in command.fields else old.category_id
             )
@@ -565,11 +582,19 @@ class ExpenseService:
                     )
                 if tx.replacement_refund_exists(replaced.id):
                     raise FinanceConflictError("A replacement refund already exists.")
-            active_total = sum(
-                row.amount_minor for row in tx.refunds(expense.id) if row.voided_at is None
-            )
-            if active_total + item.amount_minor > expense.amount_minor:
+            active_refunds = [row for row in tx.refunds(expense.id) if row.voided_at is None]
+            if (
+                sum(row.amount_minor for row in active_refunds) + item.amount_minor
+                > expense.amount_minor
+            ):
                 raise FinanceConflictError("Active refunds cannot exceed the expense amount.")
+            if not command.duplicate_confirmed and any(
+                row.received_on == item.received_on and row.amount_minor == item.amount_minor
+                for row in active_refunds
+            ):
+                raise FinanceConflictError(
+                    "A refund with this date and amount already exists. Confirm a separate refund."
+                )
             tx.insert_refund(item)
             tx.record_change(
                 entity_type="expense_refund",
@@ -650,7 +675,12 @@ class ExpenseService:
         effective=lambda: True,
     ):
         validate_command_concurrency(expected_revision, idempotency_key)
-        payload = asdict(command)
+        if isinstance(command, ExpenseCreateCommand):
+            payload = expense_create_payload(command)
+        elif isinstance(command, RefundCreateCommand):
+            payload = expense_refund_payload(command)
+        else:
+            payload = asdict(command)
         if "fields" in payload:
             payload["fields"] = sorted(payload["fields"])
 
@@ -765,10 +795,20 @@ def _expense_snapshot(item: Expense) -> dict[str, object]:
     return values
 
 
-def _same_payee_identity(left: Expense, right: Expense) -> bool:
-    if left.provider_party_id is not None or right.provider_party_id is not None:
-        return left.provider_party_id == right.provider_party_id
-    return normalized_label(left.payee_name) == normalized_label(right.payee_name)
+def _duplicate_review(tx, item: Expense | ExpenseDuplicateReviewCommand) -> dict[str, object]:
+    matches, count = tx.duplicate_expenses(item)
+    candidates = [_duplicate_summary(match) for match in matches]
+    token = None
+    if candidates:
+        payment = (
+            item.property_id,
+            item.paid_on,
+            item.amount_minor,
+            item.provider_party_id,
+            None if item.provider_party_id else normalized_label(item.payee_name),
+        )
+        token = sha256(dumps([payment, count, candidates], sort_keys=True).encode()).hexdigest()
+    return {"candidates": candidates, "reviewToken": token}
 
 
 def _refund_view(item: ExpenseRefund):
@@ -784,6 +824,7 @@ def _refund_view(item: ExpenseRefund):
 def _expense_chain_summary(item: Expense):
     return {
         "id": item.id,
+        "voidReason": item.void_reason,
         "paidOn": item.paid_on,
         "amount": amount_text(item.amount_minor),
         "lifecycleStatus": "voided" if item.voided_at else "active",

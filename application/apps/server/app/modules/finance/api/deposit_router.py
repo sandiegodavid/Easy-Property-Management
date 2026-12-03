@@ -136,6 +136,10 @@ class ConfirmInput(CommandInput):
     zeroDollarClosureConfirmed: StrictBool = False
 
 
+class SettlementApprovalInput(ConfirmInput):
+    approvalFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+
+
 class VoidInput(CommandInput):
     confirmed: StrictBool
     reason: str = Field(min_length=1, max_length=1000)
@@ -262,7 +266,7 @@ class EvidenceResponse(Contract):
     verifiedAt: AwareDatetime | None
 
 
-class DeductionSourceResponse(Contract):
+class DeductionSourceRecord(Contract):
     id: UUID
     deductionId: UUID
     sourceKind: Literal[
@@ -270,12 +274,15 @@ class DeductionSourceResponse(Contract):
     ]
     sourceId: UUID
     sourceSummary: str
-    sourceHref: str | None = None
     outstandingAmount: str | None
     historicalConfirmed: bool
     historicalReason: str | None
     duplicateUseConfirmed: bool
     createdAt: AwareDatetime
+
+
+class DeductionSourceResponse(DeductionSourceRecord):
+    sourceHref: str | None = None
 
 
 class DeductionSourcePreviewResponse(Contract):
@@ -308,9 +315,13 @@ class DeductionEvidenceIssue(Contract):
     blocking: bool
 
 
-class DeductionResponse(DeductionLineResponse):
-    sources: list[DeductionSourceResponse]
+class SettlementDeductionRecord(DeductionLineResponse):
+    sources: list[DeductionSourceRecord]
     evidence: list[EvidenceResponse]
+
+
+class DeductionResponse(SettlementDeductionRecord):
+    sources: list[DeductionSourceResponse]
     evidenceIssues: list[DeductionEvidenceIssue]
 
 
@@ -365,20 +376,9 @@ class SettlementReceiptSummary(Contract):
     payer: str | None
 
 
-class SettlementResponse(Contract):
+class SettlementRecord(Contract):
     id: UUID
     accountId: UUID
-    leaseId: UUID
-    propertyName: str
-    rentalName: str
-    actualMoveOutOn: date | None
-    leaseStartsOn: date
-    leaseEndsOn: date | None
-    propertyTimeZone: str
-    proposedReceiptTotal: str | None
-    approvalBlockers: list[SettlementApprovalBlocker]
-    includedReceipts: list[SettlementReceiptSummary]
-    receiptsOutsideApproval: list[SettlementReceiptSummary]
     status: Literal["draft", "approved", "completed", "voided"]
     settlementDueOn: date
     legalRuleReference: str | None
@@ -395,7 +395,7 @@ class SettlementResponse(Contract):
     completedAt: AwareDatetime | None
     voidedAt: AwareDatetime | None
     voidReason: str | None
-    deductions: list[DeductionResponse]
+    deductions: list[SettlementDeductionRecord]
     credits: list[CreditResponse]
     refunds: list[RefundResponse]
     evidence: list[EvidenceResponse]
@@ -404,6 +404,24 @@ class SettlementResponse(Contract):
     unsettledReceiptAmount: str
     createdAt: AwareDatetime
     updatedAt: AwareDatetime
+
+
+class SettlementResponse(SettlementRecord):
+    deductions: list[DeductionResponse]
+    leaseId: UUID
+    propertyName: str
+    rentalName: str
+    actualMoveOutOn: date | None
+    leaseStartsOn: date
+    leaseEndsOn: date | None
+    propertyTimeZone: str
+    proposedReceiptTotal: str | None
+    approvalBlockers: list[SettlementApprovalBlocker]
+    includedReceipts: list[SettlementReceiptSummary]
+    receiptsOutsideApproval: list[SettlementReceiptSummary]
+    approvalFingerprint: str | None = None
+    accountActivityAsOf: AwareDatetime | None = None
+    refundVoidBlockedBySettlementId: UUID | None = None
 
 
 class DeletedMutationResponse(Contract):
@@ -423,9 +441,18 @@ class ReceiptMutationResponse(ReceiptResponse):
     operationId: UUID
 
 
-class SettlementMutationResponse(SettlementResponse):
+class SettlementCommandReceipt(SettlementRecord):
+    """Original committed result for commands saved before settlement review context."""
+
     depositAccountRevision: StrictInt
     operationId: UUID
+
+
+class SettlementMutationResponse(SettlementResponse, SettlementCommandReceipt):
+    pass
+
+
+SettlementMutationResult = SettlementMutationResponse | SettlementCommandReceipt
 
 
 class DeductionLineMutationResponse(DeductionLineResponse):
@@ -648,7 +675,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.post(
         "/api/security-deposits/{account_id}/settlements",
-        response_model=SettlementMutationResponse,
+        response_model=SettlementMutationResult,
         status_code=201,
         operation_id="createSecurityDepositSettlement",
     )
@@ -674,7 +701,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.patch(
         "/api/security-deposit-settlements/{settlement_id}",
-        response_model=SettlementMutationResponse,
+        response_model=SettlementMutationResult,
         operation_id="patchSecurityDepositSettlement",
     )
     def patch_settlement(settlement_id: UUID, data: SettlementPatchInput):
@@ -858,16 +885,17 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/approve",
-        response_model=SettlementMutationResponse,
+        response_model=SettlementMutationResult,
         operation_id="approveSecurityDepositSettlement",
     )
-    def approve(settlement_id: UUID, data: ConfirmInput):
+    def approve(settlement_id: UUID, data: SettlementApprovalInput):
         ready(True)
         return invoke(
             lambda: service.approve_settlement(
                 str(settlement_id),
                 data.confirmed,
                 zero_dollar_closure_confirmed=data.zeroDollarClosureConfirmed,
+                approval_fingerprint=data.approvalFingerprint,
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
             )
@@ -875,7 +903,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/complete",
-        response_model=SettlementMutationResponse,
+        response_model=SettlementMutationResult,
         operation_id="completeSecurityDepositSettlement",
     )
     def complete(settlement_id: UUID, data: ConfirmInput):
@@ -891,7 +919,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
 
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/void",
-        response_model=SettlementMutationResponse,
+        response_model=SettlementMutationResult,
         operation_id="voidSecurityDepositSettlement",
     )
     def void(settlement_id: UUID, data: VoidInput):

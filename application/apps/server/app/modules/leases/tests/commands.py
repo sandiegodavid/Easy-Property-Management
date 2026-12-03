@@ -17,7 +17,7 @@ def lease_command(service: LeaseService, action: str, *args, **kwargs):
         receipt = service.get_command_operation(idempotency_key=kwargs["idempotency_key"])
     except LeaseNotFoundError:
         receipt = None
-    timeline = action in TIMELINE_ACTIONS or action in {"end", "terminate"}
+    timeline = action in TIMELINE_ACTIONS or action in {"end", "terminate", "record_early_move_out"}
     if action == "create":
         revision = 0
     elif receipt is not None:

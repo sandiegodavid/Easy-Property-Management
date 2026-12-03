@@ -48,6 +48,12 @@ SOURCE_REGISTRY = MappingProxyType(
             (Collection.NEEDS_ACTION,),
             ("unpaid_late_fee",),
         ),
+        SourceKind.DEPOSIT: _definition(
+            "finance",
+            "review_deposit",
+            (Collection.NEEDS_ACTION, Collection.UPCOMING),
+            ("deposit_work",),
+        ),
         SourceKind.ISSUE: _definition(
             "maintenance",
             "review_issue",
@@ -141,6 +147,7 @@ REASON_PRIORITIES = MappingProxyType(
         "urgent": {"urgent"},
         "overdue": {"overdue"},
         "unpaid_late_fee": {"review"},
+        "deposit_work": {"overdue", "today", "review", "future"},
         "due_today": {"today"},
         "follow_up_due": {"today"},
         "reminder_due": {"today", "overdue"},
@@ -264,8 +271,11 @@ def validate_item(item):
     if item.source.kind in (SourceKind.RENT, SourceKind.LATE_FEE):
         if item.outstanding_minor is None or item.currency is None:
             raise ValueError("Financial attention requires exact outstanding USD cents.")
+    elif item.source.kind == SourceKind.DEPOSIT:
+        if (item.outstanding_minor is None) != (item.currency is None):
+            raise ValueError("Deposit attention amounts require USD currency.")
     elif item.outstanding_minor is not None or item.currency is not None:
-        raise ValueError("Only rent and late-fee attention carry outstanding money.")
+        raise ValueError("Only financial attention carries outstanding money.")
 
 
 def home_ready(adapters):

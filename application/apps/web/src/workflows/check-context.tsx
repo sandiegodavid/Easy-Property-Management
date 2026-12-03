@@ -1,8 +1,7 @@
 import { MoneyMoreFilters } from "./money-more-filters";
 import { MoneyPartyFilter, MoneyPropertySelect, MoneySpaceFilter } from "./money-named-filters";
 import { useState } from "react";
-import { DynamicFilterForm } from "../shared/dynamic-filter-form";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -31,24 +30,30 @@ function prepaidCheckDateProblem(values: Record<string, unknown>) {
     : undefined;
 }
 
-function prepaidCheckDatesRequiredProblem(values: Record<string, unknown>) {
+function prepaidCheckDatesRequiredProblem(values: Record<string, unknown>, today?: string) {
   if (!scalar(values.receivedOn)) return "Enter the date you received the check.";
   if (!scalar(values.checkDatedOn)) return "Enter the check date.";
+  if (today && scalar(values.receivedOn) > today)
+    return "The received date cannot be in the future.";
   return prepaidCheckDateProblem(values);
 }
 
-export function schedulePrepaidCheckProblem(values: Record<string, unknown>, choices: Choices) {
+export function schedulePrepaidCheckProblem(
+  values: Record<string, unknown>,
+  choices: Choices,
+  today?: string,
+) {
   if (!choices.expectationId?.length) return "No rent periods are eligible.";
   if (!choices.expectationId.some((choice) => choice.id === values.expectationId))
     return "Select a rent period.";
   if (!choices.payerPartyId?.length) return "No eligible payers are available.";
   if (!choices.payerPartyId.some((choice) => choice.id === values.payerPartyId))
     return "Select a payer.";
-  return prepaidCheckDatesRequiredProblem(values);
+  return prepaidCheckDatesRequiredProblem(values, today);
 }
 
-export function replacePrepaidCheckProblem(values: Record<string, unknown>) {
-  const dateProblem = prepaidCheckDatesRequiredProblem(values);
+export function replacePrepaidCheckProblem(values: Record<string, unknown>, today?: string) {
+  const dateProblem = prepaidCheckDatesRequiredProblem(values, today);
   if (dateProblem) return dateProblem;
   if (!scalar(values.reason).trim()) return "Enter the replacement reason.";
   if (values.confirmed !== true) return "Confirm this check replaces the original.";
@@ -59,28 +64,47 @@ export function voidPrepaidCheckProblem(values: Record<string, unknown>) {
   if (values.confirmed !== true) return "Confirm the check was never deposited.";
 }
 
-export function depositPrepaidCheckProblem(values: Record<string, unknown>) {
+export function depositPrepaidCheckProblem(
+  values: Record<string, unknown>,
+  check: Record<string, unknown> | undefined,
+  today?: string,
+) {
   if (!scalar(values.occurredOn)) return "Enter the deposit date.";
+  if (check?.canDeposit === false) return "Review the current check before recording a deposit.";
+  if (today && scalar(values.occurredOn) > today)
+    return "The deposit date cannot be in the future.";
+  if (scalar(values.occurredOn) < scalar(check?.checkDatedOn))
+    return "The deposit date cannot be before the check date.";
   if (values.confirmed !== true) return "Confirm you deposited the check.";
 }
 
 export function linkPrepaidReceiptProblem(
   values: Record<string, unknown>,
   receiptChoices: Choices[string],
+  receiptDate: string,
 ) {
   if (!receiptChoices.some((choice) => choice.id === values.existingReceiptId))
     return "Select the receipt for this check.";
   if (!scalar(values.occurredOn)) return "Enter the deposit date.";
+  if (values.occurredOn !== receiptDate)
+    return "Use the receipt date to link it. Correct the receipt if its date is wrong.";
   if (values.confirmed !== true) return "Confirm the receipt is for this check.";
 }
 
-export function returnPrepaidCheckProblem(values: Record<string, unknown>) {
+export function returnPrepaidCheckProblem(
+  values: Record<string, unknown>,
+  check: Record<string, unknown> | undefined,
+  today?: string,
+) {
   if (!scalar(values.returnedOn)) return "Enter the return date.";
+  if (today && scalar(values.returnedOn) > today) return "The return date cannot be in the future.";
+  if (scalar(values.returnedOn) < scalar(check?.depositedOn))
+    return "The return date cannot be before the deposit date.";
   if (!scalar(values.reason).trim()) return "Enter a reason for the return.";
   if (values.confirmed !== true) return "Confirm the bank returned the check.";
 }
 
-function prepaidCheckNextStep(check: Record<string, unknown>) {
+export function prepaidCheckNextStep(check: Record<string, unknown>) {
   switch (check.nextDepositAction) {
     case "deposit":
       return "After depositing the check at your bank, choose Deposit prepaid check.";
@@ -92,6 +116,11 @@ function prepaidCheckNextStep(check: Record<string, unknown>) {
       return "Rent is already paid, and there’s no receipt to link to this check. If the check was never deposited, choose Void prepaid check.";
     case "rent_partially_paid":
       return "Part of the rent has already been paid. Review the recorded payments before depositing this check.";
+    case "receipt_mismatch":
+      return scalar(
+        record(check.receiptToReview).reason,
+        "The recorded receipt differs from this check. Review the receipt before linking.",
+      );
     case "payer_inactive":
       return "The payer is no longer an active lease participant. Review the lease before depositing this check.";
     case "rent_unavailable":
@@ -110,10 +139,13 @@ export function ScheduledCheckQueue({
   propertyNames?: Record<string, string>;
   payerNames?: Map<string, string>;
 }) {
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const pages = new URLSearchParams(params.get("checkPages") ?? "");
   const groups = [
     { title: "Ready to deposit", checks: [] as Record<string, unknown>[] },
-    { title: "Upcoming", checks: [] as Record<string, unknown>[] },
     { title: "Needs review", checks: [] as Record<string, unknown>[] },
+    { title: "Upcoming", checks: [] as Record<string, unknown>[] },
     { title: "Check history", checks: [] as Record<string, unknown>[] },
   ];
   for (const check of checks) {
@@ -123,8 +155,8 @@ export function ScheduledCheckQueue({
         : check.nextDepositAction === "deposit"
           ? 0
           : check.nextDepositAction === "upcoming"
-            ? 1
-            : 2;
+            ? 2
+            : 1;
     groups[group].checks.push(check);
   }
   return groups
@@ -156,7 +188,21 @@ export function ScheduledCheckQueue({
                 </h4>
                 <MoneyPropertyPages
                   items={records}
-                  name={propertyNames?.[propertyId] ?? "Property records"}
+                  name={`${title} · ${propertyNames?.[propertyId] ?? "Property records"}`}
+                  page={Math.max(0, parseInt(pages.get(`${title}:${propertyId}`) ?? "", 10) || 0)}
+                  onPage={(page) => {
+                    const next = new URLSearchParams(params);
+                    const key = `${title}:${propertyId}`;
+                    if (page) pages.set(key, String(page));
+                    else pages.delete(key);
+                    if (pages.size) next.set("checkPages", pages.toString());
+                    else next.delete("checkPages");
+                    setParams(next, {
+                      replace: true,
+                      preventScrollReset: true,
+                      state: location.state as unknown,
+                    });
+                  }}
                 >
                   {(visible) => (
                     <div className="money-record-list">
@@ -170,7 +216,11 @@ export function ScheduledCheckQueue({
                           <article className="money-record-card" key={id}>
                             <header className="money-record-header">
                               <h4>
-                                <SourceWorkflowLink to={`/money?record=check&id=${id}`}>
+                                <SourceWorkflowLink
+                                  to={`/money?record=check&id=${id}`}
+                                  id={`scheduled-check-${id}`}
+                                  data-restore-record-focus
+                                >
                                   <time dateTime={date}>{formatDate(date)}</time>
                                 </SourceWorkflowLink>
                               </h4>
@@ -188,8 +238,9 @@ export function ScheduledCheckQueue({
                                   payerNames?.get(scalar(check.payerPartyId)) ??
                                   "Payer name unavailable",
                                 amountMinor: check.amountMinor,
+                                rental: check.rentalName,
                               }}
-                              fields={["rentPeriod", "payer", "amountMinor"]}
+                              fields={["rental", "rentPeriod", "payer", "amountMinor"]}
                             />
                             {nextStep && <p className="record-detail-note">{nextStep}</p>}
                           </article>
@@ -213,6 +264,8 @@ export function PrepaidCheckFields({
   choices,
   schedule,
   replacement,
+  additionalPeriods,
+  priorCheckId,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
@@ -221,6 +274,8 @@ export function PrepaidCheckFields({
   choices: Choices;
   schedule?: { propertyId: string; periods: components["schemas"]["ExpectationResponse"][] };
   replacement?: { payer: string; rentPeriod: string };
+  additionalPeriods?: { busy: boolean; error: boolean; load: () => void };
+  priorCheckId?: string;
 }) {
   const { scope } = useWorkspace();
   const propertyId = schedule?.propertyId;
@@ -278,7 +333,33 @@ export function PrepaidCheckFields({
           <div className="tidy-form-grid">{fields(["expectationId", "payerPartyId"])}</div>
         )}
         {schedule && !choices.expectationId?.length && (
-          <p>No rent periods are eligible for a new prepaid check.</p>
+          <p>
+            {additionalPeriods
+              ? "No eligible rent periods have loaded yet."
+              : "No rent periods are eligible for a new prepaid check."}
+          </p>
+        )}
+        {priorCheckId && (
+          <p>
+            This rent period already has check history.{" "}
+            <SourceWorkflowLink to={`/money?record=check&id=${priorCheckId}`}>
+              Review the previous check
+            </SourceWorkflowLink>{" "}
+            for available actions.
+          </p>
+        )}
+        {additionalPeriods && (
+          <button
+            type="button"
+            disabled={locked || additionalPeriods.busy}
+            onClick={additionalPeriods.load}
+          >
+            {additionalPeriods.error
+              ? "Retry loading more rent periods"
+              : additionalPeriods.busy
+                ? "Loading rent periods…"
+                : "Load more rent periods"}
+          </button>
         )}
         <div className="tidy-form-grid">{fields(["receivedOn", "checkDatedOn"])}</div>
         {dateProblem && <p role="alert">{dateProblem}</p>}
@@ -334,6 +415,7 @@ export function CheckContext({
   const property = useQuery({
     queryKey: scope.key("check-property-context", propertyId),
     enabled: showDepositEligibility && !!propertyId,
+    refetchInterval: showDepositEligibility ? 60_000 : false,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/properties/{property_id}", {
@@ -348,7 +430,12 @@ export function CheckContext({
         <MoneyFacts value={property.data} fields={["timeZone", "effectiveLocalDate"]} />
       )}
       {showDepositEligibility && property.error && (
-        <p role="alert">The property’s local date is unavailable.</p>
+        <p role="alert">
+          The property’s local date is unavailable.{" "}
+          <button type="button" onClick={() => void property.refetch()}>
+            Retry property date
+          </button>
+        </p>
       )}
       {check && (
         <>
@@ -359,6 +446,7 @@ export function CheckContext({
               ...(showDepositEligibility && !showNextStep ? ["depositEligibility"] : []),
               "amountMinor",
               "checkDatedOn",
+              ...(!showNextStep ? ["maskedReference"] : []),
               "reminderStatus",
               "depositedOn",
               "returnedOn",
@@ -371,6 +459,15 @@ export function CheckContext({
             fields={["periodStartsOn", "periodEndsOn", "dueOn", "amountMinor"]}
           />
           {showNextStep && <CheckNextStep check={check} />}
+          {showNextStep && typeof record(check.receiptToReview).id === "string" && (
+            <p>
+              <SourceWorkflowLink
+                to={`/money?record=receipt&id=${scalar(record(check.receiptToReview).id)}`}
+              >
+                Review recorded receipt
+              </SourceWorkflowLink>
+            </p>
+          )}
           {!showNextStep &&
             showDepositEligibility &&
             check.depositEligibility === "not_yet_eligible" && (
@@ -403,7 +500,13 @@ export function CheckContext({
   );
 }
 
-function CheckRentPeriodFilter({ enabled }: { enabled: boolean }) {
+function CheckRentPeriodFilter({
+  enabled,
+  onSelect,
+}: {
+  enabled: boolean;
+  onSelect: (value: string) => void;
+}) {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
   const leaseId = params.get("leaseId") ?? undefined;
@@ -475,7 +578,12 @@ function CheckRentPeriodFilter({ enabled }: { enabled: boolean }) {
     <div>
       <label>
         Rent period
-        <select name="expectationId" defaultValue={selected} aria-busy={checks.isFetching}>
+        <select
+          name="expectationId"
+          value={selected}
+          onChange={(event) => onSelect(event.target.value)}
+          aria-busy={checks.isFetching}
+        >
           <option value="">Any rent period</option>
           {options.map(({ id, label }) => (
             <option key={id} value={id}>
@@ -502,52 +610,55 @@ function CheckRentPeriodFilter({ enabled }: { enabled: boolean }) {
   );
 }
 
+const advancedCheckFilters = ["spaceId", "payerPartyId", "expectationId"];
+
 export function CheckFilters() {
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const [moreOpened, setMoreOpened] = useState(false);
+  const [moreOpened, setMoreOpened] = useState(() =>
+    advancedCheckFilters.some((key) => params.has(key)),
+  );
   const propertyId = params.get("propertyId") ?? "";
   const leaseId = params.get("leaseId") ?? "";
+  const filterKeys = ["status", "eligibility", ...advancedCheckFilters];
+  if (!leaseId) filterKeys.unshift("propertyId");
+
+  function apply(next: URLSearchParams) {
+    next.delete("cursor");
+    next.delete("checkPages");
+    setParams(next, {
+      replace: true,
+      preventScrollReset: true,
+      flushSync: true,
+      state: location.state as unknown,
+    });
+  }
+
+  function update(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (key === "propertyId") next.delete("spaceId");
+    if (key === "propertyId" || key === "spaceId") next.delete("expectationId");
+    if (value) next.set(key, value);
+    else next.delete(key);
+    apply(next);
+  }
+
   return (
-    <DynamicFilterForm
-      key={`check-filters:${propertyId}:${leaseId}`}
-      className="money-directory-filters"
-      aria-label="Prepaid check filters"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget),
-          next = new URLSearchParams(params);
-        if (!leaseId) {
-          const nextProperty = data.get("propertyId");
-          const nextPropertyId = typeof nextProperty === "string" ? nextProperty : "";
-          if (nextPropertyId !== propertyId) {
-            next.delete("leaseId");
-            next.delete("spaceId");
-            next.delete("expectationId");
-          }
-        }
-        for (const key of [
-          ...(!leaseId ? ["propertyId"] : []),
-          "status",
-          "eligibility",
-          "spaceId",
-          "payerPartyId",
-          "expectationId",
-        ]) {
-          const entry = data.get(key);
-          const value = typeof entry === "string" ? entry : "";
-          if (value) next.set(key, value);
-          else next.delete(key);
-        }
-        const nextSpace = next.get("spaceId");
-        if (nextSpace && nextSpace !== params.get("spaceId")) next.delete("expectationId");
-        next.delete("cursor");
-        setParams(next, { replace: true, preventScrollReset: true });
-      }}
-    >
-      {!leaseId && <MoneyPropertySelect value={propertyId} />}
+    <div className="money-directory-filters" role="group" aria-label="Prepaid check filters">
+      {!leaseId && (
+        <MoneyPropertySelect
+          searchable
+          value={propertyId}
+          onSelect={(id) => update("propertyId", id)}
+        />
+      )}
       <label>
         Check lifecycle
-        <select name="status" defaultValue={params.get("status") ?? ""}>
+        <select
+          name="status"
+          value={params.get("status") ?? ""}
+          onChange={(event) => update("status", event.target.value)}
+        >
           <option value="">Any</option>
           {["scheduled", "deposited", "returned", "voided", "replaced"].map((value) => (
             <option key={value}>{value}</option>
@@ -556,23 +667,42 @@ export function CheckFilters() {
       </label>
       <label>
         Deposit eligibility
-        <select name="eligibility" defaultValue={params.get("eligibility") ?? ""}>
-          <option value="">Any</option>
-          {["eligible", "not_yet_eligible", "not_applicable"].map((value) => (
-            <option key={value} value={value}>
-              {value.replaceAll("_", " ")}
-            </option>
-          ))}
+        <select
+          name="eligibility"
+          value={params.get("eligibility") ?? ""}
+          onChange={(event) => update("eligibility", event.target.value)}
+        >
+          <option value="">Any check date</option>
+          <option value="eligible">Printed date reached</option>
+          <option value="not_yet_eligible">Printed date in the future</option>
+          <option value="not_applicable">Not applicable</option>
         </select>
       </label>
-      <MoneyMoreFilters
-        fields={["spaceId", "payerPartyId", "expectationId"]}
-        onOpen={() => setMoreOpened(true)}
-      >
-        <MoneySpaceFilter enabled={moreOpened} />
-        <MoneyPartyFilter name="payerPartyId" enabled={moreOpened} />
-        <CheckRentPeriodFilter key={params.get("spaceId")} enabled={moreOpened} />
+      <MoneyMoreFilters fields={advancedCheckFilters} onOpen={() => setMoreOpened(true)}>
+        <MoneySpaceFilter enabled={moreOpened} onSelect={(id) => update("spaceId", id)} />
+        <MoneyPartyFilter
+          name="payerPartyId"
+          enabled={moreOpened}
+          onSelect={(id) => update("payerPartyId", id)}
+        />
+        <CheckRentPeriodFilter
+          enabled={moreOpened}
+          onSelect={(id) => update("expectationId", id)}
+        />
       </MoneyMoreFilters>
-    </DynamicFilterForm>
+      {filterKeys.some((key) => params.has(key)) && (
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            const next = new URLSearchParams(params);
+            for (const key of filterKeys) next.delete(key);
+            apply(next);
+          }}
+        >
+          Clear filters
+        </button>
+      )}
+    </div>
   );
 }

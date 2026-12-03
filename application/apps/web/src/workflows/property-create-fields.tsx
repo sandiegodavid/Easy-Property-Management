@@ -93,69 +93,112 @@ export function PropertyCreateFields({
               : "This creates one rental for the whole home."}
         </p>
         {(suites || rentals.length > 0) &&
-          rentals.map((rental, index) => (
-            <fieldset key={index} className="property-create-child">
-              <legend>{suites ? `Suite ${index + 1}` : "Rental details"}</legend>
-              <Fields
-                schema={subset(fieldSchema(rentalSchema), ["displayName", "suiteOrFloor", "notes"])}
-                value={rental}
-                disabled={disabled}
-                showChangeControls={false}
-                onChange={(next) =>
-                  onChange({
-                    ...value,
-                    spaces: rentals.map((item, position) =>
-                      position === index ? record(next) : item,
-                    ),
-                  })
-                }
-              />
-              <details>
-                <summary>Initial occupancy and availability (optional)</summary>
-                <Fields
-                  schema={subset(fieldSchema(rentalSchema), ["occupancy", "availability"])}
-                  value={rental}
-                  disabled={disabled}
-                  showChangeControls={false}
-                  onChange={(next) =>
-                    onChange({
-                      ...value,
-                      spaces: rentals.map((item, position) =>
-                        position === index ? record(next) : item,
-                      ),
-                    })
-                  }
-                />
-              </details>
-              {suites && rentals.length > 1 && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    onChange({
-                      ...value,
-                      spaces: rentals.filter((_, position) => position !== index),
-                    })
-                  }
-                >
-                  Remove suite {index + 1}
-                </button>
-              )}
-              {!suites && (
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => {
-                    const next = { ...value };
-                    delete next.spaces;
-                    onChange(next);
-                  }}
-                >
-                  Use default rental
-                </button>
-              )}
-            </fieldset>
-          ))}
+          rentals.map((rental, index) => {
+            const updateRental = (patch: Record<string, unknown>) =>
+              onChange({
+                ...value,
+                spaces: rentals.map((item, position) =>
+                  position === index ? { ...item, ...patch } : item,
+                ),
+              });
+            return (
+              <fieldset key={index} className="property-create-child">
+                <legend>{suites ? `Suite ${index + 1}` : "Rental details"}</legend>
+                <div className="tidy-form-grid tidy-form-grid--two-col">
+                  <div className="workflow-field">
+                    <label>
+                      Display name (required)
+                      <input
+                        name="displayName"
+                        required
+                        disabled={disabled}
+                        maxLength={
+                          fieldSchema(rentalSchema.properties?.displayName ?? {}).maxLength
+                        }
+                        value={scalar(rental.displayName)}
+                        onChange={(event) => updateRental({ displayName: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="workflow-field">
+                    <label>
+                      Suite or floor (optional)
+                      <input
+                        name="suiteOrFloor"
+                        disabled={disabled}
+                        maxLength={
+                          fieldSchema(rentalSchema.properties?.suiteOrFloor ?? {}).maxLength
+                        }
+                        value={scalar(rental.suiteOrFloor)}
+                        onChange={(event) =>
+                          updateRental({ suiteOrFloor: event.target.value || undefined })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <div className="workflow-field" style={{ gridColumn: "1 / -1" }}>
+                    <label>
+                      Notes (optional)
+                      <textarea
+                        name="notes"
+                        rows={2}
+                        disabled={disabled}
+                        maxLength={fieldSchema(rentalSchema.properties?.notes ?? {}).maxLength}
+                        value={scalar(rental.notes)}
+                        onChange={(event) =>
+                          updateRental({ notes: event.target.value || undefined })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
+                <details>
+                  <summary>Initial occupancy and availability (optional)</summary>
+                  <Fields
+                    schema={subset(fieldSchema(rentalSchema), ["occupancy", "availability"])}
+                    value={rental}
+                    disabled={disabled}
+                    showChangeControls={false}
+                    onChange={(next) =>
+                      onChange({
+                        ...value,
+                        spaces: rentals.map((item, position) =>
+                          position === index ? record(next) : item,
+                        ),
+                      })
+                    }
+                  />
+                </details>
+                {suites && rentals.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() =>
+                      onChange({
+                        ...value,
+                        spaces: rentals.filter((_, position) => position !== index),
+                      })
+                    }
+                  >
+                    Remove suite {index + 1}
+                  </button>
+                )}
+                {!suites && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      const next = { ...value };
+                      delete next.spaces;
+                      onChange(next);
+                    }}
+                  >
+                    Use default rental
+                  </button>
+                )}
+              </fieldset>
+            );
+          })}
         {suites && (
           <button
             type="button"

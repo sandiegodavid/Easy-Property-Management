@@ -35,6 +35,7 @@ from app.modules.portfolio.domain.models import (
     SpaceAvailability,
     SpaceOccupancyPeriod,
 )
+from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PropertyModel,
     PortfolioInventoryOperationModel,
@@ -300,12 +301,15 @@ class SQLitePortfolioLeaseOperations:
                 SpaceModel.display_name.label("rental_name"),
                 PropertyModel.id.label("property_id"),
                 PropertyModel.display_name.label("property_name"),
+                PropertyModel.time_zone,
             )
             .join(PropertyModel, SpaceModel.property_id == PropertyModel.id)
             .where(SpaceModel.id.in_(space_ids))
         ).mappings()
         return {
-            row["id"]: RentalLabel(row["property_id"], row["property_name"], row["rental_name"])
+            row["id"]: RentalLabel(
+                row["property_id"], row["property_name"], row["rental_name"], row["time_zone"]
+            )
             for row in rows
         }
 
@@ -328,6 +332,9 @@ class SQLitePortfolioLeaseOperations:
             .first()
         )
         return Property(**dict(row)) if row else None
+
+    def occupancy_period_relation(self):
+        return SQLitePortfolioAttentionReader().occupancy_periods()
 
     def occupancy_periods(self, connection, space_id):
         rows = (
@@ -699,8 +706,8 @@ class _SQLitePortfolioTransaction:
     def property_time_zones(self) -> set[str]:
         return set(self.connection.execute(select(PropertyModel.time_zone).distinct()).scalars())
 
-    def status_summary(self, as_of):
-        return portfolio_status_counts(self.connection, as_of)
+    def status_summary(self, as_of, property_id=None):
+        return portfolio_status_counts(self.connection, as_of, property_id)
 
     def property_views_for_ids(
         self, property_ids: list[str]

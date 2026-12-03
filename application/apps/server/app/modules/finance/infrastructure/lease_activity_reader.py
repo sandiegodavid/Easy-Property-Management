@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    PrepaidCheckModel,
     RentExpectationModel,
     RentReceiptModel,
     SecurityDepositAccountModel,
     SecurityDepositReceiptModel,
+    SecurityDepositSettlementModel,
 )
 
 
@@ -52,3 +54,31 @@ class SQLiteLeaseFinanceActivityReader:
             .limit(1)
         ).first()
         return deposit_row is not None
+
+    def has_move_out_financial_dependencies(self, connection: Any, lease_id: str) -> bool:
+        return bool(
+            connection.execute(
+                select(
+                    or_(
+                        exists(
+                            select(PrepaidCheckModel.id).where(
+                                PrepaidCheckModel.lease_id == lease_id,
+                                PrepaidCheckModel.status == "scheduled",
+                            )
+                        ),
+                        exists(
+                            select(SecurityDepositSettlementModel.id)
+                            .join(
+                                SecurityDepositAccountModel,
+                                SecurityDepositSettlementModel.account_id
+                                == SecurityDepositAccountModel.id,
+                            )
+                            .where(
+                                SecurityDepositAccountModel.lease_id == lease_id,
+                                SecurityDepositSettlementModel.status != "voided",
+                            )
+                        ),
+                    )
+                )
+            ).scalar_one()
+        )

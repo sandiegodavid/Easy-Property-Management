@@ -259,7 +259,10 @@ def test_lease_recovery_forms_are_registered_with_source_owned_bindings():
         "lease.participant.update",
         "lease.participant.remove",
         "lease.execute",
+        "lease.correct_start_date",
         "lease.end",
+        "lease.early_move_out",
+        "lease.correct_move_out",
         "lease.terminate",
         "lease.void",
         "lease.renewal.add",
@@ -534,7 +537,11 @@ def test_renewal_decision_notes_match_source_command_and_recovery(fixture, notes
         )
     assert request["payload"]["notes"] == expected_notes
     assert request["payload"]["notesSupplied"] is (notes_case == "padded")
-    assert original["renewalOptions"][0]["notes"] == (expected_notes or "Existing renewal notes")
+    assert original["renewalOptions"][0]["notes"] == "Existing renewal notes"
+    assert (
+        fixture.service.action_readiness(renewal["id"])["renewalDecisionNotes"][option_id]
+        == expected_notes
+    )
     reconciliation_key = str(uuid4())
     reconciled = support.reconcile_recovery(
         saved["id"], expected_revision=2, idempotency_key=reconciliation_key
@@ -1026,12 +1033,25 @@ def test_read_only_recovery_is_one_query_and_does_not_hydrate_current_state(fixt
 
 
 def test_public_contracts_require_concurrency_and_reject_boolean_revisions(fixture):
-    for action in COMMAND_ACTIONS - {"ended", "terminated"} | {"end", "terminate"}:
+    for action in COMMAND_ACTIONS - {"ended", "terminated", "early_move_out"} | {
+        "end",
+        "terminate",
+        "record_early_move_out",
+    }:
         signature = inspect.signature(getattr(fixture.service, action))
         assert signature.parameters["idempotency_key"].default is inspect.Parameter.empty
         revision = (
             "expected_lease_revision"
-            if action in {"execute", "end", "terminate", "void", "complete_termination_case"}
+            if action
+            in {
+                "execute",
+                "end",
+                "terminate",
+                "void",
+                "record_early_move_out",
+                "correct_move_out",
+                "complete_termination_case",
+            }
             else "expected_revision"
         )
         assert signature.parameters[revision].default is inspect.Parameter.empty

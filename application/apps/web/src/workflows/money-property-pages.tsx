@@ -9,22 +9,26 @@ export function MoneyResultsPager({
   cursor,
   nextCursor,
   onPage,
+  firstLabel = "First results",
+  nextLabel = "Next results",
 }: {
   cursor?: string;
   nextCursor?: string | null;
   onPage: (cursor?: string) => void;
+  firstLabel?: string;
+  nextLabel?: string;
 }) {
   if (!cursor && !nextCursor) return null;
   return (
     <nav className="form-actions" aria-label="Ledger result pages">
       {cursor && (
         <button type="button" onClick={() => onPage()}>
-          First results
+          {firstLabel}
         </button>
       )}
       {nextCursor && (
         <button type="button" onClick={() => onPage(nextCursor)}>
-          Next results
+          {nextLabel}
         </button>
       )}
     </nav>
@@ -68,15 +72,17 @@ export function MoneyPropertyPages<T>({
   name,
   children,
   page: restoredPage,
+  initialPage = 0,
   onPage,
 }: {
   items: readonly T[];
   name: string;
   children: (page: T[]) => ReactNode;
   page?: number;
+  initialPage?: number;
   onPage?: (page: number) => void;
 }) {
-  const [requestedPage, setPage] = useState(0);
+  const [requestedPage, setPage] = useState(initialPage);
   const lastPage = Math.max(0, Math.ceil(items.length / MONEY_PAGE_SIZE) - 1);
   const page = Math.min(restoredPage ?? requestedPage, lastPage);
   const changePage = onPage ?? setPage;

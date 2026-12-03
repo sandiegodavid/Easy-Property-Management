@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from demo.seed import DemoSeedError, Seeder, month_before, save_json, tenant_ids
+from demo.seed import Seeder, month_before, save_json, tenant_ids
 from demo.verify import (
     EXPECTED,
     ISSUES_BY_LOCATION,
@@ -242,18 +242,12 @@ class DemoLocationTests(TestCase):
                 )
                 self.assertEqual(write.call_args.args[1]["executedOn"], property_date)
 
-    def test_rejected_pending_lease_explains_how_to_resume(self):
+    def test_rejected_pending_lease_clears_the_failed_journal_entry(self):
         client = Mock()
         client.post.return_value = Mock(
             status_code=400,
-            headers={"content-type": "application/json"},
+            text="The occupancy record conflicts with this lease.",
         )
-        client.post.return_value.json.return_value = {
-            "detail": {
-                "code": "lease_validation",
-                "message": "Lease execution cannot create historical occupancy.",
-            }
-        }
         path = "/api/leases/lease/execute"
         request = {"idempotencyKey": "original-attempt"}
         with TemporaryDirectory() as root:
@@ -270,8 +264,8 @@ class DemoLocationTests(TestCase):
             with (
                 patch.object(seed, "get", side_effect=reads),
                 self.assertRaisesRegex(
-                    DemoSeedError,
-                    r"Operator Office \(2026-11-28\).*Rerun the same seed command",
+                    RuntimeError,
+                    "op-office-execute: 400 The occupancy record conflicts",
                 ),
             ):
                 seed.execute_lease(

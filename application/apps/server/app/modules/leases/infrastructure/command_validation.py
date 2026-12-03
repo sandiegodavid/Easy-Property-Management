@@ -44,6 +44,12 @@ BUSINESS_AUDITS = {
     ),
     "transition_termination_case": (("lease_termination_case", "status_changed"),),
     "execute": (("lease", "executed"), ("space_occupancy", "created")),
+    "early_move_out": (
+        ("lease", "early_move_out"),
+        ("space_occupancy", "ended"),
+        ("space_occupancy", "created"),
+    ),
+    "correct_move_out": (("lease", "move_out_corrected"), ("space_occupancy", "corrected")),
     "ended": (("lease", "ended"), ("space_occupancy", "ended"), ("space_occupancy", "created")),
     "terminated": (
         ("lease", "terminated"),
@@ -173,6 +179,7 @@ def _history(connection, source_operations):
             )
     revisions = {}
     recorded_ids = set()
+    early_moves = {}
     for row in connection.exec_driver_sql(
         "SELECT * FROM lease_command_operations ORDER BY lease_id, result_revision, effective DESC, created_at, id"
     ).mappings():
@@ -213,6 +220,31 @@ def _history(connection, source_operations):
             and prior_snapshot.get("status") == "draft"
         )
         required_audits = (("lease", "voided"),) if draft_void else BUSINESS_AUDITS[action]
+        early_move_out = early_moves.get(receipt["lease_id"])
+        if early_move_out and action in {"ended", "terminated", "complete_termination_case"}:
+            if response.get("actualMoveOutOn") != early_move_out:
+                raise ValueError("Lease closure differs from the recorded early move-out.")
+            required_audits = tuple(
+                audit for audit in required_audits if audit[0] != "space_occupancy"
+            )
+        if action == "early_move_out":
+            if (
+                early_move_out is not None
+                or not response.get("earlyMoveOutOn")
+                or response["earlyMoveOutOn"] != request["payload"]["actualMoveOutOn"]
+                or response.get("status") != "executed"
+                or response.get("actualMoveOutOn") is not None
+            ):
+                raise ValueError("Invalid early move-out receipt.")
+            early_moves[receipt["lease_id"]] = response["earlyMoveOutOn"]
+        if action == "correct_move_out" and response.get("status") == "executed":
+            if (
+                early_move_out is None
+                or response.get("actualMoveOutOn") is not None
+                or response.get("earlyMoveOutOn") != request["payload"]["actualMoveOutOn"]
+            ):
+                raise ValueError("Invalid early move-out correction receipt.")
+            early_moves[receipt["lease_id"]] = response["earlyMoveOutOn"]
         if effective and not set(required_audits).issubset(
             business_by_correlation.get(receipt["correlation_id"], set())
         ):

@@ -81,6 +81,8 @@ def deposit_command(service, action, *args, **kwargs):
     kwargs.setdefault("expected_revision", service.unit_of_work.read(read))
     if not keyed:
         kwargs["idempotency_key"] = key
+    if action == "approve_settlement" and "approval_fingerprint" not in kwargs:
+        kwargs["approval_fingerprint"] = service.settlement(args[0])["approvalFingerprint"]
     result = getattr(service, action)(*args, **kwargs)
     return {
         key: value

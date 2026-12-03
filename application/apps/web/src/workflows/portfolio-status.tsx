@@ -1,11 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
-import { PageAsOf } from "../shared/page-as-of";
 import { leasingStatusLabels } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
+import { formatHomeTime } from "../shared/home-time";
+import { SourceWorkflowLink } from "../shared/home-navigation";
+
+export const propertyStatusRefreshMs = 60_000;
 
 export function statusLabel(value: string) {
   return (
@@ -35,23 +38,38 @@ export function statusLabel(value: string) {
 export function PortfolioStatusSummary() {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
+  const location = useLocation();
+  const propertyId = params.get("propertyId") || undefined;
   const result = useQuery({
-    queryKey: scope.key("portfolio-status-summary"),
+    queryKey: scope.key("portfolio-status-summary", propertyId),
     retry: false,
+    refetchInterval: params.has("cursor") ? false : propertyStatusRefreshMs,
     queryFn: async ({ signal }) =>
-      readResult(await api.GET("/api/portfolio/status-summary", { signal })),
+      readResult(
+        await api.GET("/api/portfolio/status-summary", {
+          signal,
+          params: { query: { propertyId } },
+        }),
+      ),
   });
   return (
     <section aria-label="Portfolio occupancy and availability">
       {result.isPending && <p role="status">Loading inventory status…</p>}
       {result.error && <p role="alert">Inventory status unavailable: {result.error.message}</p>}
-      {result.data && (
+      {result.data && !result.error && (
         <>
-          <PageAsOf asOf={result.data.asOf} priority={1} />
           <p>
             {result.data.activePropertyCount} active properties · {result.data.activeSpaceCount}{" "}
-            active rental units.
+            active rental units {propertyId ? "at the selected property" : "across the portfolio"}.
+            Counts are before other directory filters. As of{" "}
+            <time dateTime={result.data.asOf}>{formatHomeTime(result.data.asOf)}</time>.
           </p>
+          <SourceWorkflowLink
+            state={{ returnTo: location.pathname + location.search }}
+            to={`/home/inventory?occupancy=opening${propertyId ? `&propertyId=${encodeURIComponent(propertyId)}` : ""}`}
+          >
+            View upcoming leasing openings
+          </SourceWorkflowLink>
           <nav className="property-status-tabs" aria-label="Property status filters">
             {[
               { label: "Occupied", count: result.data.occupiedCount, query: "occupancy=occupied" },
@@ -72,6 +90,16 @@ export function PortfolioStatusSummary() {
                 query: "availability=available_on",
               },
               {
+                label: "Not available",
+                count: result.data.notAvailableCount,
+                query: "availability=not_available",
+              },
+              {
+                label: "Availability not set",
+                count: result.data.unknownAvailabilityCount,
+                query: "availability=unknown",
+              },
+              {
                 label: "Needs review",
                 count: result.data.needsAttentionSpaceCount,
                 query: "needsAttention=true",
@@ -80,8 +108,8 @@ export function PortfolioStatusSummary() {
               const [key, value] = item.query.split("=");
               const selected = params.get(key) === value;
               const next = new URLSearchParams(params);
-              for (const name of ["occupancy", "availability", "needsAttention", "cursor"])
-                next.delete(name);
+              next.delete(key);
+              next.delete("cursor");
               next.set("state", "active");
               if (!selected) next.set(key, value);
               return (

@@ -901,9 +901,9 @@ class PortfolioTests(unittest.TestCase):
     def test_availability_date_rules_and_property_summary(self) -> None:
         property = self._property([OwnershipInput("local_operator")])
         space_id = self.service.get_property(property.id)["spaces"][0]["id"]
-        with self.assertRaisesRegex(PortfolioError, '"Open for leasing later" requires a date'):
+        with self.assertRaisesRegex(PortfolioError, '"Available later" requires a date'):
             AvailabilityCommand("available_on")
-        with self.assertRaisesRegex(PortfolioError, 'Only "Open for leasing later" may include'):
+        with self.assertRaisesRegex(PortfolioError, 'Only "Available later" may include'):
             AvailabilityCommand("available_now", "2099-01-01")
         with self.assertRaises(PortfolioError):
             self._change_availability(space_id, AvailabilityCommand("available_on", "2000-01-01"))
@@ -927,6 +927,26 @@ class PortfolioTests(unittest.TestCase):
         summary = self.service.get_property(property.id)["statusSummary"]
         self.assertEqual(summary["availableNowCount"], 1)
         self.assertEqual(summary["availableLaterCount"], 0)
+
+    def test_availability_note_can_change_after_the_recorded_opening(self) -> None:
+        property = self._property([OwnershipInput("local_operator")])
+        space_id = self.service.get_property(property.id)["spaces"][0]["id"]
+        today = self.service.get_space_status(space_id)["effectiveLocalDate"]
+        self._change_availability(
+            space_id, AvailabilityCommand("available_on", today, "Original note")
+        )
+        tomorrow = self.service._instant() + timedelta(days=1)
+        with patch.object(self.service, "_instant", return_value=tomorrow):
+            updated = self._change_availability(
+                space_id, AvailabilityCommand("available_on", today, "Updated note")
+            )
+            self.assertEqual(updated["availability"]["availableOn"], today)
+            self.assertEqual(updated["availability"]["effectiveStatus"], "available_now")
+            self.assertEqual(updated["availability"]["note"], "Updated note")
+            with self.assertRaisesRegex(PortfolioError, "A leasing date cannot be in the past"):
+                self._change_availability(
+                    space_id, AvailabilityCommand("available_on", "2000-01-01")
+                )
 
     def test_current_occupancy_correction_and_future_reschedule_preserve_history(self) -> None:
         property = self._property([OwnershipInput("local_operator")])
@@ -1087,6 +1107,24 @@ class PortfolioTests(unittest.TestCase):
         events = self.audit.history()[before_count:]
         self.assertEqual(len(events), 2)
         self.assertEqual(len({event.correlation_id for event in events}), 1)
+
+    def test_classification_rejects_past_leasing_date_without_changing_occupancy(self) -> None:
+        property = self._property([OwnershipInput("local_operator")])
+        space_id = self.service.get_property(property.id)["spaces"][0]["id"]
+        before = self.service.get_space_status(space_id)
+        today = date.fromisoformat(before["effectiveLocalDate"])
+        with self.assertRaisesRegex(PortfolioError, "A leasing date cannot be in the past"):
+            self._classify_space(
+                space_id,
+                SpaceClassificationCommand(
+                    OccupancyCommand("vacant", today.isoformat()),
+                    AvailabilityCommand("available_on", (today - timedelta(days=1)).isoformat()),
+                ),
+            )
+        after = self.service.get_space_status(space_id)
+        self.assertEqual(after["revision"], before["revision"])
+        self.assertEqual(after["currentOccupancy"], before["currentOccupancy"])
+        self.assertEqual(after["availability"], before["availability"])
 
     def test_classification_audit_failure_rolls_back_both_statuses(self) -> None:
         property = self._property([OwnershipInput("local_operator")])
@@ -1310,6 +1348,11 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(summary["unknownOccupancyCount"], 1)
         self.assertEqual(summary["availableNowCount"], 1)
         self.assertEqual(summary["needsAttentionPropertyCount"], 1)
+        self.assertEqual(summary["unknownAvailabilityCount"], 1)
+        scoped = self.service.portfolio_status_summary(first.id)
+        self.assertEqual(scoped["activeSpaceCount"], 1)
+        self.assertEqual(scoped["availableNowCount"], 1)
+        self.assertEqual(scoped["unknownAvailabilityCount"], 0)
 
     def test_summary_is_one_aggregate_for_empty_and_large_inventory(self) -> None:
         engine = self.service.unit_of_work.engine

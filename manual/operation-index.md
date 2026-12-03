@@ -120,7 +120,15 @@ Use this index for uncommon actions. Action names below are checked against the 
 - Request termination
 - Add termination proposal
 - Accept termination proposal
-- Review termination request
+- Mark under review
+- Decline request
+- Withdraw request
+- Propose replacement agreement
+- Accept replacement agreement
+- Withdraw replacement proposal
+- Record rescission
+- Record early move-out
+- Correct move-out date
 - Complete termination
 
 ### Inspections and templates
@@ -158,9 +166,8 @@ Use this index for uncommon actions. Action names below are checked against the 
 [How to use these actions](money.md#late-fees)
 
 - Set up, change or void a late-fee policy
-- Preview eligible late fees and assess a fee
 - Waive an individual charge or pause automatic assessment for the lease
-- Resume automatic assessment or void and replace a charge
+- Resume automatic assessment or permanently void an eligible charge
 - Record, void or replace a fee receipt, or record combined rent and fees
 - Review late-fee activity and reporting
 

@@ -3,7 +3,7 @@ import type { components } from "@epm/contracts/generated";
 import { AsyncRegion, type AsyncState } from "@epm/ui";
 import type { Attention, HomeRead, HomeFilters } from "./home-transport";
 import { collectionUrl, HomeSourceLink } from "./home-navigation";
-import { homeActionLabel, homeItemUrl } from "./home-source-actions";
+import { homeActionLabel, homeItemUrl, viewConcernFollowUpLabel } from "./home-source-actions";
 import { useHomeCardItems } from "./home-card-items";
 import {
   formatHomeCardSchedule,
@@ -126,6 +126,8 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
       : null;
   const feeBalance = item.lateFees?.remainingMinor ?? 0;
   const actionLabel = calendar ? "View" : homeActionLabel(item);
+  const concernTask =
+    item.source.kind === "owner_concern" ? item.children[0]?.target.source : undefined;
   const locationLabel =
     item.source.kind === "coverage" && item.propertyName && item.title.includes(item.propertyName)
       ? item.spaceName && !item.title.includes(item.spaceName)
@@ -133,6 +135,7 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
         : null
       : `${item.propertyName ?? "Workspace-level"}${item.spaceName ? ` / ${item.spaceName}` : ""}`;
   const badges: { label: string; attention?: boolean; title?: string }[] = [
+    ...(item.source.kind === "deposit_account" ? [{ label: "Deposit" }] : []),
     ...(item.source.kind === "coverage"
       ? [{ label: label(item.source.area).replace(/^./, (character) => character.toUpperCase()) }]
       : []),
@@ -143,7 +146,10 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
     ...(item.outstandingMinor != null && overdueRent == null
       ? [
           {
-            label: `${formatUsd(cents(item.outstandingMinor))} ${item.source.kind === "late_fee_assessment" ? "remaining" : "due"}`,
+            label:
+              item.source.kind === "deposit_account"
+                ? formatUsd(cents(item.outstandingMinor))
+                : `${formatUsd(cents(item.outstandingMinor))} ${item.source.kind === "late_fee_assessment" ? "remaining" : "due"}`,
             attention: true,
           },
         ]
@@ -152,9 +158,20 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
     ...(calendar
       ? []
       : item.reasons
-          .filter((reason) => reason.code !== "unpaid_late_fee")
+          .filter(
+            (reason) =>
+              reason.code !== "unpaid_late_fee" &&
+              (reason.code !== "deposit_work" ||
+                reason.priority === "today" ||
+                reason.priority === "overdue"),
+          )
           .map((reason) => ({
-            label: label(reason.code).replace(/^./, (character) => character.toUpperCase()),
+            label:
+              reason.code === "deposit_work"
+                ? reason.priority === "today"
+                  ? "Due today"
+                  : "Overdue"
+                : label(reason.code).replace(/^./, (character) => character.toUpperCase()),
             attention: reason.priority === "urgent" || reason.priority === "overdue",
           }))),
   ];
@@ -226,6 +243,18 @@ function HomeRow({ item, calendar = false }: { item: Schema["HomeItem"]; calenda
       </li>
     );
   }
+  if (url && concernTask?.kind === "task") {
+    return (
+      <li>
+        <article className="home-item-card home-concern-actions">
+          <HomeSourceLink to={url}>{content}</HomeSourceLink>
+          <HomeSourceLink to={`/tasks?record=task&id=${encodeURIComponent(concernTask.id)}`}>
+            {viewConcernFollowUpLabel}
+          </HomeSourceLink>
+        </article>
+      </li>
+    );
+  }
   return (
     <li>
       {url ? (
@@ -274,6 +303,8 @@ export function HomeCollection({
     ...rawItems.filter(isUrgentItem),
     ...rawItems.filter((item) => !isUrgentItem(item)),
   ];
+  const undated = items.filter(isUndatedTaskForReview);
+  const mainItems = undated.length ? items.filter((item) => !isUndatedTaskForReview(item)) : items;
   const urgentCount = Math.max(urgent ?? 0, rawItems.filter(isUrgentItem).length);
   const available = collection?.status === "available" ? collection : undefined;
   const link = (kind: Schema["Collection"], selected: HomeFilters) => (
@@ -328,15 +359,29 @@ export function HomeCollection({
                 : "No matching items in this displayed response."}
             </p>
           ) : (
-            <ul className="home-item-list">
-              {items.map((item) => (
-                <HomeRow
-                  key={item.key}
-                  item={item}
-                  calendar={collection.collection === "appointments"}
-                />
-              ))}
-            </ul>
+            <>
+              {mainItems.length > 0 && (
+                <ul className="home-item-list">
+                  {mainItems.map((item) => (
+                    <HomeRow
+                      key={item.key}
+                      item={item}
+                      calendar={collection.collection === "appointments"}
+                    />
+                  ))}
+                </ul>
+              )}
+              {undated.length > 0 && (
+                <>
+                  <h3>Needs review</h3>
+                  <ul aria-label="Undated tasks needing review" className="home-item-list">
+                    {undated.map((item) => (
+                      <HomeRow key={item.key} item={item} />
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
           )}
           {extra.loading && <p role="status">Loading remaining {title} items…</p>}
           {extra.failed && (
@@ -359,6 +404,15 @@ export function HomeCollection({
         </>
       )}
     </HomeRegion>
+  );
+}
+
+function isUndatedTaskForReview(item: Schema["HomeItem"]) {
+  return (
+    item.collection === "needs_action" &&
+    item.source.kind === "task" &&
+    item.reasons.some(({ code }) => code === "undated") &&
+    item.reasons.every(({ priority }) => priority === "review")
   );
 }
 
@@ -538,6 +592,27 @@ export function HomeSummaries({
         {inventory?.status === "available" && (
           <>
             <p>Active properties only.</p>
+            <HomeSourceLink
+              to={`/home/inventory?${new URLSearchParams({
+                occupancy: "scheduled",
+                ...(inventory.vacant.target.scope.propertyId
+                  ? { propertyId: inventory.vacant.target.scope.propertyId }
+                  : {}),
+              })}`}
+            >
+              View upcoming vacancies
+            </HomeSourceLink>
+            {" · "}
+            <HomeSourceLink
+              to={`/home/inventory?${new URLSearchParams({
+                occupancy: "opening",
+                ...(inventory.vacant.target.scope.propertyId
+                  ? { propertyId: inventory.vacant.target.scope.propertyId }
+                  : {}),
+              })}`}
+            >
+              View upcoming leasing openings
+            </HomeSourceLink>
             <dl className="home-metric-tiles">
               <div>
                 <dt>Vacant rental units</dt>

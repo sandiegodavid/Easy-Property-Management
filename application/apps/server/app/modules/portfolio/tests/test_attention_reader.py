@@ -15,6 +15,7 @@ from app.modules.portfolio.application.attention_ports import (
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PropertyModel,
+    SpaceAvailabilityModel,
     SpaceModel,
     SpaceOccupancyPeriodModel,
 )
@@ -30,7 +31,7 @@ def identity(number):
 @pytest.fixture
 def database(tmp_path):
     engine = create_sqlite_engine(tmp_path / "attention.sqlite")
-    for model in (PropertyModel, SpaceModel, SpaceOccupancyPeriodModel):
+    for model in (PropertyModel, SpaceModel, SpaceOccupancyPeriodModel, SpaceAvailabilityModel):
         model.__table__.create(engine)
     with engine.connect() as connection:
         connection.connection.driver_connection.execute("PRAGMA journal_mode=WAL").fetchall()
@@ -161,6 +162,16 @@ def test_inventory_is_local_end_exclusive_and_does_not_infer_from_lease_absence(
         assert unknown.matching_total == facts.unknown_count
         assert vacant.items[0].space_id == UUID(identity(21))
         assert unknown.items[0].space_id == UUID(identity(22))
+        scheduled = reader.inventory_spaces(connection, None, NOW, "scheduled")
+        assert scheduled.matching_total == 1
+        item = scheduled.items[0]
+        assert item.space_id == UUID(identity(11))
+        assert item.occupancy == "occupied"
+        assert item.scheduled_vacancy_on == "2026-10-12"
+        after_rollover = reader.inventory_spaces(
+            connection, None, datetime(2026, 10, 12, 7, tzinfo=UTC), "scheduled"
+        )
+        assert after_rollover.matching_total == 0
 
 
 def test_ambiguous_current_periods_are_unknown_not_vacant(database):

@@ -24,6 +24,7 @@ from app.modules.finance.domain.deposit_models import (
 from app.modules.finance.domain.expense_models import ExpensePatchCommand, RefundCreateCommand
 from app.modules.finance.domain.models import (
     FinanceConflictError,
+    FinanceError,
     FinanceValidationError,
     PrepaidCheckCommand,
     PrepaidCheckTransitionCommand,
@@ -296,10 +297,12 @@ class DepositCommandTests(unittest.TestCase):
             deleted,
         )
         approved_key = str(uuid4())
+        fingerprint = self.deposits.settlement(self.settlement["id"])["approvalFingerprint"]
         approved = self.deposits.approve_settlement(
             self.settlement["id"],
             True,
             zero_dollar_closure_confirmed=True,
+            approval_fingerprint=fingerprint,
             expected_revision=4,
             idempotency_key=approved_key,
         )
@@ -311,6 +314,7 @@ class DepositCommandTests(unittest.TestCase):
                 self.settlement["id"],
                 True,
                 zero_dollar_closure_confirmed=True,
+                approval_fingerprint=fingerprint,
                 expected_revision=4,
                 idempotency_key=approved_key,
             ),
@@ -418,6 +422,55 @@ class PrepaidCommandTests(unittest.TestCase):
             self.finance.rent_ledger_revision(self.lease["id"])["rentLedgerRevision"], 4
         )
         validate_latest_schema(self.workspace.paths.database)
+
+    def test_scheduled_check_queue_prioritizes_due_checks_and_scopes_continuations(self):
+        first_start = date.fromisoformat(self.expectation["periodStartsOn"])
+        rent_command(
+            self.finance,
+            "synchronize",
+            self.lease["id"],
+            SynchronizeExpectationsCommand(
+                self.lease["terms"][0]["id"],
+                (first_start + timedelta(days=80)).isoformat(),
+                self.expectation["scheduleAnchorOn"],
+            ),
+        )
+        next_period = next(
+            row
+            for row in self.finance.list_expectations(lease_id=self.lease["id"])["items"]
+            if row["id"] != self.expectation["id"] and not row["isProrated"]
+        )
+        today = self.instant.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        revision = self.finance.rent_ledger_revision(self.lease["id"])["rentLedgerRevision"]
+        future = self.prepaid.create(
+            replace(
+                self.command,
+                expectation_id=next_period["id"],
+                check_dated_on=(today + timedelta(days=1)).isoformat(),
+                idempotency_key=str(uuid4()),
+            ),
+            expected_revision=revision,
+        )
+        ready = self.prepaid.create(self.command, expected_revision=revision + 1)
+        queue = dict(work_queue=True, include_action_context=True, page_size=1)
+        page = self.prepaid.list(**queue, property_id=ready["propertyId"])
+        self.assertEqual(page["items"][0]["id"], ready["id"])
+        self.assertEqual(page["items"][0]["nextDepositAction"], "deposit")
+        self.assertIsNotNone(page["nextCursor"])
+        next_page = self.prepaid.list(
+            **queue, property_id=ready["propertyId"], cursor=page["nextCursor"]
+        )
+        self.assertEqual(next_page["items"][0]["id"], future["id"])
+        self.assertIsNone(next_page["nextCursor"])
+        with self.assertRaises(FinanceError):
+            self.prepaid.list(**queue, space_id=ready["spaceId"], cursor=page["nextCursor"])
+        self.assertEqual(
+            self.prepaid.list(**queue, space_id=ready["spaceId"], eligibility="not_yet_eligible")[
+                "items"
+            ][0]["id"],
+            future["id"],
+        )
+        self.assertEqual(self.prepaid.list(**queue, property_id=str(uuid4()))["items"], [])
 
     def test_check_eligibility_changes_at_property_midnight_without_writes(self):
         zone = ZoneInfo("America/Los_Angeles")

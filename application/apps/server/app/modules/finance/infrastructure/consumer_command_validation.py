@@ -137,7 +137,11 @@ def _deposit(receipt, response, events):
             "deduction_source": api.DeductionSourceMutationResponse,
             "deduction": api.DeductionLineMutationResponse,
             "credit": api.CreditMutationResponse,
-            "settlement": api.SettlementMutationResponse,
+            "settlement": (
+                api.SettlementMutationResponse
+                if "leaseId" in response
+                else api.SettlementCommandReceipt
+            ),
         }[kind]
     )
     model.model_validate(response)
@@ -274,9 +278,14 @@ def _late_fee_policy(receipt, response, events):
         raise ValueError("Late-fee policy command must belong to its Lease and be effective.")
     action = receipt["action"]
     if action == "create_late_fee_policy":
-        expected = {(response["id"], "created")}
-        if response.get("supersedesPolicyVersionId") is not None:
-            expected.add((response["supersedesPolicyVersionId"], "superseded"))
+        prior_id = response.get("supersedesPolicyVersionId")
+        if prior_id is not None:
+            expected_sets = (
+                {(response["id"], "created"), (prior_id, "superseded")},
+                {(response["id"], "created"), (prior_id, "voided")},
+            )
+        else:
+            expected_sets = ({(response["id"], "created")},)
         primary_action = "created"
     else:
         if (
@@ -285,13 +294,12 @@ def _late_fee_policy(receipt, response, events):
             or response["status"] != "voided"
         ):
             raise ValueError("Late-fee policy void result differs from the committed command.")
-        expected = {(response["id"], "voided")}
+        expected_sets = ({(response["id"], "voided")},)
         primary_action = "voided"
     if any(event["entity_type"] != "late_fee_policy_version" for event in events):
         raise ValueError("Late-fee policy command has unsupported correlated mutations.")
-    if {(event["entity_id"], event["action"]) for event in events} != expected or len(
-        events
-    ) != len(expected):
+    actual = {(event["entity_id"], event["action"]) for event in events}
+    if not any(actual == expected and len(events) == len(expected) for expected in expected_sets):
         raise ValueError("Late-fee policy command audit cardinality differs.")
     _primary(receipt, response, events, "late_fee_policy_version", primary_action)
 

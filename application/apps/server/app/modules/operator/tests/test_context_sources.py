@@ -22,6 +22,7 @@ from app.modules.operator.infrastructure.unit_of_work import (
     SQLiteOperatorUnitOfWork,
 )
 from app.modules.operator.infrastructure.overview_sources import OverviewSources
+from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.directory_reader import SQLitePortfolioDirectoryReader
 from app.modules.portfolio.infrastructure.owner_context_reader import SQLiteOwnerContextReader
 from app.modules.portfolio.application.owner_read_ports import PortfolioSubject
@@ -224,7 +225,9 @@ def populated():
         SQLiteOwnerContextReader(SQLitePartyIdentityRelations()),
         locations,
         leases,
-        SQLiteLeaseSummaryReader(leases, SQLitePartyIdentityRelations()),
+        SQLiteLeaseSummaryReader(
+            leases, SQLitePartyIdentityRelations(), SQLitePortfolioAttentionReader()
+        ),
         SQLiteIssueSummaryReader(),
         SQLiteCommunicationSummaryReader(),
         SQLiteTaskSummaryReader(),
@@ -314,7 +317,14 @@ def test_lease_tenant_previews_are_bounded_and_batched(populated):
         second_id = str(uuid4())
         connection.execute(
             leases.insert().values(
-                **{**original, "id": second_id, "status": "draft", "executed_on": None}
+                **{
+                    **original,
+                    "id": second_id,
+                    "status": "draft",
+                    "executed_on": None,
+                    "contract_starts_on": "2026-10-01",
+                    "occupancy_starts_on": "2026-10-01",
+                }
             )
         )
         original_participant = (
@@ -348,7 +358,9 @@ def test_lease_tenant_previews_are_bounded_and_batched(populated):
             )
         )
     locations = SQLiteLeaseLocationRelation(SQLitePortfolioLocationRelations())
-    reader = SQLiteLeaseSummaryReader(locations, SQLitePartyIdentityRelations())
+    reader = SQLiteLeaseSummaryReader(
+        locations, SQLitePartyIdentityRelations(), SQLitePortfolioAttentionReader()
+    )
     statements = []
 
     def count(*args):
@@ -384,6 +396,16 @@ def test_lease_tenant_previews_are_bounded_and_batched(populated):
                     assert all(row["display_name"] == "Tenant" for row in second["tenants"])
                     assert all(row["participant_role"] != "guarantor" for row in second["tenants"])
             assert counts[0] == counts[1]
+            statements.clear()
+            current = reader.page(
+                connection,
+                scope,
+                ReadWindow(datetime(2026, 10, 6, 12, tzinfo=UTC), limit=1),
+                property_id=fixture.property_id,
+            )
+            assert all(row["id"] != second_id for row in current.items)
+            assert current.past_start_drafts == {original["space_id"]: second_id}
+            assert len(statements) <= LEASE_SUMMARY_STATEMENT_BUDGET + 1
     finally:
         event.remove(engine, "before_cursor_execute", count)
 

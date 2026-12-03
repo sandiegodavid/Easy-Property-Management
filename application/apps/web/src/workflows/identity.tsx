@@ -7,12 +7,14 @@ import { record, scalar, workflows, type RequestSchema } from "@epm/contracts/wo
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader } from "./command";
 import { Fields, type Choices } from "./fields";
+import { officialIdProblem } from "./official-id-fields";
+import { OwnerContactFields } from "./owner-contact-fields";
 import { useSaveCompletion } from "./saved-command";
 import { readResult } from "./reads";
 import { ContactList, IdentityDetail } from "./identity-detail";
 import { TenantDirectory } from "./tenant-directory";
 
-function TenantCreateFields({
+export function TenantCreateFields({
   schema,
   values,
   onChange,
@@ -25,11 +27,12 @@ function TenantCreateFields({
   disabled: boolean;
   duplicateWarning?: string;
 }) {
-  function fields(keys: string[]) {
+  function fields(keys: string[], requiredKeys: string[] = []) {
     return (
       <Fields
         schema={{
           ...schema,
+          required: [...new Set([...(schema.required ?? []), ...requiredKeys])],
           properties: Object.fromEntries(
             keys
               .filter((key) => schema.properties?.[key])
@@ -40,19 +43,9 @@ function TenantCreateFields({
         onChange={(next) => onChange(record(next))}
         disabled={disabled}
         showChangeControls={false}
-        arrayLabels={{
-          contacts: {
-            item: "Contact",
-            add: "Add contact",
-            remove: "Remove",
-            addInHeading: true,
-            removeInHeading: true,
-          },
-        }}
       />
     );
   }
-  const hasOfficialIds = Array.isArray(values.officialIds) && values.officialIds.length > 0;
   return (
     <div className="tidy-form-sections">
       <section className="tidy-form-section" aria-label="Tenant identity">
@@ -60,12 +53,15 @@ function TenantCreateFields({
         <div className="tidy-form-grid">{fields(["displayName", "partyKind"])}</div>
       </section>
       <section className="tidy-form-section" aria-label="Contact details">
-        {fields(["contacts"])}
+        <OwnerContactFields
+          value={values.contacts}
+          disabled={disabled}
+          onChange={(contacts) => onChange({ ...values, contacts })}
+        />
       </section>
-      <details className="tidy-form-section" open={hasOfficialIds}>
-        <summary>Official identification (optional)</summary>
-        {fields(["officialIds"])}
-      </details>
+      <section className="tidy-form-section" aria-label="Official identification">
+        {fields(["officialIds"], ["officialIds"])}
+      </section>
       <section className="tidy-form-section" aria-label="Notes and preferences">
         <h3>Notes &amp; preferences</h3>
         {fields(["notes", "doNotContact"])}
@@ -93,11 +89,12 @@ function TenantProfileFields({
   choices: Choices;
   disabled: boolean;
 }) {
-  function fields(keys: string[]) {
+  function fields(keys: string[], requiredKeys: string[] = []) {
     return (
       <Fields
         schema={{
           ...schema,
+          required: [...new Set([...(schema.required ?? []), ...requiredKeys])],
           properties: Object.fromEntries(
             keys
               .filter((key) => schema.properties?.[key])
@@ -115,7 +112,7 @@ function TenantProfileFields({
   return (
     <div className="tidy-form-sections">
       <section className="tidy-form-section" aria-label="Official identification">
-        {fields(["officialIds"])}
+        {fields(["officialIds"], ["officialIds"])}
       </section>
       <section className="tidy-form-section" aria-label="Tenant preferences">
         <h3>Preferences &amp; notes</h3>
@@ -204,34 +201,62 @@ export function IdentityWorkspace() {
         : definition.sourceKind === "tenant"
           ? (tenant.data?.profile.revision ?? 0)
           : (party.data?.revision ?? 0);
-    const initial: Record<string, unknown> = definition.formKey.endsWith(".create")
-      ? { partyKind: "individual" }
-      : definition.formKey === "party.patch"
-        ? { displayName: party.data?.displayName }
-        : definition.formKey === "party.contact.add"
-          ? { methodKind: "email" }
-          : definition.formKey === "party.contact.update"
-            ? {
-                methodKind: contact?.methodKind,
-                value: contact?.displayValue,
-                extension: contact?.extension ?? "",
-                label: contact?.label ?? "",
-                isPrimary: params.get("setPrimary") === "true" || contact?.isPrimary,
-              }
-            : definition.formKey === "tenant.profile.patch"
-              ? {
-                  notes: tenant.data?.profile.notes,
-                  doNotContact: tenant.data?.profile.doNotContact,
-                  preferredContactMethodId: tenant.data?.profile.preferredContactMethodId,
-                  officialIds: tenant.data?.profile.officialIds ?? [],
-                }
-              : {};
+    const initial: Record<string, unknown> =
+      definition.formKey === "tenant.create"
+        ? { partyKind: "individual", officialIds: [{ issuingCountry: "US" }] }
+        : definition.formKey.endsWith(".create")
+          ? { partyKind: "individual" }
+          : definition.formKey === "party.patch"
+            ? { displayName: party.data?.displayName }
+            : definition.formKey === "party.contact.add"
+              ? { methodKind: "email" }
+              : definition.formKey === "party.contact.update"
+                ? {
+                    methodKind: contact?.methodKind,
+                    value: contact?.displayValue,
+                    extension: contact?.extension ?? "",
+                    label: contact?.label ?? "",
+                    isPrimary: params.get("setPrimary") === "true" || contact?.isPrimary,
+                  }
+                : definition.formKey === "tenant.profile.patch"
+                  ? {
+                      notes: tenant.data?.profile.notes,
+                      doNotContact: tenant.data?.profile.doNotContact,
+                      preferredContactMethodId: tenant.data?.profile.preferredContactMethodId,
+                      officialIds: tenant.data?.profile.officialIds ?? [],
+                    }
+                  : {};
     if (definition.formKey === "party.contact.archive") initial.referenceResolutions = [];
     const editingName = definition.formKey === "party.patch";
     const addingContact = definition.formKey === "party.contact.add";
     const editingContact = definition.formKey === "party.contact.update";
     const removingContact = definition.formKey === "party.contact.archive";
-    const personEdit = editingName || addingContact || editingContact || removingContact;
+    const restoringContact = definition.formKey === "party.contact.restore";
+    const archivingParty = definition.formKey === "party.archive";
+    const restoringParty = definition.formKey === "party.restore";
+    const editingTenantProfile = definition.formKey === "tenant.profile.patch";
+    const archivingTenant = definition.formKey === "tenant.archive";
+    const restoringTenant = definition.formKey === "tenant.restore";
+    const designatingTenant = definition.formKey === "tenant.designate";
+    const personEdit =
+      editingName ||
+      addingContact ||
+      editingContact ||
+      removingContact ||
+      restoringContact ||
+      archivingParty ||
+      restoringParty ||
+      editingTenantProfile ||
+      archivingTenant ||
+      restoringTenant ||
+      designatingTenant;
+    const ownerContext = routeLocation.pathname === "/owners";
+    const commandDefinition =
+      ownerContext && archivingParty
+        ? { ...definition, title: "Archive owner" }
+        : ownerContext && restoringParty
+          ? { ...definition, title: "Restore owner" }
+          : definition;
     const state = record(routeLocation.state);
     const returnToState =
       typeof state.returnTo === "string" &&
@@ -241,11 +266,13 @@ export function IdentityWorkspace() {
         : undefined;
     const backPath =
       returnToState ??
-      (routeLocation.pathname === "/tenants" || party.data?.activeRoles?.includes("tenant")
-        ? `/tenants?identity=${party.data?.id ?? ""}`
-        : party.data?.activeRoles?.includes("client_owner")
-          ? `/owners/${party.data.id}/overview`
-          : `/parties?identity=${party.data?.id ?? ""}`);
+      (ownerContext
+        ? `/owners/${party.data?.id ?? ""}/overview`
+        : routeLocation.pathname === "/tenants" || party.data?.activeRoles?.includes("tenant")
+          ? `/tenants?identity=${party.data?.id ?? ""}`
+          : party.data?.activeRoles?.includes("client_owner")
+            ? `/owners/${party.data.id}/overview`
+            : `/parties?identity=${party.data?.id ?? ""}`);
     const choices: Choices = {
       preferredContactMethodId:
         party.data?.contactMethods
@@ -271,15 +298,69 @@ export function IdentityWorkspace() {
                   ? "Editing contact details for "
                   : removingContact
                     ? "Removing contact details for "
-                    : "Changing the name for "}
+                    : restoringContact
+                      ? "Restoring contact details for "
+                      : archivingParty
+                        ? ownerContext
+                          ? "Archiving owner "
+                          : "Archiving "
+                        : restoringParty
+                          ? ownerContext
+                            ? "Restoring owner "
+                            : "Restoring "
+                          : editingTenantProfile
+                            ? "Editing tenant profile for "
+                            : archivingTenant
+                              ? "Archiving tenant profile for "
+                              : restoringTenant
+                                ? "Restoring tenant profile for "
+                                : designatingTenant
+                                  ? "Adding tenant role for "
+                                  : "Changing the name for "}
               <strong>{party.data.displayName}</strong>
             </p>
-            {(editingContact || removingContact) && contact && <p>{contact.displayValue}</p>}
+            {(editingContact || removingContact || restoringContact) && contact && (
+              <p>{contact.displayValue}</p>
+            )}
+            {archivingParty && (
+              <div className="space-archive-notice">
+                <p>
+                  {ownerContext
+                    ? "Archiving hides this owner from active owner directories while retaining all ownership, report, and communication history."
+                    : "Archiving hides this person or organization from active directories while retaining all ownership, lease, communication, and financial history."}
+                </p>
+              </div>
+            )}
+            {restoringParty && (
+              <div className="space-archive-notice">
+                <p>
+                  {ownerContext
+                    ? "Restoring returns this owner to active owner directories with their existing ownership and report history intact."
+                    : "Restoring returns this person or organization to active directories with their existing history intact."}
+                </p>
+              </div>
+            )}
+            {archivingTenant && (
+              <div className="space-archive-notice">
+                <p>
+                  Archiving hides this tenant from active tenant searches while preserving their
+                  leases, payments, and communication history.
+                </p>
+              </div>
+            )}
+            {restoringTenant && (
+              <div className="space-archive-notice">
+                <p>
+                  Restoring returns this tenant to active tenant searches with their existing
+                  profile and lease history intact.
+                </p>
+              </div>
+            )}
           </>
         )}
         <CommandLoader
           onSaved={onSaved}
-          definition={definition}
+          definition={commandDefinition}
           sourceId={target}
           childId={child}
           revision={revision}
@@ -312,6 +393,8 @@ export function IdentityWorkspace() {
           checkSource={
             definition.formKey === "tenant.create"
               ? async (values) => {
+                  const idProblem = officialIdProblem(values.officialIds);
+                  if (idProblem) throw new Error(idProblem);
                   const name = scalar(values.displayName, "").trim();
                   if (!name || values.confirmedNewParty === true) {
                     setDuplicateWarning(undefined);
@@ -332,7 +415,12 @@ export function IdentityWorkspace() {
                   }
                   setDuplicateWarning(undefined);
                 }
-              : undefined
+              : definition.formKey === "tenant.profile.patch"
+                ? (values) => {
+                    const idProblem = officialIdProblem(values.officialIds);
+                    return idProblem ? Promise.reject(new Error(idProblem)) : Promise.resolve();
+                  }
+                : undefined
           }
         />
         {!completed && addingContact && party.data && (

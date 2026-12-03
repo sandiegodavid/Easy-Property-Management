@@ -1,0 +1,19 @@
+[Unit]
+Description=EPM protected identity qualification with email held
+Requires=srv-epm-data.mount docker.service epm-gateway.service epm-egress.service
+Wants=epm-tunnel.service
+After=srv-epm-data.mount docker.service epm-gateway.service epm-egress.service epm-tunnel.service
+BindsTo=epm-gateway.service epm-network-policy.service
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+ExecStart=/opt/epm/host-agent/bin/python -B /opt/epm/h0312/run_identity.py /etc/epm/h0312
+KillMode=mixed
+TimeoutStopSec=65
+Restart=no
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

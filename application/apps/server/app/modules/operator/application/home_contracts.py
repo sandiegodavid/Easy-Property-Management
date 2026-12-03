@@ -104,6 +104,11 @@ class LateFeeSource(SourceIdentity):
     kind: Literal["late_fee_assessment"]
 
 
+class DepositSource(SourceIdentity):
+    kind: Literal["deposit_account"]
+    settlement_id: UUID | None = None
+
+
 class IssueSource(SourceIdentity):
     kind: Literal["maintenance_issue"]
 
@@ -134,6 +139,7 @@ SourceReference = Annotated[
     TaskSource
     | RentSource
     | LateFeeSource
+    | DepositSource
     | IssueSource
     | ReportSource
     | ConcernSource
@@ -148,6 +154,7 @@ ReasonCode = Literal[
     "urgent",
     "overdue",
     "unpaid_late_fee",
+    "deposit_work",
     "due_today",
     "follow_up_due",
     "reminder_due",
@@ -222,6 +229,7 @@ class HomeAction(HomeContract):
         "review_task",
         "record_payment",
         "review_late_fee",
+        "review_deposit",
         "review_issue",
         "review_report",
         "review_concern",
@@ -474,7 +482,7 @@ class InventoryCount(HomeContract):
 
 class InventoryQuery(HomeContract):
     scope: HomeScope = HomeScope()
-    occupancy: Literal["vacant", "unknown"]
+    occupancy: Literal["vacant", "unknown", "scheduled", "opening"]
     limit: StrictInt = Field(default=50, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=4096)
 
@@ -484,9 +492,12 @@ class InventorySpaceItem(HomeContract):
     property_name: str
     space_id: UUID
     space_name: str
-    occupancy: Literal["vacant", "unknown"]
+    occupancy: Literal["occupied", "vacant", "unknown"]
     time_zone: str
     effective_local_date: date
+    availability: Literal["available_now", "available_on", "not_available", "unknown"] | None = None
+    available_on: date | None = None
+    scheduled_vacancy_on: date | None = None
 
 
 class HomeInventoryResponse(HomeContract):
@@ -497,7 +508,7 @@ class HomeInventoryResponse(HomeContract):
     as_of: datetime
     source_revision: str
     property_state: Literal["active"] = "active"
-    occupancy: Literal["vacant", "unknown"]
+    occupancy: Literal["vacant", "unknown", "scheduled", "opening"]
     matching_total: StrictInt = Field(ge=0)
     items: tuple[InventorySpaceItem, ...] = Field(max_length=100)
     next_cursor: str | None = None

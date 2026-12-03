@@ -15,11 +15,13 @@ distribution and processor execution have their own release gates.
 ## Policy and calculation
 
 Each version has a property-local effective window `[effective_on, ends_on)`, an
-optional term from the same lease, confirmed rule basis, and immutable rule values. The rule basis is 1–500 characters, with optional
+optional reference to a term from the same lease, confirmed rule basis, and immutable rule values. The term reference records context. The effective window and rent due date determine applicability across term changes. The rule basis is 1–500 characters, with optional
 private notes.
 Effective windows for applicable versions cannot overlap. The rent due date
 selects the policy, including a superseded version for its earlier effective
-window. Changing a policy closes the old window and creates a new version.
+window. Changing a policy to a later effective date closes the old window and
+creates a new version; changing an active policy with no active assessments to
+an earlier or same effective date voids and replaces the unused version.
 Voiding is blocked while a non-voided assessment references that version.
 
 Grace covers the due date through due date plus the configured 0–60 calendar days.
@@ -59,12 +61,9 @@ acknowledgment and a reason.
 ## Assessment, waivers and corrections
 
 - **Automatic catch-up.** With write access, Lease Details runs scoped sync for a
-  configured policy, Rent due scopes sync to the selected expectation and owning
+  configured policy, rent-period detail scopes sync to the selected expectation and owning
   lease, and the first page of Money → Late fees uses its lease or property
-  filter, or workspace scope. Continuation pages stay read-only. The
-  startup helper needs an already ready and writable runtime. The current
-  composition calls it before the runtime lifespan starts, so opening the app
-  alone does not guarantee assessment. Scheduled hosting behavior and availability
+  filters, or explicit workspace scope. An owner-only entry asks the operator to select a property or lease, or open the workspace queue. Continuation pages stay read-only. The view shows the check outcome and offers a scoped retry after failure. Automatic checks also run through the enabled hosted nightly assessment. Scheduled hosting behavior and availability
   are documented in [hosted recovery](../hosting/design/mvp/recovery.md#late-fee-assessment-before-nightly-backup).
 - **Safe retries.** Sync keyset-pages candidates and uses a deterministic command
   key per lease operation. Effective writes commit assessments, frozen calculations,
@@ -72,7 +71,7 @@ acknowledgment and a reason.
   A repeated or no-op catch-up does not advance the ledger revision.
 - **Automatic holds.** Skip a processing payment, voided unreplaced assessment,
   waived occurrence or active lease-level waiver. When a void or return changes
-  fee eligibility or amount, use manual preview and explicit review. Equivalent
+  fee eligibility or amount, automatic assessment can hold the charge. Equivalent
   receipt replacements are not double-counted in that comparison. Later or
   backdated payments can raise a source-drift warning without changing a saved fee.
 - **Occurrence waiver.** An append-only partial or full waiver requires explicit
@@ -83,20 +82,20 @@ acknowledgment and a reason.
   reservation conflict. Revoking with a reason resumes future assessment without
   back-billing waived days. One-time charges eligible by the end of the waiver and
   daily periods first eligible during the waiver stay excluded from automatic
-  catch-up. Explicit manual review remains available.
-- **Corrections.** Void an unpaid assessment with a reason and, when needed, make
-  a new assessment linked to that predecessor. Active receipt allocations or
-  reservations block the void. A rent expectation with a non-voided late-fee
-  assessment cannot be voided. A waived balance still has assessment history.
+  catch-up.
+- **Assessment voids.** In the Operator workflow, voiding an eligible unpaid
+  assessment with a reason is final. It removes the charge from the amount due,
+  preserves the assessment in history, and stops automatic assessment for the
+  rent period. Active receipt allocations or reservations block the void. A rent
+  expectation with a non-voided late-fee assessment cannot be voided. The Finance
+  API retains its explicit assessment and replacement contracts and prior lineage.
 
 ### Assessment and review flow
 
 ```mermaid
 flowchart TD
     P["Operator configures<br/>and confirms a lease<br/>late-fee policy"]
-    P --> A["Check for overdue fees<br/>during authorized sync, at ready startup,<br/>or on an enabled nightly runner"]
-    P --> M["Manual preview<br/>Review calculation<br/>and warnings"]
-    M -->|"Operator confirms<br/>Assess late fee"| S
+    P --> A["Check for overdue fees<br/>during authorized view sync<br/>or on an enabled nightly runner"]
 
     A --> E{"Eligible under the policy<br/>and clear of automatic<br/>assessment holds?"}
     E -->|"No"| N["No automatic charge"]
@@ -109,6 +108,7 @@ flowchart TD
     W -->|"Part of remaining<br/>balance"| H["Reduce the balance"]
     W -->|"All of remaining<br/>balance"| Z["No balance remains<br/>Assessment stays<br/>in history"]
     R -->|"Record late-fee<br/>payment"| C["Apply a separate<br/>fee receipt"]
+    R -->|"Void with reason<br/>and confirmation"| V["Remove charge from balance<br/>Keep history and stop automatic<br/>assessment for the period"]
 
     P -.->|"Lease-level waiver"| L["Pause automatic<br/>assessment<br/>Optionally waive<br/>existing unpaid fees"]
     L -->|"Resume with reason<br/>and confirmation"| A
@@ -126,16 +126,12 @@ config:
 sequenceDiagram
     actor O as Operator
     participant U as Browser UI
-    participant B as App startup
     participant H as Finance<br/>HTTP API
     participant N as Nightly<br/>backup runner
     participant F as LateFeeService
     participant L as Ledger<br/>and audit store
 
-    alt Startup helper finds a ready and writable runtime
-        B->>F: Sync eligible leases<br/>in the workspace
-        Note over B,F: Startup alone does not guarantee catch-up.
-    else Write-enabled operator opens fee view
+    alt Write-enabled operator opens fee view
         O->>U: Open Lease Details, Rent due,<br/>or Money → Late fees
         U->>H: POST /api/late-fees/sync<br/>with view scope
         H->>H: Check workspace write access<br/>and hosted authorization
@@ -188,7 +184,7 @@ sequenceDiagram
 ## Payments and reporting
 
 Record a standalone fee receipt with explicit assessment allocations, or include
-fees in a rent receipt. Combined payments write separate rent and fee receipts
+fees in a rent receipt. In both forms the operator enters the actual received date and can allocate to multiple eligible fees on the lease. Combined payments write separate rent and fee receipts
 atomically with a shared `payment_batch_id`. Each component preserves its actual
 received date, method and exact allocation amounts. The [safe receipt reference
 rules](finance.md#rent-schedule-and-receipts) apply. Voiding and recording a linked
@@ -287,6 +283,8 @@ implements source contracts for [PAY-001](../active/PAY-001_DESIGN.md):
   and its history.
 
 ## Verification
+
+See the [December 4 workflow verification](../ui/late-fee-workflow-verification-2026-12-04.md) and [proposed follow-up](../active/late-fee-workflow-follow-up.md) for current Operator UI coverage and gaps.
 
 Run the [Finance test suites](../../application/apps/server/app/modules/finance/tests)
 for policy, preview, assessment, receipt/reporting and portal/payment contracts.

@@ -1,6 +1,6 @@
 """Set-based DASH portfolio facts on the composing caller's connection."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select, literal, union_all
@@ -21,6 +21,7 @@ from app.modules.portfolio.application.attention_ports import (
 )
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PropertyModel,
+    SpaceAvailabilityModel,
     SpaceModel,
     SpaceOccupancyPeriodModel,
 )
@@ -175,7 +176,7 @@ class SQLitePortfolioAttentionReader:
 
     def inventory_spaces(self, connection, property_id, as_of, occupancy, *, limit=50, after=None):
         if (
-            occupancy not in ("vacant", "unknown")
+            occupancy not in ("vacant", "unknown", "scheduled", "opening")
             or type(limit) is not int
             or not 1 <= limit <= MAX_CALENDAR_PROPERTIES
         ):
@@ -184,13 +185,48 @@ class SQLitePortfolioAttentionReader:
             try:
                 if not isinstance(after, tuple) or len(after) != 2:
                     raise ValueError()
-                property_key, space_key = (str(UUID(value)) for value in after)
+                first_key, space_key = after[0], str(UUID(after[1]))
+                if occupancy == "opening":
+                    if date.fromisoformat(first_key).isoformat() != first_key:
+                        raise ValueError()
+                else:
+                    first_key = str(UUID(first_key))
             except (TypeError, ValueError, AttributeError) as error:
                 raise PortfolioAttentionError(
                     "Inventory continuation requires property and space identities."
                 ) from error
-        _, _, current = self._inventory_scope(connection, property_id, as_of)
-        predicate = current.c.occupancy == occupancy
+        captured, _, current = self._inventory_scope(connection, property_id, as_of)
+        day = func.attention_local_day(current.c.time_zone, captured)
+        vacancy_on = literal(None)
+        if occupancy == "scheduled":
+            period = SpaceOccupancyPeriodModel.__table__
+            vacancy_on = (
+                select(func.min(period.c.starts_on))
+                .where(
+                    period.c.space_id == current.c.space_id,
+                    period.c.starts_on > day,
+                    period.c.record_state == "valid",
+                    period.c.occupancy_status == "vacant",
+                )
+                .correlate(current)
+                .scalar_subquery()
+            )
+        availability = SpaceAvailabilityModel.__table__
+        recorded = availability.c.availability_status
+        opening_date = availability.c.available_on
+        inventory = current.outerjoin(availability, availability.c.space_id == current.c.space_id)
+        if occupancy == "opening":
+            predicate = and_(recorded == "available_on", opening_date > day)
+            first_order = opening_date
+            count_from = inventory
+        else:
+            predicate = (
+                vacancy_on.is_not(None)
+                if occupancy == "scheduled"
+                else current.c.occupancy == occupancy
+            )
+            first_order = current.c.property_id
+            count_from = current
         found = (
             literal(True)
             if property_id is None
@@ -199,7 +235,7 @@ class SQLitePortfolioAttentionReader:
         counts = (
             connection.execute(
                 select(func.count().label("total"), found.label("scope_exists"))
-                .select_from(current)
+                .select_from(count_from)
                 .where(predicate)
             )
             .mappings()
@@ -208,18 +244,31 @@ class SQLitePortfolioAttentionReader:
         if not counts["scope_exists"]:
             raise PortfolioAttentionNotFound("The selected property does not exist.")
         total = counts["total"]
-        selected = select(current).where(predicate)
+        effective = case(
+            (and_(recorded == "available_on", availability.c.available_on <= day), "available_now"),
+            else_=recorded,
+        )
+        selected = (
+            select(
+                current,
+                effective.label("availability"),
+                case((effective == "available_on", availability.c.available_on)).label(
+                    "available_on"
+                ),
+                vacancy_on.label("scheduled_vacancy_on"),
+            )
+            .select_from(inventory)
+            .where(predicate)
+        )
         if after is not None:
             selected = selected.where(
                 or_(
-                    current.c.property_id > property_key,
-                    and_(current.c.property_id == property_key, current.c.space_id > space_key),
+                    first_order > first_key,
+                    and_(first_order == first_key, current.c.space_id > space_key),
                 )
             )
         rows = (
-            connection.execute(
-                selected.order_by(current.c.property_id, current.c.space_id).limit(limit + 1)
-            )
+            connection.execute(selected.order_by(first_order, current.c.space_id).limit(limit + 1))
             .mappings()
             .all()
         )
@@ -231,11 +280,19 @@ class SQLitePortfolioAttentionReader:
                 row["space_name"],
                 row["occupancy"],
                 row["time_zone"],
+                row["availability"],
+                row["available_on"],
+                row["scheduled_vacancy_on"],
             )
             for row in rows[:limit]
         )
         next_key = (
-            (str(items[-1].property_id), str(items[-1].space_id)) if len(rows) > limit else None
+            (
+                str(items[-1].available_on if occupancy == "opening" else items[-1].property_id),
+                str(items[-1].space_id),
+            )
+            if len(rows) > limit
+            else None
         )
         return InventorySpacePage(total, items, next_key)
 

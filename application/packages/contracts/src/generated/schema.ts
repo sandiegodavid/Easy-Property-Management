@@ -569,6 +569,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/condition-reports/{report_id}/finalization-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Finalization Readiness */
+        get: operations["getConditionReportFinalizationReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/condition-reports/{report_id}/finalize": {
         parameters: {
             query?: never;
@@ -759,6 +776,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/expenses/{expense_id}/retained-evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Link Retained Evidence */
+        post: operations["linkRetainedExpenseEvidence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/expenses/{expense_id}/void": {
         parameters: {
             query?: never;
@@ -873,6 +907,23 @@ export interface paths {
          * @description Read-only Settings projection for unresolved publication cleanup.
          */
         get: operations["getFileIntegrityAttention"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/files/owner-concerns/{concern_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Concern Files */
+        get: operations["list_owner_concern_files"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1028,6 +1079,23 @@ export interface paths {
         };
         /** Recover */
         get: operations["getInspectionCommand"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inspection-work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Work Page */
+        get: operations["listInspectionWork"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1413,6 +1481,23 @@ export interface paths {
         patch: operations["leasePatch"];
         trace?: never;
     };
+    "/api/leases/{lease_id}/action-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Action Readiness */
+        get: operations["getLeaseActionReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/leases/{lease_id}/combined-receipts": {
         parameters: {
             query?: never;
@@ -1448,6 +1533,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/leases/{lease_id}/condition-evidence/choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Evidence Choices */
+        get: operations["listConditionEvidenceChoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/leases/{lease_id}/condition-reports": {
         parameters: {
             query?: never;
@@ -1466,6 +1568,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/leases/{lease_id}/correct-move-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Correct Move Out */
+        post: operations["leaseCorrectMoveOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/leases/{lease_id}/correct-start-date": {
         parameters: {
             query?: never;
@@ -1477,6 +1596,23 @@ export interface paths {
         put?: never;
         /** Correct Start Date */
         post: operations["leaseCorrectStartDate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/leases/{lease_id}/early-move-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Early Move Out */
+        post: operations["leaseEarlyMoveOut"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1511,6 +1647,23 @@ export interface paths {
         put?: never;
         /** Execute */
         post: operations["leaseExecute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/leases/{lease_id}/exit-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lease Exit Review */
+        get: operations["getLeaseExitReview"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1740,6 +1893,23 @@ export interface paths {
         head?: never;
         /** Decide Renewal */
         patch: operations["leaseDecideRenewal"];
+        trace?: never;
+    };
+    "/api/leases/{lease_id}/rent-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rent Coverage */
+        get: operations["getLeaseRentCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/leases/{lease_id}/rent-expectations/preview": {
@@ -2325,6 +2495,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/money/outstanding-totals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outstanding Totals */
+        get: operations["getMoneyOutstandingTotals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/money/properties": {
         parameters: {
             query?: never;
@@ -2473,6 +2660,24 @@ export interface paths {
         put?: never;
         /** Review */
         post: operations["recordOperatorCoverageReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/operator/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Availability */
+        get: operations["getOperatorFeedbackAvailability"];
+        put?: never;
+        /** Submit */
+        post: operations["submitOperatorFeedback"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2839,6 +3044,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/owner-concerns/conversation-origins/{communication_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation Origins */
+        get: operations["list_owner_concern_conversation_origins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owner-concerns/operations/by-key/{key}": {
         parameters: {
             query?: never;
@@ -2873,6 +3095,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/owner-concerns/origin-conversation-choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Origin Choices */
+        get: operations["list_owner_concern_origin_choices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owner-concerns/{concern_id}": {
         parameters: {
             query?: never;
@@ -2889,6 +3128,74 @@ export interface paths {
         head?: never;
         /** Patch */
         patch: operations["update_owner_concern"];
+        trace?: never;
+    };
+    "/api/owner-concerns/{concern_id}/conversation-choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Conversation Choices */
+        get: operations["list_owner_concern_conversation_choices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/owner-concerns/{concern_id}/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Linked Conversations */
+        get: operations["list_owner_concern_linked_conversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/owner-concerns/{concern_id}/conversations/{communication_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Link Conversation */
+        put: operations["link_owner_concern_conversation"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/owner-concerns/{concern_id}/conversations/{communication_id}/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unlink Conversation */
+        post: operations["unlink_owner_concern_conversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/owner-concerns/{concern_id}/dismiss": {
@@ -4193,6 +4500,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/rent-expectation-properties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rent Properties */
+        get: operations["listRentExpectationProperties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rent-expectations": {
         parameters: {
             query?: never;
@@ -5466,6 +5790,8 @@ export interface components {
             agreedAmount: string;
             /** Approvedrefunddue */
             approvedRefundDue: string | null;
+            /** Approvedrefundremaining */
+            approvedRefundRemaining: string | null;
             /** Credits */
             credits: string;
             /** Deductions */
@@ -5900,6 +6226,8 @@ export interface components {
         AreaRequest: {
             /** Displayname */
             displayName: string;
+            /** Existingid */
+            existingId?: string | null;
             /** Notes */
             notes?: string | null;
             /** Observations */
@@ -6170,7 +6498,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "emergency" | "urgent" | "overdue" | "unpaid_late_fee" | "due_today" | "follow_up_due" | "reminder_due" | "undated" | "unresolved" | "pending_verification" | "lease_review" | "continued_occupancy" | "outcome_review" | "waiting" | "follow_up_unscheduled" | "scheduled" | "missing_required" | "needs_review";
+            code: "emergency" | "urgent" | "overdue" | "unpaid_late_fee" | "deposit_work" | "due_today" | "follow_up_due" | "reminder_due" | "undated" | "unresolved" | "pending_verification" | "lease_review" | "continued_occupancy" | "outcome_review" | "waiting" | "follow_up_unscheduled" | "scheduled" | "missing_required" | "needs_review";
             /** On */
             on?: string | null;
             /**
@@ -6179,7 +6507,7 @@ export interface components {
              */
             priority: "urgent" | "overdue" | "today" | "review" | "waiting" | "future" | "information";
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["DepositSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             /** Timezone */
             timeZone?: string | null;
         };
@@ -7215,6 +7543,8 @@ export interface components {
             comparisons: components["schemas"]["ComparisonItemResponse"][];
             postReport: components["schemas"]["ReportResponse"] | null;
             preReport: components["schemas"]["ReportResponse"] | null;
+            /** Previouscomparisons */
+            previousComparisons?: components["schemas"]["ComparisonItemResponse"][];
             /** Requiresfreshreview */
             requiresFreshReview: boolean;
             /** Revision */
@@ -7224,6 +7554,8 @@ export interface components {
         ConcernConflictDetail: {
             /** Candidateconcernids */
             candidateConcernIds?: string[] | null;
+            /** Candidates */
+            candidates?: components["schemas"]["ConcernSummaryResponse"][] | null;
             /** Code */
             code: string;
             current?: components["schemas"]["ConcernResponse"] | null;
@@ -7236,6 +7568,50 @@ export interface components {
         ConcernConflictResponse: {
             detail: components["schemas"]["ConcernConflictDetail"];
         };
+        /** ConcernConversationChoice */
+        ConcernConversationChoice: {
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "phone" | "email" | "sms" | "in_person" | "letter" | "other";
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Occurredatutc
+             * Format: date-time
+             */
+            occurredAtUtc: string;
+            /** Subject */
+            subject: string;
+        };
+        /** ConcernConversationChoices */
+        ConcernConversationChoices: {
+            /** Items */
+            items: components["schemas"]["ConcernConversationChoice"][];
+            /** Nextcursor */
+            nextCursor?: string | null;
+        };
+        /** ConcernConversationOrigin */
+        ConcernConversationOrigin: {
+            /**
+             * Ownerid
+             * Format: uuid
+             */
+            ownerId: string;
+            /** Ownername */
+            ownerName: string;
+            /**
+             * Propertyid
+             * Format: uuid
+             */
+            propertyId: string;
+            /** Propertyname */
+            propertyName: string;
+        };
         /** ConcernCreateRequest */
         ConcernCreateRequest: {
             /**
@@ -7243,6 +7619,8 @@ export interface components {
              * @enum {string}
              */
             concernType: "general_rental" | "lease" | "tenant" | "vacancy";
+            /** Correctionreason */
+            correctionReason?: string | null;
             /** Description */
             description: string;
             /**
@@ -7252,6 +7630,8 @@ export interface components {
             duplicateConfirmed: boolean;
             /** Duplicatereason */
             duplicateReason?: string | null;
+            /** Duplicatereviewtoken */
+            duplicateReviewToken?: string | null;
             /** Expectedrevision */
             expectedRevision: number;
             followUp?: components["schemas"]["app__modules__owner_management__api__router__FollowUpRequest"] | null;
@@ -7297,6 +7677,35 @@ export interface components {
             summary: string;
             /** Tenantpartyid */
             tenantPartyId?: string | null;
+        };
+        /** ConcernFile */
+        ConcernFile: {
+            /** Archivereason */
+            archiveReason?: string | null;
+            /** Archivedat */
+            archivedAt?: string | null;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Fileid
+             * Format: uuid
+             */
+            fileId: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Originalname */
+            originalName: string;
+            /**
+             * Storagestate
+             * @enum {string}
+             */
+            storageState: "available" | "missing" | "quarantined";
         };
         /** ConcernFollowUpRequest */
         ConcernFollowUpRequest: {
@@ -7403,6 +7812,7 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            nextFollowUp?: components["schemas"]["FollowUpSummary"] | null;
             /**
              * Ownerpartyid
              * Format: uuid
@@ -7429,6 +7839,8 @@ export interface components {
         };
         /** ConcernMutationResponse */
         ConcernMutationResponse: {
+            /** Activefollowupcount */
+            activeFollowUpCount?: number | null;
             /**
              * Concerntype
              * @enum {string}
@@ -7461,6 +7873,7 @@ export interface components {
              * @default 0
              */
             linkedCommunicationCount: number;
+            nextFollowUp?: components["schemas"]["FollowUpSummary"] | null;
             /** Observedavailabilitystatus */
             observedAvailabilityStatus?: string | null;
             /** Observedavailableon */
@@ -7532,6 +7945,8 @@ export interface components {
             successor?: components["schemas"]["LineageSummary"] | null;
             /** Summary */
             summary: string;
+            /** Taskreviewtoken */
+            taskReviewToken?: string | null;
             /** Tenantdisplaynamesnapshot */
             tenantDisplayNameSnapshot?: string | null;
             /** Tenantpartyid */
@@ -7567,6 +7982,8 @@ export interface components {
         };
         /** ConcernResponse */
         ConcernResponse: {
+            /** Activefollowupcount */
+            activeFollowUpCount?: number | null;
             /**
              * Concerntype
              * @enum {string}
@@ -7598,6 +8015,7 @@ export interface components {
              * @default 0
              */
             linkedCommunicationCount: number;
+            nextFollowUp?: components["schemas"]["FollowUpSummary"] | null;
             /** Observedavailabilitystatus */
             observedAvailabilityStatus?: string | null;
             /** Observedavailableon */
@@ -7666,6 +8084,8 @@ export interface components {
             successor?: components["schemas"]["LineageSummary"] | null;
             /** Summary */
             summary: string;
+            /** Taskreviewtoken */
+            taskReviewToken?: string | null;
             /** Tenantdisplaynamesnapshot */
             tenantDisplayNameSnapshot?: string | null;
             /** Tenantpartyid */
@@ -7737,8 +8157,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Leasedisplaysnapshot */
+            leaseDisplaySnapshot?: string | null;
             /** Linkedcommunicationcount */
             linkedCommunicationCount: number;
+            nextFollowUp?: components["schemas"]["FollowUpSummary"] | null;
             /** Ownerdisplaynamesnapshot */
             ownerDisplayNameSnapshot: string;
             /**
@@ -7776,6 +8199,37 @@ export interface components {
             status: "open" | "in_progress" | "resolved" | "dismissed";
             /** Summary */
             summary: string;
+        };
+        /** ConditionEvidenceChoice */
+        ConditionEvidenceChoice: {
+            /** Areaname */
+            areaName: string | null;
+            /** Condition */
+            condition: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Itemname */
+            itemName: string | null;
+            /**
+             * On
+             * Format: date
+             */
+            on: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "finalized" | "superseded";
+        };
+        /** ConditionEvidencePage */
+        ConditionEvidencePage: {
+            /** Items */
+            items: components["schemas"]["ConditionEvidenceChoice"][];
+            /** Nextcursor */
+            nextCursor: string | null;
         };
         /** ConfirmInput */
         ConfirmInput: {
@@ -8151,7 +8605,11 @@ export interface components {
              * Format: uuid
              */
             propertyId: string;
+            /** Propertyname */
+            propertyName?: string | null;
             reason: components["schemas"]["Metric"];
+            /** Rentalname */
+            rentalName?: string | null;
             /**
              * Sourceid
              * Format: uuid
@@ -8207,6 +8665,21 @@ export interface components {
             sourceKind: "email_message" | "sms_message" | "chat_message" | "operator_note" | "voice_transcript";
             /** Subject */
             subject?: string | null;
+        };
+        /** CorrectMoveOutRequest */
+        CorrectMoveOutRequest: {
+            /** Actualmoveouton */
+            actualMoveOutOn: string | null;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Expectedleaserevision */
+            expectedLeaseRevision: number;
+            /** Expectedrevision */
+            expectedRevision: number;
+            /** Idempotencykey */
+            idempotencyKey: string;
+            /** Reason */
+            reason: string;
         };
         /** CorrectStartDateRequest */
         CorrectStartDateRequest: {
@@ -8993,6 +9466,8 @@ export interface components {
             ownerArchived: boolean;
             /** Ownerdisplayname */
             ownerDisplayName?: string | null;
+            /** Ownerrelationshipcurrent */
+            ownerRelationshipCurrent?: boolean | null;
             /** Propertydisplayname */
             propertyDisplayName?: string | null;
             /** Propertystatus */
@@ -9209,6 +9684,44 @@ export interface components {
         DeductionSourcePreviewResponse: {
             /** Active */
             active: boolean;
+            /** Outstandingamount */
+            outstandingAmount: string | null;
+            /**
+             * Sourceid
+             * Format: uuid
+             */
+            sourceId: string;
+            /**
+             * Sourcekind
+             * @enum {string}
+             */
+            sourceKind: "inspection_comparison" | "inspection_observation" | "rent_expectation" | "expense";
+            /** Sourcesummary */
+            sourceSummary: string;
+        };
+        /** DeductionSourceRecord */
+        DeductionSourceRecord: {
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /**
+             * Deductionid
+             * Format: uuid
+             */
+            deductionId: string;
+            /** Duplicateuseconfirmed */
+            duplicateUseConfirmed: boolean;
+            /** Historicalconfirmed */
+            historicalConfirmed: boolean;
+            /** Historicalreason */
+            historicalReason: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Outstandingamount */
             outstandingAmount: string | null;
             /**
@@ -9751,6 +10264,21 @@ export interface components {
             updatedAt: string;
             /** Voidedat */
             voidedAt: string | null;
+        };
+        /** DepositSource */
+        DepositSource: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "deposit_account";
+            /** Settlementid */
+            settlementId?: string | null;
         };
         /** DesignateInput */
         DesignateInput: {
@@ -10558,6 +11086,18 @@ export interface components {
             /** Idempotencykey */
             idempotencyKey: string;
         };
+        /** ExistingLeaseOccupancy */
+        ExistingLeaseOccupancy: {
+            /** Endson */
+            endsOn: string | null;
+            /** Startson */
+            startsOn: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unrecorded" | "unknown" | "occupied" | "vacant";
+        };
         /** ExistingProviderConcurrency */
         ExistingProviderConcurrency: {
             /** Expectedrevision */
@@ -10872,6 +11412,8 @@ export interface components {
             currentRevision?: number | null;
             /** Message */
             message: string;
+            /** Reviewtoken */
+            reviewToken?: string | null;
             /** Scopeid */
             scopeId?: string | null;
             /** Scopekind */
@@ -10902,6 +11444,8 @@ export interface components {
             paidOn: string;
             /** Replacesexpenseid */
             replacesExpenseId: string | null;
+            /** Voidreason */
+            voidReason?: string | null;
         };
         /** ExpenseDuplicateCandidate */
         ExpenseDuplicateCandidate: {
@@ -10945,6 +11489,8 @@ export interface components {
         ExpenseDuplicateReviewResponse: {
             /** Candidates */
             candidates: components["schemas"]["ExpenseDuplicateCandidate"][];
+            /** Reviewtoken */
+            reviewToken: string | null;
         };
         /** ExpenseInput */
         ExpenseInput: {
@@ -10967,6 +11513,8 @@ export interface components {
              * @default false
              */
             duplicateConfirmed: boolean;
+            /** Duplicatereviewtoken */
+            duplicateReviewToken?: string | null;
             /** Expectedrevision */
             expectedRevision: number;
             /**
@@ -11047,6 +11595,11 @@ export interface components {
         };
         /** ExpenseLinkInput */
         ExpenseLinkInput: {
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
             /** Expectedrevision */
             expectedRevision: number;
             /**
@@ -11059,6 +11612,8 @@ export interface components {
              * Format: uuid
              */
             idempotencyKey: string;
+            /** Replaceslinkid */
+            replacesLinkId?: string | null;
         };
         /** ExpenseMutationResponse */
         ExpenseMutationResponse: {
@@ -11451,6 +12006,53 @@ export interface components {
             /** Acknowledgeunknownoutcome */
             acknowledgeUnknownOutcome: boolean;
         };
+        /** FeedbackAvailability */
+        FeedbackAvailability: {
+            /** Enabled */
+            enabled: boolean;
+            /** Inviterequesturl */
+            inviteRequestUrl?: string | null;
+        };
+        /** FeedbackInput */
+        FeedbackInput: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "issue" | "improvement" | "other";
+            /** Message */
+            message: string;
+            /** Pageurl */
+            pageUrl?: string | null;
+            /** Replyemail */
+            replyEmail?: string | null;
+            /** Screenshots */
+            screenshots?: components["schemas"]["FeedbackScreenshot"][];
+            /** Section */
+            section?: ("home" | "properties" | "owners" | "renters" | "leasing" | "money" | "maintenance" | "providers" | "tasks" | "conversations" | "settings" | "search") | null;
+            /**
+             * Submissionid
+             * Format: uuid
+             */
+            submissionId: string;
+        };
+        /** FeedbackReceipt */
+        FeedbackReceipt: {
+            /** Feedbackid */
+            feedbackId: string;
+        };
+        /** FeedbackScreenshot */
+        FeedbackScreenshot: {
+            /**
+             * Contenttype
+             * @enum {string}
+             */
+            contentType: "image/png" | "image/jpeg" | "image/webp";
+            /** Data */
+            data: string;
+            /** Filename */
+            filename: string;
+        };
         /** FileArchiveResponse */
         FileArchiveResponse: {
             /** Archivereason */
@@ -11719,6 +12321,31 @@ export interface components {
              */
             throughOn: string;
         };
+        /** FinalizationReadinessResponse */
+        FinalizationReadinessResponse: {
+            /** Activeparticipantids */
+            activeParticipantIds: string[];
+            /** Boundaryon */
+            boundaryOn: string | null;
+            /** Conflictingfinalizedreport */
+            conflictingFinalizedReport: boolean;
+            /** Draft */
+            draft: boolean;
+            /** Hasobservations */
+            hasObservations: boolean;
+            /** Incompleteobservationids */
+            incompleteObservationIds: string[];
+            /** Moveoutmissing */
+            moveOutMissing: boolean;
+            /** Participantscopechanged */
+            participantScopeChanged: boolean;
+            /** Pendingparticipantids */
+            pendingParticipantIds: string[];
+            /** Recordedparticipantids */
+            recordedParticipantIds: string[];
+            /** Timingreasonrequired */
+            timingReasonRequired: boolean;
+        };
         /** FinalizeRequest */
         FinalizeRequest: {
             /** Confirmed */
@@ -11836,13 +12463,23 @@ export interface components {
         };
         /** FollowUpSummary */
         FollowUpSummary: {
+            /** Concernfollowup */
+            concernFollowUp?: boolean | null;
             /** Dueatutc */
             dueAtUtc?: string | null;
+            /** Duetimezone */
+            dueTimezone?: string | null;
+            /** Followupatutc */
+            followUpAtUtc?: string | null;
+            /** Followuptimezone */
+            followUpTimezone?: string | null;
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /** Priority */
+            priority?: ("low" | "normal" | "high" | "urgent") | null;
             /**
              * Status
              * @enum {string}
@@ -11850,6 +12487,8 @@ export interface components {
             status: "open" | "in_progress" | "completed" | "cancelled";
             /** Title */
             title: string;
+            /** Waitingforlabel */
+            waitingForLabel?: string | null;
         };
         /** GroupLink */
         GroupLink: {
@@ -11859,7 +12498,7 @@ export interface components {
              */
             childId: string;
             /** Parent */
-            parent: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            parent: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["DepositSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             /**
              * Relation
              * @enum {string}
@@ -11877,7 +12516,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "review_task" | "record_payment" | "review_late_fee" | "review_issue" | "review_report" | "review_concern" | "review_lease" | "review_appointment" | "review_coverage";
+            kind: "review_task" | "record_payment" | "review_late_fee" | "review_deposit" | "review_issue" | "review_report" | "review_concern" | "review_lease" | "review_appointment" | "review_coverage";
             target: components["schemas"]["SourceTarget"];
         };
         /** HomeErrorResponse */
@@ -11907,7 +12546,7 @@ export interface components {
              * Occupancy
              * @enum {string}
              */
-            occupancy: "vacant" | "unknown";
+            occupancy: "vacant" | "unknown" | "scheduled" | "opening";
             /**
              * Propertystate
              * @default active
@@ -11970,7 +12609,7 @@ export interface components {
             reasons: components["schemas"]["AttentionReason"][];
             relatedSource?: components["schemas"]["RelatedSourceContext"] | null;
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["DepositSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
             sourceDeadline?: components["schemas"]["TemporalFact"] | null;
             /** Sourcerevision */
             sourceRevision: string;
@@ -12127,6 +12766,41 @@ export interface components {
             scopeKind: "lease" | "template";
             template?: components["schemas"]["TemplateResponse"] | null;
         };
+        /** InspectionWorkItem */
+        InspectionWorkItem: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "continue" | "start" | "review";
+            /** Date */
+            date: string | null;
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pre_move_in" | "post_move_out" | "comparison";
+            /**
+             * Leaseid
+             * Format: uuid
+             */
+            leaseId: string;
+            /** Propertyname */
+            propertyName: string;
+            /** Rentalname */
+            rentalName: string;
+            /** Reportid */
+            reportId: string | null;
+        };
+        /** InspectionWorkPage */
+        InspectionWorkPage: {
+            /** Items */
+            items: components["schemas"]["InspectionWorkItem"][];
+            /** Nextcursor */
+            nextCursor: string | null;
+        };
         /** IntakeRecoveredCommandResult */
         IntakeRecoveredCommandResult: {
             /**
@@ -12225,6 +12899,10 @@ export interface components {
         };
         /** InventorySpaceItem */
         InventorySpaceItem: {
+            /** Availability */
+            availability?: ("available_now" | "available_on" | "not_available" | "unknown") | null;
+            /** Availableon */
+            availableOn?: string | null;
             /**
              * Effectivelocaldate
              * Format: date
@@ -12234,7 +12912,7 @@ export interface components {
              * Occupancy
              * @enum {string}
              */
-            occupancy: "vacant" | "unknown";
+            occupancy: "occupied" | "vacant" | "unknown";
             /**
              * Propertyid
              * Format: uuid
@@ -12242,6 +12920,8 @@ export interface components {
             propertyId: string;
             /** Propertyname */
             propertyName: string;
+            /** Scheduledvacancyon */
+            scheduledVacancyOn?: string | null;
             /**
              * Spaceid
              * Format: uuid
@@ -13505,6 +14185,12 @@ export interface components {
             operationId: string;
             /** Otherpaymentmethodnote */
             otherPaymentMethodNote: string | null;
+            /** Pairedrentamountminor */
+            pairedRentAmountMinor?: number | null;
+            /** Pairedrentreceiptid */
+            pairedRentReceiptId?: string | null;
+            /** Pairedrentvoided */
+            pairedRentVoided?: boolean | null;
             /** Paymentbatchid */
             paymentBatchId: string | null;
             /**
@@ -13569,6 +14255,12 @@ export interface components {
             notes: string | null;
             /** Otherpaymentmethodnote */
             otherPaymentMethodNote: string | null;
+            /** Pairedrentamountminor */
+            pairedRentAmountMinor?: number | null;
+            /** Pairedrentreceiptid */
+            pairedRentReceiptId?: string | null;
+            /** Pairedrentvoided */
+            pairedRentVoided?: boolean | null;
             /** Paymentbatchid */
             paymentBatchId: string | null;
             /**
@@ -13650,6 +14342,53 @@ export interface components {
              */
             waivedOn: string;
         };
+        /** LeaseActionReadiness */
+        LeaseActionReadiness: {
+            /**
+             * Canrecordearlymoveout
+             * @default false
+             */
+            canRecordEarlyMoveOut: boolean;
+            /** Continuitystartson */
+            continuityStartsOn?: string | null;
+            /** Correctionblocker */
+            correctionBlocker: string | null;
+            /** Earlymoveouton */
+            earlyMoveOutOn?: string | null;
+            /**
+             * Effectivelocaldate
+             * Format: date
+             */
+            effectiveLocalDate: string;
+            /** Existingblocker */
+            existingBlocker: string | null;
+            existingOccupancy: components["schemas"]["ExistingLeaseOccupancy"] | null;
+            /** Existingrecordedat */
+            existingRecordedAt: string | null;
+            /** Leaserevision */
+            leaseRevision: number;
+            /** Moveoutblocker */
+            moveOutBlocker?: string | null;
+            /** Moveoutcorrectionblocker */
+            moveOutCorrectionBlocker?: string | null;
+            /** Predecessorid */
+            predecessorId: string | null;
+            /** Renewaldecisionnotes */
+            renewalDecisionNotes?: {
+                [key: string]: string | null;
+            };
+            /** Renewaloptionid */
+            renewalOptionId: string | null;
+            /** Signingissues */
+            signingIssues: components["schemas"]["LeaseSigningIssue"][];
+            /** Spacerevision */
+            spaceRevision: number | null;
+            successor: components["schemas"]["LeaseSuccessor"] | null;
+            /** Voidblocker */
+            voidBlocker: string | null;
+            /** Voidedsuccessors */
+            voidedSuccessors?: components["schemas"]["LeaseSuccessor"][];
+        };
         /** LeaseCommandRequest */
         LeaseCommandRequest: {
             /** Expectedleaserevision */
@@ -13701,6 +14440,10 @@ export interface components {
             occupancyStartsOn: string;
             /** Participants */
             participants: components["schemas"]["ParticipantRequest"][];
+            /** Predecessorleaseid */
+            predecessorLeaseId?: string | null;
+            /** Renewaloptionid */
+            renewalOptionId?: string | null;
             /**
              * Spaceid
              * Format: uuid
@@ -13728,12 +14471,28 @@ export interface components {
             leaseKind: "residential" | "commercial";
             /** Leaserevision */
             leaseRevision: number;
+            /**
+             * Occupancystartson
+             * Format: date
+             */
+            occupancyStartsOn: string;
+            /**
+             * Occupancystate
+             * @enum {string}
+             */
+            occupancyState: "none" | "scheduled" | "current" | "ended";
+            /** Primarypartyid */
+            primaryPartyId: string | null;
             /** Propertyid */
             propertyId: string | null;
             /** Propertyname */
             propertyName: string | null;
             /** Rentalname */
             rentalName: string | null;
+            /** Reviewlabel */
+            reviewLabel: string | null;
+            /** Reviewon */
+            reviewOn: string | null;
             /**
              * Spaceid
              * Format: uuid
@@ -13758,6 +14517,48 @@ export interface components {
             matchingTotal: number;
             /** Nextcursor */
             nextCursor: string | null;
+        };
+        /** LeaseExitDepositReview */
+        LeaseExitDepositReview: {
+            /**
+             * Accountid
+             * Format: uuid
+             */
+            accountId: string;
+            /** Settlementid */
+            settlementId: string | null;
+            /** Settlementstatus */
+            settlementStatus: ("draft" | "approved" | "completed") | null;
+        };
+        /** LeaseExitReview */
+        LeaseExitReview: {
+            /** Affectedperiodids */
+            affectedPeriodIds: string[];
+            /** Chargesbeyondend */
+            chargesBeyondEnd: number;
+            deposit: components["schemas"]["LeaseExitDepositReview"] | null;
+            /** Scheduledcheckids */
+            scheduledCheckIds: string[];
+            /** Scheduledchecks */
+            scheduledChecks: number;
+            /** Terms */
+            terms: components["schemas"]["LeaseExitTermReview"][];
+        };
+        /** LeaseExitTermReview */
+        LeaseExitTermReview: {
+            /** Coveredthrough */
+            coveredThrough: string | null;
+            /** Firstuncoveredon */
+            firstUncoveredOn: string | null;
+            /** Hasperiods */
+            hasPeriods: boolean;
+            /** Responsibilitythrough */
+            responsibilityThrough: string | null;
+            /**
+             * Termid
+             * Format: uuid
+             */
+            termId: string;
         };
         /** LeaseFileResponse */
         LeaseFileResponse: {
@@ -13922,7 +14723,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "create" | "patch" | "replace_initial_term" | "add_participant" | "update_participant" | "remove_participant" | "execute" | "ended" | "terminated" | "void" | "add_renewal_option" | "decide_renewal_option" | "update_renewal_option" | "create_termination_case" | "add_termination_proposal" | "accept_termination_proposal" | "transition_termination_case" | "complete_termination_case";
+            action: "create" | "patch" | "replace_initial_term" | "add_participant" | "update_participant" | "remove_participant" | "execute" | "ended" | "early_move_out" | "correct_move_out" | "terminated" | "void" | "add_renewal_option" | "decide_renewal_option" | "update_renewal_option" | "create_termination_case" | "add_termination_proposal" | "accept_termination_proposal" | "transition_termination_case" | "complete_termination_case";
             /**
              * Committedat
              * Format: date-time
@@ -14148,10 +14949,18 @@ export interface components {
              * @enum {string}
              */
             kind: "leases";
+            /** Latestdrafts */
+            latestDrafts?: {
+                [key: string]: string;
+            } | null;
             /** Matchingtotal */
             matchingTotal?: number | null;
             /** Nextcursor */
             nextCursor?: string | null;
+            /** Paststartdrafts */
+            pastStartDrafts?: {
+                [key: string]: string;
+            } | null;
             /** Reasoncode */
             reasonCode: ("coverage_source_not_configured" | "money_period_required" | "source_read_unavailable") | null;
             /**
@@ -14161,7 +14970,20 @@ export interface components {
             sourceKind: "portfolio" | "leases" | "tasks" | "maintenance" | "communications" | "owner_management" | "finance" | "operator";
             /** Sourcerevision */
             sourceRevision: string | null;
+            /** Vacancyleases */
+            vacancyLeases?: {
+                [key: string]: "draft" | "executed" | "ended" | "terminated" | "void";
+            } | null;
             viewAll: components["schemas"]["ContextTarget"];
+        };
+        /** LeaseSigningIssue */
+        LeaseSigningIssue: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Partyids */
+            partyIds: string[];
         };
         /** LeaseSource */
         LeaseSource: {
@@ -14175,6 +14997,31 @@ export interface components {
              * @enum {string}
              */
             kind: "lease";
+        };
+        /** LeaseSuccessor */
+        LeaseSuccessor: {
+            /**
+             * Continuous
+             * @default false
+             */
+            continuous: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Renewaloptionid */
+            renewalOptionId?: string | null;
+            /**
+             * Startson
+             * Format: date
+             */
+            startsOn: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "executed" | "ended" | "terminated" | "void";
         };
         /** LeaseTenantItem */
         LeaseTenantItem: {
@@ -14395,6 +15242,8 @@ export interface components {
             id: string;
             /** Notes */
             notes: string | null;
+            /** Occupancyhistory */
+            occupancyHistory?: components["schemas"]["OccupancyPeriodResponse"][];
             /**
              * Operationid
              * Format: uuid
@@ -14713,6 +15562,8 @@ export interface components {
              * @enum {string}
              */
             conditionState: "good" | "fair" | "poor" | "damaged" | "missing" | "not_tested" | "not_applicable";
+            /** Existingid */
+            existingId?: string | null;
             /**
              * Iscompleted
              * @default false
@@ -14989,10 +15840,31 @@ export interface components {
             /** Outcomenote */
             outcomeNote?: string | null;
         };
+        /** OutstandingAmountResponse */
+        OutstandingAmountResponse: {
+            /** Amount */
+            amount: string;
+            /** Count */
+            count: number;
+        };
         /** OutstandingCleanupCount */
         OutstandingCleanupCount: {
             /** Outstanding */
             outstanding: number;
+        };
+        /** OutstandingTotalsResponse */
+        OutstandingTotalsResponse: {
+            /**
+             * Asof
+             * Format: date-time
+             */
+            asOf: string;
+            /** Balances */
+            balances: {
+                [key: string]: components["schemas"]["OutstandingAmountResponse"];
+            };
+            /** Sourcerevision */
+            sourceRevision: string;
         };
         /** OverviewResponse */
         OverviewResponse: {
@@ -15883,8 +16755,12 @@ export interface components {
             needsAttentionPropertyCount: number;
             /** Needsattentionspacecount */
             needsAttentionSpaceCount: number;
+            /** Notavailablecount */
+            notAvailableCount: number;
             /** Occupiedcount */
             occupiedCount: number;
+            /** Unknownavailabilitycount */
+            unknownAvailabilityCount: number;
             /** Unknownoccupancycount */
             unknownOccupancyCount: number;
             /** Vacantcount */
@@ -15963,7 +16839,7 @@ export interface components {
             /** Maskedreference */
             maskedReference: string | null;
             /** Nextdepositaction */
-            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "receipt_mismatch" | "payer_inactive" | "rent_unavailable") | null;
             /** Payerpartyid */
             payerPartyId: string;
             /** Propertyid */
@@ -15971,17 +16847,22 @@ export interface components {
             receipt: components["schemas"]["ReceiptSummary"] | null;
             /** Receiptid */
             receiptId: string | null;
+            receiptToReview: components["schemas"]["ReceiptReview"] | null;
             /**
              * Receivedon
              * Format: date
              */
             receivedOn: string;
+            /** Reminderreviewtitle */
+            reminderReviewTitle: string | null;
             /** Reminderstatus */
             reminderStatus: ("pending" | "acknowledged" | "dismissed") | null;
             /** Remindertaskid */
             reminderTaskId: string | null;
             /** Rentpaid */
             rentPaid: boolean;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Replacedbyprepaidcheckid */
             replacedByPrepaidCheckId: string | null;
             /** Replacementreason */
@@ -16039,7 +16920,7 @@ export interface components {
             /** Maskedreference */
             maskedReference: string | null;
             /** Nextdepositaction */
-            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "receipt_mismatch" | "payer_inactive" | "rent_unavailable") | null;
             /**
              * Operationid
              * Format: uuid
@@ -16063,6 +16944,8 @@ export interface components {
             reminderTaskId: string | null;
             /** Rentledgerrevision */
             rentLedgerRevision: number;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Replacedbyprepaidcheckid */
             replacedByPrepaidCheckId: string | null;
             /** Replacementreason */
@@ -16127,7 +17010,7 @@ export interface components {
             /** Maskedreference */
             maskedReference: string | null;
             /** Nextdepositaction */
-            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "payer_inactive" | "rent_unavailable") | null;
+            nextDepositAction?: ("deposit" | "link_receipt" | "upcoming" | "rent_paid" | "rent_partially_paid" | "receipt_mismatch" | "payer_inactive" | "rent_unavailable") | null;
             /** Payerpartyid */
             payerPartyId: string;
             /** Propertyid */
@@ -16144,6 +17027,8 @@ export interface components {
             reminderStatus: ("pending" | "acknowledged" | "dismissed") | null;
             /** Remindertaskid */
             reminderTaskId: string | null;
+            /** Rentalname */
+            rentalName?: string | null;
             /** Replacedbyprepaidcheckid */
             replacedByPrepaidCheckId: string | null;
             /** Replacementreason */
@@ -16567,6 +17452,8 @@ export interface components {
             occupancy: ("occupied" | "vacant" | "unknown") | null;
             /** Ownershipcontext */
             ownershipContext: ("self_owned" | "managed_for_owner" | "mixed") | null;
+            /** Propertyid */
+            propertyId?: string | null;
             /** Q */
             q: string;
             /**
@@ -17109,10 +17996,28 @@ export interface components {
              */
             periodStartsOn: string;
         };
+        /** ReceiptReview */
+        ReceiptReview: {
+            /** Id */
+            id: string;
+            /** Maskedreference */
+            maskedReference?: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Receivedon
+             * Format: date
+             */
+            receivedOn: string;
+            /** Voidedat */
+            voidedAt: string | null;
+        };
         /** ReceiptSummary */
         ReceiptSummary: {
             /** Id */
             id: string;
+            /** Maskedreference */
+            maskedReference?: string | null;
             /**
              * Receivedon
              * Format: date
@@ -17123,11 +18028,17 @@ export interface components {
         };
         /** RecentCommunicationSummary */
         RecentCommunicationSummary: {
+            /** Canunlink */
+            canUnlink?: boolean | null;
+            /** Channel */
+            channel?: ("phone" | "email" | "sms" | "in_person" | "letter" | "other") | null;
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /** Linkid */
+            linkId?: string | null;
             /**
              * Occurredatutc
              * Format: date-time
@@ -17286,7 +18197,7 @@ export interface components {
              * Formkey
              * @enum {string}
              */
-            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
+            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.early_move_out" | "lease.correct_move_out" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
             /** Payloadschema */
             payloadSchema: {
                 [key: string]: unknown;
@@ -17309,7 +18220,7 @@ export interface components {
              * Formkey
              * @enum {string}
              */
-            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
+            formKey: "coverage.review" | "task.create" | "maintenance.issue.create" | "communication.record" | "portfolio.property.create" | "portfolio.property.patch" | "portfolio.property.archive" | "portfolio.property.restore" | "portfolio.ownerships.replace" | "portfolio.space.create" | "portfolio.space.patch" | "portfolio.space.archive" | "portfolio.space.restore" | "file.upload" | "file.link.archive" | "party.create" | "party.patch" | "party.archive" | "party.restore" | "party.contact.add" | "party.contact.update" | "party.contact.archive" | "party.contact.restore" | "tenant.create" | "tenant.designate" | "tenant.profile.patch" | "tenant.archive" | "tenant.restore" | "provider.create" | "provider.designate" | "provider.profile.patch" | "provider.archive" | "provider.restore" | "provider.category.create" | "provider.category.patch" | "provider.category.archive" | "provider.category.restore" | "provider.category_assignment.assign" | "provider.category_assignment.archive" | "provider.category_assignment.restore" | "provider.service.add" | "provider.service.update" | "provider.service.archive" | "provider.service.restore" | "provider.area.add" | "provider.area.update" | "provider.area.archive" | "provider.area.restore" | "provider.work_history.add" | "provider.work_history.update" | "provider.work_history.archive" | "provider.work_history.restore" | "provider.reference.add" | "provider.reference.update" | "provider.reference.archive" | "provider.reference.restore" | "provider.reputation_link.add" | "provider.reputation_link.update" | "provider.reputation_link.archive" | "provider.reputation_link.restore" | "owner_concern.create" | "owner_concern.patch" | "owner_concern.in_progress" | "owner_concern.open" | "owner_concern.resolved" | "owner_concern.dismissed" | "owner_concern.follow_up" | "ai.settings.update" | "ai.connection.create" | "ai.connection.update" | "ai.connection.disclosure" | "ai.action_limit.update" | "ai.draft.edit" | "ai.draft.approve" | "ai.draft.dismiss" | "ai.connection.credential.set" | "ai.connection.credential.delete" | "ai.connection.probe" | "inspection.report.create" | "inspection.report.patch" | "inspection.report.areas.replace" | "inspection.report.acknowledge" | "inspection.report.finalize" | "inspection.report.correct" | "inspection.evidence.attach" | "inspection.comparison.review" | "inspection.template.create" | "inspection.template.patch" | "intake.source.admit" | "intake.source.import" | "intake.source.correct" | "intake.source.supersede" | "intake.source.dismiss" | "intake.source.reopen" | "finance.expense.create" | "finance.expense.patch" | "finance.expense.void" | "finance.expense_refund.create" | "finance.expense_refund.void" | "finance.expense_category.create" | "finance.expense_category.patch" | "finance.expense_category.archive" | "finance.expense_category.restore" | "finance.deposit_account.create" | "finance.deposit_receipt.create" | "finance.deposit_receipt.void" | "finance.deposit_settlement.create" | "finance.deposit_settlement.patch" | "finance.deposit_settlement.approve" | "finance.deposit_settlement.complete" | "finance.deposit_settlement.void" | "finance.deposit_deduction.create" | "finance.deposit_deduction.update" | "finance.deposit_deduction.delete" | "finance.deposit_credit.create" | "finance.deposit_credit.update" | "finance.deposit_credit.delete" | "finance.deposit_deduction_source.add" | "finance.deposit_deduction_source.delete" | "finance.deposit_refund.create" | "finance.deposit_refund.void" | "owner_rent_report.create" | "owner_rent_report.patch" | "owner_rent_report.verify" | "owner_rent_report.reject" | "task.edit" | "task.delete" | "task.start" | "task.complete" | "task.cancel" | "task.reopen" | "task.reminder.add" | "task.reminder.acknowledge" | "task.reminder.dismiss" | "task.waiting.set" | "task.waiting.clear" | "task.waiting.reschedule" | "communication.create" | "communication.patch" | "communication.draft.record" | "communication.correct" | "maintenance.issue.patch" | "maintenance.reporter.correct" | "maintenance.issue.start" | "maintenance.issue.return_to_open" | "maintenance.issue.resolve" | "maintenance.issue.cancel" | "maintenance.issue.reopen" | "maintenance.appointment.create" | "maintenance.appointment.update" | "maintenance.appointment.finish" | "maintenance.cost.create" | "maintenance.cost.void" | "maintenance.expense.link" | "maintenance.expense.archive" | "maintenance.quote.create" | "maintenance.quote.withdraw" | "maintenance.assignment.create" | "maintenance.assignment.end" | "maintenance.follow_up.create" | "maintenance.journal.record" | "portfolio.occupancy.change" | "portfolio.occupancy.cancel" | "portfolio.occupancy.replace" | "portfolio.occupancy.correct" | "portfolio.occupancy.reschedule" | "portfolio.availability.change" | "portfolio.space.classify" | "lease.create" | "lease.patch" | "lease.term.replace" | "lease.participant.add" | "lease.participant.update" | "lease.participant.remove" | "lease.execute" | "lease.end" | "lease.early_move_out" | "lease.correct_move_out" | "lease.terminate" | "lease.void" | "lease.correct_start_date" | "lease.renewal.add" | "lease.renewal.update" | "lease.renewal.decide" | "lease.termination.create" | "lease.termination.proposal.add" | "lease.termination.proposal.accept" | "lease.termination.transition" | "lease.termination.complete" | "finance.rent_expectation.synchronize" | "finance.rent_expectation.void" | "finance.rent_expectation.timeliness_review" | "finance.rent_receipt.create" | "finance.rent_receipt.void" | "finance.prepaid_check.create" | "finance.prepaid_check.deposit" | "finance.prepaid_check.return" | "finance.prepaid_check.void" | "finance.prepaid_check.replace" | "finance.late_fee_policy.create" | "finance.late_fee_policy.void" | "finance.late_fee_assessment.create" | "finance.late_fee_assessment.waive" | "finance.late_fee_assessment.void" | "finance.late_fee_lease_waiver.create" | "finance.late_fee_lease_waiver.revoke" | "finance.late_fee_receipt.create" | "finance.late_fee_receipt.void" | "finance.combined_receipt.create";
             /**
              * Idempotencykey
              * Format: uuid
@@ -17765,6 +18676,11 @@ export interface components {
         };
         /** RenewalDecisionRequest */
         RenewalDecisionRequest: {
+            /**
+             * Correctdecision
+             * @default false
+             */
+            correctDecision: boolean;
             /** Decidedon */
             decidedOn?: string | null;
             /** Expectedleaserevision */
@@ -17814,6 +18730,29 @@ export interface components {
              */
             expectationId: string;
         };
+        /** RentCoverageResponse */
+        RentCoverageResponse: {
+            /** Affectedperiodids */
+            affectedPeriodIds?: string[];
+            /** Chargesbeyondend */
+            chargesBeyondEnd: number;
+            /** Coveredthrough */
+            coveredThrough: string | null;
+            /** Firstuncoveredon */
+            firstUncoveredOn: string | null;
+            /** Hasgaps */
+            hasGaps: boolean;
+            /** Hasperiods */
+            hasPeriods: boolean;
+            /** Hasvoidedperiods */
+            hasVoidedPeriods: boolean;
+            /** Scheduledcheckids */
+            scheduledCheckIds?: string[];
+            /** Scheduledchecks */
+            scheduledChecks: number;
+            /** Trackedfrom */
+            trackedFrom?: string | null;
+        };
         /** RentPrepaidCheckSummary */
         RentPrepaidCheckSummary: {
             /**
@@ -17837,6 +18776,25 @@ export interface components {
             status: "scheduled" | "deposited" | "returned" | "voided";
             /** Voidedat */
             voidedAt: string | null;
+        };
+        /** RentPropertyPageResponse */
+        RentPropertyPageResponse: {
+            /** Items */
+            items: components["schemas"]["RentPropertyResponse"][];
+            /** Nextcursor */
+            nextCursor: string | null;
+        };
+        /** RentPropertyResponse */
+        RentPropertyResponse: {
+            /** Archived */
+            archived: boolean;
+            /** Displayname */
+            displayName: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
         };
         /** RentSource */
         RentSource: {
@@ -18267,6 +19225,16 @@ export interface components {
              */
             section: "occupancy" | "lease" | "rent" | "deposit" | "maintenance";
         };
+        /** RetainedExpenseEvidenceInput */
+        RetainedExpenseEvidenceInput: {
+            /** Confirmed */
+            confirmed: boolean;
+            /**
+             * Sourcelinkid
+             * Format: uuid
+             */
+            sourceLinkId: string;
+        };
         /** ReturnInput */
         ReturnInput: {
             /** Confirmed */
@@ -18375,6 +19343,8 @@ export interface components {
              * Format: date
              */
             throughOn: string;
+            /** Trackingstartson */
+            trackingStartsOn?: string | null;
         };
         /** SchedulePreviewItem */
         SchedulePreviewItem: {
@@ -18755,6 +19725,148 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** SettlementApprovalInput */
+        SettlementApprovalInput: {
+            /** Approvalfingerprint */
+            approvalFingerprint?: string | null;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Expectedrevision */
+            expectedRevision: number;
+            /**
+             * Idempotencykey
+             * Format: uuid
+             */
+            idempotencyKey: string;
+            /**
+             * Zerodollarclosureconfirmed
+             * @default false
+             */
+            zeroDollarClosureConfirmed: boolean;
+        };
+        /**
+         * SettlementCommandReceipt
+         * @description Original committed result for commands saved before settlement review context.
+         */
+        SettlementCommandReceipt: {
+            /**
+             * Accountid
+             * Format: uuid
+             */
+            accountId: string;
+            /** Approvedat */
+            approvedAt: string | null;
+            /** Completedat */
+            completedAt: string | null;
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Credittotal */
+            creditTotal: string | null;
+            /** Credits */
+            credits: components["schemas"]["CreditResponse"][];
+            /** Deadlineoverridereason */
+            deadlineOverrideReason: string | null;
+            /** Deductiontotal */
+            deductionTotal: string | null;
+            /** Deductions */
+            deductions: components["schemas"]["SettlementDeductionRecord"][];
+            /** Depositaccountrevision */
+            depositAccountRevision: number;
+            /** Eligibilityoverridereason */
+            eligibilityOverrideReason: string | null;
+            /** Evidence */
+            evidence: components["schemas"]["app__modules__finance__api__deposit_router__EvidenceResponse"][];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Inspectionwarnings */
+            inspectionWarnings: string[];
+            /** Legalrulereference */
+            legalRuleReference: string | null;
+            /**
+             * Operationid
+             * Format: uuid
+             */
+            operationId: string;
+            /** Receipttotal */
+            receiptTotal: string | null;
+            /** Refunddue */
+            refundDue: string | null;
+            /** Refunds */
+            refunds: components["schemas"]["app__modules__finance__api__deposit_router__RefundResponse"][];
+            /** Replacedbysettlementid */
+            replacedBySettlementId: string | null;
+            /** Replacessettlementid */
+            replacesSettlementId: string | null;
+            /** Reviewnotes */
+            reviewNotes: string | null;
+            /**
+             * Settlementdueon
+             * Format: date
+             */
+            settlementDueOn: string;
+            /** Sourcewarnings */
+            sourceWarnings: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "approved" | "completed" | "voided";
+            /** Unsettledreceiptamount */
+            unsettledReceiptAmount: string;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
+            /** Voidreason */
+            voidReason: string | null;
+            /** Voidedat */
+            voidedAt: string | null;
+        };
+        /** SettlementDeductionRecord */
+        SettlementDeductionRecord: {
+            /** Amount */
+            amount: string;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "unpaid_rent" | "damage" | "cleaning" | "missing_property" | "contractual_fee" | "other";
+            /**
+             * Createdat
+             * Format: date-time
+             */
+            createdAt: string;
+            /** Description */
+            description: string;
+            /** Evidence */
+            evidence: components["schemas"]["app__modules__finance__api__deposit_router__EvidenceResponse"][];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Rationale */
+            rationale: string;
+            /**
+             * Settlementid
+             * Format: uuid
+             */
+            settlementId: string;
+            /** Sources */
+            sources: components["schemas"]["DeductionSourceRecord"][];
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
+        };
         /** SettlementInput */
         SettlementInput: {
             /**
@@ -18792,6 +19904,8 @@ export interface components {
         };
         /** SettlementMutationResponse */
         SettlementMutationResponse: {
+            /** Accountactivityasof */
+            accountActivityAsOf?: string | null;
             /**
              * Accountid
              * Format: uuid
@@ -18801,6 +19915,8 @@ export interface components {
             actualMoveOutOn: string | null;
             /** Approvalblockers */
             approvalBlockers: components["schemas"]["SettlementApprovalBlocker"][];
+            /** Approvalfingerprint */
+            approvalFingerprint?: string | null;
             /** Approvedat */
             approvedAt: string | null;
             /** Completedat */
@@ -18866,6 +19982,8 @@ export interface components {
             receiptsOutsideApproval: components["schemas"]["SettlementReceiptSummary"][];
             /** Refunddue */
             refundDue: string | null;
+            /** Refundvoidblockedbysettlementid */
+            refundVoidBlockedBySettlementId?: string | null;
             /** Refunds */
             refunds: components["schemas"]["app__modules__finance__api__deposit_router__RefundResponse"][];
             /** Rentalname */
@@ -18939,6 +20057,8 @@ export interface components {
         };
         /** SettlementResponse */
         SettlementResponse: {
+            /** Accountactivityasof */
+            accountActivityAsOf?: string | null;
             /**
              * Accountid
              * Format: uuid
@@ -18948,6 +20068,8 @@ export interface components {
             actualMoveOutOn: string | null;
             /** Approvalblockers */
             approvalBlockers: components["schemas"]["SettlementApprovalBlocker"][];
+            /** Approvalfingerprint */
+            approvalFingerprint?: string | null;
             /** Approvedat */
             approvedAt: string | null;
             /** Completedat */
@@ -19006,6 +20128,8 @@ export interface components {
             receiptsOutsideApproval: components["schemas"]["SettlementReceiptSummary"][];
             /** Refunddue */
             refundDue: string | null;
+            /** Refundvoidblockedbysettlementid */
+            refundVoidBlockedBySettlementId?: string | null;
             /** Refunds */
             refunds: components["schemas"]["app__modules__finance__api__deposit_router__RefundResponse"][];
             /** Rentalname */
@@ -19149,7 +20273,7 @@ export interface components {
          * SourceKind
          * @enum {string}
          */
-        SourceKind: "task" | "rent_expectation" | "maintenance_issue" | "owner_rent_report" | "owner_concern" | "lease" | "maintenance_appointment" | "coverage" | "late_fee_assessment";
+        SourceKind: "task" | "rent_expectation" | "maintenance_issue" | "owner_rent_report" | "owner_concern" | "lease" | "maintenance_appointment" | "coverage" | "late_fee_assessment" | "deposit_account";
         /** SourceMutationResponse */
         SourceMutationResponse: {
             /** Attachmentcount */
@@ -19282,7 +20406,7 @@ export interface components {
              */
             kind: "source";
             /** Source */
-            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
+            source: components["schemas"]["TaskSource"] | components["schemas"]["RentSource"] | components["schemas"]["LateFeeSource"] | components["schemas"]["DepositSource"] | components["schemas"]["IssueSource"] | components["schemas"]["ReportSource"] | components["schemas"]["ConcernSource"] | components["schemas"]["LeaseSource"] | components["schemas"]["AppointmentSource"] | components["schemas"]["CoverageSource"];
         };
         /** SpaceAddRequest */
         SpaceAddRequest: {
@@ -19514,6 +20638,8 @@ export interface components {
             id: string;
             /** Notes */
             notes: string | null;
+            /** Occupancyhistory */
+            occupancyHistory?: components["schemas"]["OccupancyPeriodResponse"][];
             /** Operationid */
             operationId?: string | null;
             /**
@@ -19732,6 +20858,8 @@ export interface components {
              * Format: date
              */
             throughOn: string;
+            /** Trackingstartson */
+            trackingStartsOn?: string | null;
         };
         /** SynchronizeResponse */
         SynchronizeResponse: {
@@ -20655,7 +21783,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "under_review" | "withdrawn" | "declined";
+            status: "under_review" | "withdrawn" | "declined" | "withdraw_replacement";
         };
         /** TerminationCaseRequest */
         TerminationCaseRequest: {
@@ -20891,6 +22019,8 @@ export interface components {
              * Format: date-time
              */
             createdAt: string;
+            /** Earlymoveouton */
+            earlyMoveOutOn?: string | null;
             /** Endreason */
             endReason: ("contract_completed" | "early_termination" | "mutual_termination" | "other") | null;
             /** Executedon */
@@ -20929,6 +22059,8 @@ export interface components {
             operationId: string;
             /** Participants */
             participants: components["schemas"]["LeaseParticipantResponse"][];
+            /** Recordedaftermovein */
+            recordedAfterMoveIn?: boolean | null;
             /** Renewaloptions */
             renewalOptions: components["schemas"]["LeaseRenewalResponse"][];
             /** Revision */
@@ -20989,6 +22121,8 @@ export interface components {
             idempotencyKey: string;
             /** Summary */
             summary?: string | null;
+            /** Taskreviewtoken */
+            taskReviewToken?: string | null;
         };
         /** TransportErrorResponse */
         TransportErrorResponse: {
@@ -21033,6 +22167,16 @@ export interface components {
              * @enum {string}
              */
             status: "unavailable";
+        };
+        /** UnlinkConcernConversationRequest */
+        UnlinkConcernConversationRequest: {
+            /**
+             * Linkid
+             * Format: uuid
+             */
+            linkId: string;
+            /** Reason */
+            reason: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -22149,6 +23293,8 @@ export interface components {
             displayName: string;
             /** Displayorder */
             displayOrder: number;
+            /** Expensecount */
+            expenseCount?: number | null;
             /**
              * Id
              * Format: uuid
@@ -22161,6 +23307,8 @@ export interface components {
              * Format: uuid
              */
             operationId: string;
+            /** Restoreconflictcategoryid */
+            restoreConflictCategoryId?: string | null;
             /** Revision */
             revision: number;
             /**
@@ -22200,6 +23348,8 @@ export interface components {
             displayName: string;
             /** Displayorder */
             displayOrder: number;
+            /** Expensecount */
+            expenseCount?: number | null;
             /**
              * Id
              * Format: uuid
@@ -22209,6 +23359,8 @@ export interface components {
             normalizedName: string;
             /** Operationid */
             operationId?: string | null;
+            /** Restoreconflictcategoryid */
+            restoreConflictCategoryId?: string | null;
             /** Revision */
             revision: number;
             /**
@@ -22273,6 +23425,11 @@ export interface components {
              * @constant
              */
             currencyCode: "USD";
+            /**
+             * Duplicateconfirmed
+             * @default false
+             */
+            duplicateConfirmed: boolean;
             /** Expectedrevision */
             expectedRevision: number;
             /**
@@ -22495,7 +23652,7 @@ export interface components {
              */
             operationId: string;
             /** Result */
-            result: components["schemas"]["SynchronizeResponse"] | components["schemas"]["app__modules__finance__api__router__ReceiptMutationResponse"] | components["schemas"]["ExpectationMutationResponse"] | components["schemas"]["ExpenseMutationResponse"] | components["schemas"]["app__modules__finance__api__expense_router__RefundMutationResponse"] | components["schemas"]["PrepaidCheckMutationResponse"] | components["schemas"]["LateFeePolicyMutationResponse"] | components["schemas"]["LateFeeAssessmentMutationResponse"] | components["schemas"]["LateFeeReceiptMutationResponse"] | components["schemas"]["CombinedReceiptMutationResponse"] | components["schemas"]["DepositMutationResponse"] | components["schemas"]["app__modules__finance__api__deposit_router__ReceiptMutationResponse"] | components["schemas"]["SettlementMutationResponse"] | components["schemas"]["DeductionLineMutationResponse"] | components["schemas"]["CreditMutationResponse"] | components["schemas"]["DeductionSourceMutationResponse"] | components["schemas"]["app__modules__finance__api__deposit_router__RefundMutationResponse"] | components["schemas"]["DeletedMutationResponse"];
+            result: components["schemas"]["SynchronizeResponse"] | components["schemas"]["app__modules__finance__api__router__ReceiptMutationResponse"] | components["schemas"]["ExpectationMutationResponse"] | components["schemas"]["ExpenseMutationResponse"] | components["schemas"]["app__modules__finance__api__expense_router__RefundMutationResponse"] | components["schemas"]["PrepaidCheckMutationResponse"] | components["schemas"]["LateFeePolicyMutationResponse"] | components["schemas"]["LateFeeAssessmentMutationResponse"] | components["schemas"]["LateFeeReceiptMutationResponse"] | components["schemas"]["CombinedReceiptMutationResponse"] | components["schemas"]["DepositMutationResponse"] | components["schemas"]["app__modules__finance__api__deposit_router__ReceiptMutationResponse"] | components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"] | components["schemas"]["DeductionLineMutationResponse"] | components["schemas"]["CreditMutationResponse"] | components["schemas"]["DeductionSourceMutationResponse"] | components["schemas"]["app__modules__finance__api__deposit_router__RefundMutationResponse"] | components["schemas"]["DeletedMutationResponse"];
             /** Resultrevision */
             resultRevision: number;
             /**
@@ -22564,6 +23721,8 @@ export interface components {
         };
         /** ReceiptMutationResponse */
         app__modules__finance__api__router__ReceiptMutationResponse: {
+            /** Activereplacementreceiptid */
+            activeReplacementReceiptId?: string | null;
             /** Allocations */
             allocations: components["schemas"]["AllocationResponse"][];
             /** Amountminor */
@@ -22578,6 +23737,11 @@ export interface components {
              * @constant
              */
             currencyCode: "USD";
+            /**
+             * Hasrelatedlatefeeassessments
+             * @default false
+             */
+            hasRelatedLateFeeAssessments: boolean;
             /**
              * Id
              * Format: uuid
@@ -22601,6 +23765,14 @@ export interface components {
             operationId: string;
             /** Otherpaymentmethodnote */
             otherPaymentMethodNote: string | null;
+            /** Ownerreportids */
+            ownerReportIds?: string[];
+            /** Pairedlatefeeamountminor */
+            pairedLateFeeAmountMinor?: number | null;
+            /** Pairedlatefeereceiptid */
+            pairedLateFeeReceiptId?: string | null;
+            /** Pairedlatefeevoided */
+            pairedLateFeeVoided?: boolean | null;
             /** Paymentbatchid */
             paymentBatchId?: string | null;
             /**
@@ -22612,6 +23784,8 @@ export interface components {
             paymentMethodLabel: string | null;
             /** Periodoutcomes */
             periodOutcomes?: components["schemas"]["ReceiptPeriodOutcome"][];
+            /** Prepaidcheckid */
+            prepaidCheckId?: string | null;
             /** Receivedbypartyid */
             receivedByPartyId: string | null;
             /**
@@ -22621,6 +23795,8 @@ export interface components {
             receivedOn: string;
             /** Rentledgerrevision */
             rentLedgerRevision: number;
+            /** Replacementreceiptid */
+            replacementReceiptId?: string | null;
             /** Replacesreceiptid */
             replacesReceiptId: string | null;
             /** Voidreason */
@@ -22630,6 +23806,8 @@ export interface components {
         };
         /** ReceiptResponse */
         app__modules__finance__api__router__ReceiptResponse: {
+            /** Activereplacementreceiptid */
+            activeReplacementReceiptId?: string | null;
             /** Allocations */
             allocations: components["schemas"]["AllocationResponse"][];
             /** Amountminor */
@@ -22644,6 +23822,11 @@ export interface components {
              * @constant
              */
             currencyCode: "USD";
+            /**
+             * Hasrelatedlatefeeassessments
+             * @default false
+             */
+            hasRelatedLateFeeAssessments: boolean;
             /**
              * Id
              * Format: uuid
@@ -22662,6 +23845,14 @@ export interface components {
             notes: string | null;
             /** Otherpaymentmethodnote */
             otherPaymentMethodNote: string | null;
+            /** Ownerreportids */
+            ownerReportIds?: string[];
+            /** Pairedlatefeeamountminor */
+            pairedLateFeeAmountMinor?: number | null;
+            /** Pairedlatefeereceiptid */
+            pairedLateFeeReceiptId?: string | null;
+            /** Pairedlatefeevoided */
+            pairedLateFeeVoided?: boolean | null;
             /** Paymentbatchid */
             paymentBatchId?: string | null;
             /**
@@ -22671,6 +23862,8 @@ export interface components {
             paymentMethodKind: "automatic_bank_payment" | "bank_transfer" | "check" | "cash" | "online_payment" | "other";
             /** Paymentmethodlabel */
             paymentMethodLabel: string | null;
+            /** Prepaidcheckid */
+            prepaidCheckId?: string | null;
             /** Receivedbypartyid */
             receivedByPartyId: string | null;
             /**
@@ -22678,6 +23871,8 @@ export interface components {
              * Format: date
              */
             receivedOn: string;
+            /** Replacementreceiptid */
+            replacementReceiptId?: string | null;
             /** Replacesreceiptid */
             replacesReceiptId: string | null;
             /** Voidreason */
@@ -25523,6 +26718,55 @@ export interface operations {
             };
         };
     };
+    getConditionReportFinalizationReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinalizationReadinessResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     finalizeConditionReport: {
         parameters: {
             query?: never;
@@ -25942,6 +27186,9 @@ export interface operations {
             query?: {
                 propertyId?: string | null;
                 spaceId?: string | null;
+                includePropertyWide?: boolean;
+                withoutMaintenanceLink?: boolean;
+                exactAmount?: string | null;
                 categoryId?: string | null;
                 providerPartyId?: string | null;
                 paidByKind?: ("local_operator" | "party") | null;
@@ -25952,6 +27199,7 @@ export interface operations {
                 includeVoided?: boolean;
                 voidedOnly?: boolean;
                 newestFirst?: boolean;
+                search?: string | null;
                 cursor?: string | null;
                 pageSize?: number;
             };
@@ -26225,6 +27473,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["app__modules__finance__api__expense_router__RefundMutationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    linkRetainedExpenseEvidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                expense_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetainedExpenseEvidenceInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpenseResponse"];
                 };
             };
             /** @description Local transport rejected. */
@@ -26594,6 +27895,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileConflictResponse"];
+                };
+            };
+        };
+    };
+    list_owner_concern_files: {
+        parameters: {
+            query?: {
+                history?: boolean;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                concern_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernFile"][];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -27017,6 +28361,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["app__modules__inspections__api__router__CommandRecoveryResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listInspectionWork: {
+        parameters: {
+            query?: {
+                propertyId?: string | null;
+                spaceId?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionWorkPage"];
                 };
             };
             /** @description Local transport rejected. */
@@ -28137,6 +29533,7 @@ export interface operations {
                 propertyId?: string | null;
                 tenantPartyId?: string | null;
                 spaceId?: string | null;
+                reviewDue?: boolean;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -28335,6 +29732,55 @@ export interface operations {
             };
         };
     };
+    getLeaseActionReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseActionReadiness"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     recordCombinedReceipt: {
         parameters: {
             query?: never;
@@ -28490,6 +29936,60 @@ export interface operations {
             };
         };
     };
+    listConditionEvidenceChoices: {
+        parameters: {
+            query: {
+                kind: "observation" | "comparison";
+                includeHistorical?: boolean;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConditionEvidencePage"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     listConditionReports: {
         parameters: {
             query?: never;
@@ -28592,6 +30092,59 @@ export interface operations {
             };
         };
     };
+    leaseCorrectMoveOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectMoveOutRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineLeaseResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     leaseCorrectStartDate: {
         parameters: {
             query?: never;
@@ -28604,6 +30157,59 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CorrectStartDateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineLeaseResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    leaseEarlyMoveOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndRequest"];
             };
         };
         responses: {
@@ -28738,6 +30344,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LeaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getLeaseExitReview: {
+        parameters: {
+            query: {
+                leaseTermIds: string[];
+                proposedRentThrough?: string | null;
+            };
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LeaseExitReview"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinanceConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -29634,6 +31292,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LeaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getLeaseRentCoverage: {
+        parameters: {
+            query: {
+                leaseTermId: string;
+            };
+            header?: never;
+            path: {
+                lease_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RentCoverageResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinanceConflictResponse"];
                 };
             };
             /** @description Validation Error */
@@ -31657,6 +33366,7 @@ export interface operations {
                 sourceRevision?: string | null;
                 pageSize?: number;
                 cursor?: string | null;
+                view?: "all" | "held" | "refund_due" | "negative" | "unresolved";
             };
             header?: never;
             path?: never;
@@ -31671,6 +33381,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountPageResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getMoneyOutstandingTotals: {
+        parameters: {
+            query?: {
+                propertyIds?: string[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutstandingTotalsResponse"];
                 };
             };
             /** @description Local transport rejected. */
@@ -32108,6 +33858,77 @@ export interface operations {
             };
         };
     };
+    getOperatorFeedbackAvailability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackAvailability"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    submitOperatorFeedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackReceipt"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     getOperatorHome: {
         parameters: {
             query: {
@@ -32269,7 +34090,7 @@ export interface operations {
         parameters: {
             query: {
                 propertyId?: string | null;
-                occupancy: "vacant" | "unknown";
+                occupancy: "vacant" | "unknown" | "scheduled" | "opening";
                 limit?: number;
                 cursor?: string | null;
             };
@@ -32633,6 +34454,7 @@ export interface operations {
     getOperatorProperties: {
         parameters: {
             query?: {
+                propertyId?: string | null;
                 q?: string;
                 status?: "active" | "archived" | "all";
                 ownershipContext?: ("self_owned" | "managed_for_owner" | "mixed") | null;
@@ -33197,6 +35019,8 @@ export interface operations {
                 raisedLocalOnOrBefore?: string | null;
                 activeTask?: boolean | null;
                 linkedCommunication?: boolean | null;
+                q?: string | null;
+                queue?: ("active" | "closed" | "needs_action" | "waiting" | "all") | null;
                 pageSize?: number;
                 cursor?: string | null;
             };
@@ -33264,6 +35088,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConcernMutationResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_owner_concern_conversation_origins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                communication_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConversationOrigin"][];
                 };
             };
             /** @description Local transport rejected. */
@@ -33393,6 +35266,59 @@ export interface operations {
             };
         };
     };
+    list_owner_concern_origin_choices: {
+        parameters: {
+            query: {
+                propertyId: string;
+                ownerId: string;
+                q?: string;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConversationChoices"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_owner_concern: {
         parameters: {
             query?: never;
@@ -33465,6 +35391,210 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ConcernMutationResponse"];
                 };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_owner_concern_conversation_choices: {
+        parameters: {
+            query?: {
+                q?: string;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                concern_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConversationChoices"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_owner_concern_linked_conversations: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                concern_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecentCommunicationSummary"][];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    link_owner_concern_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                concern_id: string;
+                communication_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConcernConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlink_owner_concern_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                concern_id: string;
+                communication_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnlinkConcernConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Local transport rejected. */
             403: {
@@ -34919,7 +37049,9 @@ export interface operations {
     };
     getPortfolioStatusSummary: {
         parameters: {
-            query?: never;
+            query?: {
+                propertyId?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -34944,6 +37076,15 @@ export interface operations {
                     "application/json": components["schemas"]["TransportErrorResponse"];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     listPrepaidChecks: {
@@ -34957,6 +37098,7 @@ export interface operations {
                 status?: ("scheduled" | "deposited" | "returned" | "voided" | "replaced") | null;
                 eligibility?: ("not_yet_eligible" | "eligible" | "not_applicable") | null;
                 includeActionContext?: boolean;
+                workQueue?: boolean;
                 newestFirst?: boolean;
                 cursor?: string | null;
                 pageSize?: number;
@@ -37807,12 +39949,64 @@ export interface operations {
             };
         };
     };
+    listRentExpectationProperties: {
+        parameters: {
+            query?: {
+                pageSize?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RentPropertyPageResponse"];
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinanceConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     listRentExpectations: {
         parameters: {
             query?: {
                 leaseId?: string | null;
                 propertyId?: string | null;
+                spaceId?: string | null;
                 status?: ("unpaid" | "partial" | "paid" | "voided" | "open") | null;
+                dueBand?: ("today" | "overdue") | null;
                 dueFrom?: string | null;
                 dueTo?: string | null;
                 timelinessStatus?: ("upcoming" | "due" | "late" | "missed" | "paid_on_time" | "paid_late") | null;
@@ -38024,6 +40218,8 @@ export interface operations {
         parameters: {
             query?: {
                 leaseId?: string | null;
+                propertyId?: string | null;
+                amountMinor?: number | null;
                 receivedFrom?: string | null;
                 receivedTo?: string | null;
                 receivedByPartyId?: string | null;
@@ -38725,7 +40921,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettlementMutationResponse"];
+                    "application/json": components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"];
                 };
             };
             /** @description Local transport rejected. */
@@ -38768,7 +40964,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConfirmInput"];
+                "application/json": components["schemas"]["SettlementApprovalInput"];
             };
         };
         responses: {
@@ -38778,7 +40974,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettlementMutationResponse"];
+                    "application/json": components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"];
                 };
             };
             /** @description Local transport rejected. */
@@ -38831,7 +41027,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettlementMutationResponse"];
+                    "application/json": components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"];
                 };
             };
             /** @description Local transport rejected. */
@@ -39043,7 +41239,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettlementMutationResponse"];
+                    "application/json": components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"];
                 };
             };
             /** @description Local transport rejected. */
@@ -39407,7 +41603,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettlementMutationResponse"];
+                    "application/json": components["schemas"]["SettlementMutationResponse"] | components["schemas"]["SettlementCommandReceipt"];
                 };
             };
             /** @description Local transport rejected. */

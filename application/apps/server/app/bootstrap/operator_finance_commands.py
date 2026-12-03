@@ -63,8 +63,11 @@ def _payload(action, lease_id, payload, key):
             payload.get("responsibilityEndsOnOverride"),
             payload.get("overrideReason"),
             payload.get("overrideConfirmed", False),
+            payload.get("trackingStartsOn"),
         )
         target, request = lease_id, asdict(command)
+        if request["tracking_starts_on"] is None:
+            del request["tracking_starts_on"]
     elif action == "void_expectation":
         command = VoidCommand(payload["confirmed"], payload["voidReason"])
         target, request = payload["expectationId"], asdict(command)

@@ -112,6 +112,8 @@ class ConcernCreateCommand:
     duplicate_reason: str | None = None
     replaces_concern_id: str | None = None
     follow_up: FollowUpInput | None = None
+    duplicate_review_token: str | None = None
+    correction_reason: str | None = None
 
     def __post_init__(self):
         for field, label in (
@@ -163,6 +165,18 @@ class ConcernCreateCommand:
                 required=self.duplicate_confirmed,
             ),
         )
+        object.__setattr__(
+            self,
+            "correction_reason",
+            text(
+                self.correction_reason,
+                "Correction reason",
+                1000,
+                required=self.replaces_concern_id is not None,
+            ),
+        )
+        if self.correction_reason and not self.replaces_concern_id:
+            raise OwnerConcernError("A correction reason requires an original concern.")
         if self.concern_type in {"lease", "tenant", "vacancy"} and self.space_id is None:
             raise OwnerConcernError("This concern type requires a space.")
         if self.concern_type in {"lease", "tenant"} and self.lease_id is None:

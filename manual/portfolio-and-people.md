@@ -2,6 +2,8 @@
 
 [Manual contents](README.md)
 
+On **Properties**, choose a property by name and address from the **Property** dropdown. Use **Status** to include archived properties, or choose **All properties** to clear only the property selection.
+
 ## Add a property and confirm its status
 
 1. Open **Properties → Create property**.
@@ -17,9 +19,21 @@ The property address appears directly below its name in the shared header on eve
 
 ## Edit, classify and schedule changes
 
-Use **Edit property** for the property record. In **Occupancy & availability**, status actions and corrections appear beside the relevant occupancy or availability information, while **Edit suite** / **Archive suite** / **Restore suite** live in **Property setup**. **Scheduled occupancy** appears only when future changes exist, with Cancel, Replace, Reschedule and correction actions directly available. Check the effective date and current status before saving; corrections retain historical context and reasons. Occupancy marked **From active lease · View lease** must be changed through Leasing rather than conflicting manual status.
+Use **Edit property** for the property record. Open the property's **Home**, **Office**, or **Suites** tab to manage rental status. Choose **Set occupancy** for a rental that has never been classified. Initial classification takes effect today in the property's time zone and can also set availability.
 
-Use **Leases** to start a lease draft and review agreements, tenants and contract dates. Agreements are grouped by home, office or suite; each active rental has a **Start lease draft** button. Past, future and draft leases are included by default. Clear **Include past, future and draft leases** to see only leases with current occupancy. Paging applies to agreements, so another page may contain more agreements for the same rental. The rental-status tab keeps only the compact current-lease shortcut, rather than repeating the agreement list.
+Occupancy records whether the rental is occupied or vacant. Availability records when you want to offer it for leasing. Choose **Available later** to set a date, using today or a future date in the property's time zone. A vacant rental can remain unavailable while you prepare it.
+
+Use **Change opening date** to move a planned opening, choose **Available now** to open early, or choose **Not available** to pause leasing. The editor starts with the existing date and note. Change or clear the note only when you want to replace it. On the opening date, the rental becomes available in the property's time zone. Expand **Availability history** to see earlier dates, settings, and notes.
+
+After adding a suite, use **Set availability** from the saved confirmation. A restored suite retains its previous setting and offers **Review availability**. Archived and source-managed rentals identify where to review their setting.
+
+Use **Update occupancy** to schedule a new change. Each rental can have one transition per day. Use **Correct an error** on the current manual record when it was entered incorrectly. The correction keeps its original date and records your reason. Under **Scheduled occupancy**, use **Edit scheduled occupancy** or **Cancel scheduled occupancy** on the latest manual transition. Review any later schedule before changing an earlier entry. Expand **Occupancy history** to see past, cancelled, and corrected records.
+
+If a lease recorded the vacancy, follow **Review recorded move-out**. A rental may be vacant while the previous lease is still signed. You can prepare a new draft, and signing can proceed once the prior lease is ended or its termination is completed.
+
+The **Occupancy** and **Availability** filters on Properties match the same active rental. Property cards identify matching rentals. The result total counts properties, and the status summary counts active rental units across the portfolio or at the selected property. **View upcoming leasing openings** lists individual rentals in opening-date order.
+
+Use **Leases** to start a lease draft and review agreements, tenants and contract dates. Agreements are grouped by home, office or suite; eligible rentals offer **Start lease draft** or **Continue draft**. The draft shows the selected rental’s leasing status, note, and any scheduled date so you can review availability alongside the lease start. Past, future and draft leases are included by default. Clear **Include past, future and draft leases** to see only leases with current occupancy. Paging applies to agreements, so another page may contain more agreements for the same rental. The rental-status tab keeps only the compact current-lease shortcut, rather than repeating the agreement list.
 
 For a single home or whole office, use **Archive property** in **Property setup** rather than archiving its only rental unit. In a multi-suite property, **Archive suite** retires an individual suite while the property remains active; the archived suite offers **Restore suite** when permitted. Temporary vacancy or a pause in leasing should use occupancy or leasing status instead. Archiving retains history and can leave unresolved Home obligations. It is not deletion or proof that money is settled.
 

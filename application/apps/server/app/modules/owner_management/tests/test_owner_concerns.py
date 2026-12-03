@@ -4,12 +4,14 @@ from app.modules.portfolio.tests.commands import inventory_command
 
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.bootstrap.operator_home import compose_home_sources
 from app.bootstrap.owner_concern_context import SQLiteOwnerConcernContext
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
@@ -23,6 +25,7 @@ from app.modules.owner_management.infrastructure.unit_of_work import (
     SQLiteOwnerConcernPropertyArchiveGuard,
     SQLiteOwnerConcernUnitOfWork,
 )
+from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
 from app.modules.portfolio.application.service import (
     OwnershipInput,
     PartyCreateCommand,
@@ -34,6 +37,18 @@ from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioUni
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
+
+
+def reviewed_create(service, command, *, expected_revision):
+    try:
+        return service.create(command, expected_revision=expected_revision)
+    except OwnerConcernConflictError as error:
+        if not command.duplicate_confirmed or error.code != "duplicate_review_required":
+            raise
+        return service.create(
+            replace(command, duplicate_review_token=error.details["reviewToken"]),
+            expected_revision=expected_revision,
+        )
 
 
 class OwnerConcernTests(unittest.TestCase):
@@ -51,6 +66,7 @@ class OwnerConcernTests(unittest.TestCase):
                 audit,
                 (),
                 (SQLiteOwnerConcernPropertyArchiveGuard(),),
+                party_operations=SQLitePartyOperations(self.workspace.paths.database),
             ),
             time_zone_resolver=BundledAddressTimeZoneResolver(),
             now=lambda: self.now,
@@ -74,7 +90,9 @@ class OwnerConcernTests(unittest.TestCase):
             SQLiteOwnerConcernUnitOfWork(
                 self.workspace.paths.database,
                 audit,
-                SQLiteOwnerConcernContext(SQLiteTaskTransactionOperations()),
+                SQLiteOwnerConcernContext(
+                    SQLiteTaskTransactionOperations(), compose_home_sources().concerns
+                ),
             ),
             now=lambda: self.now,
         )
@@ -94,10 +112,10 @@ class OwnerConcernTests(unittest.TestCase):
 
     def test_server_raised_time_is_assigned_once_and_replayed(self):
         command = self._command(raised_at_utc=None)
-        created = self.service.create(command, expected_revision=0)
+        created = reviewed_create(self.service, command, expected_revision=0)
         self.assertEqual(self.now.isoformat(), created["raisedAtUtc"])
         self.now = self.now.replace(day=22)
-        self.assertEqual(created, self.service.create(command, expected_revision=0))
+        self.assertEqual(created, reviewed_create(self.service, command, expected_revision=0))
 
     def _current_concern_revision(self, concern_id):
         return self.service.get(concern_id)["revision"]
@@ -113,8 +131,8 @@ class OwnerConcernTests(unittest.TestCase):
             )
 
     def test_create_follow_up_lifecycle_and_archive_guard(self):
-        item = self.service.create(
-            self._command(follow_up=FollowUpInput("Call owner")), expected_revision=0
+        item = reviewed_create(
+            self.service, self._command(follow_up=FollowUpInput("Call owner")), expected_revision=0
         )
         self.assertEqual(item["status"], "open")
         self.assertEqual(len(item["followUpTasks"]), 1)
@@ -126,6 +144,7 @@ class OwnerConcernTests(unittest.TestCase):
             "resolved",
             confirmed=True,
             narrative="Handled",
+            task_review_token=self.service.get(item["id"])["taskReviewToken"],
             expected_revision=self._current_concern_revision(item["id"]),
             idempotency_key=str(uuid4()),
         )
@@ -135,15 +154,17 @@ class OwnerConcernTests(unittest.TestCase):
 
     def test_duplicate_requires_confirmation_and_idempotency_is_stable(self):
         command = self._command(idempotency_key=str(uuid4()))
-        first = self.service.create(command, expected_revision=0)
-        repeated = self.service.create(command, expected_revision=0)
+        first = reviewed_create(self.service, command, expected_revision=0)
+        repeated = reviewed_create(self.service, command, expected_revision=0)
         self.assertEqual(first["id"], repeated["id"])
         with self.assertRaises(OwnerConcernConflictError):
-            self.service.create(
+            reviewed_create(
+                self.service,
                 self._command(idempotency_key=str(uuid4())),
                 expected_revision=0,
             )
-        second = self.service.create(
+        second = reviewed_create(
+            self.service,
             self._command(
                 idempotency_key=str(uuid4()),
                 duplicate_confirmed=True,
@@ -153,11 +174,52 @@ class OwnerConcernTests(unittest.TestCase):
         )
         self.assertNotEqual(first["id"], second["id"])
 
+    def test_duplicate_review_binds_candidates_and_preserves_receipt_on_retry(self):
+        service = self.service
+        first = service.create(self._command(), expected_revision=0)
+        separate = self._command(duplicate_confirmed=True, duplicate_reason="Independent")
+        with self.assertRaises(OwnerConcernConflictError) as initial:
+            service.create(separate, expected_revision=0)
+        stale = replace(separate, duplicate_review_token=initial.exception.details["reviewToken"])
+        extra = reviewed_create(
+            service,
+            self._command(duplicate_confirmed=True, duplicate_reason="Separate request"),
+            expected_revision=0,
+        )
+        with self.assertRaises(OwnerConcernConflictError) as changed:
+            service.create(stale, expected_revision=0)
+        self.assertEqual(
+            set(changed.exception.details["candidateConcernIds"]), {first["id"], extra["id"]}
+        )
+        current = replace(stale, duplicate_review_token=changed.exception.details["reviewToken"])
+        saved = service.create(current, expected_revision=0)
+        self.assertEqual(service.create(current, expected_revision=0), saved)
+
+    def test_priority_change_invalidates_concern_continuation(self):
+        first = self.service.create(self._command(priority="urgent"), expected_revision=0)
+        reviewed_create(
+            self.service,
+            self._command(duplicate_confirmed=True, duplicate_reason="Separate request"),
+            expected_revision=0,
+        )
+        items, cursor = self.service.list(page_size=1)
+        self.assertEqual(items[0]["id"], first["id"])
+        self.assertIsNotNone(cursor)
+        self.service.patch(
+            first["id"],
+            {"priority": "low"},
+            expected_revision=first["revision"],
+            idempotency_key=str(uuid4()),
+        )
+        with self.assertRaisesRegex(OwnerConcernConflictError, "queue changed"):
+            self.service.list(page_size=1, cursor=cursor)
+
     def test_cursor_uses_priority_time_and_id_ordering(self):
         created = []
         for number, priority in enumerate(("low", "urgent", "normal", "high"), start=10):
             created.append(
-                self.service.create(
+                reviewed_create(
+                    self.service,
                     self._command(
                         idempotency_key=str(uuid4()),
                         priority=priority,
@@ -172,11 +234,71 @@ class OwnerConcernTests(unittest.TestCase):
         self.assertIsNone(final)
         self.assertEqual({item["id"] for item in first + second}, {item["id"] for item in created})
 
+    def test_concern_cursors_reject_a_changed_scope_or_queue_minute(self):
+        for summary in ("First", "Second"):
+            reviewed_create(
+                self.service,
+                self._command(
+                    summary=summary, duplicate_confirmed=True, duplicate_reason="Distinct"
+                ),
+                expected_revision=0,
+            )
+        _, cursor = self.service.list(page_size=1, queue="needs_action")
+        self.assertIsNotNone(cursor)
+        with self.assertRaisesRegex(OwnerConcernConflictError, "queue changed"):
+            self.service.list(page_size=1, queue="all", cursor=cursor)
+        self.now = self.now.replace(minute=1)
+        with self.assertRaisesRegex(OwnerConcernConflictError, "queue changed"):
+            self.service.list(page_size=1, queue="needs_action", cursor=cursor)
+
+    def test_reopen_and_replacement_cannot_both_succeed(self):
+        for replace_first in (False, True):
+            original = reviewed_create(
+                self.service,
+                self._command(duplicate_confirmed=True, duplicate_reason="Distinct"),
+                expected_revision=0,
+            )
+            closed = self.service.transition(
+                original["id"],
+                "dismissed",
+                confirmed=True,
+                narrative="Wrong context",
+                expected_revision=original["revision"],
+                idempotency_key=str(uuid4()),
+            )
+            correction = self._command(
+                replaces_concern_id=original["id"],
+                correction_reason="Correct rental",
+                space_id=self.portfolio.get_property(self.property.id)["spaces"][0]["id"],
+                duplicate_confirmed=True,
+                duplicate_reason="Corrected context",
+            )
+            reopen = dict(
+                expected_revision=closed["revision"],
+                idempotency_key=str(uuid4()),
+                confirmed=True,
+                narrative="New information",
+            )
+            if replace_first:
+                reviewed_create(self.service, correction, expected_revision=0)
+                with self.assertRaisesRegex(OwnerConcernConflictError, "has a replacement"):
+                    self.service.transition(original["id"], "open", **reopen)
+            else:
+                self.service.transition(original["id"], "open", **reopen)
+                with self.assertRaisesRegex(
+                    OwnerConcernConflictError, "requires one dismissed concern"
+                ):
+                    reviewed_create(self.service, correction, expected_revision=0)
+        self.workspace.open(integrity_check=True)
+
     def test_space_context_only_snapshots_vacancy_state(self):
         space_id = self.portfolio.get_property(self.property.id)["spaces"][0]["id"]
-        general = self.service.create(self._command(space_id=space_id), expected_revision=0)
+        general = reviewed_create(
+            self.service, self._command(space_id=space_id), expected_revision=0
+        )
         self.assertIsNone(general["observedOccupancyStatus"])
-        vacancy = self.service.create(
+        vacancy = reviewed_create(
+            self.service,
             self._command(
                 idempotency_key=str(uuid4()),
                 concern_type="vacancy",
@@ -190,7 +312,7 @@ class OwnerConcernTests(unittest.TestCase):
 
     def test_reopen_does_not_revalidate_archived_historical_sources(self):
         space_id = self.portfolio.get_property(self.property.id)["spaces"][0]["id"]
-        item = self.service.create(self._command(space_id=space_id), expected_revision=0)
+        item = reviewed_create(self.service, self._command(space_id=space_id), expected_revision=0)
         self.service.transition(
             item["id"],
             "resolved",
@@ -218,7 +340,7 @@ class OwnerConcernTests(unittest.TestCase):
         self.assertEqual(reopened["status"], "open")
 
     def test_restore_rejects_missing_lifecycle_and_patch_audits(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         self.service.patch(
             item["id"],
             {"summary": "Updated concern"},
@@ -232,7 +354,7 @@ class OwnerConcernTests(unittest.TestCase):
             self.workspace.open()
 
     def test_restore_rejects_missing_terminal_and_replacement_audits(self):
-        source = self.service.create(self._command(), expected_revision=0)
+        source = reviewed_create(self.service, self._command(), expected_revision=0)
         self.service.transition(
             source["id"],
             "dismissed",
@@ -241,10 +363,13 @@ class OwnerConcernTests(unittest.TestCase):
             expected_revision=self._current_concern_revision(source["id"]),
             idempotency_key=str(uuid4()),
         )
-        replacement = self.service.create(
+        replacement = reviewed_create(
+            self.service,
             self._command(
                 idempotency_key=str(uuid4()),
                 replaces_concern_id=source["id"],
+                correction_reason="Correct rental",
+                space_id=self.portfolio.get_property(self.property.id)["spaces"][0]["id"],
                 duplicate_confirmed=True,
                 duplicate_reason="Replacement",
             ),
@@ -259,7 +384,7 @@ class OwnerConcernTests(unittest.TestCase):
         self.assertIsNotNone(replacement["id"])
 
     def test_restore_rejects_active_status_rewrite_without_audit(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         with self.service.unit_of_work.engine.begin() as connection:
             connection.execute(
                 text("UPDATE owner_concerns SET status='in_progress' WHERE id=:id"),
@@ -269,7 +394,7 @@ class OwnerConcernTests(unittest.TestCase):
             self.workspace.open()
 
     def test_restore_rejects_reverting_audited_active_status_without_event(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         self.service.transition(
             item["id"],
             "in_progress",
@@ -285,7 +410,7 @@ class OwnerConcernTests(unittest.TestCase):
             self.workspace.open()
 
     def test_restore_rejects_deleted_intermediate_lifecycle_event(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         self.service.transition(
             item["id"],
             "in_progress",
@@ -309,7 +434,7 @@ class OwnerConcernTests(unittest.TestCase):
             self.workspace.open()
 
     def test_restore_rejects_deleted_intermediate_patch_event(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         self.service.patch(
             item["id"],
             {"summary": "First revision"},
@@ -331,7 +456,7 @@ class OwnerConcernTests(unittest.TestCase):
             self.workspace.open()
 
     def test_detail_follow_ups_are_bounded_and_projected(self):
-        item = self.service.create(self._command(), expected_revision=0)
+        item = reviewed_create(self.service, self._command(), expected_revision=0)
         for number in range(25):
             self.service.follow_up(
                 item["id"],
@@ -341,4 +466,18 @@ class OwnerConcernTests(unittest.TestCase):
             )
         detail = self.service.get(item["id"])
         self.assertEqual(len(detail["followUpTasks"]), 20)
-        self.assertEqual(set(detail["followUpTasks"][0]), {"id", "status", "title", "dueAtUtc"})
+        self.assertEqual(
+            set(detail["followUpTasks"][0]),
+            {
+                "id",
+                "status",
+                "title",
+                "dueAtUtc",
+                "dueTimezone",
+                "priority",
+                "followUpAtUtc",
+                "followUpTimezone",
+                "waitingForLabel",
+                "concernFollowUp",
+            },
+        )

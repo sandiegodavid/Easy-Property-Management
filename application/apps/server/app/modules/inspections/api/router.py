@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, UploadFile, status
+from fastapi import Query, APIRouter, File, Form, UploadFile, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
@@ -36,6 +36,7 @@ class CommandRequest(Contract):
 
 
 class ObservationRequest(Contract):
+    existingId: UUID | None = None
     itemName: str = Field(min_length=1, max_length=160)
     conditionState: Literal[
         "good", "fair", "poor", "damaged", "missing", "not_tested", "not_applicable"
@@ -47,6 +48,7 @@ class ObservationRequest(Contract):
 
 
 class AreaRequest(Contract):
+    existingId: UUID | None = None
     displayName: str = Field(min_length=1, max_length=160)
     observations: list[ObservationRequest] = Field(default_factory=list)
     notes: str | None = Field(None, max_length=4000)
@@ -232,6 +234,36 @@ class AttentionResponse(Contract):
     postMoveOut: Literal["complete", "due", "not_due"]
 
 
+class InspectionWorkItem(Contract):
+    key: str
+    leaseId: UUID
+    propertyName: str
+    rentalName: str
+    kind: Literal["pre_move_in", "post_move_out", "comparison"]
+    action: Literal["continue", "start", "review"]
+    reportId: UUID | None
+    date: date | None
+
+
+class InspectionWorkPage(Contract):
+    items: list[InspectionWorkItem]
+    nextCursor: str | None
+
+
+class FinalizationReadinessResponse(Contract):
+    boundaryOn: date | None
+    moveOutMissing: bool
+    timingReasonRequired: bool
+    hasObservations: bool
+    incompleteObservationIds: list[UUID]
+    pendingParticipantIds: list[UUID]
+    activeParticipantIds: list[UUID]
+    recordedParticipantIds: list[UUID]
+    participantScopeChanged: bool
+    conflictingFinalizedReport: bool
+    draft: bool
+
+
 class ReportResponse(Contract):
     revision: StrictInt = Field(ge=0)
     id: str
@@ -279,6 +311,7 @@ class ComparisonResponse(Contract):
     postReport: ReportResponse | None
     comparisons: list[ComparisonItemResponse]
     requiresFreshReview: bool
+    previousComparisons: list[ComparisonItemResponse] = Field(default_factory=list)
 
 
 class ReportCommandResponse(ReportResponse):
@@ -298,6 +331,20 @@ class ComparisonCommandResponse(Contract):
     comparisons: list[ComparisonItemResponse]
     revision: StrictInt = Field(ge=0)
     operationId: UUID
+
+
+class ConditionEvidenceChoice(Contract):
+    id: UUID
+    on: date
+    areaName: str | None
+    itemName: str | None
+    status: Literal["finalized", "superseded"]
+    condition: str
+
+
+class ConditionEvidencePage(Contract):
+    items: list[ConditionEvidenceChoice]
+    nextCursor: str | None
 
 
 class CommandRecoveryResponse(Contract):
@@ -362,10 +409,12 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                         None if x.observedOn is None else x.observedOn.isoformat(),
                         x.isCompleted,
                         x.notes,
+                        str(x.existingId) if x.existingId else None,
                     )
                     for x in value.observations
                 ),
                 value.notes,
+                str(value.existingId) if value.existingId else None,
             )
             for value in values
         )
@@ -375,6 +424,25 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
             "expected_revision": request.expectedRevision,
             "idempotency_key": str(request.idempotencyKey),
         }
+
+    @router.get(
+        "/api/inspection-work",
+        response_model=InspectionWorkPage,
+        operation_id="listInspectionWork",
+    )
+    def work_page(
+        propertyId: UUID | None = None,
+        spaceId: UUID | None = None,
+        cursor: str | None = Query(None, max_length=64),
+        limit: int = Query(10, ge=1, le=40),
+    ):
+        ready(write=False)
+        return service.work_page(
+            property_id=str(propertyId) if propertyId else None,
+            space_id=str(spaceId) if spaceId else None,
+            cursor=cursor,
+            limit=limit,
+        )
 
     @router.get(
         "/api/inspection-commands/by-key/{key}",
@@ -422,8 +490,31 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         operation_id="listConditionReports",
     )
     def list_reports(lease_id: UUID):
-        ready()
+        ready(write=False)
         return invoke(lambda: service.list_for_lease(str(lease_id)))
+
+    @router.get(
+        "/api/leases/{lease_id}/condition-evidence/choices",
+        response_model=ConditionEvidencePage,
+        operation_id="listConditionEvidenceChoices",
+    )
+    def evidence_choices(
+        lease_id: UUID,
+        kind: Literal["observation", "comparison"],
+        includeHistorical: bool = False,
+        cursor: str | None = None,
+        limit: int = Query(25, ge=1, le=50),
+    ):
+        ready(write=False)
+        return invoke(
+            lambda: service.evidence_choices(
+                str(lease_id),
+                kind,
+                include_historical=includeHistorical,
+                cursor=cursor,
+                limit=limit,
+            )
+        )
 
     @router.post(
         "/api/condition-checklist-templates",
@@ -449,7 +540,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         operation_id="listConditionChecklistTemplates",
     )
     def list_templates():
-        ready()
+        ready(write=False)
         return invoke(service.list_templates)
 
     @router.get(
@@ -487,8 +578,17 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         operation_id="getConditionReport",
     )
     def get(report_id: UUID):
-        ready()
+        ready(write=False)
         return invoke(lambda: service.get(str(report_id)))
+
+    @router.get(
+        "/api/condition-reports/{report_id}/finalization-readiness",
+        response_model=FinalizationReadinessResponse,
+        operation_id="getConditionReportFinalizationReadiness",
+    )
+    def finalization_readiness(report_id: UUID):
+        ready(write=False)
+        return invoke(lambda: service.finalization_readiness(str(report_id)))
 
     @router.patch(
         "/api/condition-reports/{report_id}",
@@ -655,7 +755,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         operation_id="getConditionComparison",
     )
     def comparison(lease_id: UUID):
-        ready()
+        ready(write=False)
         return invoke(lambda: service.comparison(str(lease_id)))
 
     @router.put(

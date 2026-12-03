@@ -4,6 +4,14 @@ The [implementation checkpoint](deposit-workflow-remediation-checkpoint.md#settl
 
 The approval change comparison, correction confirmations, and printable statement refinements are delivered. See the [approval, corrections, and statements checkpoint](deposit-workflow-remediation-checkpoint.md#approval-changes-correction-confirmations-and-statements) for scope and verification.
 
+Saved settlement commands retain the response shape recorded at commit. The [startup recovery checkpoint](deposit-workflow-remediation-checkpoint.md#retained-settlement-command-receipts) describes the restored support for earlier receipts.
+
+Contextual settlement form hints and next-step instructions are delivered. [Guidance checkpoint](deposit-workflow-remediation-checkpoint.md#contextual-settlement-guidance)
+
+Home includes deposit work in the shared queue and count. See the [Home queue checkpoint](deposit-workflow-remediation-checkpoint.md#shared-home-queue).
+
+See the [December 5 audit follow-up](deposit-workflow-audit-follow-up.md) for remaining issues after this delivery.
+
 ## 1. Settlement setup and approval
 
 | Improvement | Scope and acceptance |

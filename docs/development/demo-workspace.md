@@ -149,7 +149,7 @@ Dates age normally. To refresh an interactive demo, generate into a new empty di
 
 Rerun the same seed command with the same workspace path to resume an interrupted run. Original keyed requests are journaled before submission, and completed steps reuse their recorded results without creating duplicate records.
 
-If a demo draft's move-in date has passed, the seeder advances it to the property's current date before execution, provided the contract is still in effect. If a pending execution is rejected on replay because its move-in date passed, rerun once more so the seeder can update the draft. Use a fresh destination if the draft's contract has already expired.
+For a fresh execution attempt, the seeder advances a stale demo draft’s move-in date to the property’s current date to keep the demo current. If the draft’s contract has already expired, use a fresh destination. A pending execution reuses its saved dates and request identity.
 
 The generator refuses a populated destination without its own journal and does not reset or delete a workspace. Keep the sibling runtime directory with its workspace so the journal and scenario catalog remain available. After changing `dataset.json`, use a new empty destination; an existing journal retains its original records.
 

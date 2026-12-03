@@ -7,7 +7,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, exists, func, literal, or_, select
 
 from app.modules.leases.application.location_ports import LeaseLocationRelation
-from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseRenewalOptionModel
+from app.modules.leases.infrastructure.review_dates import lease_review_date
+from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel
 from app.modules.portfolio.application.location_ports import PortfolioOccupancyRelations
 from app.platform.attention_reads import (
     AttentionFact,
@@ -58,21 +59,12 @@ class SQLiteLeaseAttentionReader:
         )
         closed = and_(lease.c.actual_move_out_on.is_not(None), lease.c.actual_move_out_on <= day)
         continued = and_(lease.c.contract_ends_on < day, ~closed, own_occupancy)
-        near_end = lease.c.contract_ends_on <= func.lease_attention_offset(
+        review_on, review_label = lease_review_date(lease, periods)
+        near_end = review_on <= func.lease_attention_offset(
             location.c.time_zone, window.as_of.isoformat(), REVIEW_LEAD_DAYS
         )
-        future_end = lease.c.contract_ends_on <= func.lease_attention_offset(
+        future_end = review_on <= func.lease_attention_offset(
             location.c.time_zone, window.as_of.isoformat(), window.horizon_days
-        )
-        # An exercised option or another contract on this Space does not create
-        # an explicit successor link. Keep the original review until closure.
-        renewal = LeaseRenewalOptionModel.__table__
-        exercised = exists(
-            select(1).where(
-                renewal.c.lease_id == lease.c.id,
-                renewal.c.status == "exercised",
-                renewal.c.proposed_starts_on == lease.c.contract_ends_on,
-            )
         )
         selection = (
             select(
@@ -90,13 +82,12 @@ class SQLiteLeaseAttentionReader:
                 location.c.time_zone,
                 own_occupancy.label("own_occupancy"),
                 continued.label("continued_occupancy"),
-                exercised.label("exercised_renewal"),
+                review_on.label("review_on"),
+                review_label.label("review_label"),
                 case((near_end, "needs_action"), (future_end, "upcoming")).label("collection"),
                 literal(3 if window.collection == "needs_action" else 0).label("sort_priority"),
                 case((near_end, "review"), else_="future").label("priority_band"),
-                func.lease_attention_boundary(location.c.time_zone, lease.c.contract_ends_on).label(
-                    "sort_at"
-                ),
+                func.lease_attention_boundary(location.c.time_zone, review_on).label("sort_at"),
                 func.lease_attention_boundary(
                     location.c.time_zone,
                     func.lease_attention_offset(location.c.time_zone, window.as_of.isoformat(), 1),
@@ -105,7 +96,7 @@ class SQLiteLeaseAttentionReader:
             .select_from(lease.join(location, lease.c.id == location.c.lease_id))
             .where(
                 lease.c.status.in_(("executed", "ended", "terminated")),
-                lease.c.contract_ends_on.is_not(None),
+                review_on.is_not(None),
                 ~closed,
             )
         )
@@ -192,7 +183,7 @@ def _boundary(zone, day):
 
 
 def _fact(row):
-    due = AttentionDate(row["time_zone"], on=date.fromisoformat(row["contract_ends_on"]))
+    due = AttentionDate(row["time_zone"], on=date.fromisoformat(row["review_on"]))
     reasons = [
         AttentionReasonFact("lease_review", row["priority_band"], "lease", UUID(row["id"]), due)
     ]
@@ -206,7 +197,7 @@ def _fact(row):
         ),
         str(row["lease_revision"]),
         row["status"],
-        f"Lease ending {row['contract_ends_on']}",
+        f"{row['review_label']} {row['review_on']}",
         tuple(reasons),
         property_id=UUID(row["property_id"]),
         space_id=UUID(row["space_id"]),

@@ -9,7 +9,6 @@ from datetime import UTC, date, datetime, time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
@@ -36,6 +35,16 @@ from app.modules.finance.domain.models import (
     RentExpectation,
     RentReceipt,
 )
+from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
+
+_REMINDER_TITLES = {
+    "link_receipt": "Review prepaid check · receipt available to link",
+    "receipt_mismatch": "Review prepaid check · receipt details differ",
+    "rent_paid": "Review prepaid check · rent already paid",
+    "rent_partially_paid": "Review prepaid check · rent partly paid",
+    "payer_inactive": "Review prepaid check · payer no longer eligible",
+    "rent_unavailable": "Review prepaid check · rent period unavailable",
+}
 
 
 class PrepaidCheckService:
@@ -176,6 +185,7 @@ class PrepaidCheckService:
             return {
                 **self._view(tx, item, instant, preloaded=preloaded),
                 **actions[item.id],
+                "reminderReviewTitle": _REMINDER_TITLES.get(actions[item.id]["nextDepositAction"]),
             }
 
         return self.unit_of_work.read(operation)
@@ -191,6 +201,7 @@ class PrepaidCheckService:
         status: str | None = None,
         eligibility: str | None = None,
         include_action_context: bool = False,
+        work_queue: bool = False,
         newest_first: bool = False,
         cursor: str | None = None,
         page_size: int = 100,
@@ -211,65 +222,74 @@ class PrepaidCheckService:
             raise FinanceError("Prepaid-check eligibility is invalid.")
         if type(page_size) is not int or not 1 <= page_size <= 500:
             raise FinanceError("Page size must be between 1 and 500.")
+        scope = (
+            lease_id,
+            property_id,
+            space_id,
+            payer_party_id,
+            expectation_id,
+            status,
+            eligibility,
+        )
+        cursor_kind = "prepaid-check-work-" + _fingerprint(scope) if work_queue else "prepaid-check"
         cursor_key = None
         if cursor is not None:
             try:
-                cursor_key = decode_date_cursor(cursor, "prepaid-check", newest_first)
+                rank = 0
+                if work_queue:
+                    rank_text, _, cursor = cursor.partition("|")
+                    if rank_text not in {"0", "1", "2"}:
+                        raise ValueError(
+                            "The cursor is invalid for this queue. Start at the first page."
+                        )
+                    rank = int(rank_text)
+                cursor_key = (rank, *decode_date_cursor(cursor, cursor_kind, newest_first))
             except ValueError as error:
                 raise FinanceError(str(error)) from error
 
         def operation(tx):
-            # The adapter applies identity filters, ordering, cursor, and a bounded
-            # chunk in SQL.  The two contextual filters and eligibility require the
-            # lease-owned local-date projection, so they are evaluated only for the
-            # selected chunks rather than for the whole workspace.
-            values: list[dict[str, object]] = []
             instant = self.now()
-            scan_cursor = cursor_key
-            has_more = False
-            while len(values) <= page_size:
-                rows = tx.prepaid_check_page(
-                    lease_id=lease_id,
-                    payer_party_id=payer_party_id,
-                    expectation_id=expectation_id,
-                    status=status,
-                    cursor=scan_cursor,
-                    newest_first=newest_first,
-                    limit=page_size + 1,
-                )
-                if not rows:
-                    break
-                preloaded = self._preload_views(tx, rows)
-                actions = (
-                    self._deposit_actions(tx, rows, preloaded, instant)
-                    if include_action_context
-                    else {}
-                )
-                for record in rows:
-                    scan_cursor = (record.check_dated_on, record.id)
-                    view = self._view(tx, record, instant, preloaded=preloaded)
-                    if property_id is not None and view["propertyId"] != property_id:
-                        continue
-                    if space_id is not None and view["spaceId"] != space_id:
-                        continue
-                    if eligibility is not None and view["depositEligibility"] != eligibility:
-                        continue
-                    if include_action_context:
-                        view["nextDepositAction"] = actions[record.id]["nextDepositAction"]
-                    values.append(view)
-                    if len(values) > page_size:
-                        has_more = True
-                        break
-                if len(rows) <= page_size or len(values) > page_size:
-                    has_more = has_more or len(rows) > page_size
-                    break
-            page = values[:page_size]
+            candidates = tx.prepaid_check_page(
+                lease_id=lease_id,
+                property_id=property_id,
+                space_id=space_id,
+                payer_party_id=payer_party_id,
+                expectation_id=expectation_id,
+                status=status,
+                eligibility=eligibility,
+                work_queue=work_queue,
+                as_of=instant,
+                cursor=cursor_key,
+                newest_first=newest_first,
+                limit=page_size + 1,
+            )
+            page = candidates[:page_size]
+            if not page:
+                return {"items": [], "nextCursor": None}
+            rows = [item for item, _, _ in page]
+            preloaded = self._preload_views(tx, rows)
+            actions = (
+                self._deposit_actions(tx, rows, preloaded, instant)
+                if include_action_context
+                else {}
+            )
             next_cursor = None
-            if has_more and page:
+            if len(candidates) > page_size:
+                last, rank, _ = page[-1]
                 next_cursor = encode_date_cursor(
-                    "prepaid-check", newest_first, page[-1]["checkDatedOn"], page[-1]["id"]
+                    cursor_kind, newest_first, last.check_dated_on, last.id
                 )
-            return {"items": page, "nextCursor": next_cursor}
+                if work_queue:
+                    next_cursor = f"{rank}|{next_cursor}"
+            views = []
+            for item, _, rental_name in page:
+                view = self._view(tx, item, instant, preloaded=preloaded)
+                if rental_name is not None:
+                    view["rentalName"] = rental_name
+                if include_action_context:
+                    view["nextDepositAction"] = actions[item.id]["nextDepositAction"]
+                views.append(view)
+            return {"items": views, "nextCursor": next_cursor}
 
         return self.unit_of_work.read(operation)
 
@@ -299,8 +319,10 @@ class PrepaidCheckService:
                 raise self._conflict("Prepaid-check expectation is no longer eligible.")
             # A supplied compatible receipt necessarily has one allocation.  Validate it
             # before asking whether the expectation is otherwise open.
-            existing_receipt = self._compatible_existing_receipt(
-                tx, item, command.existing_receipt_id
+            existing_receipt = (
+                compatible_prepaid_receipt(tx, receipt_id=command.existing_receipt_id, check=item)
+                if command.existing_receipt_id is not None
+                else None
             )
             allocated = tx.allocated_amount(item.expectation_id)
             if existing_receipt is None and allocated:
@@ -309,11 +331,20 @@ class PrepaidCheckService:
                 raise self._conflict(
                     "Selected receipt does not represent the complete expectation balance."
                 )
-            deposited_on = command.occurred_on or self._today(zone, instant).isoformat()
+            deposited_on = command.occurred_on or (
+                existing_receipt.received_on
+                if existing_receipt is not None
+                else self._today(zone, instant).isoformat()
+            )
             if date.fromisoformat(deposited_on) > self._today(zone, instant):
                 raise FinanceError("Deposit date cannot be in the future.")
             if deposited_on < item.check_dated_on:
                 raise FinanceError("Deposit date cannot be before the check date.")
+            if existing_receipt is not None and deposited_on != existing_receipt.received_on:
+                raise self._conflict(
+                    "Deposit date must match the date of the linked receipt. Correct the receipt first if that date is wrong.",
+                    "prepaid_check_receipt_mismatch",
+                )
             correlation = context.correlation_id
             receipt, _created_receipt = self._select_or_create_receipt(
                 tx, item, command, deposited_on, existing_receipt, correlation, instant
@@ -668,22 +699,6 @@ class PrepaidCheckService:
         )
         return receipt, True
 
-    def _compatible_existing_receipt(
-        self, tx, item: PrepaidCheck, receipt_id: str | None
-    ) -> RentReceipt | None:
-        if receipt_id is None:
-            return None
-        try:
-            return compatible_prepaid_receipt(
-                tx,
-                receipt_id=receipt_id,
-                lease_id=item.lease_id,
-                expectation_id=item.expectation_id,
-                amount_minor=item.amount_minor,
-            )
-        except FinanceConflictError as error:
-            raise self._conflict(str(error)) from error
-
     def _eligible_expectation(
         self, tx, command: PrepaidCheckCommand, *, require_open_balance: bool, instant: datetime
     ) -> tuple[RentExpectation, str]:
@@ -763,10 +778,26 @@ class PrepaidCheckService:
         )
 
     @staticmethod
-    def _preload_views(tx, rows: list[PrepaidCheck]) -> dict[str, object]:
+    def _preload_deposit_context(tx, rows: list[PrepaidCheck]) -> dict[str, object]:
         expectations = tx.expectations_by_ids({item.expectation_id for item in rows})
         pairs = {(exp.lease_id, exp.lease_term_id) for exp in expectations.values()}
         snapshots = tx.historical_term_snapshots(pairs) if pairs else {}
+        return {"expectations": expectations, "snapshots": snapshots}
+
+    @classmethod
+    def reminder_review_titles(cls, tx, rows: list[PrepaidCheck], instant) -> dict[str, str]:
+        if not rows:
+            return {}
+        actions = cls._deposit_actions(tx, rows, cls._preload_deposit_context(tx, rows), instant)
+        return {
+            item.reminder_task_id: _REMINDER_TITLES[action]
+            for item in rows
+            if item.reminder_task_id
+            and (action := actions[item.id]["nextDepositAction"]) in _REMINDER_TITLES
+        }
+
+    @classmethod
+    def _preload_views(cls, tx, rows: list[PrepaidCheck]) -> dict[str, object]:
         receipts = tx.receipts_by_ids(
             {item.receipt_id for item in rows if item.receipt_id is not None}
         )
@@ -774,17 +805,18 @@ class PrepaidCheckService:
             {item.reminder_task_id for item in rows if item.reminder_task_id is not None}
         )
         return {
-            "expectations": expectations,
-            "snapshots": snapshots,
+            **cls._preload_deposit_context(tx, rows),
             "receipts": receipts,
             "reminders": reminders,
         }
 
-    def _deposit_actions(self, tx, rows, preloaded, instant):
+    @staticmethod
+    def _deposit_actions(tx, rows, preloaded, instant):
         actions = {
             item.id: {
                 "canDeposit": False,
                 "linkableReceipt": None,
+                "receiptToReview": None,
                 "rentPaid": False,
                 "nextDepositAction": None,
             }
@@ -846,24 +878,24 @@ class PrepaidCheckService:
                             for row in receipt_allocations.get(receipt_id, [])
                         ],
                         already_linked=receipt_id in linked_ids,
-                        lease_id=item.lease_id,
-                        expectation_id=item.expectation_id,
-                        amount_minor=item.amount_minor,
+                        check=item,
                     )
-                except FinanceConflictError:
-                    pass
+                except FinanceConflictError as error:
+                    if error.code == "prepaid_check_receipt_mismatch":
+                        action["receiptToReview"] = {
+                            **_receipt_summary(receipts[receipt_id]),
+                            "reason": str(error),
+                        }
             if matching_receipt:
-                action["linkableReceipt"] = {
-                    "id": matching_receipt.id,
-                    "receivedOn": matching_receipt.received_on,
-                    "voidedAt": matching_receipt.voided_at,
-                }
-            local_date = self._today(context.time_zone, instant).isoformat()
+                action["linkableReceipt"] = _receipt_summary(matching_receipt)
+            local_date = instant.astimezone(ZoneInfo(context.time_zone)).date().isoformat()
             payer_active = any(
                 starts_on <= local_date and (ends_on is None or local_date < ends_on)
                 for starts_on, ends_on in periods.get((item.lease_id, item.payer_party_id), [])
             )
-            if allocations and not matching_receipt:
+            if action["receiptToReview"]:
+                action["nextDepositAction"] = "receipt_mismatch"
+            elif allocations and not matching_receipt:
                 action["nextDepositAction"] = "rent_paid" if rent_paid else "rent_partially_paid"
             elif not payer_active:
                 action["nextDepositAction"] = "payer_inactive"
@@ -916,13 +948,7 @@ class PrepaidCheckService:
                 "dueOn": expectation.due_on,
                 "amountMinor": expectation.expected_amount_minor,
             },
-            "receipt": None
-            if receipt is None
-            else {
-                "id": receipt.id,
-                "receivedOn": receipt.received_on,
-                "voidedAt": receipt.voided_at,
-            },
+            "receipt": None if receipt is None else _receipt_summary(receipt),
         }
 
     def _eligibility(self, item: PrepaidCheck, zone: str, instant=None) -> str:
@@ -936,6 +962,15 @@ class PrepaidCheckService:
 
     def _today(self, zone: str, instant=None) -> date:
         return (instant or self.now()).astimezone(ZoneInfo(zone)).date()
+
+
+def _receipt_summary(receipt: RentReceipt) -> dict[str, object]:
+    return {
+        "id": receipt.id,
+        "receivedOn": receipt.received_on,
+        "voidedAt": receipt.voided_at,
+        "maskedReference": receipt.masked_reference,
+    }
 
 
 def _fingerprint(value: object) -> str:

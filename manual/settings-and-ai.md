@@ -12,6 +12,10 @@ Hidden destinations remain under More and contextual links. Hiding Owners can si
 
 Workspace backup/location administration uses installer commands; there is no Workspace Settings page.
 
+## Product feedback
+
+In a configured hosted workspace, choose **Send feedback** near Settings. Select **Report an issue**, **Suggest an improvement**, or **Other feedback**. Enter a message and optionally include a reply email or the app section. The form confirms receipt with a feedback reference. If delivery could not be confirmed, choose **Retry sending** to retry the same submission.
+
 ## Built-in AI availability
 
 Open **Settings → AI assistance**. Settings supports Off, On this device and Cloud service configuration. Choices come from qualified registrations. The current production installation has no registered production adapters/actions/approval handlers; no model is downloaded by entering a label or key. Manual workflows remain available without AI.

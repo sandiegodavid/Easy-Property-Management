@@ -59,6 +59,11 @@ class PortfolioNotFoundError(PortfolioError):
     pass
 
 
+_PAST_AVAILABILITY_DATE = (
+    "A leasing date cannot be in the past. Choose today or a future date for Available later."
+)
+
+
 @dataclass(frozen=True)
 class OwnershipInput:
     owner_kind: str
@@ -188,10 +193,10 @@ class AvailabilityCommand:
             raise PortfolioError("Leasing status is invalid.")
         if self.availability_status == "available_on":
             if self.available_on is None:
-                raise PortfolioError('"Open for leasing later" requires a date.')
+                raise PortfolioError('"Available later" requires a date.')
             object.__setattr__(self, "available_on", _date(self.available_on))
         elif self.available_on is not None:
-            raise PortfolioError('Only "Open for leasing later" may include a date.')
+            raise PortfolioError('Only "Available later" may include a date.')
         object.__setattr__(self, "note", _optional(self.note, "Availability note", 1000))
 
 
@@ -1391,9 +1396,15 @@ class PortfolioService:
         as_of = self._instant()
         return space_status_snapshot(space, property, periods, availability, as_of)
 
-    def portfolio_status_summary(self) -> dict[str, object]:
+    def portfolio_status_summary(self, property_id: str | None = None) -> dict[str, object]:
         as_of = self._instant()
-        counts = self.unit_of_work.read(lambda transaction: transaction.status_summary(as_of))
+
+        def read(transaction: PortfolioTransaction):
+            if property_id is not None and transaction.get_property(property_id) is None:
+                raise PortfolioNotFoundError("Property was not found.")
+            return transaction.status_summary(as_of, property_id)
+
+        counts = self.unit_of_work.read(read)
         names = {
             "activePropertyCount": "active_property_count",
             "activeSpaceCount": "active_space_count",
@@ -1402,6 +1413,8 @@ class PortfolioService:
             "unknownOccupancyCount": "unknown_occupancy_count",
             "availableNowCount": "available_now_count",
             "availableLaterCount": "available_later_count",
+            "notAvailableCount": "not_available_count",
+            "unknownAvailabilityCount": "unknown_availability_count",
             "nearestAvailableOn": "nearest_available_on",
             "needsAttentionSpaceCount": "needs_attention_space_count",
             "needsAttentionPropertyCount": "needs_attention_property_count",
@@ -1906,8 +1919,6 @@ class PortfolioService:
             if replay is not None:
                 return replay
             today = self._local_day(transaction, space, as_of)
-            if command.available_on is not None and command.available_on < today:
-                raise PortfolioError("A leasing date cannot be in the past.")
             if space.status != "active":
                 raise PortfolioError("Availability can only change for an active space.")
             current = transaction.availability(space_id)
@@ -1917,6 +1928,12 @@ class PortfolioService:
                 raise PortfolioConflictError(
                     "Source-owned availability must be changed by its owning module."
                 )
+            if (
+                command.available_on is not None
+                and command.available_on < today
+                and command.available_on != current.available_on
+            ):
+                raise PortfolioError(_PAST_AVAILABILITY_DATE)
             updated = SpaceAvailability(
                 space_id,
                 command.availability_status,
@@ -1976,6 +1993,12 @@ class PortfolioService:
             today = self._local_day(transaction, space, as_of)
             if command.occupancy is not None and command.occupancy.effective_on != today:
                 raise PortfolioError("Initial classification takes effect today.")
+            if (
+                command.availability is not None
+                and command.availability.available_on is not None
+                and command.availability.available_on < today
+            ):
+                raise PortfolioError(_PAST_AVAILABILITY_DATE)
             if space.status != "active":
                 raise PortfolioError("Only an active space can be classified.")
             periods = transaction.occupancy_periods(space_id)
@@ -2329,7 +2352,7 @@ class PortfolioService:
                 availability_command.available_on is not None
                 and availability_command.available_on < effective_on
             ):
-                raise PortfolioError("A leasing date cannot be in the past.")
+                raise PortfolioError(_PAST_AVAILABILITY_DATE)
         availability_command = command.initial_availability or AvailabilityCommand("unknown")
         period = SpaceOccupancyPeriod(
             str(uuid4()),

@@ -47,12 +47,14 @@ class HomeSources:
     portfolio: PortfolioAttentionReader
     money: MoneyContextReader
     late_fees: AttentionReader
+    deposits: AttentionReader
 
     def attention_registry(self) -> Mapping[SourceKind, AttentionReader]:
         return {
             SourceKind.TASK: self.tasks,
             SourceKind.RENT: self.rent,
             SourceKind.LATE_FEE: self.late_fees,
+            SourceKind.DEPOSIT: self.deposits,
             SourceKind.ISSUE: self.maintenance,
             SourceKind.APPOINTMENT: self.maintenance,
             SourceKind.LEASE: self.leases,

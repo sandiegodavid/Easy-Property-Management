@@ -34,7 +34,9 @@ export function HomeSourceLink({
   children,
   className,
   collectionCursor,
+  id,
 }: {
+  id?: string;
   to: string;
   children: ReactNode;
   className?: string;
@@ -50,6 +52,7 @@ export function HomeSourceLink({
   return (
     <Link
       to={to}
+      id={id}
       className={className}
       onClick={(event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -61,6 +64,7 @@ export function HomeSourceLink({
             returnTo,
             homeReturnTo: returnTo,
             homeReturnScroll: window.scrollY,
+            homeReturnFocusId: id,
             homeRuntime: `${scope.workspaceId}:${scope.runtimeEpoch}`,
             homeReturnCollectionState: {
               homeCollectionCursor: collectionState.homeCollectionCursor,
@@ -80,7 +84,11 @@ export function HomeSourceLink({
 
 /** Carry validated Home context through owning detail/forms, without replacing
  * the owning workflow's own returnTo or saving evidence in browser storage. */
-export function SourceWorkflowLink({ state, ...props }: LinkProps) {
+export function SourceWorkflowLink({
+  state,
+  resumeFrom,
+  ...props
+}: LinkProps & { resumeFrom?: string }) {
   const navigationState = useSourceNavigationState();
   const navigate = useNavigate();
   const supplied: unknown = state;
@@ -104,7 +112,7 @@ export function SourceWorkflowLink({ state, ...props }: LinkProps) {
           return;
         event.preventDefault();
         void navigate(props.to, {
-          state: navigationState(state, props.to, event.currentTarget),
+          state: navigationState(state, props.to, event.currentTarget, resumeFrom),
           replace: props.replace,
           preventScrollReset: props.preventScrollReset,
           relative: props.relative,
@@ -235,11 +243,17 @@ export function useSourceNavigationState() {
         rootReturnScroll: back.parentScroll,
       }
     : {};
-  return (supplied?: unknown, to?: LinkProps["to"], trigger?: HTMLAnchorElement) => {
+  return (
+    supplied?: unknown,
+    to?: LinkProps["to"],
+    trigger?: HTMLAnchorElement,
+    resumeFrom?: string,
+  ) => {
     const href = location.pathname + location.search + location.hash;
     const target = to ? resolvePath(to, location.pathname) : undefined;
     const samePage = target && pageIdentity(target.pathname + target.search) === pageIdentity(href);
     const trail = parents(location.state, runtime);
+    const returnHref = safePath(resumeFrom) ?? href;
     if (!samePage) {
       const context = /^\/(properties|owners)\/([^/]+)/.exec(location.pathname);
       const name = context
@@ -253,7 +267,7 @@ export function useSourceNavigationState() {
           ).displayName
         : undefined;
       trail.push({
-        href,
+        href: returnHref,
         label: typeof name === "string" && name.length <= 300 ? name : parentLabel(href),
         scroll: window.scrollY,
         ...(trigger?.hasAttribute("data-restore-record-focus") && {
@@ -380,9 +394,7 @@ export function DirectoryParentReturn() {
       ? `/leases/${params.get("leaseId")}`
       : location.pathname === "/money" && params.get("propertyId")
         ? `/properties/${params.get("propertyId")}/overview`
-        : location.pathname === "/maintenance" && params.get("tab") === "concerns"
-          ? "/maintenance"
-          : undefined;
+        : undefined;
   const trail = parents(location.state, `${scope.workspaceId}:${scope.runtimeEpoch}`);
   return fallback || trail.length ? <ParentBackLink to={fallback ?? location.pathname} /> : null;
 }
@@ -487,6 +499,10 @@ function useReturn() {
     href: url.pathname + url.search,
     scroll: value.homeReturnScroll,
     runtime: value.homeRuntime,
+    focusId:
+      "homeReturnFocusId" in value && typeof value.homeReturnFocusId === "string"
+        ? value.homeReturnFocusId
+        : undefined,
     collectionState:
       "homeReturnCollectionState" in value ? value.homeReturnCollectionState : undefined,
     parentHref:
@@ -518,6 +534,7 @@ export function HomeBackLink({
         back
           ? {
               homeScroll: back.scroll,
+              homeFocusId: back.focusId,
               homeRuntime: back.runtime,
               homeReturnTo: back.parentHref,
               homeReturnScroll: back.parentScroll,
@@ -536,7 +553,7 @@ export function HomeBackLink({
 export function HomeReturn() {
   const back = useReturn(),
     location = useLocation();
-  if (!back || location.pathname.startsWith("/home")) return null;
+  if (!back || /^\/(home|coverage)(\/|$)/.test(location.pathname)) return null;
   const collection = collections.find((key) => back.href.startsWith(`/home/collections/${key}`));
   const title = collection
     ? collectionTitles[collection]
@@ -560,6 +577,13 @@ export function useHomeScroll(loaded: boolean) {
     value.homeRuntime === `${scope.workspaceId}:${scope.runtimeEpoch}`
       ? value.homeScroll
       : undefined;
+  const focusId =
+    value &&
+    typeof value === "object" &&
+    "homeFocusId" in value &&
+    typeof value.homeFocusId === "string"
+      ? value.homeFocusId
+      : undefined;
   useEffect(() => {
     if (
       !loaded ||
@@ -571,8 +595,9 @@ export function useHomeScroll(loaded: boolean) {
       return;
     const frame = requestAnimationFrame(() => {
       window.scrollTo(0, position);
+      if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
       restored.current = true;
     });
     return () => cancelAnimationFrame(frame);
-  }, [loaded, position]);
+  }, [focusId, loaded, position]);
 }

@@ -27,6 +27,7 @@ from app.modules.operator.domain.models import (
     OperatorStorageFailure,
     OperatorUnavailable,
 )
+from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.owner_context_reader import SQLiteOwnerContextReader
 from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.parties.infrastructure.identity_relations import SQLitePartyIdentityRelations
@@ -63,7 +64,9 @@ def context(tmp_path):
         SQLiteOwnerContextReader(SQLitePartyIdentityRelations()),
         locations,
         leases,
-        SQLiteLeaseSummaryReader(leases, SQLitePartyIdentityRelations()),
+        SQLiteLeaseSummaryReader(
+            leases, SQLitePartyIdentityRelations(), SQLitePortfolioAttentionReader()
+        ),
         SQLiteIssueSummaryReader(),
         SQLiteCommunicationSummaryReader(),
         SQLiteTaskSummaryReader(),

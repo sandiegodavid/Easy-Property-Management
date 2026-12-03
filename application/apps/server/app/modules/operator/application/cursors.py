@@ -3,7 +3,7 @@
 import base64
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import TypedDict, NotRequired, Unpack
 from app.platform.attention_reads import AttentionKey
 from app.platform.coverage import AREAS
@@ -115,6 +115,9 @@ def _validate_sort(value, kind):
         utc(value)
     elif kind == "identity":
         identifier(value)
+    elif kind == "date":
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError()
     elif kind != "label" or not isinstance(value, str) or len(value) > MAX_SORT_KEY:
         raise ValueError()
 
@@ -225,7 +228,7 @@ def _attention_key(value, collection, captured):
     if not isinstance(kind, str) or not isinstance(identity, str):
         raise ValueError()
     bands = {
-        "needs_action": (0, 1, 2, 3),
+        "needs_action": (0, 1, 2, 3, 4),
         "waiting": (0, 1),
         "upcoming": (0,),
         "appointments": (0,),

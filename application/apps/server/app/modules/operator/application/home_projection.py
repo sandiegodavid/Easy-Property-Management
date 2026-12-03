@@ -15,6 +15,7 @@ from app.modules.operator.application.home_contracts import (
     TaskSource,
     RentSource,
     LateFeeSource,
+    DepositSource,
     HomeLateFees,
     HomeLateFeeLink,
     IssueSource,
@@ -31,6 +32,7 @@ SOURCES = {
     SourceKind.TASK: TaskSource,
     SourceKind.RENT: RentSource,
     SourceKind.LATE_FEE: LateFeeSource,
+    SourceKind.DEPOSIT: DepositSource,
     SourceKind.ISSUE: IssueSource,
     SourceKind.REPORT: ReportSource,
     SourceKind.CONCERN: ConcernSource,
@@ -88,6 +90,10 @@ def home_item(fact, collection):
         if kind == SourceKind.COVERAGE
         else source_reference(kind, UUID(fact.key.source_id))
     )
+    if kind == SourceKind.DEPOSIT:
+        source = DepositSource(
+            kind="deposit_account", id=source.id, settlement_id=fact.settlement_id
+        )
     target = SourceTarget(source=source)
     definition = SOURCE_REGISTRY[kind]
     links, children = [], []

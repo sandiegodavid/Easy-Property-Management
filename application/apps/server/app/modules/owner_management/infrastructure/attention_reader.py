@@ -78,16 +78,9 @@ class SQLiteOwnerConcernAttentionReader:
             .subquery("concern_explicit_task_facts")
         )
 
-    def facts(self, connection, window):
-        if window.source_kind not in (None, "owner_concern") or window.collection not in (
-            "needs_action",
-            "waiting",
-            "upcoming",
-        ):
-            raise ValueError("Owner concerns require a supported primary collection.")
-        c, p = OwnerConcernModel.__table__, self.locations.properties()
+    def _ranked_tasks(self, connection, window):
         linked = self._linked_tasks(connection, window)
-        ranked = select(
+        return select(
             linked,
             func.row_number()
             .over(
@@ -101,6 +94,27 @@ class SQLiteOwnerConcernAttentionReader:
             )
             .label("position"),
         ).subquery("ranked_concern_tasks")
+
+    def governing_task_ids(self, connection, window, concern_ids):
+        ranked = self._ranked_tasks(connection, window).c
+        return {
+            concern_id: task_id
+            for concern_id, task_id in connection.execute(
+                select(ranked.concern_id, ranked.id).where(
+                    ranked.concern_id.in_(concern_ids), ranked.position == 1
+                )
+            )
+        }
+
+    def facts(self, connection, window):
+        if window.source_kind not in (None, "owner_concern") or window.collection not in (
+            "needs_action",
+            "waiting",
+            "upcoming",
+        ):
+            raise ValueError("Owner concerns require a supported primary collection.")
+        c, p = OwnerConcernModel.__table__, self.locations.properties()
+        ranked = self._ranked_tasks(connection, window)
         t = ranked.c
         children = (
             select(
@@ -206,30 +220,14 @@ class SQLiteOwnerConcernAttentionReader:
     def _children(self, connection, rows, window):
         if not rows:
             return {}
-        linked = self._linked_tasks(connection, window)
-        ranked = (
-            select(
-                linked.c.concern_id,
-                linked.c.id,
-                func.row_number()
-                .over(
-                    partition_by=linked.c.concern_id,
-                    order_by=(
-                        (linked.c.collection == "needs_action").desc(),
-                        linked.c.sort_priority,
-                        linked.c.sort_at,
-                        linked.c.id,
-                    ),
-                )
-                .label("position"),
-            )
-            .where(linked.c.concern_id.in_(tuple(row["id"] for row in rows)))
-            .subquery()
-        )
+        ranked = self._ranked_tasks(connection, window)
         pairs = (
             connection.execute(
-                select(ranked)
-                .where(ranked.c.position <= 3)
+                select(ranked.c.concern_id, ranked.c.id)
+                .where(
+                    ranked.c.concern_id.in_(tuple(row["id"] for row in rows)),
+                    ranked.c.position <= 3,
+                )
                 .order_by(ranked.c.concern_id, ranked.c.position)
             )
             .mappings()

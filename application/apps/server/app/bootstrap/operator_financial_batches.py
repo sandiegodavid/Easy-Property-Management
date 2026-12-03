@@ -15,6 +15,8 @@ from app.modules.finance.domain.expense_models import (
     CategoryCreateCommand,
     CategoryPatchCommand,
     ExpenseCreateCommand,
+    expense_create_payload,
+    expense_refund_payload,
     ExpensePatchCommand,
     RefundCreateCommand,
 )
@@ -84,12 +86,14 @@ def construct(model, supplied):
 
 def expense_payload(action, payload, key):
     supplied = values(payload)
-    models = {
-        "record_expense": ExpenseCreateCommand,
-        "record_refund": RefundCreateCommand,
-    }
-    if action in models:
-        return asdict(construct(models[action], {**supplied, "idempotency_key": key}))
+    if action == "record_expense":
+        return expense_create_payload(
+            construct(ExpenseCreateCommand, {**supplied, "idempotency_key": key})
+        )
+    if action == "record_refund":
+        return expense_refund_payload(
+            construct(RefundCreateCommand, {**supplied, "idempotency_key": key})
+        )
     if action == "patch_expense":
         changes = values(payload.get("changes") or {})
         result = asdict(
@@ -197,6 +201,11 @@ def deposit_scalar_payload(action, supplied):
         return {
             "confirmed": True,
             "zero_dollar_closure_confirmed": supplied.get("zero_dollar_closure_confirmed", False),
+            **(
+                {"approval_fingerprint": supplied["approval_fingerprint"]}
+                if supplied.get("approval_fingerprint") is not None
+                else {}
+            ),
         }
     if type(supplied.get("zero_refund_confirmed")) is not bool:
         raise OperatorError("Complete the settlement closure confirmation.")

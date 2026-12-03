@@ -445,7 +445,7 @@ test("conflicting occupancy routes to record review rather than classification",
   const information = page.getByRole("region", { name: "Current information", exact: true });
   await expect(
     information.getByRole("link", { name: "Review occupancy and availability", exact: true }),
-  ).toHaveAttribute("href", `/properties/${item.id}/units`);
+  ).toHaveAttribute("href", `/properties/${item.id}/units#rental-${space.id}`);
   await expect(information).toContainText("conflicting records need review before changes");
   await expect(information.locator('a[href*="workflow=portfolio.space.classify"]')).toHaveCount(0);
 });

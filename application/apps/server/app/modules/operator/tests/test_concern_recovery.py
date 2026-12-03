@@ -92,6 +92,9 @@ def begin(ops, form, values, source=None):
 
 def run(ready, action, values, source=None):
     fixture, ops, client, recorder = ready
+    if action in {"resolved", "dismissed"}:
+        current = client.get(f"/api/owner-concerns/{source}").json()
+        values = values | {"taskReviewToken": current["taskReviewToken"]}
     record, key = begin(ops, "owner_concern." + action, values, source)
     with pytest.raises(OperatorConflict):
         ops.reconcile_recovery(record, expected_revision=2, idempotency_key=str(uuid4()))
@@ -174,11 +177,17 @@ def test_all_forms_original_results_and_tasks(ready):
         {"expectedRevision": 6, "confirmed": True, "summary": " No further action "},
         source,
     )
+    run(
+        ready,
+        "open",
+        {"expectedRevision": 7, "confirmed": True, "summary": "Follow-up requested"},
+        source,
+    )
     followed, _, _ = run(
         ready,
         "follow_up",
         {
-            "expectedRevision": 7,
+            "expectedRevision": 8,
             "title": " Historical follow-up ",
             "notes": " Context ",
             "dueAtUtc": "2026-09-23T10:00:00-07:00",
@@ -392,10 +401,15 @@ def test_no_workspace_openapi_contract():
     assert (
         "owner_concern" in models["RecoveryInput"]["properties"]["sourceKind"]["anyOf"][0]["enum"]
     )
+    unlink_path = "/api/owner-concerns/{concern_id}/conversations/{communication_id}/unlink"
+    unlink = schema["paths"][unlink_path]["post"]
+    assert unlink["operationId"] == "unlink_owner_concern_conversation"
+    assert "204" in unlink["responses"]
+    assert set(models["UnlinkConcernConversationRequest"]["required"]) == {"linkId", "reason"}
     mutations = [
         operation
         for path, methods in schema["paths"].items()
-        if path.startswith("/api/owner-concerns")
+        if path.startswith("/api/owner-concerns") and path != unlink_path
         for method, operation in methods.items()
         if method in {"post", "patch"}
     ]

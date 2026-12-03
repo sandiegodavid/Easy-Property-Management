@@ -24,7 +24,7 @@ class SQLiteExpenseContextReader:
                 ExpenseRefundModel.voided_at.is_(None),
             )
         ).scalar_one()
-        return _context(row, int(refunds))
+        return _context(row, int(refunds)) | {"replaces_expense_id": row["replaces_expense_id"]}
 
     def expense_contexts(
         self, connection: Any, expense_ids: list[str]

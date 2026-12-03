@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.modules.leases.domain.models import (
     LeaseTerminationCase,
     LeaseTerminationProposal,
 )
+from app.modules.leases.infrastructure.review_dates import lease_review_date
 from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseCommandOperationModel,
     LeaseModel,
@@ -78,20 +79,25 @@ class SQLiteLeaseUnitOfWork:
         self.finance_activity_reader = finance_activity_reader
         self._file_link_reader = file_link_reader
 
+    def _transaction(self, connection):
+        return _Transaction(
+            connection,
+            self.recorder,
+            self.tenant_profiles,
+            self.portfolio_operations,
+            self.inspection_context_reader,
+            self.finance_activity_reader,
+            file_link_reader=self._file_link_reader,
+        )
+
+    def read(self, operation: Callable[[LeaseTransaction], Result]) -> Result:
+        with self.engine.begin() as connection:
+            return operation(self._transaction(connection))
+
     def write(self, operation: Callable[[LeaseTransaction], Result]) -> Result:
         try:
             with immediate_transaction(self.engine) as connection:
-                return operation(
-                    _Transaction(
-                        connection,
-                        self.recorder,
-                        self.tenant_profiles,
-                        self.portfolio_operations,
-                        self.inspection_context_reader,
-                        self.finance_activity_reader,
-                        file_link_reader=self._file_link_reader,
-                    )
-                )
+                return operation(self._transaction(connection))
         except OperationalError as error:
             if "locked" in str(error).casefold():
                 raise LeaseConflictError(
@@ -109,10 +115,23 @@ class SQLiteLeaseUnitOfWork:
             return _view_record(session, lease, file_link_reader=self._file_link_reader)
 
     def lease_directory_page(
-        self, *, status, property_id, resolve_cursor, limit, tenant_party_id=None, space_id=None
+        self,
+        *,
+        status,
+        property_id,
+        resolve_cursor,
+        limit,
+        tenant_party_id=None,
+        space_id=None,
+        review_due_through=None,
     ):
         model = LeaseModel
+        review_on, review_label = lease_review_date(
+            model.__table__, self.portfolio_operations.occupancy_period_relation()
+        )
         filters = []
+        if review_due_through is not None:
+            filters.extend((model.status == "executed", review_on <= review_due_through))
         if status is not None:
             filters.append(model.status == status)
         if property_id is not None:
@@ -141,6 +160,22 @@ class SQLiteLeaseUnitOfWork:
             total = connection.execute(
                 select(func.count()).select_from(model).where(*filters)
             ).scalar_one()
+            participant = LeaseParticipantModel
+            primary_party = (
+                select(participant.tenant_party_id)
+                .where(
+                    participant.lease_id == model.id,
+                    participant.participant_role.in_(("primary_tenant", "business_signatory")),
+                    participant.starts_on <= model.occupancy_starts_on,
+                    or_(
+                        participant.ends_on.is_(None),
+                        participant.ends_on > model.occupancy_starts_on,
+                    ),
+                )
+                .order_by(participant.starts_on, participant.id)
+                .limit(1)
+                .scalar_subquery()
+            )
             query = select(
                 model.id,
                 model.space_id,
@@ -149,6 +184,10 @@ class SQLiteLeaseUnitOfWork:
                 model.contract_starts_on,
                 model.contract_ends_on,
                 model.lease_revision,
+                model.occupancy_starts_on,
+                primary_party.label("primary_party_id"),
+                review_on.label("review_on"),
+                review_label.label("review_label"),
             ).where(*filters)
             if cursor is not None:
                 query = query.where(tuple_(model.contract_starts_on, model.id) > cursor)
@@ -169,6 +208,7 @@ class SQLiteLeaseUnitOfWork:
                         "property_id": labels[row["space_id"]].property_id,
                         "property_name": labels[row["space_id"]].property_name,
                         "rental_name": labels[row["space_id"]].rental_name,
+                        "time_zone": labels[row["space_id"]].time_zone,
                     }
                     if row["space_id"] in labels
                     else {}
@@ -316,6 +356,66 @@ class _Transaction:
     def lease(self, lease_id):
         return _mapped(self.connection, LeaseModel, lease_id, Lease)
 
+    def lease_origin(self, lease_id):
+        operations = LeaseCommandOperationModel
+        return self.connection.execute(
+            select(
+                func.json_extract(operations.request_json, "$.payload.predecessor_lease_id"),
+                func.json_extract(operations.request_json, "$.payload.renewal_option_id"),
+            ).where(operations.lease_id == lease_id, operations.action == "create")
+        ).one_or_none() or (None, None)
+
+    def early_move_out_on(self, lease_id):
+        operations = LeaseCommandOperationModel
+        return self.connection.execute(
+            select(func.json_extract(operations.response_json, "$.earlyMoveOutOn"))
+            .where(
+                operations.lease_id == lease_id,
+                or_(
+                    operations.action == "early_move_out",
+                    and_(
+                        operations.action == "correct_move_out",
+                        func.json_extract(operations.response_json, "$.status") == "executed",
+                    ),
+                ),
+            )
+            .order_by(operations.result_revision.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+    def existing_recorded_at(self, lease_id):
+        operations = LeaseCommandOperationModel
+        return self.connection.execute(
+            select(operations.created_at).where(
+                operations.lease_id == lease_id,
+                operations.action == "execute",
+                or_(
+                    func.json_extract(operations.response_json, "$.recordedAfterMoveIn") == 1,
+                    func.json_extract(operations.request_json, "$.payload.recordExisting") == 1,
+                ),
+            )
+        ).scalar_one_or_none()
+
+    def lease_successor(self, lease):
+        return next(iter(self.lease_successors(lease, include_void=False)), None)
+
+    def lease_successors(self, lease, *, include_void=True):
+        operations = LeaseCommandOperationModel
+        query = (
+            select(LeaseModel.__table__)
+            .join(operations, operations.lease_id == LeaseModel.id)
+            .where(
+                LeaseModel.space_id == lease.space_id,
+                operations.action == "create",
+                func.json_extract(operations.request_json, "$.payload.predecessor_lease_id")
+                == lease.id,
+            )
+            .order_by(LeaseModel.created_at.desc(), LeaseModel.id.desc())
+        )
+        if not include_void:
+            query = query.where(LeaseModel.status != "void").limit(1)
+        return [Lease(**row) for row in self.connection.execute(query).mappings()]
+
     def space(self, space_id):
         return self.portfolio_operations.space(self.connection, space_id)
 
@@ -345,6 +445,18 @@ class _Transaction:
             LeaseParticipantModel.lease_id == lease_id,
             LeaseParticipantModel.created_at,
         )
+
+    def renewal_decision_notes(self, lease_id):
+        operations = LeaseCommandOperationModel
+        rows = self.connection.execute(
+            select(
+                func.json_extract(operations.request_json, "$.payload.optionId"),
+                func.json_extract(operations.request_json, "$.payload.notes"),
+            )
+            .where(operations.lease_id == lease_id, operations.action == "decide_renewal_option")
+            .order_by(operations.expected_revision)
+        )
+        return {option_id: notes for option_id, notes in rows}
 
     def renewal_options(self, lease_id):
         return _mapped_many(
@@ -386,6 +498,13 @@ class _Transaction:
         if self.finance_activity_reader is None:
             return False
         return self.finance_activity_reader.has_active_financial_activity(self.connection, lease_id)
+
+    def has_move_out_financial_dependencies(self, lease_id):
+        if self.finance_activity_reader is None:
+            return False
+        return self.finance_activity_reader.has_move_out_financial_dependencies(
+            self.connection, lease_id
+        )
 
     def has_rent_expectations(self, lease_id):
         if self.finance_activity_reader is None:

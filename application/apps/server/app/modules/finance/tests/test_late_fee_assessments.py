@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
-from app.bootstrap.api import _sync_startup_late_fees, create_app
+from app.bootstrap.api import create_app
 from app.modules.finance.application.late_fee_ports import PendingPaymentSummary
 from app.modules.finance.application.late_fee_service import LateFeeService
 from app.modules.finance.application.service import FinanceService
@@ -30,7 +30,6 @@ from app.modules.finance.domain.models import (
 )
 from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
 from app.modules.finance.tests import test_finance as fixtures
-from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.platform.product_migrations import validate_latest_schema
 from app.platform.testing_client import LocalApiClient as TestClient
 
@@ -220,16 +219,10 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
             self.finance.unit_of_work.write(expensive_query, check_deadline=check_deadline)
         self.assertEqual(self.svc.sync_auto_assessments(lease_id=self.lease_id)["createdCount"], 1)
 
-    def test_startup_catch_up_helper_preserves_writable_runtime_gate(self):
-        runtime = WorkspaceRuntime(self.workspace)
-        _sync_startup_late_fees(self.svc, runtime)
-        self._assert_auto_assessment_effect_count(0)
-        runtime.start()
-        try:
-            self.assertTrue(runtime.ready)
-            _sync_startup_late_fees(self.svc, runtime)
-        finally:
-            runtime.stop()
+    def test_startup_leaves_late_fee_catch_up_to_an_explicit_trigger(self):
+        with TestClient(create_app(self.config)):
+            self._assert_auto_assessment_effect_count(0)
+        self.assertEqual(self.svc.sync_auto_assessments(lease_id=self.lease_id)["createdCount"], 1)
         self._assert_auto_assessment_effect_count(1)
 
     def test_assess_waive_void_replace_recovery_and_schema_validation(self):
@@ -891,6 +884,12 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
             pre_rev = self.svc.list_policies(self.lease_id)["rentLedgerRevision"]
             scoped = self.svc.sync_auto_assessments(rent_expectation_id=self.expectation["id"])
             self.assertEqual(scoped["createdCount"], 1)
+            mixed_scope = client.get(
+                "/api/late-fee-assessments",
+                params={"propertyId": other_lease["propertyId"], "leaseId": self.lease_id},
+            )
+            self.assertEqual(mixed_scope.status_code, 200, mixed_scope.text)
+            self.assertEqual(mixed_scope.json()["items"], [])
             self.assertEqual(
                 len(self.svc.list_assessments(lease_id=other_lease["leaseId"])["items"]), 0
             )

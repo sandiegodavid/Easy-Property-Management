@@ -56,6 +56,114 @@ class FinanceService:
         )
         return {"propertyNames": names, "leaseProperties": lease_properties}
 
+    def rent_coverage(self, lease_id: str, term_id: str):
+        def read(tx):
+            term = tx.lease_term_snapshot(lease_id, term_id)
+            if term is None:
+                raise FinanceNotFoundError("Eligible lease term was not found.")
+            periods = sorted(
+                tx.expectations_for_term(term_id), key=lambda item: item.period_starts_on
+            )
+            active = [item for item in periods if item.voided_at is None]
+            boundary = _rent_boundary(term)
+            first = date.fromisoformat(
+                periods[0].period_starts_on if periods else term.effective_on
+            )
+            through = None
+            next_day = first
+            for item in active:
+                start = date.fromisoformat(item.period_starts_on)
+                if start > next_day:
+                    break
+                through = max(through or first, date.fromisoformat(item.period_ends_on))
+                next_day = through + timedelta(days=1)
+            if term.actual_move_out_on and through is not None and boundary is not None:
+                through = min(through, boundary)
+            voided = any(item.voided_at for item in periods)
+            affected = [
+                item.id
+                for item in active
+                if boundary is not None and date.fromisoformat(item.period_ends_on) > boundary
+            ]
+            checks = (
+                tx.prepaid_checks(lease_id=lease_id, status="scheduled")
+                if term.actual_move_out_on
+                else []
+            )
+            return {
+                "hasPeriods": bool(periods),
+                "trackedFrom": first if periods else None,
+                "coveredThrough": through,
+                "firstUncoveredOn": next_day if boundary is None or next_day <= boundary else None,
+                "hasGaps": any(
+                    date.fromisoformat(item.period_starts_on) > next_day for item in active
+                ),
+                "hasVoidedPeriods": voided,
+                "chargesBeyondEnd": len(affected),
+                "affectedPeriodIds": affected[:20],
+                "scheduledChecks": len(checks),
+                "scheduledCheckIds": [check.id for check in checks[:20]],
+            }
+
+        return self.unit_of_work.read(read)
+
+    def lease_exit_review(
+        self, lease_id: str, term_ids: list[str], *, proposed_rent_through: date | None = None
+    ):
+        def read(tx):
+            pairs = [(lease_id, term_id) for term_id in dict.fromkeys(term_ids)]
+            snapshots = tx.historical_term_snapshots(pairs)
+            if len(snapshots) != len(pairs) or any(
+                term.lease_status not in {"executed", "ended", "terminated"}
+                for term in snapshots.values()
+            ):
+                raise FinanceNotFoundError("Eligible lease terms were not found.")
+            proposed = proposed_rent_through.isoformat() if proposed_rent_through else None
+            boundaries = {term.id: _rent_boundary(term, proposed) for term in snapshots.values()}
+            facts = tx.lease_exit_facts(
+                lease_id,
+                {
+                    term_id: boundary.isoformat() if boundary else None
+                    for term_id, boundary in boundaries.items()
+                },
+            )
+            rows = facts.pop("term_facts")
+            coverage = []
+            for pair in pairs:
+                term = snapshots[pair]
+                row = rows.get(term.id)
+                boundary = boundaries[term.id]
+                covered = (
+                    date.fromisoformat(row["covered_through"])
+                    if row and row["covered_through"]
+                    else None
+                )
+                first_uncovered = (
+                    covered + timedelta(days=1)
+                    if covered
+                    else date.fromisoformat(row["tracked_from"] if row else term.effective_on)
+                )
+                coverage.append(
+                    {
+                        "termId": term.id,
+                        "responsibilityThrough": boundary,
+                        "hasPeriods": row is not None,
+                        "coveredThrough": min(covered, boundary)
+                        if covered and boundary
+                        else covered,
+                        "firstUncoveredOn": first_uncovered
+                        if boundary is None or first_uncovered <= boundary
+                        else None,
+                    }
+                )
+            return {
+                **facts,
+                "terms": coverage,
+                "chargesBeyondEnd": sum(row["charges_beyond_end"] for row in rows.values()),
+            }
+
+        return self.unit_of_work.read(read)
+
     def preview_schedule(self, lease_id, command: SynchronizeExpectationsCommand):
         instant = self.now()
 
@@ -114,6 +222,9 @@ class FinanceService:
                 bool(new),
             )
 
+        request = asdict(command)
+        if request["tracking_starts_on"] is None:
+            del request["tracking_starts_on"]
         return self._command_write(
             operation,
             FinanceCommandIdentity(
@@ -122,18 +233,37 @@ class FinanceService:
                 lease_id,
                 expected_revision,
                 idempotency_key,
-                asdict(command),
+                request,
             ),
             instant=instant,
             correlation=correlation,
         )
+
+    def properties_with_rent(self, *, page_size: int, after_id: str | None):
+        _validate_page_size(page_size)
+        rows = self.unit_of_work.read(
+            lambda tx: tx.properties_with_rent(after_id=after_id, limit=page_size + 1)
+        )
+        return {
+            "items": [
+                {
+                    "id": row["id"],
+                    "displayName": row["display_name"],
+                    "archived": bool(row["archived_at"]),
+                }
+                for row in rows[:page_size]
+            ],
+            "nextCursor": rows[page_size - 1]["id"] if len(rows) > page_size else None,
+        }
 
     def list_expectations(
         self,
         *,
         lease_id=None,
         property_id=None,
+        space_id=None,
         status=None,
+        due_band=None,
         due_from=None,
         due_to=None,
         timeliness=None,
@@ -159,6 +289,8 @@ class FinanceService:
             while len(matched) <= page_size:
                 rows = tx.expectation_page(
                     lease_id=lease_id,
+                    property_id=property_id,
+                    space_id=space_id,
                     due_from=due_from,
                     due_to=due_to,
                     include_voided=include_voided,
@@ -179,8 +311,6 @@ class FinanceService:
                     context = context_cache.get((item.lease_id, item.lease_term_id))
                     if context is None:
                         raise FinanceConflictError("Expectation lease context is unavailable.")
-                    if property_id is not None and context.property_id != property_id:
-                        continue
                     view = self._expectation_view(
                         tx,
                         item,
@@ -198,8 +328,17 @@ class FinanceService:
                             and view["timelinessStatus"] != "upcoming"
                         )
                     )
-                    if matches_status and (
-                        timeliness is None or view["timelinessStatus"] == timeliness
+                    matches_band = (
+                        due_band is None
+                        or (due_band == "today" and view["timelinessStatus"] == "due")
+                        or (
+                            due_band == "overdue" and view["timelinessStatus"] in {"late", "missed"}
+                        )
+                    )
+                    if (
+                        matches_status
+                        and matches_band
+                        and (timeliness is None or view["timelinessStatus"] == timeliness)
                     ):
                         matched.append(view)
                         if len(matched) > page_size:
@@ -277,7 +416,10 @@ class FinanceService:
             row = tx.receipt(receipt_id)
             if not row:
                 raise FinanceNotFoundError("Rent receipt was not found.")
-            return self._receipt_view(row, tx.receipt_projection([row.id])[row.id])
+            return {
+                **self._receipt_view(row, tx.receipt_projection([row.id])[row.id]),
+                **tx.receipt_relationships(row),
+            }
 
         return self.unit_of_work.read(operation)
 
@@ -301,6 +443,8 @@ class FinanceService:
         self,
         *,
         lease_id=None,
+        property_id=None,
+        amount_minor=None,
         received_from=None,
         received_to=None,
         received_by_party_id=None,
@@ -321,6 +465,8 @@ class FinanceService:
                     rows = tx.receipt_chain_page(
                         receipt_id=replaces_receipt_id,
                         lease_id=lease_id,
+                        property_id=property_id,
+                        amount_minor=amount_minor,
                         received_from=received_from,
                         received_to=received_to,
                         received_by_party_id=received_by_party_id,
@@ -336,6 +482,8 @@ class FinanceService:
             else:
                 rows = tx.receipt_page(
                     lease_id=lease_id,
+                    property_id=property_id,
+                    amount_minor=amount_minor,
                     received_from=received_from,
                     received_to=received_to,
                     received_by_party_id=received_by_party_id,
@@ -686,6 +834,15 @@ def _schedule_changes(tx, lease_id, command, instant):
     else:
         effective = command
     rows = _schedule(snapshot, effective, instant)
+    if effective.tracking_starts_on is not None:
+        if not any(row.period_starts_on == effective.tracking_starts_on for row in rows):
+            raise FinanceError(
+                "Choose the first day of a complete period in the preview range to start tracking rent."
+            )
+        rows = [row for row in rows if row.period_starts_on >= effective.tracking_starts_on]
+    elif existing:
+        first_tracked_on = min(row.period_starts_on for row in existing)
+        rows = [row for row in rows if row.period_starts_on >= first_tracked_on]
     existing_intervals = {
         (item.period_starts_on, item.period_ends_on, item.due_on) for item in existing
     }
@@ -736,26 +893,31 @@ def _preview_period(row):
     return result
 
 
-def _schedule(s, c, now):
-    start = date.fromisoformat(s.effective_on)
-    horizon = date.fromisoformat(c.through_on)
-    if horizon > start + timedelta(days=366 * 25):
-        raise FinanceError("Synchronization horizon is too far in the future.")
-    # A responsibility agreement takes precedence; otherwise physical move-out is
-    # the default lease responsibility boundary. A term can only narrow either.
-    responsibility = c.responsibility_ends_on_override or s.responsibility_ends_on
+def _rent_boundary(s, override=None):
+    # An agreement takes precedence. A normally ended fixed term retains its
+    # contractual boundary even if the rental was vacated earlier.
+    responsibility = override or s.responsibility_ends_on
     boundary = (
         date.fromisoformat(responsibility)
         if responsibility
         else (
             date.fromisoformat(s.actual_move_out_on) - timedelta(days=1)
-            if s.actual_move_out_on
+            if s.actual_move_out_on and (s.lease_status != "ended" or not s.ends_on)
             else None
         )
     )
     if s.ends_on:
         term_boundary = date.fromisoformat(s.ends_on) - timedelta(days=1)
         boundary = min(boundary, term_boundary) if boundary else term_boundary
+    return boundary
+
+
+def _schedule(s, c, now):
+    start = date.fromisoformat(s.effective_on)
+    horizon = date.fromisoformat(c.through_on)
+    if horizon > start + timedelta(days=366 * 25):
+        raise FinanceError("Synchronization horizon is too far in the future.")
+    boundary = _rent_boundary(s, c.responsibility_ends_on_override)
     generation_end = boundary or horizon
     if generation_end < start:
         return []

@@ -81,6 +81,7 @@ def test_lease_execute_void_and_move_out_use_property_timezone_across_utc_midnig
     portfolio = PortfolioService(
         SQLitePortfolioUnitOfWork(db, recorder),
         time_zone_resolver=BundledAddressTimeZoneResolver(),
+        now=lambda: _FrozenDateTime.now(UTC),
     )
     prop = inventory_command(
         portfolio,

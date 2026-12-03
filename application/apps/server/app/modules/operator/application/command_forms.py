@@ -173,6 +173,8 @@ class CostForm(RevisionForm):
 
 class ExpenseLinkForm(RevisionForm):
     expenseId: UUID | None = None
+    replacesLinkId: UUID | None = None
+    confirmed: StrictBool = False
 
 
 class QuoteForm(RevisionForm):
@@ -305,6 +307,8 @@ class LeaseCreateForm(LeaseRevisionForm):
     initialTerm: LeaseTermForm | None = None
     participants: list[LeaseParticipantForm] | None = Field(None, max_length=100)
     notes: str | None = Field(None, max_length=4000)
+    predecessorLeaseId: UUID | None = None
+    renewalOptionId: UUID | None = None
 
 
 class LeasePatchForm(LeaseRevisionForm):
@@ -343,6 +347,10 @@ class LeaseEndForm(LeaseTimelineForm):
     actualMoveOutOn: date | None = None
 
 
+class LeaseCorrectMoveOutForm(LeaseEndForm):
+    reason: str | None = Field(None, max_length=1000)
+
+
 class LeaseTerminateForm(LeaseEndForm):
     endReason: Literal["early_termination", "mutual_termination", "other"] | None = None
 
@@ -366,6 +374,7 @@ class LeaseRenewalEditForm(LeaseRenewalForm):
 
 
 class LeaseRenewalDecisionForm(LeaseRevisionForm):
+    correctDecision: StrictBool | None = None
     optionId: UUID | None = None
     status: Literal["exercised", "declined", "expired", "withdrawn"] | None = None
     decidedOn: date | None = None
@@ -405,7 +414,7 @@ class LeaseTerminationAcceptForm(LeaseRevisionForm):
 
 class LeaseTerminationTransitionForm(LeaseRevisionForm):
     caseId: UUID | None = None
-    status: Literal["under_review", "withdrawn", "declined"] | None = None
+    status: Literal["under_review", "withdrawn", "declined", "withdraw_replacement"] | None = None
     operatorNotes: str | None = Field(None, max_length=4000)
 
 
@@ -421,6 +430,7 @@ class FinanceRevisionForm(Contract):
 class ExpectationSynchronizeForm(FinanceRevisionForm):
     leaseTermId: UUID | None = None
     throughOn: date | None = None
+    trackingStartsOn: date | None = None
     scheduleAnchorOn: date | None = None
     responsibilityEndsOnOverride: date | None = None
     overrideReason: str | None = Field(None, max_length=1000)
@@ -721,6 +731,8 @@ COMMAND_SCHEMAS = {
     "lease.participant.remove": LeaseParticipantRemoveForm,
     "lease.execute": LeaseExecuteForm,
     "lease.end": LeaseEndForm,
+    "lease.early_move_out": LeaseEndForm,
+    "lease.correct_move_out": LeaseCorrectMoveOutForm,
     "lease.terminate": LeaseTerminateForm,
     "lease.void": LeaseTimelineForm,
     "lease.correct_start_date": LeaseCorrectStartDateForm,

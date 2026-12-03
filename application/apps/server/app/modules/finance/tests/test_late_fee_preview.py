@@ -1,6 +1,7 @@
 """Focused proofs for FIN-009 Slice 2: deterministic preview engine & query budget."""
 
 import unittest
+from unittest.mock import patch
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from app.modules.finance.application.prepaid_check_service import PrepaidCheckSe
 from app.modules.finance.domain.late_fee_calculator import (
     PriorAssessmentFact,
     calculate_late_fee_preview,
+    resolve_applicable_policy,
 )
 from app.modules.finance.domain.late_fee_models import (
     CreateLateFeePolicyCommand,
@@ -105,6 +107,18 @@ class LateFeeCalculatorUnitTests(unittest.TestCase):
         )
         base.update(overrides)
         return LateFeePolicyVersion(**base)
+
+    def test_policy_due_date_boundary_across_referenced_lease_terms(self):
+        old = self._policy(lease_term_id=str(uuid4()), ends_on="2026-04-01", status="superseded")
+        new = self._policy(
+            lease_id=old.lease_id,
+            lease_term_id=str(uuid4()),
+            version_number=2,
+            effective_on="2026-04-01",
+            supersedes_policy_version_id=old.id,
+        )
+        self.assertEqual(resolve_applicable_policy([new, old], "2026-03-31"), old)
+        self.assertEqual(resolve_applicable_policy([new, old], "2026-04-01"), new)
 
     def test_percentage_once_half_up_and_floor_exact_integer_rounding(self):
         exp = self._expectation(expected_amount_minor=1_000)
@@ -483,7 +497,13 @@ class LateFeePreviewIntegrationTests(unittest.TestCase):
         self.assertEqual(returned_preview["items"][0]["eligibilityStatus"], "eligible")
 
         # HTTP POST /api/leases/{leaseId}/late-fees/preview works end-to-end and is read-only.
-        with TestClient(create_app(self.config)) as client:
+        with (
+            patch(
+                "app.bootstrap.api.LateFeeService",
+                side_effect=lambda uow: LateFeeService(uow, now=lambda: at_midnight),
+            ),
+            TestClient(create_app(self.config)) as client,
+        ):
             resp = client.post(
                 f"/api/leases/{self.lease_id}/late-fees/preview",
                 json={
@@ -497,6 +517,20 @@ class LateFeePreviewIntegrationTests(unittest.TestCase):
             self.assertEqual(body["rentLedgerRevision"], rev)
             self.assertEqual(body["items"][0]["eligibilityStatus"], "eligible")
             self.assertIsNotNone(body["items"][0]["previewFingerprint"])
+
+            path = f"/api/leases/{self.lease_id}/late-fees/preview"
+            for days, expected_status in [(31, 200), (32, 422)]:
+                boundary = client.post(
+                    path,
+                    json={
+                        "asOfDate": (first_eligible + timedelta(days=days)).isoformat(),
+                        "rentExpectationId": self.first_exp["id"],
+                    },
+                )
+                self.assertEqual(boundary.status_code, expected_status, boundary.text)
+            self.assertEqual(
+                self.finance.rent_ledger_revision(self.lease_id)["rentLedgerRevision"], rev
+            )
 
     def test_preview_query_budget_at_most_8_selects_for_1_and_24_periods(self):
         # Seed additional active expectations so the lease has 24 open periods.

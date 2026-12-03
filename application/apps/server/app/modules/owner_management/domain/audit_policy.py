@@ -18,6 +18,7 @@ _SENSITIVE = frozenset(
         "reopenReason",
         "historicalSelectionReason",
         "duplicateReason",
+        "correctionReason",
         "idempotencyKey",
         "requestFingerprint",
         "taskId",

@@ -1,0 +1,29 @@
+Lease and occupancy
+
+[P1] application/apps/server/app/modules/leases/application/service.py:1245-1270, 1350-1379, 2049-2072; application/apps/server/app/modules/leases/infrastructure/context_reader.py:234-248
+Close the negotiation loop when a lease ends normally and gate proposal mutations on the parent lease lifecycle. A disposable SQLite probe ended a lease while a proposal was open, then successfully accepted that proposal on the ended lease. Completion was rejected, but Finance reads accepted responsibility terms even in this state. Preserve the open proposal in history with an explicit outcome and reject stale or direct writes to closed cases.
+
+[P1] application/apps/server/app/modules/leases/application/service.py:2049-2079
+Decide how operators record a real early departure when an agreement has not been accepted. Normal end rejects an early date, and termination requires an accepted proposal. Provide a path to record the verified physical departure without representing that an agreement was reached or that rent responsibility ended. Decide how unresolved occupancy cases are flagged for follow-up.
+
+[P1] application/apps/server/app/modules/leases/application/service.py:1417-1448, 2055-2069
+Provide an explicit audited correction, rescission, or supersession for an accepted agreement that becomes invalid or changes before completion. Accepted agreements cannot transition to any other state except completion and they block normal ending. Preserve both versions and show how changes to agreed rent responsibility are handled in Finance.
+
+[P2] application/apps/web/src/workflows/leasing.tsx:1211-1226, 1830-1834, 1872-1876; application/apps/server/app/modules/leases/application/service.py:1345-1378, 2049-2059
+Preview eligibility and vacancy at the point of entry. Keep the actual vacancy date blank until confirmed by the operator. Show any planned date and last covered day separately. Explain conflicts using the rental’s local calendar before Save. Reject future recorded acceptance dates. Warn about an actual vacancy date that differs from the plan without silently changing the agreement.
+
+[P2] application/apps/server/app/modules/leases/application/service.py:2050-2054, 2080-2107; application/apps/web/src/workflows/leasing.tsx:1227-1232
+Design an audited move-out correction for a misentered date. The ending cannot be repeated on an ended lease and the detail currently has no correction action. Require revision checks and a preview of affected occupancy, downstream tenancy, inspections, rent, and deposits. Hold unsafe corrections for explicit reconciliation.
+
+Move-out follow-through
+
+[P2] application/apps/web/src/workflows/leasing.tsx:1227-1311; application/apps/server/app/modules/finance/application/service.py:93-105
+Show what remains to be done after move-out. Bring forward whether the inspection is missing, in progress, or finalized. Show the final rent-through date, coverage gaps or missing tracking, the number of affected rent periods and checks, and the deposit or settlement stage. Use the existing destinations and indicate when a bounded preview omits records.
+
+[P2] application/apps/web/src/workflows/leasing.tsx:457-478; application/apps/server/app/modules/finance/application/service.py:59-105
+Bound the post-move-out reads. The browser requests rent coverage per term and each call can load the full expectation history and the same scheduled checks. Return counts and bounded previews with one lease-scoped read while retaining source-owned Finance calculations.
+
+Test maintenance
+
+[P2] application/apps/web/tests/leasing-inspections.spec.ts:1729-1737
+Bring the direct ending and termination browser checks in line with the current move-out form and saved-command recovery. Assert lost-response recovery with the same key and the resulting occupancy and related Finance state. Keep the normal end path and accepted-case completion path separately covered.

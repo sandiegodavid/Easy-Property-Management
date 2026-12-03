@@ -39,6 +39,8 @@ class SQLiteHomeReadTransaction:
             sources,
             marker,
         )
+        self.property_names = {}
+        self.space_names = {}
 
     def supported_sources(self):
         return self.sources.supported_sources()
@@ -101,16 +103,30 @@ class SQLiteHomeReadTransaction:
         )
 
     def hydrate_locations(self, facts, window):
-        properties = tuple(dict.fromkeys(fact.property_id for fact in facts if fact.property_id))
-        spaces = tuple(dict.fromkeys(fact.space_id for fact in facts if fact.space_id))
+        properties = tuple(
+            dict.fromkeys(
+                fact.property_id
+                for fact in facts
+                if fact.property_id and fact.property_id not in self.property_names
+            )
+        )
+        spaces = tuple(
+            dict.fromkeys(
+                fact.space_id
+                for fact in facts
+                if fact.space_id and fact.space_id not in self.space_names
+            )
+        )
         labels = self.sources.portfolio.attention_labels(self.connection, properties, spaces)
         if set(labels.property_names) != set(properties) or set(labels.space_names) != set(spaces):
             raise ValueError("Selected Home locations must retain their source identities.")
+        self.property_names.update(labels.property_names)
+        self.space_names.update(labels.space_names)
         return tuple(
             replace(
                 fact,
-                property_name=labels.property_names.get(fact.property_id),
-                space_name=labels.space_names.get(fact.space_id),
+                property_name=self.property_names.get(fact.property_id),
+                space_name=self.space_names.get(fact.space_id),
             )
             for fact in facts
         )

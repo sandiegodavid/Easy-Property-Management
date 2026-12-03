@@ -1,20 +1,10 @@
 import { record, type RequestSchema } from "@epm/contracts/workflows";
 import { Fields } from "./fields";
-
-function addMonthsIso(isoDate: string, months: number) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (!match) return undefined;
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const targetMonth = monthIndex + months;
-  const targetYear = year + Math.floor(targetMonth / 12);
-  const normalizedMonth = ((targetMonth % 12) + 12) % 12;
-  const lastDayOfMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(day, lastDayOfMonth);
-  const next = new Date(Date.UTC(targetYear, normalizedMonth, clampedDay));
-  return next.toISOString().slice(0, 10);
-}
+import {
+  addLeaseMonthsExclusive,
+  leaseExclusiveEnd,
+  leaseLastCoveredOn,
+} from "../shared/lease-dates";
 
 function subset(schema: RequestSchema, keys: string[]): RequestSchema {
   return {
@@ -38,6 +28,11 @@ export function LeaseRenewalFields({
 }) {
   const startsOn = typeof values.proposedStartsOn === "string" ? values.proposedStartsOn : "";
   const endsOn = typeof values.proposedEndsOn === "string" ? values.proposedEndsOn : "";
+  const notice = typeof values.noticeDueOn === "string" ? values.noticeDueOn : "";
+  const response = typeof values.responseDueOn === "string" ? values.responseDueOn : "";
+  const checkDeadlines =
+    (!!notice && !!response && notice > response) ||
+    (!!startsOn && ((!!notice && notice > startsOn) || (!!response && response > startsOn)));
 
   function fields(keys: string[]) {
     return (
@@ -53,12 +48,10 @@ export function LeaseRenewalFields({
 
   function applyDuration(months: number | null) {
     if (months === null) {
-      const next = { ...values };
-      delete next.proposedEndsOn;
-      onChange(next);
+      onChange({ ...values, proposedEndsOn: null });
       return;
     }
-    const end = addMonthsIso(startsOn, months);
+    const end = addLeaseMonthsExclusive(startsOn, months);
     if (end) onChange({ ...values, proposedEndsOn: end });
   }
 
@@ -69,7 +62,23 @@ export function LeaseRenewalFields({
         <div className="tidy-form-grid receipt-additional-grid">
           {fields(["proposedStartsOn"])}
           <div className="renewal-end-date-field">
-            {fields(["proposedEndsOn"])}
+            <label>
+              Proposed lease ends on
+              <input
+                name="proposedEndsOn"
+                type="date"
+                disabled={disabled}
+                value={endsOn ? (leaseLastCoveredOn(endsOn) ?? "") : ""}
+                onChange={(event) =>
+                  onChange({
+                    ...values,
+                    proposedEndsOn: event.target.value
+                      ? leaseExclusiveEnd(event.target.value)
+                      : null,
+                  })
+                }
+              />
+            </label>
             <div className="renewal-duration-presets" role="group" aria-label="Quick term lengths">
               <button
                 type="button"
@@ -87,7 +96,7 @@ export function LeaseRenewalFields({
               </button>
               {endsOn && (
                 <button type="button" disabled={disabled} onClick={() => applyDuration(null)}>
-                  Month-to-month
+                  Clear fixed end date
                 </button>
               )}
             </div>
@@ -100,6 +109,9 @@ export function LeaseRenewalFields({
           {fields(["noticeDueOn", "responseDueOn"])}
           {fields(["notes"])}
         </div>
+        {checkDeadlines && (
+          <p>Check the notice and response dates against the proposed start and the agreement.</p>
+        )}
       </section>
     </div>
   );
@@ -110,10 +122,12 @@ export function LeaseRenewalDecisionFields({
   values,
   disabled,
   onChange,
+  correcting,
 }: {
   schema: RequestSchema;
   values: Record<string, unknown>;
   disabled: boolean;
+  correcting: boolean;
   onChange: (next: Record<string, unknown>) => void;
 }) {
   function fields(keys: string[]) {
@@ -124,6 +138,10 @@ export function LeaseRenewalDecisionFields({
         onChange={(next) => onChange(record(next))}
         disabled={disabled}
         showChangeControls={false}
+        fieldLabels={{
+          correctDecision: "I confirm this corrects the recorded decision",
+          notes: "Decision notes",
+        }}
       />
     );
   }
@@ -135,6 +153,12 @@ export function LeaseRenewalDecisionFields({
           {fields(["status", "decidedOn"])}
           {fields(["notes"])}
         </div>
+        {correcting && (
+          <>
+            <p>The previous outcome remains in the lease’s audit history.</p>
+            {fields(["correctDecision"])}
+          </>
+        )}
         {values.status === "exercised" && (
           <p className="field-hint">
             After saving, use <strong>Create renewal draft</strong> on the lease to draft the new

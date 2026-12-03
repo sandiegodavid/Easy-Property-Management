@@ -3063,6 +3063,11 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "confirmed": {
+          "default": false,
+          "title": "Confirmed",
+          "type": "boolean"
+        },
         "expectedRevision": {
           "minimum": 0,
           "title": "Expectedrevision",
@@ -3077,6 +3082,18 @@
           "format": "uuid",
           "title": "Idempotencykey",
           "type": "string"
+        },
+        "replacesLinkId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replaceslinkid"
         }
       },
       "required": [
@@ -3960,6 +3977,18 @@
           "title": "Concerntype",
           "type": "string"
         },
+        "correctionReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Correctionreason"
+        },
         "description": {
           "maxLength": 10000,
           "minLength": 1,
@@ -3982,6 +4011,18 @@
             }
           ],
           "title": "Duplicatereason"
+        },
+        "duplicateReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Duplicatereviewtoken"
         },
         "expectedRevision": {
           "maximum": 0,
@@ -4294,6 +4335,18 @@
             }
           ],
           "title": "Summary"
+        },
+        "taskReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Taskreviewtoken"
         }
       },
       "required": [
@@ -4343,6 +4396,18 @@
             }
           ],
           "title": "Summary"
+        },
+        "taskReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Taskreviewtoken"
         }
       },
       "required": [
@@ -4392,6 +4457,18 @@
             }
           ],
           "title": "Summary"
+        },
+        "taskReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Taskreviewtoken"
         }
       },
       "required": [
@@ -4441,6 +4518,18 @@
             }
           ],
           "title": "Summary"
+        },
+        "taskReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Taskreviewtoken"
         }
       },
       "required": [
@@ -4572,6 +4661,7 @@
             "lease_termination_case",
             "expense",
             "owner_rent_report",
+            "owner_concern",
             "security_deposit_deduction",
             "maintenance_issue",
             "maintenance_appointment",
@@ -4687,6 +4777,18 @@
           "format": "date",
           "title": "Throughon",
           "type": "string"
+        },
+        "trackingStartsOn": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trackingstartson"
         }
       },
       "required": [
@@ -5361,6 +5463,18 @@
           "title": "Duplicateconfirmed",
           "type": "boolean"
         },
+        "duplicateReviewToken": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Duplicatereviewtoken"
+        },
         "expectedRevision": {
           "minimum": 0,
           "title": "Expectedrevision",
@@ -5655,6 +5769,11 @@
           "const": "USD",
           "title": "Currencycode",
           "type": "string"
+        },
+        "duplicateConfirmed": {
+          "default": false,
+          "title": "Duplicateconfirmed",
+          "type": "boolean"
         },
         "expectedRevision": {
           "minimum": 0,
@@ -6431,6 +6550,18 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "approvalFingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Approvalfingerprint"
+        },
         "confirmed": {
           "title": "Confirmed",
           "type": "boolean"
@@ -6456,7 +6587,7 @@
         "idempotencyKey",
         "confirmed"
       ],
-      "title": "ConfirmInput",
+      "title": "SettlementApprovalInput",
       "type": "object"
     }
   },
@@ -7880,6 +8011,30 @@
           "title": "Participants",
           "type": "array"
         },
+        "predecessorLeaseId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Predecessorleaseid"
+        },
+        "renewalOptionId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Renewaloptionid"
+        },
         "spaceId": {
           "format": "uuid",
           "title": "Spaceid",
@@ -8258,7 +8413,7 @@
   },
   {
     "formKey": "lease.execute",
-    "title": "Execute lease",
+    "title": "Record signed lease",
     "method": "post",
     "path": "/api/leases/{lease_id}/execute",
     "sourceKind": "lease",
@@ -8457,6 +8612,118 @@
     }
   },
   {
+    "formKey": "lease.early_move_out",
+    "title": "Record early move-out",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/early-move-out",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "leaseEarlyMoveOut",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "actualMoveOutOn": {
+          "format": "date",
+          "title": "Actualmoveouton",
+          "type": "string"
+        },
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "expectedLeaseRevision": {
+          "minimum": 0,
+          "title": "Expectedleaserevision",
+          "type": "integer"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Idempotencykey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedLeaseRevision",
+        "idempotencyKey",
+        "confirmed",
+        "expectedRevision",
+        "actualMoveOutOn"
+      ],
+      "title": "EndRequest",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "lease.correct_move_out",
+    "title": "Correct move-out date",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/correct-move-out",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "leaseCorrectMoveOut",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "actualMoveOutOn": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Actualmoveouton"
+        },
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "expectedLeaseRevision": {
+          "minimum": 0,
+          "title": "Expectedleaserevision",
+          "type": "integer"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedLeaseRevision",
+        "idempotencyKey",
+        "confirmed",
+        "expectedRevision",
+        "actualMoveOutOn",
+        "reason"
+      ],
+      "title": "CorrectMoveOutRequest",
+      "type": "object"
+    }
+  },
+  {
     "formKey": "lease.correct_start_date",
     "title": "Correct start date",
     "method": "post",
@@ -8617,6 +8884,11 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "correctDecision": {
+          "default": false,
+          "title": "Correctdecision",
+          "type": "boolean"
+        },
         "expectedLeaseRevision": {
           "minimum": 0,
           "title": "Expectedleaserevision",
@@ -9093,7 +9365,8 @@
           "enum": [
             "under_review",
             "withdrawn",
-            "declined"
+            "declined",
+            "withdraw_replacement"
           ],
           "title": "Status",
           "type": "string"
@@ -9179,6 +9452,18 @@
                 "title": "Displayname",
                 "type": "string"
               },
+              "existingId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Existingid"
+              },
               "notes": {
                 "anyOf": [
                   {
@@ -9223,6 +9508,18 @@
                       ],
                       "title": "Conditionstate",
                       "type": "string"
+                    },
+                    "existingId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Existingid"
                     },
                     "isCompleted": {
                       "default": false,
@@ -9463,6 +9760,18 @@
                 "title": "Displayname",
                 "type": "string"
               },
+              "existingId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Existingid"
+              },
               "notes": {
                 "anyOf": [
                   {
@@ -9507,6 +9816,18 @@
                       ],
                       "title": "Conditionstate",
                       "type": "string"
+                    },
+                    "existingId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Existingid"
                     },
                     "isCompleted": {
                       "default": false,
@@ -9723,6 +10044,18 @@
                 "title": "Displayname",
                 "type": "string"
               },
+              "existingId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Existingid"
+              },
               "notes": {
                 "anyOf": [
                   {
@@ -9767,6 +10100,18 @@
                       ],
                       "title": "Conditionstate",
                       "type": "string"
+                    },
+                    "existingId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Existingid"
                     },
                     "isCompleted": {
                       "default": false,
@@ -10093,6 +10438,18 @@
                 "title": "Displayname",
                 "type": "string"
               },
+              "existingId": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Existingid"
+              },
               "notes": {
                 "anyOf": [
                   {
@@ -10137,6 +10494,18 @@
                       ],
                       "title": "Conditionstate",
                       "type": "string"
+                    },
+                    "existingId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Existingid"
                     },
                     "isCompleted": {
                       "default": false,
@@ -10283,6 +10652,18 @@
                     "title": "Displayname",
                     "type": "string"
                   },
+                  "existingId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Existingid"
+                  },
                   "notes": {
                     "anyOf": [
                       {
@@ -10327,6 +10708,18 @@
                           ],
                           "title": "Conditionstate",
                           "type": "string"
+                        },
+                        "existingId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Existingid"
                         },
                         "isCompleted": {
                           "default": false,

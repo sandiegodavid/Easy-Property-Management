@@ -31,7 +31,7 @@ from app.modules.finance.api.prepaid_check_router import PrepaidCheckMutationRes
 from app.modules.finance.api.deposit_router import (
     DepositMutationResponse,
     ReceiptMutationResponse as DepositReceiptMutationResponse,
-    SettlementMutationResponse,
+    SettlementMutationResult,
     DeductionLineMutationResponse,
     CreditMutationResponse,
     DeductionSourceMutationResponse,
@@ -62,9 +62,46 @@ class CommandInput(Contract):
     idempotencyKey: UUID
 
 
+class RentCoverageResponse(Contract):
+    hasPeriods: StrictBool
+    trackedFrom: date | None = None
+    coveredThrough: date | None
+    firstUncoveredOn: date | None
+    hasGaps: StrictBool
+    hasVoidedPeriods: StrictBool
+    affectedPeriodIds: list[UUID] = Field(default_factory=list)
+    scheduledCheckIds: list[UUID] = Field(default_factory=list)
+    chargesBeyondEnd: StrictInt
+    scheduledChecks: StrictInt
+
+
+class LeaseExitTermReview(Contract):
+    termId: UUID
+    responsibilityThrough: date | None
+    hasPeriods: StrictBool
+    coveredThrough: date | None
+    firstUncoveredOn: date | None
+
+
+class LeaseExitDepositReview(Contract):
+    accountId: UUID
+    settlementId: UUID | None
+    settlementStatus: Literal["draft", "approved", "completed"] | None
+
+
+class LeaseExitReview(Contract):
+    terms: list[LeaseExitTermReview]
+    chargesBeyondEnd: StrictInt
+    affectedPeriodIds: list[UUID]
+    scheduledChecks: StrictInt
+    scheduledCheckIds: list[UUID]
+    deposit: LeaseExitDepositReview | None
+
+
 class SchedulePreviewInput(Contract):
     leaseTermId: UUID
     throughOn: date
+    trackingStartsOn: date | None = None
     scheduleAnchorOn: date | None = None
     responsibilityEndsOnOverride: date | None = None
     overrideReason: str | None = Field(None, max_length=1000)
@@ -244,11 +281,30 @@ class ReceiptResponse(Contract):
     receivedByPartyId: str | None
     replacesReceiptId: str | None
     paymentBatchId: UUID | None = None
+    replacementReceiptId: UUID | None = None
+    activeReplacementReceiptId: UUID | None = None
+    pairedLateFeeReceiptId: UUID | None = None
+    pairedLateFeeAmountMinor: int | None = None
+    pairedLateFeeVoided: bool | None = None
+    prepaidCheckId: UUID | None = None
+    ownerReportIds: list[UUID] = Field(default_factory=list)
+    hasRelatedLateFeeAssessments: bool = False
     notes: str | None
     voidedAt: AwareDatetime | None
     voidReason: str | None
     createdAt: AwareDatetime
     allocations: list[AllocationResponse]
+
+
+class RentPropertyResponse(Contract):
+    id: UUID
+    displayName: str
+    archived: StrictBool
+
+
+class RentPropertyPageResponse(Contract):
+    items: list[RentPropertyResponse]
+    nextCursor: UUID | None
 
 
 class ExpectationPageResponse(Contract):
@@ -352,7 +408,7 @@ class CommandRecoveryResponse(Contract):
         | CombinedReceiptMutationResponse
         | DepositMutationResponse
         | DepositReceiptMutationResponse
-        | SettlementMutationResponse
+        | SettlementMutationResult
         | DeductionLineMutationResponse
         | CreditMutationResponse
         | DeductionSourceMutationResponse
@@ -386,6 +442,22 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             raise domain_problem(e, status_code=422, code="finance_validation") from e
         except FinanceError as e:
             raise domain_problem(e, status_code=400, code="finance_validation") from e
+
+    @router.get(
+        "/api/rent-expectation-properties",
+        response_model=RentPropertyPageResponse,
+        operation_id="listRentExpectationProperties",
+    )
+    def rent_properties(
+        pageSize: int = Query(5, ge=1, le=100),
+        cursor: UUID | None = None,
+    ):
+        ready()
+        return invoke(
+            lambda: service.properties_with_rent(
+                page_size=pageSize, after_id=str(cursor) if cursor else None
+            )
+        )
 
     @router.get(
         "/api/money/property-contexts",
@@ -422,6 +494,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                     else None,
                     data.overrideReason,
                     data.overrideConfirmed,
+                    data.trackingStartsOn.isoformat() if data.trackingStartsOn else None,
                 ),
             )
         )
@@ -446,6 +519,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                     else None,
                     data.overrideReason,
                     data.overrideConfirmed,
+                    data.trackingStartsOn.isoformat() if data.trackingStartsOn else None,
                 ),
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
@@ -460,7 +534,9 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     def expectations(
         leaseId: str | None = None,
         propertyId: str | None = None,
+        spaceId: UUID | None = None,
         status: Literal["unpaid", "partial", "paid", "voided", "open"] | None = None,
+        dueBand: Literal["today", "overdue"] | None = None,
         dueFrom: date | None = None,
         dueTo: date | None = None,
         timelinessStatus: Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"]
@@ -475,7 +551,9 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             lambda: service.list_expectations(
                 lease_id=leaseId,
                 property_id=propertyId,
+                space_id=str(spaceId) if spaceId else None,
                 status=status,
+                due_band=dueBand,
                 due_from=dueFrom.isoformat() if dueFrom else None,
                 due_to=dueTo.isoformat() if dueTo else None,
                 timeliness=timelinessStatus,
@@ -580,6 +658,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     )
     def receipts(
         leaseId: str | None = None,
+        propertyId: UUID | None = None,
+        amountMinor: int | None = Query(None, ge=1, le=9_007_199_254_740_991),
         receivedFrom: date | None = None,
         receivedTo: date | None = None,
         receivedByPartyId: str | None = None,
@@ -594,6 +674,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         return invoke(
             lambda: service.list_receipts(
                 lease_id=leaseId,
+                property_id=str(propertyId) if propertyId else None,
+                amount_minor=amountMinor,
                 received_from=receivedFrom.isoformat() if receivedFrom else None,
                 received_to=receivedTo.isoformat() if receivedTo else None,
                 received_by_party_id=receivedByPartyId,
@@ -630,6 +712,34 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                 idempotency_key=str(data.idempotencyKey),
             )
         )
+
+    @router.get(
+        "/api/leases/{lease_id}/exit-review",
+        response_model=LeaseExitReview,
+        operation_id="getLeaseExitReview",
+    )
+    def lease_exit_review(
+        lease_id: UUID,
+        leaseTermIds: list[UUID] = Query(min_length=1, max_length=100),
+        proposedRentThrough: date | None = None,
+    ):
+        ready()
+        return invoke(
+            lambda: service.lease_exit_review(
+                str(lease_id),
+                [str(term) for term in leaseTermIds],
+                proposed_rent_through=proposedRentThrough,
+            )
+        )
+
+    @router.get(
+        "/api/leases/{lease_id}/rent-coverage",
+        response_model=RentCoverageResponse,
+        operation_id="getLeaseRentCoverage",
+    )
+    def rent_coverage(lease_id: UUID, leaseTermId: UUID):
+        ready()
+        return invoke(lambda: service.rent_coverage(str(lease_id), str(leaseTermId)))
 
     @router.get(
         "/api/leases/{lease_id}/rent-ledger",

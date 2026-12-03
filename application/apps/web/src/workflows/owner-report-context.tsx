@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -110,22 +110,28 @@ export function OwnerReportContext({
             {context.data.displayName}
             {received && ` · Payment received ${formatDate(received)}`}
           </p>
-          {eligible.map((owner) => (
-            <p key={owner.id}>
-              {owner.party?.displayName ?? "Owner name unavailable"} · {formatDate(owner.startsOn)}{" "}
-              to {owner.endsOn ? formatDate(owner.endsOn) : "current"}
-              {owner.party?.archivedAt && " · Archived identity — historical selection only"}{" "}
-              {editableOwner && (
-                <button
-                  type="button"
-                  disabled={locked}
-                  onClick={() => onChange({ ...values, ownerPartyId: owner.partyId })}
-                >
-                  Use owner {owner.party?.displayName ?? owner.partyId}
-                </button>
-              )}
-            </p>
-          ))}
+          {eligible.map((owner) => {
+            const isSelected = owner.partyId === ownerId;
+            return (
+              <p key={owner.id}>
+                {owner.party?.displayName ?? "Owner name unavailable"} ·{" "}
+                {formatDate(owner.startsOn)} to{" "}
+                {owner.endsOn ? formatDate(owner.endsOn) : "current"}
+                {owner.party?.archivedAt && " · Archived identity — historical selection only"}{" "}
+                {editableOwner && (
+                  <button
+                    type="button"
+                    disabled={locked || isSelected}
+                    onClick={() => onChange({ ...values, ownerPartyId: owner.partyId })}
+                  >
+                    {isSelected
+                      ? "Selected"
+                      : `Use owner ${owner.party?.displayName ?? owner.partyId}`}
+                  </button>
+                )}
+              </p>
+            );
+          })}
           {received && (
             <p>Choose the person or business that owned the property on the payment date.</p>
           )}
@@ -188,22 +194,20 @@ export function OwnerReportContext({
 
 export function OwnerReportFilters() {
   const [params, setParams] = useSearchParams();
+  const [resetCount, setResetCount] = useState(0);
   const evidenceId = useId();
   const receiptId = useId();
+  const filterKeys = ["status", "receivedFrom", "receivedTo", "hasEvidence", "receiptLifecycle"];
+  const hasActiveFilters = filterKeys.some((key) => Boolean(params.get(key)));
   return (
     <DynamicFilterForm
+      key={`owner-report-filters:${resetCount}`}
       className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget),
           next = new URLSearchParams(params);
-        for (const key of [
-          "status",
-          "receivedFrom",
-          "receivedTo",
-          "hasEvidence",
-          "receiptLifecycle",
-        ]) {
+        for (const key of filterKeys) {
           const value = data.get(key);
           if (typeof value === "string" && value) next.set(key, value);
           else next.delete(key);
@@ -216,8 +220,14 @@ export function OwnerReportFilters() {
         Report status
         <select name="status" defaultValue={params.get("status") ?? ""}>
           <option value="">Any</option>
-          {["pending", "verified", "rejected"].map((value) => (
-            <option key={value}>{value}</option>
+          {[
+            { value: "pending", label: "Pending" },
+            { value: "verified", label: "Verified" },
+            { value: "rejected", label: "Rejected" },
+          ].map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
           ))}
         </select>
       </label>
@@ -251,6 +261,20 @@ export function OwnerReportFilters() {
           </select>
         </div>
       </MoneyMoreFilters>
+      {hasActiveFilters && (
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            const next = new URLSearchParams(params);
+            for (const key of [...filterKeys, "cursor"]) next.delete(key);
+            setResetCount((count) => count + 1);
+            setParams(next, { replace: true, preventScrollReset: true });
+          }}
+        >
+          Clear filters
+        </button>
+      )}
     </DynamicFilterForm>
   );
 }

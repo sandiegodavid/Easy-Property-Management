@@ -1362,16 +1362,14 @@ test("expired cursor retains filters; sparse pages keep totals and continuation"
     await route.fulfill({ json: { ...data, items: [], nextCursor: "expired" } });
   });
   await page.goto("/properties?q=Sparse%20Slice49");
-  await expect(page.getByText("1 matching properties", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 matching property", { exact: true })).toBeVisible();
   await expect(page.getByText("No matching records on this page.")).toBeVisible();
   await page.getByRole("button", { name: "Next page", exact: true }).click();
   await expect(page.getByText(/This view changed or its continuation expired/)).toBeVisible();
   await page.getByRole("button", { name: "Refresh results" }).click();
-  await expect(page.getByLabel("Property name or address", { exact: true })).toHaveValue(
-    "Sparse Slice49",
-  );
+  await expect(page).toHaveURL(/q=Sparse\+Slice49/);
   await expect(page).not.toHaveURL(/cursor=/);
-  await expect(page.getByText("1 matching properties", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 matching property", { exact: true })).toBeVisible();
   expect(calls).toBeLessThanOrEqual(4);
 });
 

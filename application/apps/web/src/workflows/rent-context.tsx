@@ -4,6 +4,7 @@ import type { components } from "@epm/contracts/generated";
 import { record, scalar, fieldSchema, type RequestSchema } from "@epm/contracts/workflows";
 import { readResult } from "./reads";
 import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
+import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { formatDate, formatUsd } from "../shared/presentation";
 
 type Preview = components["schemas"]["SchedulePreviewResponse"];
@@ -11,6 +12,7 @@ function scheduleRequest(values: Record<string, unknown>) {
   return {
     leaseTermId: scalar(values.leaseTermId, ""),
     throughOn: scalar(values.throughOn, ""),
+    trackingStartsOn: values.trackingStartsOn ? scalar(values.trackingStartsOn) : undefined,
     scheduleAnchorOn: values.scheduleAnchorOn ? scalar(values.scheduleAnchorOn) : undefined,
     responsibilityEndsOnOverride: values.responsibilityEndsOnOverride
       ? scalar(values.responsibilityEndsOnOverride)
@@ -99,12 +101,16 @@ export function RentScheduleContext({
     .find((term) => term.id === values.leaseTermId);
   const suggestion = term && rentScheduleSuggestedAnchor(term);
   return (
-    <section aria-label="Rent schedule preview">
+    <section className="tidy-form-section" aria-label="Rent schedule preview">
       <h3>Review the rent schedule</h3>
       {term && (
         <MoneyFacts
-          value={term}
+          value={{
+            ...term,
+            endsOn: term.endsOn ? (leaseLastCoveredOn(scalar(term.endsOn)) ?? term.endsOn) : null,
+          }}
           fields={["effectiveOn", "endsOn", "baseRentMinor", "paymentFrequency", "paymentDueDay"]}
+          labels={{ endsOn: "Lease end date" }}
         />
       )}
       {suggestion && !values.scheduleAnchorOn && (

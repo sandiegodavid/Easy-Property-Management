@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from hashlib import sha256
 import json
-from pathlib import Path
 import shutil
 import socket
 import tempfile
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
-import pytest
 from sqlalchemy import text
 
 from app.bootstrap.api import create_app
@@ -40,6 +40,7 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
 from app.modules.hosted_access.infrastructure.source_lifecycle import FREE_V1_USABLE_BYTES
 from app.modules.hosted_access.infrastructure.source_sessions import observation_hash
 from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+from app.modules.operator.api.product_feedback import HostedFeedback
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
 from app.platform.hosted_contracts.values import WorkspaceScope
@@ -344,6 +345,37 @@ def test_nightly_assessment_status_requires_own_hosted_session(hosted_app):
                 "completedAt": "2026-11-29T00:00:00Z",
             }
         }
+
+
+def test_product_feedback_uses_hosted_session_and_csrf(request, monkeypatch):
+    monkeypatch.setenv(
+        "EPM_FEEDBACK_SCRIPT_URL", "https://script.google.com/macros/s/synthetic/exec"
+    )
+    monkeypatch.setenv("EPM_FEEDBACK_SIGNING_KEY", "x" * 40)
+    hosted = request.getfixturevalue("hosted_app")
+    accepted = []
+
+    def record(delivery, body, actor):
+        accepted.append((delivery.support_contact, body.message, actor))
+        return "synthetic-feedback"
+
+    monkeypatch.setattr(HostedFeedback, "submit", record)
+    path = "/api/operator/feedback"
+    body = {"submissionId": str(uuid4()), "category": "other", "message": "Synthetic report"}
+    with TestClient(hosted["app"], base_url=ORIGIN) as client:
+        assert client.get(path).status_code == 401
+        assert (
+            client.post(path, json=body, headers=_headers(COOKIE_A, "invalid")).status_code == 401
+        )
+        assert not accepted
+        assert client.get(path, headers=_headers(COOKIE_A, CSRF_A)).json() == {
+            "enabled": True,
+            "inviteRequestUrl": None,
+        }
+        response = client.post(path, json=body, headers=_headers(COOKIE_A, CSRF_A))
+        assert response.status_code == 202, response.text
+        assert response.json() == {"feedbackId": "synthetic-feedback"}
+    assert accepted == [("support@epmdemo.xyz", "Synthetic report", OPERATOR_ID)]
 
 
 def test_two_device_portfolio_settings_and_forbidden_routes(hosted_app):

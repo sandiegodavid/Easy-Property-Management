@@ -3,6 +3,7 @@ import { record, scalar } from "@epm/contracts/workflows";
 import { formatDate } from "../shared/presentation";
 import { formatScheduledTime } from "../shared/home-time";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { label } from "./fields";
 import { depositDraftTotals, depositSettlementState } from "./deposit-settlement-state";
 import { cents, MoneyFacts } from "./money-presentation";
@@ -24,7 +25,12 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
       ? deduction.evidence
           .map(record)
           .filter((file) => !file.archivedAt)
-          .map((file) => ({ id: scalar(file.linkId), name: scalar(file.originalName) }))
+          .map((file) => ({
+            id: scalar(file.linkId),
+            name: file.available
+              ? scalar(file.originalName)
+              : `${scalar(file.originalName)} (file unavailable)`,
+          }))
       : []),
   ];
   const evidence = deductions.flatMap((deduction) =>
@@ -39,6 +45,8 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
   const proposed = draftTotals?.proposed === undefined ? undefined : cents(draftTotals.proposed);
   const leaseEnd = leaseLastCoveredOn(scalar(settlement.leaseEndsOn) || null);
   const versionDate = scalar(settlement.approvedAt || settlement.updatedAt);
+  const activityAsOf = scalar(settlement.accountActivityAsOf);
+  const zone = scalar(settlement.propertyTimeZone) || undefined;
   const outsideApproval = lines("receiptsOutsideApproval");
   return (
     <details className="record-detail-panel">
@@ -70,6 +78,7 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
         <p>
           {label(scalar(settlement.status))} settlement
           {settlement.replacesSettlementId ? " · Replacement" : ""}
+          {settlement.replacedBySettlementId ? " · Superseded by a replacement" : ""}
         </p>
         <dl className="ui-facts">
           <div>
@@ -90,9 +99,7 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
           <div>
             <dt>{settlement.approvedAt ? "Version approved" : "Version last updated"}</dt>
             <dd>
-              <time dateTime={versionDate}>
-                {formatScheduledTime(versionDate, scalar(settlement.propertyTimeZone) || undefined)}
-              </time>
+              <time dateTime={versionDate}>{formatScheduledTime(versionDate, zone)}</time>
             </dd>
           </div>
           <div>
@@ -100,6 +107,13 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             <dd>{formatDate(scalar(settlement.settlementDueOn))}</dd>
           </div>
         </dl>
+        <h4>
+          {draft
+            ? "Draft calculation"
+            : settlement.approvedAt
+              ? "Calculation recorded at approval"
+              : "Voided before approval"}
+        </h4>
         <MoneyFacts
           value={{ ...settlement, proposed }}
           fields={
@@ -114,19 +128,6 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             refundDue: "Approved refund",
           }}
         />
-        {balance !== undefined && settlement.status !== "voided" && (
-          <MoneyFacts
-            value={{ balance: cents(draft || balance >= 0n ? balance : -balance) }}
-            fields={["balance"]}
-            labels={{
-              balance: draft
-                ? "Proposed balance after recorded refunds"
-                : balance >= 0n
-                  ? "Refund still due"
-                  : "Refunded over approval",
-            }}
-          />
-        )}
         {lines("includedReceipts").length > 0 && (
           <>
             <h4>
@@ -146,7 +147,6 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
         {[
           ["credits", "Credits"],
           ["deductions", "Deductions"],
-          ["refunds", "Recorded refunds"],
         ].map(([key, heading]) => {
           const entries = lines(key).filter((item) => !item.voidedAt);
           if (!entries.length) return null;
@@ -160,10 +160,7 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
                     : [];
                 return (
                   <div key={scalar(item.id)}>
-                    <MoneyFacts
-                      value={item}
-                      fields={key === "refunds" ? ["paidOn", "amount"] : ["description", "amount"]}
-                    />
+                    <MoneyFacts value={item} fields={["description", "amount"]} />
                     {references.length > 0 && (
                       <>
                         <p>Evidence references for {scalar(item.description)}</p>
@@ -180,24 +177,69 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             </section>
           );
         })}
-        {outsideApproval.length > 0 && (
-          <section aria-label="Receipts outside this approval">
-            <h4>Receipts outside this approval</h4>
-            <p>These recorded receipts are separate from the approved refund calculation.</p>
+        <section aria-label="Deposit account activity">
+          <h4>Deposit account activity</h4>
+          {activityAsOf && (
+            <p>
+              As of <time dateTime={activityAsOf}>{formatScheduledTime(activityAsOf, zone)}</time>
+            </p>
+          )}
+          {balance !== undefined && settlement.status !== "voided" && (
             <MoneyFacts
-              value={{ receiptsOutsideApprovalTotal: settlement.unsettledReceiptAmount }}
-              fields={["receiptsOutsideApprovalTotal"]}
-              labels={{ receiptsOutsideApprovalTotal: "Total outside this approval" }}
+              value={{ balance: cents(draft || balance >= 0n ? balance : -balance) }}
+              fields={["balance"]}
+              labels={{
+                balance: draft
+                  ? "Proposed balance after recorded refunds"
+                  : balance >= 0n
+                    ? "Refund still due"
+                    : "Refunded over approval",
+              }}
             />
-            {outsideApproval.map((receipt) => (
-              <MoneyFacts
-                key={scalar(receipt.id)}
-                value={receipt}
-                fields={["receivedOn", "payer", "amount"]}
-              />
+          )}
+          <h5>Recorded refunds across this account</h5>
+          {lines("refunds")
+            .filter((item) => !item.voidedAt)
+            .map((refund) => (
+              <div key={scalar(refund.id)}>
+                <MoneyFacts
+                  value={refund}
+                  fields={["paidOn", "amount", "recipientName"]}
+                  labels={{ recipientName: "Refunded to" }}
+                />
+                {refund.authorizedBySettlementId === settlement.id ? (
+                  <p>Authorized by this settlement</p>
+                ) : (
+                  <p>
+                    Authorized by{" "}
+                    <Link
+                      to={`/money?record=settlement&id=${scalar(refund.authorizedBySettlementId)}`}
+                    >
+                      another settlement
+                    </Link>
+                  </p>
+                )}
+              </div>
             ))}
-          </section>
-        )}
+          {outsideApproval.length > 0 && (
+            <section aria-label="Receipts outside this approval">
+              <h4>Receipts outside this approval</h4>
+              <p>These recorded receipts are separate from the approved refund calculation.</p>
+              <MoneyFacts
+                value={{ receiptsOutsideApprovalTotal: settlement.unsettledReceiptAmount }}
+                fields={["receiptsOutsideApprovalTotal"]}
+                labels={{ receiptsOutsideApprovalTotal: "Total outside this approval" }}
+              />
+              {outsideApproval.map((receipt) => (
+                <MoneyFacts
+                  key={scalar(receipt.id)}
+                  value={receipt}
+                  fields={["receivedOn", "payer", "amount"]}
+                />
+              ))}
+            </section>
+          )}
+        </section>
       </section>
       <button type="button" onClick={() => window.print()}>
         Print deposit statement

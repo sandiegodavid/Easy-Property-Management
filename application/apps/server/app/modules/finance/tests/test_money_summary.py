@@ -440,6 +440,48 @@ class MoneySummaryTests(unittest.TestCase):
             event.remove(engine, "before_cursor_execute", capture)
         return result, statements
 
+    def test_current_balance_totals_match_open_rent_and_are_independent_of_period(self):
+        self.record_sources(False)
+        query = replace(self.query, property_ids=(self.property_id,), page_size=1)
+        report, queries = self.count_queries(lambda: self.reader.outstanding_totals(query))
+        expected = self.finance.list_expectations(property_id=self.property_id, status="open")
+        open_rent = sum(row["outstandingAmountMinor"] for row in expected["items"])
+        self.assertGreater(open_rent, 0)
+        self.assertEqual(
+            report["balances"]["rent"],
+            {"amount": f"{Decimal(open_rent) / 100:.2f}", "count": len(expected["items"])},
+        )
+        self.assertEqual(report["balances"]["overdue"], report["balances"]["rent"])
+        self.assertEqual(report["balances"]["due_today"], {"amount": "0.00", "count": 0})
+        self.assertEqual(report["balances"]["fees"], {"amount": "0.00", "count": 0})
+        self.assertEqual(
+            self.reader.outstanding_totals(replace(query, from_on="2026-01-02")), report
+        )
+        self.assertLessEqual(len(queries), 5)
+        self.reader.now = lambda: datetime(2026, 1, 1, 6, tzinfo=UTC)
+        self.assertEqual(
+            self.reader.outstanding_totals(query)["balances"]["rent"],
+            {"amount": "0.00", "count": 0},
+        )
+        self.reader.now = lambda: datetime(2026, 1, 1, 12, tzinfo=UTC)
+        self.assertEqual(
+            self.reader.outstanding_totals(query)["balances"]["due_today"],
+            {"amount": "400.00", "count": 1},
+        )
+
+    def test_deposit_account_view_counts_match_filtered_rows(self):
+        self.record_sources()
+        query = replace(self.query, property_ids=(self.property_id,), page_size=1)
+        accounts = self.reader.deposit_accounts(query)
+        self.assertEqual(accounts.matching_total, 1)
+        self.assertEqual(self.reader.deposit_accounts(query, "negative").matching_total, 0)
+        refunds = self.reader.deposit_accounts(query, "refund_due")
+        self.assertEqual(refunds.matching_total, 1)
+        self.assertEqual(refunds.items[0].approved_refund_remaining, "500.00")
+        unresolved = self.reader.deposit_accounts(query, "unresolved")
+        self.assertEqual(unresolved.matching_total, accounts.totals.unresolved_account_count)
+        self.assertTrue(all(item.unresolved for item in unresolved.items))
+
     def test_reconciliation_and_every_metric_has_exact_contributions(self):
         self.record_sources()
         january = self.reader.summary(self.query)

@@ -131,54 +131,55 @@ test("Task summary panels distinguish undated and all-day deadlines without bool
       }
   }
 });
-test("Task, conversation and owner concern directories show readable responsive cards", async ({
-  page,
-}) => {
-  const timestamp = "2026-10-21T14:30:00Z";
-  const cases = [
-    {
-      path: "/tasks",
-      api: "/api/tasks",
-      item: {
-        title: "Arrange boiler service",
-        status: "in_progress",
-        priority: "high",
-        dueAtUtc: timestamp,
-        relatedLabel: "Alder House",
-      },
+const workCardTimestamp = "2026-10-21T14:30:00Z";
+const workCardCases = [
+  {
+    directory: "Task",
+    path: "/tasks",
+    api: "/api/tasks",
+    item: {
       title: "Arrange boiler service",
-      labels: ["In progress", "High", "Alder House"],
+      status: "in_progress",
+      priority: "high",
+      dueAtUtc: workCardTimestamp,
+      relatedLabel: "Alder House",
     },
-    {
-      path: "/conversations",
-      api: "/api/communications",
-      item: {
-        subject: "Service appointment confirmed",
-        status: "recorded",
-        channel: "in_person",
-        direction: "inbound",
-        occurredAtUtc: timestamp,
-      },
-      title: "Service appointment confirmed",
-      labels: ["Recorded", "In person", "Inbound"],
+    title: "Arrange boiler service",
+    labels: ["In progress", "High", "Alder House"],
+  },
+  {
+    directory: "Conversation",
+    path: "/conversations",
+    api: "/api/communications",
+    item: {
+      subject: "Service appointment confirmed",
+      status: "recorded",
+      channel: "in_person",
+      direction: "inbound",
+      occurredAtUtc: workCardTimestamp,
     },
-    {
-      path: "/maintenance?tab=concerns",
-      api: "/api/owner-concerns",
-      item: {
-        summary: "Owner requests an update",
-        status: "in_progress",
-        priority: "normal",
-        concernType: "general_rental",
-        propertyDisplayNameSnapshot: "Alder House",
-        ownerDisplayNameSnapshot: "Alex Owner",
-        raisedAtUtc: timestamp,
-      },
-      title: "Owner requests an update",
-      labels: ["In progress", "General rental", "Alder House", "Alex Owner"],
+    title: "Service appointment confirmed",
+    labels: ["Recorded", "In person", "Inbound"],
+  },
+  {
+    directory: "Owner concern",
+    path: "/maintenance?tab=concerns",
+    api: "/api/owner-concerns",
+    item: {
+      summary: "Owner requests an update",
+      status: "in_progress",
+      priority: "normal",
+      concernType: "general_rental",
+      propertyDisplayNameSnapshot: "Alder House",
+      ownerDisplayNameSnapshot: "Alex Owner",
+      raisedAtUtc: workCardTimestamp,
     },
-  ];
-  for (const entry of cases) {
+    title: "Owner requests an update",
+    labels: ["In progress", "General rental", "Alder House", "Alex Owner"],
+  },
+];
+for (const entry of workCardCases) {
+  test(`${entry.directory} directory shows readable responsive cards`, async ({ page }) => {
     await page.route(`**${entry.api}?*`, (route) =>
       route.fulfill({
         json: {
@@ -193,14 +194,20 @@ test("Task, conversation and owner concern directories show readable responsive 
       .filter({ has: page.getByRole("link", { name: entry.title, exact: true }) });
     await expect(card).toBeVisible();
     for (const text of entry.labels) await expect(card).toContainText(text);
-    await expect(card).not.toContainText(timestamp);
+    await expect(card).not.toContainText(workCardTimestamp);
     await expect(card).not.toContainText("in_progress");
     for (const theme of ["light", "dark"]) {
       await page.evaluate((value) => (document.documentElement.dataset.theme = value), theme);
       await page.setViewportSize({ width: 390, height: 900 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-        true,
+      const overflow = await page.evaluate(() =>
+        document.documentElement.scrollWidth > innerWidth
+          ? Array.from(document.querySelectorAll<HTMLElement>("main *"))
+              .filter((item) => item.getBoundingClientRect().right > innerWidth + 1)
+              .map((item) => item.className || item.tagName)
+              .slice(0, 15)
+          : [],
       );
+      expect(overflow, `Directory layout at ${entry.path} (${theme})`).toEqual([]);
     }
     if (entry.path === "/tasks") {
       await card.getByText("Task details and completion", { exact: true }).click();
@@ -208,12 +215,15 @@ test("Task, conversation and owner concern directories show readable responsive 
         card.getByRole("checkbox", { name: "Complete Task: Arrange boiler service" }),
       ).toBeVisible();
     }
-  }
-});
+  });
+}
 async function checkCreateLayout(page: Page, info: TestInfo, name: string) {
   const form = page.locator(".maintenance-create-command");
   await expect(
-    form.getByRole("heading", { name: "Property and people", exact: true }),
+    form.getByRole(name === "concern-create" ? "group" : "heading", {
+      name: "Property and people",
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(form.getByText("Not recorded", { exact: true })).toHaveCount(0);
   await expect(form.getByText("Displayed source revision:", { exact: false })).not.toBeVisible();
@@ -1030,7 +1040,7 @@ test("Waiting reschedule lost response recovers one overdue follow-up without re
     expect(response.ok()).toBe(true);
     await route.abort();
   });
-  await page.getByRole("button", { name: "Save reschedule follow-up", exact: true }).click();
+  await page.getByRole("button", { name: "Reschedule follow-up", exact: true }).click();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   const current = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`);
@@ -1199,7 +1209,7 @@ test("Task row completion requires confirmation and terminal history shows the r
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
     "open",
   );
-  await page.getByRole("button", { name: "Save complete task", exact: true }).click();
+  await page.getByRole("button", { name: "Complete task", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByLabel("I confirm this lifecycle change").check();
   await page.getByLabel("Outcome note", { exact: true }).fill("Confirmed response received");
@@ -1700,10 +1710,10 @@ test("operational cost replacement and paid Expense association never copy or cr
   expect(current.expenseLinks).toHaveLength(0);
   await openAction(page, "maintenance.cost.void", f.issue.id, original.id);
   await page.getByLabel("Reason (required)").fill("Revised estimate, not a payment");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Void cost context");
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
-  await page.getByRole("link", { name: "Replace cost context", exact: true }).click();
+  await page.getByRole("button", { name: "Replace cost note", exact: true }).click();
   await expect(page.getByLabel("Context kind (required)")).toHaveValue("operator_estimate");
   await page.getByLabel("Amount (USD) (required)").fill("175.00");
   await save(page, "Record cost context");
@@ -1722,10 +1732,17 @@ test("operational cost replacement and paid Expense association never copy or cr
     currencyCode: "USD",
     description: "Confirmed paid repair",
   });
-  await openAction(page, "maintenance.expense.link", f.issue.id);
+  await page.goto(`/maintenance?workflow=maintenance.expense.link&target=${f.issue.id}`);
   await expect(page.getByText("About this action", { exact: true })).toHaveCount(0);
-  await expect(page.getByText(/Each expense can be linked to one issue/)).toBeVisible();
-  await page.getByLabel("Paid expense (required)").selectOption(paid.id);
+  await page.getByRole("button", { name: "Link existing expense", exact: true }).click();
+  await expect(page.getByText(/Shows unlinked, active expenses/)).toBeVisible();
+  await page
+    .getByRole("searchbox", { name: "Search by payee or description" })
+    .fill("Paid repair worker");
+  await page.getByRole("textbox", { name: "Amount (USD)", exact: true }).fill("120.00");
+  await page
+    .getByRole("combobox", { name: "Expense (required)", exact: true })
+    .selectOption(paid.id);
   await save(page, "Link paid expense");
   current = await get<Schemas["IssueResponse"]>(request, `/api/maintenance-issues/${f.issue.id}`);
   expect(current.costContexts).toHaveLength(2);
@@ -1740,7 +1757,7 @@ test("operational cost replacement and paid Expense association never copy or cr
   });
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   const costCards = page
-    .getByRole("region", { name: "Estimates and cost notes", exact: true })
+    .getByRole("region", { name: "Budget & cost notes", exact: true })
     .locator(".issue-child-card");
   await expect(
     costCards.getByRole("heading", { name: "Rough repair estimate", exact: true }),
@@ -1753,9 +1770,12 @@ test("operational cost replacement and paid Expense association never copy or cr
   ).toBeVisible();
   await expect(expenseCard).toContainText("USD 120.00");
   expect(expenseDetailReads).toEqual([]);
+  await expenseCard.getByText("Payment details", { exact: true }).click();
+  await expect(expenseCard).toContainText("Confirmed paid repair");
+  expect(expenseDetailReads).toHaveLength(1);
   await openAction(page, "maintenance.expense.archive", f.issue.id, current.expenseLinks[0].id);
   await page.getByLabel("Reason (required)").fill("Wrong issue association, retain paid spending");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Archive expense association");
   const unchanged = await get<Schemas["ExpenseResponse"]>(request, `/api/expenses/${paid.id}`);
   expect(unchanged.amount).toBe("120.00");
@@ -1976,7 +1996,7 @@ test("Journal correction retains evidence and reconciles a lost completion respo
     .getByLabel("Reason (required)")
     .fill("Keep original evidence only in contextual history");
   await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByRole("button", { name: "Save archive evidence link", exact: true }).click();
+  await page.getByRole("button", { name: "Archive evidence link", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await expect(
@@ -2358,7 +2378,7 @@ test("Owner concerns are discoverable from Owners and Maintenance with owner-pre
   await expect(
     concerns.getByText("Concern discoverability example", { exact: true }),
   ).toBeVisible();
-  await concerns.getByRole("link", { name: "View all concerns", exact: true }).click();
+  await concerns.getByRole("link", { name: "View owner concerns", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`tab=concerns&ownerId=${ownerId}`));
   await expect(page.getByRole("link", { name: /Concern discoverability example/ })).toHaveAttribute(
     "href",
@@ -2407,8 +2427,9 @@ test("concern filter order and conditional suite and lease controls follow the s
   const period = form.getByRole("combobox", { name: "Lease period", exact: true });
   await expect(suite).toHaveCount(0);
   await expect(period).toHaveCount(0);
-  await form.getByLabel("Property", { exact: true }).fill(office.displayName);
-  await form.getByRole("button", { name: office.displayName, exact: true }).click();
+  await form
+    .getByRole("combobox", { name: "Property", exact: true })
+    .selectOption({ label: office.displayName });
   await expect(suite).toBeVisible();
   await expect(form.getByRole("button", { name: /^Clear (property|owner|tenant)$/ })).toHaveCount(
     0,
@@ -2418,14 +2439,14 @@ test("concern filter order and conditional suite and lease controls follow the s
       .locator('input[type="search"], select')
       .evaluateAll((controls) =>
         controls
-          .slice(0, 4)
+          .slice(2, 6)
           .map((control) =>
             control instanceof HTMLSelectElement
               ? control.name
               : (control as HTMLInputElement).labels?.[0]?.textContent?.trim(),
           ),
       ),
-  ).toEqual(["Owner", "Property", "spaceId", "concernType"]);
+  ).toEqual(["Owner", "propertyId", "spaceId", "concernType"]);
   await suite.selectOption(office.spaces[1].id);
   await expect(page).toHaveURL(new RegExp(`spaceId=${office.spaces[1].id}`));
   const type = form.getByRole("combobox", { name: "Concern type", exact: true });
@@ -2455,11 +2476,12 @@ test("concern filter order and conditional suite and lease controls follow the s
     await type.selectOption(value);
     await expect(period).toHaveCount(0);
   }
-  await form.getByLabel("Property", { exact: true }).fill(residential.displayName);
-  await form.getByRole("button", { name: residential.displayName, exact: true }).click();
+  await form
+    .getByRole("combobox", { name: "Property", exact: true })
+    .selectOption({ label: residential.displayName });
   await expect(suite).toHaveCount(0);
   await expect(page).not.toHaveURL(/spaceId=/);
-  await form.getByLabel("Property", { exact: true }).fill("");
+  await form.getByRole("combobox", { name: "Property", exact: true }).selectOption("");
   await expect(page).not.toHaveURL(/propertyId=/);
   await expect(form.getByLabel("Property", { exact: true })).toHaveValue("");
 });
@@ -2502,13 +2524,29 @@ test("concern filters use names and bounded owner-property lease periods", async
     });
     leaseIds.add(lease.id);
   }
+  // Use the real paginated directory with eligible lease states for this picker test.
+  await page.route("**/api/leases/directory?*", async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const directory = (await response.json()) as { items: { id: string; status: string }[] };
+    await route.fulfill({
+      response,
+      json: {
+        ...directory,
+        items: directory.items.map((item) =>
+          leaseIds.has(item.id) ? { ...item, status: "executed" } : item,
+        ),
+      },
+    });
+  });
   await page.goto("/maintenance?tab=concerns");
   const filters = page.getByRole("form", { name: "Owner concern filters" });
   await expect(
     filters.getByText(/Property ID|Owner identity ID|Concern Space ID|Concern Tenant ID/),
   ).toHaveCount(0);
-  await filters.getByLabel("Property", { exact: true }).fill(property.displayName);
-  await filters.getByRole("button", { name: property.displayName, exact: true }).click();
+  await filters
+    .getByRole("combobox", { name: "Property", exact: true })
+    .selectOption({ label: property.displayName });
   await expect(page).toHaveURL(new RegExp(`propertyId=${property.id}`));
   await filters.getByLabel("Owner", { exact: true }).fill(ownerName);
   await filters.getByRole("button", { name: ownerName, exact: true }).click();
@@ -2549,17 +2587,19 @@ test("concern filters use names and bounded owner-property lease periods", async
   expect(new Set([...firstPage, last])).toEqual(leaseIds);
   await periods.selectOption(last);
   await expect(page).toHaveURL(new RegExp(`leaseId=${last}`));
-  await filters.getByLabel("Tenant", { exact: true }).fill(tenant.displayName);
-  await filters.getByRole("button", { name: tenant.displayName, exact: true }).click();
+  await filters.getByText("More filters", { exact: true }).click();
+  await filters.getByRole("combobox", { name: "Tenant", exact: true }).selectOption(tenant.id);
   await expect(page).toHaveURL(new RegExp(`tenantPartyId=${tenant.id}`));
   await page.reload();
   await expect(filters.getByLabel("Owner", { exact: true })).toHaveValue(ownerName);
-  await expect(filters.getByLabel("Tenant", { exact: true })).toHaveValue(tenant.displayName);
+  await expect(filters.getByRole("combobox", { name: "Tenant", exact: true })).toHaveValue(
+    tenant.id,
+  );
   await expect(periods).toHaveValue(last!);
   await expect(
     filters.getByRole("button", { name: /^Clear (property|owner|tenant)$/ }),
   ).toHaveCount(0);
-  await filters.getByLabel("Tenant", { exact: true }).fill("");
+  await filters.getByRole("combobox", { name: "Tenant", exact: true }).selectOption("");
   await expect(page).not.toHaveURL(/tenantPartyId=/);
   await expect(periods).toHaveValue(last!);
   const overviewRoute = `**/api/operator/owners/${ownerId}/overview?*`;
@@ -2586,6 +2626,7 @@ test("concern filters use names and bounded owner-property lease periods", async
     .getByRole("button", { name: other.ownerships[0].party!.displayName, exact: true })
     .click();
   await expect(page).not.toHaveURL(/leaseId=|tenantPartyId=/);
+  await expect(filters.getByLabel("Property", { exact: true })).toHaveValue(property.id);
   await expect(periods.locator("option")).toHaveCount(1);
   await expect(
     filters.getByText("No matching lease periods on this page.", { exact: true }),
@@ -2622,10 +2663,37 @@ test("Owner concern resolution preserves claim context and independent follow-up
   await page.getByLabel("Title (required)").fill("Reply to Owner");
   await save(page, "Create concern follow-up");
   await page.goto(`/maintenance?record=concern&id=${value.id}`);
-  await page.getByRole("button", { name: "Resolve owner concern", exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "Concern actions", exact: true })
+    .selectOption("owner_concern.resolved");
+  await expect(
+    page.getByText("These related tasks stay open when you close the concern."),
+  ).toBeVisible();
   await expect(page.getByText(/Summarize how you addressed the concern/)).toBeVisible();
-  await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByLabel("Summary", { exact: true }).fill("Explained repair timing");
+  await page.getByRole("checkbox", { name: "I confirm this concern is resolved" }).check();
+  await page
+    .getByRole("textbox", { name: "How was this concern resolved?", exact: true })
+    .fill("Explained repair timing");
+  const before = await get<Schemas["ConcernResponse"]>(request, `/api/owner-concerns/${value.id}`);
+  await post(request, `/api/owner-concerns/${value.id}/follow-ups`, {
+    expectedRevision: before.revision,
+    idempotencyKey: crypto.randomUUID(),
+    title: "New follow-up opened elsewhere",
+  });
+  await page.getByRole("group", { name: "Form actions" }).locator('button[type="submit"]').click();
+  await expect(page.getByRole("alert")).toContainText("Follow-up tasks changed.");
+  await page.getByRole("button", { name: "Review latest concern", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Keep my edits with this reviewed revision", exact: true })
+    .click();
+  await expect(
+    page.getByRole("checkbox", { name: "I confirm this concern is resolved" }),
+  ).not.toBeChecked();
+  await expect(page.getByText("2 open tasks", { exact: false })).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "How was this concern resolved?", exact: true }),
+  ).toHaveValue("Explained repair timing");
+  await page.getByRole("checkbox", { name: "I confirm this concern is resolved" }).check();
   await save(page, "Resolve owner concern");
   const current = await get<Schemas["ConcernResponse"]>(request, `/api/owner-concerns/${value.id}`);
   expect(current.status).toBe("resolved");
@@ -2636,6 +2704,25 @@ test("Owner concern resolution preserves claim context and independent follow-up
     })
     .click();
   await expect(page.getByRole("link", { name: "Owner context" })).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Concern actions", exact: true })
+    .selectOption("owner_concern.open");
+  await page.getByRole("checkbox", { name: "I confirm this concern should be reopened" }).check();
+  await page
+    .getByRole("textbox", { name: "Reason for reopening", exact: true })
+    .fill("Owner asked for a second update");
+  await save(page, "Reopen owner concern");
+  await expect(
+    page.getByText("Reason for reopening: Owner asked for a second update"),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Back to owner concern", exact: true }).click();
+  await page.getByText("History", { exact: true }).click();
+  await expect(
+    page.locator(".property-history-reason").filter({ hasText: "Owner asked for a second update" }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".property-history-reason").filter({ hasText: "Explained repair timing" }),
+  ).toBeVisible();
 });
 
 test("Work directory failures remain unavailable while Task summary can succeed", async ({
@@ -2714,7 +2801,7 @@ test("Child from another issue cannot be mutated through a forged context", asyn
   );
   await openAction(page, "maintenance.appointment.finish", b.issue.id, appointment.id);
   await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByRole("button", { name: "Save finish appointment", exact: true }).click();
+  await page.getByRole("button", { name: "Finish appointment", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("does not belong");
   expect(
     (await get<Schemas["IssueResponse"]>(request, `/api/maintenance-issues/${a.issue.id}`))
@@ -2906,21 +2993,169 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
   expect(current.tasks).toHaveLength(0);
 });
 
+test("Owner concern intake from a conversation preserves the source and narrative", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const ownerId = property.ownerships[0].partyId!;
+  const conversation = await post<Schemas["CommunicationReceiptResponse"]>(
+    request,
+    "/api/communications",
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      direction: "inbound",
+      channel: "phone",
+      subject: "Owner called about the rental",
+      body: "Original conversation",
+      record: true,
+      participants: [{ partyId: ownerId, role: "sender" }],
+      links: [{ entityType: "space", entityId: property.spaces[0].id }],
+    },
+  );
+  await page.goto(`/conversations?record=communication&id=${conversation.id}`);
+  await page.getByRole("link", { name: "Record owner concern", exact: true }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Property (required)", exact: true }),
+  ).toHaveValue(property.id);
+  await expect(page.getByRole("combobox", { name: "Owner (required)", exact: true })).toHaveValue(
+    ownerId,
+  );
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("lease");
+  await expect(
+    page.getByRole("combobox", { name: "Lease period (required)", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("textbox", { name: "Summary (required)", exact: true })
+    .fill("Question from phone call");
+  await page
+    .getByRole("textbox", { name: "Description (required)", exact: true })
+    .fill("Please review the rental.");
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("general_rental");
+  await expect(
+    page.getByRole("textbox", { name: "Description (required)", exact: true }),
+  ).toHaveValue("Please review the rental.");
+  await expect(
+    page.getByRole("combobox", { name: "Lease period (required)", exact: true }),
+  ).toHaveCount(0);
+  await page.getByText("Follow-up and additional context", { exact: true }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Originating conversation (optional)", exact: true }),
+  ).toHaveValue(conversation.id);
+  await save(page, "Record owner concern");
+  await expect(page.getByRole("heading", { name: "Owner concern recorded" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to owner concern", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Originating conversation", exact: true }),
+  ).toHaveAttribute("href", `/conversations?record=communication&id=${conversation.id}`);
+});
+
+test("Owner concerns queue combines active, waiting, search and closed views", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const create = async (summary: string) => {
+    const data = {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      ownerPartyId: property.ownerships[0].partyId,
+      propertyId: property.id,
+      concernType: "general_rental",
+      summary,
+      description: "Queue test concern",
+    };
+    const initial = await request.post("/api/owner-concerns", { data });
+    if (initial.ok()) return (await initial.json()) as Schemas["ConcernMutationResponse"];
+    expect(initial.status()).toBe(409);
+    const review = (await initial.json()) as { detail: { code: string; reviewToken: string } };
+    expect(review.detail.code).toBe("duplicate_review_required");
+    return post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+      ...data,
+      duplicateConfirmed: true,
+      duplicateReviewToken: review.detail.reviewToken,
+      duplicateReason: "Distinct queue fixtures",
+    });
+  };
+  const waiting = await create("Waiting for painter");
+  const closed = await create("Closed lighting inquiry");
+  await create("Review window quote");
+  await post(request, `/api/owner-concerns/${closed.id}/dismiss`, {
+    expectedRevision: closed.revision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    summary: "Owner withdrew the request",
+  });
+  const followUp = await post<Schemas["ConcernMutationResponse"]>(
+    request,
+    `/api/owner-concerns/${waiting.id}/follow-ups`,
+    {
+      expectedRevision: waiting.revision,
+      idempotencyKey: crypto.randomUUID(),
+      title: "Call painter",
+      priority: "normal",
+    },
+  );
+  await openAction(page, "task.waiting.set", followUp.followUpTask!.id);
+  await page.getByLabel("Waiting for kind").selectOption("organization");
+  await page.getByLabel("Waiting for label").fill("Painter");
+  await save(page, "Set waiting context");
+  const taskHref = `/tasks?record=task&id=${followUp.followUpTask!.id}`;
+  await page.goto(`/home/collections/waiting?propertyId=${property.id}`);
+  await expect(
+    page.getByRole("link", { name: "View follow-up task", exact: true }),
+  ).toHaveAttribute("href", taskHref);
+  await page.goto(`/maintenance?tab=concerns&propertyId=${property.id}`);
+  await expect(page.getByRole("link", { name: /Waiting for painter/ })).toBeVisible();
+  await expect(page.getByText(/Call painter · No due date/)).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "View follow-up task", exact: true }),
+  ).toHaveAttribute("href", taskHref);
+  await expect(page.getByRole("link", { name: /Closed lighting inquiry/ })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("waiting");
+  await expect(page.getByRole("link", { name: /Waiting for painter/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Review window quote/ })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("needs_action");
+  await expect(page.getByRole("link", { name: /Review window quote/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Waiting for painter/ })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Show", exact: true }).selectOption("all");
+  await page.getByLabel("Search concern subjects").fill("lighting");
+  await expect(page.getByRole("link", { name: /Closed lighting inquiry/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Review window quote/ })).toHaveCount(0);
+});
+
+async function chooseConcernProperty(page: Page, name: string) {
+  await page
+    .getByRole("combobox", { name: "Property (required)", exact: true })
+    .selectOption({ label: name });
+}
+
 test("Owner concern create and edit use effective relationship validation", async ({
   page,
   request,
 }, testInfo) => {
   const property = await home(request);
   await page.goto("/maintenance?workflow=owner_concern.create");
-  await page.getByLabel("Property (required)").selectOption(property.id);
-  await page.getByLabel("Owner (required)").selectOption(property.ownerships[0].partyId);
-  await page.getByLabel("Concern type (required)").selectOption("general_rental");
+  await chooseConcernProperty(page, property.displayName);
+  await page
+    .getByRole("combobox", { name: "Owner (required)", exact: true })
+    .selectOption(property.ownerships[0].partyId);
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("general_rental");
   await page.getByLabel("Summary (required)").fill("Owner requests an update");
   await page.getByLabel("Description (required)").fill("Manual owner request");
   await expect(
     page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByText(/Choose the property’s current owner/)).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Owner (required)", exact: true })).toHaveValue(
+    property.ownerships[0].partyId!,
+  );
   await expect(
     page.getByText(/record limits|server checks|up to 25 matching identities/i),
   ).toHaveCount(0);
@@ -2966,6 +3201,16 @@ test("Owner concern duplicate review requires an independent reason and never me
   request,
 }) => {
   const property = await home(request);
+  const other = await home(request);
+  await post(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerPartyId: other.ownerships[0].partyId,
+    propertyId: other.id,
+    concernType: "general_rental",
+    summary: "Other property's matching concern",
+    description: "A separate recorded context",
+  });
   const original = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
     expectedRevision: 0,
     idempotencyKey: crypto.randomUUID(),
@@ -2977,9 +3222,13 @@ test("Owner concern duplicate review requires an independent reason and never me
     raisedAtUtc: property.asOf,
   });
   await page.goto("/maintenance?workflow=owner_concern.create");
-  await page.getByLabel("Property (required)").selectOption(property.id);
-  await page.getByLabel("Owner (required)").selectOption(property.ownerships[0].partyId);
-  await page.getByLabel("Concern type (required)").selectOption("general_rental");
+  await chooseConcernProperty(page, property.displayName);
+  await page
+    .getByRole("combobox", { name: "Owner (required)", exact: true })
+    .selectOption(property.ownerships[0].partyId);
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("general_rental");
   await page.getByLabel("Summary (required)").fill("Independent owner request");
   await page.getByLabel("Description (required)").fill("A distinct rental question");
   await expect(
@@ -2990,10 +3239,20 @@ test("Owner concern duplicate review requires an independent reason and never me
     page.getByRole("region", { name: "Possible duplicate concerns", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "Review existing concern", exact: true }),
+    page.getByRole("link", { name: "Original rental concern", exact: true }),
   ).toHaveAttribute("href", `/maintenance?record=concern&id=${original.id}`);
-  await page.getByRole("link", { name: "Start independent concern review", exact: true }).click();
-  await page.getByText("Follow-up and additional context", { exact: true }).click();
+  const duplicateLink = page.getByRole("link", { name: "Original rental concern", exact: true });
+  await duplicateLink.click();
+  const saveAndLeave = page.getByRole("button", { name: "Save and leave", exact: true });
+  if (await saveAndLeave.isVisible()) await saveAndLeave.click();
+  await expect(page).toHaveURL(new RegExp(original.id));
+  await page.getByRole("link", { name: "← Back to Record owner concern", exact: true }).click();
+  await expect(page).toHaveURL(/workflow=owner_concern.create&resume=/);
+  await expect(page.getByRole("textbox", { name: "Summary (required)" })).toHaveValue(
+    "Independent owner request",
+  );
+  await expect(duplicateLink).toBeFocused();
+  await page.getByRole("button", { name: "Keep as a separate concern", exact: true }).click();
   await page.getByRole("checkbox", { name: "Duplicate confirmed", exact: true }).check();
   await expect(
     page.getByRole("button", { name: "Record owner concern", exact: true }),
@@ -3001,6 +3260,22 @@ test("Owner concern duplicate review requires an independent reason and never me
   await page
     .getByRole("textbox", { name: "Duplicate reason", exact: true })
     .fill("Separate question, not a correction of the original");
+  await chooseConcernProperty(page, other.displayName);
+  await expect(page.getByRole("region", { name: "Possible duplicate concerns" })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: "Duplicate confirmed" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Record owner concern", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Other property's matching concern", exact: true }),
+  ).toBeVisible();
+  await expect(duplicateLink).toHaveCount(0);
+  await chooseConcernProperty(page, property.displayName);
+  await page.getByRole("button", { name: "Record owner concern", exact: true }).click();
+  await expect(duplicateLink).toBeVisible();
+  await page.getByRole("button", { name: "Keep as a separate concern", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Duplicate confirmed" })).not.toBeChecked();
+  await expect(page.getByRole("textbox", { name: "Duplicate reason" })).toHaveValue("");
+  await page.getByRole("checkbox", { name: "Duplicate confirmed" }).check();
+  await page.getByRole("textbox", { name: "Duplicate reason" }).fill("Distinct request");
   await save(page, "Record owner concern");
   const current = await get<Schemas["ConcernPage"]>(
     request,
@@ -3022,10 +3297,6 @@ test("Server-timed concerns cannot claim a former owner through backdated confir
     {},
   );
   const ownerId = property.ownerships[0].partyId!;
-  const owner = await get<Schemas["app__modules__parties__api__router__PartyResponse"]>(
-    request,
-    `/api/parties/${ownerId}`,
-  );
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
     year: "numeric",
@@ -3041,38 +3312,18 @@ test("Server-timed concerns cannot claim a former owner through backdated confir
     },
   });
   expect(ended.ok(), await ended.text()).toBe(true);
-  await post(request, `/api/parties/${ownerId}/archive`, {
-    expectedRevision: owner.revision,
-    idempotencyKey: crypto.randomUUID(),
-    confirmed: true,
-  });
-  await page.goto("/maintenance?workflow=owner_concern.create");
-  await page.getByLabel("Property (required)").selectOption(property.id);
-  await page.getByText("Find another owner", { exact: true }).click();
-  await page.getByLabel("Find owner by name", { exact: true }).fill(owner.displayName);
+  await page.goto(
+    `/maintenance?workflow=owner_concern.create&ownerId=${ownerId}&propertyId=${property.id}`,
+  );
   await page
-    .getByRole("button", { name: `Use ${owner.displayName} (archived)`, exact: true })
-    .click();
-  await expect(page.getByLabel("Owner (required)")).toHaveValue(ownerId);
-  await page.getByLabel("Concern type (required)").selectOption("general_rental");
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("general_rental");
   await page.getByLabel("Summary (required)").fill("Historical Owner question");
   await page.getByLabel("Description (required)").fill("Backdated client-owner context");
-  await expect(
-    page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("region", { name: "Owner concern review", exact: true }),
-  ).toContainText("Choose a current owner to record this concern.");
-  await page.getByText("Follow-up and additional context", { exact: true }).click();
-  await page.getByRole("checkbox", { name: "Historical selection confirmed", exact: true }).check();
+  await expect(page.getByText(/This property has no current client owner/)).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Record owner concern", exact: true }),
   ).toBeDisabled();
-  await page
-    .getByRole("textbox", { name: "Historical selection reason", exact: true })
-    .fill("Raised while this Owner managed the Property");
-  await page.getByRole("button", { name: "Record owner concern", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(/backdated|historical|owner/i);
   const concerns = await get<Schemas["ConcernPage"]>(
     request,
     `/api/owner-concerns?propertyId=${property.id}`,
@@ -3090,20 +3341,21 @@ test("Vacancy concern requires a matching Space and retains observed status rath
     `/api/spaces/${property.spaces[0].id}/status`,
   );
   await page.goto("/maintenance?workflow=owner_concern.create");
-  await page.getByLabel("Property (required)").selectOption(property.id);
-  await page.getByLabel("Owner (required)").selectOption(property.ownerships[0].partyId);
-  await page.getByLabel("Concern type (required)").selectOption("vacancy");
+  await chooseConcernProperty(page, property.displayName);
+  await page
+    .getByRole("combobox", { name: "Owner (required)", exact: true })
+    .selectOption(property.ownerships[0].partyId);
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("vacancy");
   await page.getByLabel("Summary (required)").fill("Owner asks about vacancy");
   await page.getByLabel("Description (required)").fill("Current vacancy context only");
   await expect(
     page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "Record owner concern", exact: true }),
-  ).toBeDisabled();
-  await page
-    .getByRole("combobox", { name: "Home, unit or suite (optional)", exact: true })
-    .selectOption(property.spaces[0].id);
+    page.getByRole("combobox", { name: "Home, unit or suite (required)", exact: true }),
+  ).toHaveValue(property.spaces[0].id);
   await save(page, "Record owner concern");
   const after = await get<Schemas["SpaceStatusResponse"]>(
     request,
@@ -3131,21 +3383,29 @@ test("Dismissed Owner concern target correction preserves its predecessor and or
     raisedAtUtc: property.asOf,
   });
   await openAction(page, "owner_concern.dismissed", original.id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByRole("checkbox", { name: "I confirm this concern should be dismissed" }).check();
   await page
-    .getByRole("textbox", { name: "Summary", exact: true })
+    .getByRole("textbox", { name: "Reason for dismissal", exact: true })
     .fill("Incorrect target; retained rather than erased");
   await save(page, "Dismiss owner concern");
   await page.goto(`/maintenance?record=concern&id=${original.id}`);
   await page.getByRole("link", { name: "Correct dismissed concern context", exact: true }).click();
   await expect(page.getByLabel("Summary (required)")).toHaveValue("Wrong property selected");
   await expect(page.getByText(/The dismissed concern stays in history/)).toBeVisible();
-  await page.getByLabel("Property (required)").selectOption(correctedProperty.id);
-  await page.getByLabel("Owner (required)").selectOption(correctedProperty.ownerships[0].partyId);
+  await page.getByLabel("Correction reason").fill("The owner meant the other property");
+  await page.getByRole("button", { name: "Record owner concern", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("The concern context is unchanged.");
+  await chooseConcernProperty(page, correctedProperty.displayName);
+  await page
+    .getByRole("combobox", { name: "Owner (required)", exact: true })
+    .selectOption(correctedProperty.ownerships[0].partyId);
   await expect(
     page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
   await page.getByLabel("Summary (required)").fill("Correct property selected");
+  await expect(page.getByLabel("Correction reason")).toHaveValue(
+    "The owner meant the other property",
+  );
   await save(page, "Record owner concern");
   const current = await get<Schemas["ConcernResponse"]>(
     request,
@@ -3157,6 +3417,19 @@ test("Dismissed Owner concern target correction preserves its predecessor and or
   await expect(
     page.getByRole("link", { name: "Correct dismissed concern context", exact: true }),
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "View replacement concern", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Concern actions", exact: true })).toHaveCount(0);
+  const reopen = await request.post(`/api/owner-concerns/${original.id}/reopen`, {
+    data: {
+      expectedRevision: current.revision,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+      summary: "Try reopening the replaced concern",
+    },
+  });
+  expect(reopen.status()).toBe(409);
 });
 
 test("Lost concern follow-up recovers one Task while recorded conversation history remains independent", async ({
@@ -3182,7 +3455,7 @@ test("Lost concern follow-up recovers one Task while recorded conversation histo
     await route.fetch();
     await route.abort("failed");
   });
-  await page.getByRole("button", { name: "Save create concern follow-up", exact: true }).click();
+  await page.getByRole("button", { name: "Create concern follow-up", exact: true }).click();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   expect(calls).toBe(1);
@@ -3210,9 +3483,14 @@ test("Lost concern follow-up recovers one Task while recorded conversation histo
   expect(current.status).toBe("open");
   expect(current.revision).toBe(2);
   expect(current.followUpTasks).toHaveLength(1);
+  await expect(page.getByRole("heading", { name: "Follow-up task created" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "View task", exact: true })).toHaveAttribute(
+    "href",
+    `/tasks?record=task&id=${current.followUpTasks[0].id}`,
+  );
   await page.goto(`/maintenance?record=concern&id=${concern.id}`);
   const linkedConversation = page
-    .getByRole("region", { name: "Recent concern conversations", exact: true })
+    .getByRole("region", { name: "Linked conversations", exact: true })
     .getByRole("link", { name: "Owner context call", exact: true });
   await expect(linkedConversation.locator("..").locator(".record-pill")).toHaveText("Recorded");
   await linkedConversation.click();
@@ -3268,9 +3546,9 @@ test("Evidence attachment is a separate command and unavailable data cannot be o
   await page.unroute(`**/api/files/${after.files[0].fileId}`);
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await page.getByRole("link", { name: "Archive evidence association", exact: true }).click();
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await page.getByLabel("Reason (required)").fill("Unrelated attachment; retain original history");
-  await page.getByRole("button", { name: "Save archive evidence link", exact: true }).click();
+  await page.getByRole("button", { name: "Archive evidence link", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   const retained = await get<Schemas["FileMetadataResponse"]>(
     request,
@@ -3351,7 +3629,7 @@ test("Appointment cancellation requires a reason and does not cancel its issue",
   await openAction(page, "maintenance.appointment.finish", f.issue.id, appointment.id);
   await page.getByLabel("Cancelled", { exact: true }).check();
   await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByRole("button", { name: "Save finish appointment", exact: true }).click();
+  await page.getByRole("button", { name: "Finish appointment", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Cancellation requires a reason");
   await page.getByLabel("Reason", { exact: true }).fill("Access unavailable");
   await save(page, "Finish appointment");
@@ -3415,7 +3693,7 @@ test("Task deletion evicts detail and reminder queries before refreshing the dir
       rereads.push(path);
   });
   await page.getByRole("checkbox", { name: "I confirm this action" }).check();
-  await page.getByRole("button", { name: "Save delete task", exact: true }).click();
+  await page.getByRole("button", { name: "Delete task", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Delete task — complete" })).toBeVisible();
   await page.getByRole("link", { name: "Back to Tasks", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks$/);
@@ -3438,7 +3716,7 @@ test("Lost Task deletion can resume and reconcile after its source is unavailabl
   });
   await openAction(page, "task.delete", original.id);
   await page.getByRole("checkbox", { name: "I confirm this action" }).check();
-  await page.getByRole("button", { name: "Save delete task", exact: true }).click();
+  await page.getByRole("button", { name: "Delete task", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission" })).toBeVisible();
   const recoveries = await get<Schemas["RecoveryPage"]>(
     request,
@@ -3455,4 +3733,404 @@ test("Lost Task deletion can resume and reconcile after its source is unavailabl
     page.getByRole("heading", { name: "Delete task — complete", exact: true }),
   ).toBeVisible();
   expect(writes).toBe(1);
+});
+
+test("Saved owner concern accepts a direct file attachment and opens its download", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const concern = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerPartyId: property.ownerships[0].partyId,
+    propertyId: property.id,
+    concernType: "general_rental",
+    summary: "Owner requests copies of correspondence",
+    description: "Keep a supporting note with the concern.",
+  });
+  await page.goto(`/maintenance?record=concern&id=${concern.id}`);
+  const attachments = page.getByRole("region", { name: "Concern attachments", exact: true });
+  await expect(attachments.getByText("No files attached.")).toBeVisible();
+  await attachments.getByRole("link", { name: "Attach file", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Attach file to owner concern" })).toBeVisible();
+  await page.getByLabel("Evidence file (required)").setInputFiles({
+    name: "owner-note.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Supporting note for the saved owner concern."),
+  });
+  await expect(page.getByText("owner-note.txt", { exact: true })).toBeVisible();
+  await save(page, "Attach file to owner concern");
+  await expect(page.getByRole("heading", { name: "File attached", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to owner concern", exact: true }).last().click();
+  const downloadLink = attachments.getByRole("link", {
+    name: "Download owner-note.txt",
+    exact: true,
+  });
+  await expect(downloadLink).toBeVisible();
+  const download = page.waitForEvent("download");
+  await downloadLink.click();
+  expect((await download).suggestedFilename()).toBe("owner-note.txt");
+  await page.route(`**/api/files/owner-concerns/${concern.id}`, async (route) => {
+    const response = await route.fetch();
+    const files = (await response.json()) as Schemas["ConcernFile"][];
+    await route.fulfill({
+      response,
+      json: files.map((file) => ({ ...file, storageState: "missing" })),
+    });
+  });
+  await page.reload();
+  await expect(attachments.getByText("Content unavailable", { exact: true })).toBeVisible();
+  await expect(downloadLink).toHaveCount(0);
+  await page.unroute(`**/api/files/owner-concerns/${concern.id}`);
+  await attachments.getByRole("link", { name: "Remove attachment from concern" }).click();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
+  await page.getByLabel("Reason (required)").fill("Attached to the wrong concern");
+  await save(page, "Remove attachment");
+  await expect(
+    page.getByRole("heading", { name: "Attachment removed", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Back to owner concern", exact: true }).last().click();
+  await expect(attachments.getByText("No files attached.")).toBeVisible();
+  await attachments.getByText("Attachment history", { exact: true }).click();
+  await expect(
+    attachments.getByText("Attached to the wrong concern", { exact: true }),
+  ).toBeVisible();
+});
+
+test("Saved owner concern links a recorded conversation and safely retries a lost reply", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const ownerId = property.ownerships[0].partyId;
+  const concern = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerPartyId: ownerId,
+    propertyId: property.id,
+    concernType: "general_rental",
+    summary: "Concern about repair timing",
+    description: "Link an earlier conversation.",
+  });
+  const payload = {
+    expectedRevision: 0,
+    direction: "outbound",
+    channel: "email",
+    subject: "Existing email about the repairs",
+    body: "Original message",
+    record: true,
+    participants: [{ partyId: ownerId, role: "recipient" }],
+  };
+  const conversation = await post<Schemas["CommunicationReceiptResponse"]>(
+    request,
+    "/api/communications",
+    {
+      ...payload,
+      idempotencyKey: crypto.randomUUID(),
+      links: [{ entityType: "space", entityId: property.spaces[0].id }],
+    },
+  );
+  await post(request, "/api/communications", {
+    ...payload,
+    idempotencyKey: crypto.randomUUID(),
+    subject: "Existing email with no property",
+    links: [],
+  });
+  await page.goto(`/maintenance?record=concern&id=${concern.id}`);
+  const section = page.getByRole("region", { name: "Linked conversations", exact: true });
+  await section.getByRole("button", { name: "Link existing conversation", exact: true }).click();
+  const search = section.getByRole("searchbox", { name: "Find conversation by subject" });
+  await expect(search).toBeFocused();
+  await search.fill("Existing email");
+  const picker = section.getByRole("combobox", { name: "Conversation (required)", exact: true });
+  await expect(
+    picker.getByRole("option", { name: /Existing email about the repairs/ }),
+  ).toHaveCount(1);
+  await expect(picker.getByRole("option", { name: /no property/ })).toHaveCount(0);
+  await picker.selectOption(conversation.id);
+  const route = `**/api/owner-concerns/${concern.id}/conversations/${conversation.id}`;
+  await page.route(
+    route,
+    async (requestRoute) => {
+      const response = await requestRoute.fetch();
+      expect(response.status()).toBe(204);
+      await requestRoute.abort();
+    },
+    { times: 1 },
+  );
+  await section.getByRole("button", { name: "Link conversation", exact: true }).click();
+  await expect(section.getByRole("alert")).toBeVisible();
+  await section.getByRole("button", { name: "Link conversation", exact: true }).click();
+  await expect(section.getByRole("status")).toContainText("Conversation linked.");
+  await expect(
+    section.getByRole("button", { name: "Link existing conversation", exact: true }),
+  ).toBeFocused();
+  await page.reload();
+  const related = section.getByRole("link", { name: conversation.subject, exact: true });
+  await expect(related).toHaveCount(1);
+  await related.click();
+  await expect(page.getByText("Original message", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: concern.summary, exact: true })).toBeVisible();
+  await page.getByRole("link", { name: concern.summary, exact: true }).click();
+  await section.getByText("Unlink conversation", { exact: true }).click();
+  await section
+    .getByRole("textbox", { name: "Reason for unlinking (required)" })
+    .fill("Linked in error");
+  await section.getByRole("button", { name: "Unlink from concern", exact: true }).click();
+  await expect(related).toHaveCount(0);
+  await page.getByText("History", { exact: true }).click();
+  await expect(
+    page.getByText(`Unlinked conversation: ${conversation.subject}`, { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Linked in error", { exact: true })).toBeVisible();
+  const retained = await get<Schemas["CommunicationResponse"]>(
+    request,
+    `/api/communications/${conversation.id}`,
+  );
+  expect(retained.body).toBe("Original message");
+});
+
+test("Owner concern follow-up retains the original deadline zone through property changes and resume", async ({
+  page,
+  request,
+}) => {
+  const west = await home(request);
+  const east = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
+    displayName: `Princeton concern home ${crypto.randomUUID()}`,
+    addressLine1: "10 Nassau Street",
+    city: "Princeton",
+    region: "NJ",
+    postalCode: "08542",
+    countryCode: "US",
+    propertyType: "single_family_home",
+    expectedPropertyRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerships: [{ ownerKind: "client_owner", partyId: west.ownerships[0].partyId }],
+  });
+  await page.goto(`/maintenance?workflow=owner_concern.create&propertyId=${west.id}`);
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("general_rental");
+  const summary = `Two-zone concern ${crypto.randomUUID()}`;
+  await page.getByRole("textbox", { name: "Summary (required)", exact: true }).fill(summary);
+  await page
+    .getByRole("textbox", { name: "Description (required)", exact: true })
+    .fill("Follow up with the owner.");
+  await page.getByText("Follow-up and additional context", { exact: true }).click();
+  await page.getByRole("button", { name: "Add follow-up task", exact: true }).click();
+  await page.getByRole("textbox", { name: "Title (required)", exact: true }).fill("Call the owner");
+  const due = page.getByLabel("Due at", { exact: true });
+  await due.fill("2027-02-05T10:00");
+  await expect(page.getByText("Deadline time zone: America/Los Angeles")).toBeVisible();
+  await chooseConcernProperty(page, east.displayName);
+  await expect(
+    page.getByRole("button", { name: "Display in the new property’s time zone" }),
+  ).toBeVisible();
+  await expect(due).toHaveValue("2027-02-05T10:00");
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  await page.goto("/settings/recovery");
+  const draft = page.getByRole("link", { name: "Continue editing: Record owner concern" }).first();
+  await draft.click();
+  await expect(page.getByRole("textbox", { name: "Summary (required)", exact: true })).toHaveValue(
+    summary,
+  );
+  await page.getByText("Follow-up and additional context", { exact: true }).click();
+  await expect(due).toHaveValue("2027-02-05T10:00");
+  await page.getByRole("button", { name: "Display in the new property’s time zone" }).click();
+  await expect(due).toHaveValue("2027-02-05T13:00");
+  const result = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/owner-concerns" &&
+      response.request().method() === "POST",
+  );
+  await save(page, "Record owner concern");
+  const saved = (await (await result).json()) as Schemas["ConcernMutationResponse"];
+  expect(saved.followUpTask?.dueTimezone).toBe("America/New_York");
+  expect(new Date(saved.followUpTask!.dueAtUtc!).toISOString()).toBe("2027-02-05T18:00:00.000Z");
+});
+
+test("Owner concern closure rechecks tasks at commit and blocks direct follow-up after closing", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const concern = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerPartyId: property.ownerships[0].partyId,
+    propertyId: property.id,
+    concernType: "general_rental",
+    summary: "Review changes before closing",
+    description: "Keep related tasks independent",
+  });
+  await openAction(page, "owner_concern.resolved", concern.id);
+  await page.getByLabel("How was this concern resolved?").fill("Owner informed");
+  await page.getByLabel("I confirm this concern is resolved").check();
+  await page.route(
+    `**/api/owner-concerns/${concern.id}/resolve`,
+    async (route) => {
+      await post(request, "/api/tasks", {
+        expectedRevision: 0,
+        idempotencyKey: crypto.randomUUID(),
+        title: "Added during closure",
+        relatedEntityType: "owner_concern",
+        relatedEntityId: concern.id,
+      });
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("group", { name: "Form actions" }).locator('button[type="submit"]').click();
+  await expect(page.getByRole("alert")).toContainText("Review the latest concern");
+  await page.getByRole("button", { name: "Review latest concern", exact: true }).click();
+  await page.getByRole("button", { name: "Keep my edits with this reviewed revision" }).click();
+  await expect(page.getByText("Added during closure", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("How was this concern resolved?")).toHaveValue("Owner informed");
+  await page.getByLabel("I confirm this concern is resolved").check();
+  await save(page, "Resolve owner concern");
+  await openAction(page, "owner_concern.follow_up", concern.id);
+  await expect(
+    page.getByRole("group", { name: "Form actions" }).locator('button[type="submit"]'),
+  ).toBeDisabled();
+  await expect(
+    page.getByText("This concern is closed. Reopen it before adding a follow-up task."),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Reopen owner concern", exact: true })).toBeVisible();
+});
+
+test("Owner concern can return to Open and unlink a conversation beyond its recent preview", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const ownerId = property.ownerships[0].partyId;
+  const concern = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    ownerPartyId: ownerId,
+    propertyId: property.id,
+    concernType: "general_rental",
+    summary: "Review previous conversations",
+    description: "Review an older association",
+  });
+  await post(request, `/api/owner-concerns/${concern.id}/start`, {
+    expectedRevision: concern.revision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+  });
+  for (let index = 0; index < 21; index++) {
+    const conversation = await post<Schemas["CommunicationReceiptResponse"]>(
+      request,
+      "/api/communications",
+      {
+        expectedRevision: 0,
+        idempotencyKey: crypto.randomUUID(),
+        direction: "outbound",
+        channel: "email",
+        subject: index === 0 ? "Oldest linked conversation" : `Later conversation ${index}`,
+        body: "Independently recorded conversation",
+        record: true,
+        participants: [{ partyId: ownerId, role: "recipient" }],
+        links: [{ entityType: "property", entityId: property.id }],
+      },
+    );
+    expect(
+      (
+        await request.put(`/api/owner-concerns/${concern.id}/conversations/${conversation.id}`)
+      ).status(),
+    ).toBe(204);
+  }
+  await page.goto(`/maintenance?record=concern&id=${concern.id}`);
+  await page
+    .getByRole("combobox", { name: "Concern actions" })
+    .selectOption({ label: "Return to open" });
+  await page
+    .getByRole("checkbox", { name: "I confirm this concern should return to Open" })
+    .check();
+  await save(page, "Return to open");
+  await expect(page.getByRole("heading", { name: "Concern returned to Open" })).toBeVisible();
+  await page.goto(`/maintenance?record=concern&id=${concern.id}`);
+  const section = page.getByRole("region", { name: "Linked conversations" });
+  await expect(section.getByRole("link", { name: "Oldest linked conversation" })).toHaveCount(0);
+  await section.getByRole("button", { name: "Older conversations" }).click();
+  const row = section
+    .locator(".record-detail-row")
+    .filter({ hasText: "Oldest linked conversation" });
+  await row.getByText("Unlink conversation", { exact: true }).click();
+  await row
+    .getByRole("textbox", { name: "Reason for unlinking (required)" })
+    .fill("Linked in error");
+  await row.getByRole("button", { name: "Unlink from concern" }).click();
+  await expect(section.getByRole("status")).toContainText("Conversation unlinked.");
+  await expect(section.getByRole("heading", { name: "Conversations" })).toBeFocused();
+  await expect(section.getByRole("link", { name: "Oldest linked conversation" })).toHaveCount(0);
+});
+
+test("Owner concern intake records both lease and tenant context using an executed lease", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const tenant = await post<Schemas["TenantMutationResponse"]>(request, "/api/tenants", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    partyKind: "individual",
+    displayName: "Concern test lease participant",
+    officialIds: [{ documentType: "passport", issuingCountry: "US", lastFour: "TEST" }],
+  });
+  const rental = property.spaces[0];
+  const lease = await post<Schemas["LeaseMutationResponse"]>(request, "/api/leases", {
+    expectedLeaseRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    spaceId: rental.id,
+    leaseKind: "residential",
+    contractStartsOn: property.effectiveLocalDate,
+    occupancyStartsOn: property.effectiveLocalDate,
+    initialTerm: {
+      baseRentMinor: 100000,
+      currencyCode: "USD",
+      paymentFrequency: "monthly",
+      paymentDueDay: 1,
+      agreedSecurityDepositMinor: 0,
+    },
+    participants: [{ tenantPartyId: tenant.id, participantRole: "primary_tenant" }],
+  });
+  const intake = `/maintenance?workflow=owner_concern.create&propertyId=${property.id}`;
+  await page.goto(intake);
+  await page
+    .getByRole("combobox", { name: "Concern type (required)", exact: true })
+    .selectOption("lease");
+  const period = page.getByRole("combobox", { name: "Lease period (required)", exact: true });
+  await expect(
+    page.getByText("No eligible lease periods on this page.", { exact: true }),
+  ).toBeVisible();
+  await expect(period.locator(`option[value="${lease.id}"]`)).toHaveCount(0);
+  await post(request, `/api/leases/${lease.id}/execute`, {
+    expectedLeaseRevision: lease.leaseRevision,
+    expectedRevision: rental.revision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    executedOn: property.effectiveLocalDate,
+  });
+  for (const type of ["lease", "tenant"]) {
+    await page.goto(intake);
+    await page
+      .getByRole("combobox", { name: "Concern type (required)", exact: true })
+      .selectOption(type);
+    await period.selectOption(lease.id);
+    if (type === "tenant") {
+      await page
+        .getByRole("combobox", { name: "Tenant (required)", exact: true })
+        .selectOption(tenant.id);
+    }
+    await page.getByLabel("Summary (required)").fill(`Review ${type} context`);
+    await page.getByLabel("Description (required)").fill("Question from the owner");
+    await save(page, "Record owner concern");
+  }
+  const records = await get<Schemas["ConcernPage"]>(
+    request,
+    `/api/owner-concerns?propertyId=${property.id}`,
+  );
+  expect(records.items.map((item) => item.concernType).sort()).toEqual(["lease", "tenant"]);
 });

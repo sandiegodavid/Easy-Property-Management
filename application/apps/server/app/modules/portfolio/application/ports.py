@@ -27,6 +27,7 @@ class RentalLabel:
     property_id: str
     property_name: str
     rental_name: str
+    time_zone: str | None = None
 
 
 class PortfolioContextReader(Protocol):
@@ -97,7 +98,9 @@ class PortfolioConflictError(RuntimeError):
 
 
 class PortfolioTransaction(Protocol):
-    def status_summary(self, as_of: datetime) -> dict[str, int | str | None]: ...
+    def status_summary(
+        self, as_of: datetime, property_id: str | None = None
+    ) -> dict[str, int | str | None]: ...
     def inventory_operation(
         self, *, operation_id: str | None = None, idempotency_key: str | None = None
     ) -> dict[str, object] | None: ...

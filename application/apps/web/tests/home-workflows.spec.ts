@@ -96,7 +96,7 @@ test("Home Task actions reload current state, retain input on conflict, reconcil
     expectedRevision: task.revision,
     idempotencyKey: crypto.randomUUID(),
   });
-  await page.getByRole("button", { name: "Save complete task", exact: true }).click();
+  await page.getByRole("button", { name: "Complete task", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Outcome note", exact: true })).toHaveValue(
     "Confirmed by telephone",
   );
@@ -114,7 +114,7 @@ test("Home Task actions reload current state, retain input on conflict, reconcil
     expect(response.ok()).toBe(true);
     await route.abort("failed");
   });
-  await page.getByRole("button", { name: "Save complete task", exact: true }).click();
+  await page.getByRole("button", { name: "Complete task", exact: true }).click();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   expect(calls).toBe(1);
@@ -134,7 +134,7 @@ test("Home Task actions reload current state, retain input on conflict, reconcil
   await expect(page).toHaveURL(homeUrl);
 });
 
-test("grouped previews expose nested reminders and every linked Task through bounded source pages", async ({
+test("grouped previews count linked tasks once and open the owning issue", async ({
   page,
   request,
 }) => {
@@ -163,37 +163,41 @@ test("grouped previews expose nested reminders and every linked Task through bou
   page.on("request", (entry) => {
     if (new URL(entry.url()).pathname === `/api/maintenance-issues/${f.issue.id}`) detailReads += 1;
   });
-  const panel = await expanded(page, f.home.id, f.issue.summary);
-  await expect(
-    panel.getByRole("link", { name: "Review linked Task and actions", exact: true }),
-  ).toHaveCount(3);
-  await expect(
-    panel.getByRole("link", { name: "Review reminder and actions", exact: true }).first(),
-  ).toBeVisible();
-  expect(detailReads).toBe(0); // Disclosure does not fetch sensitive owning detail.
-  await panel
-    .getByRole("link", { name: "Review all linked Tasks and their reminders", exact: true })
-    .click();
+  const home = await get<Schema["CollectionResponse"]>(
+    request,
+    `/api/operator/home/items?collection=needs_action&propertyId=${f.home.id}`,
+  );
+  if (home.result.status !== "available") throw new Error("Home queue unavailable");
+  expect(home.result.matchingTotal).toBe(1);
+  const [issueRow] = home.result.items;
+  expect(issueRow.childCount).toBe(26);
+  expect(issueRow.children).toHaveLength(3);
+  expect(issueRow.children.every((child) => child.children.length === 1)).toBe(true);
+  await page.goto(`/home/collections/needs_action?propertyId=${f.home.id}`);
+  const needsAction = page.getByRole("region", { name: "Needs action", exact: true });
+  await expect(needsAction.getByText("1 item", { exact: true })).toBeVisible();
+  await expect(needsAction.getByRole("heading", { name: "Needs review" })).toHaveCount(0);
+  const issueLink = needsAction.getByRole("link", { name: new RegExp(f.issue.summary) });
+  await expect(issueLink).toContainText("26 linked");
+  expect(detailReads).toBe(0);
+  await issueLink.click();
+  const followUps = page.getByRole("region", { name: "Follow-up tasks", exact: true });
+  await followUps.getByRole("link", { name: tasks[0].title, exact: true }).click();
+  await expect(page).toHaveURL(`/tasks?record=task&id=${tasks[0].id}`);
+  await page.goto(`/tasks?entityType=maintenance_issue&entityId=${f.issue.id}`);
   const directory = page.getByRole("region", { name: "Work directory", exact: true });
   const taskLinks = directory.getByRole("heading", { level: 3 }).getByRole("link");
   await expect(taskLinks).toHaveCount(25);
   const first = await taskLinks.allTextContents();
-  await page.getByRole("button", { name: "Next work page", exact: true }).click();
+  await page.getByRole("button", { name: "Next tasks", exact: true }).click();
   await expect(taskLinks).toHaveCount(1);
   const last = await taskLinks.allTextContents();
   expect(new Set([...first, ...last]).size).toBe(26);
   expect([...first, ...last].sort()).toEqual(tasks.map((task) => task.title).sort());
   await taskLinks.click();
   const reminders = page.getByRole("region", { name: "Task reminders", exact: true });
-  await reminders.getByRole("button", { name: "Acknowledge reminder", exact: true }).click();
-  await page.getByLabel("I confirm this lifecycle change").check();
-  await save(page, "Acknowledge reminder");
-  await expect(
-    page.locator(".workspace-toolbar").getByRole("link", {
-      name: /^← Back to (Home|Needs action|Waiting|Upcoming|Calendar and appointments|Information review|Property status)$/,
-      exact: true,
-    }),
-  ).toBeVisible();
+  await reminders.getByRole("button", { name: "Acknowledge", exact: true }).click();
+  await expect(reminders.getByRole("term").filter({ hasText: "Acknowledged" })).toBeVisible();
   const current = await get<Schema["IssueResponse"]>(
     request,
     `/api/maintenance-issues/${f.issue.id}`,
@@ -459,11 +463,11 @@ test("Home Owner review actions persist independently of Finance and linked foll
     description: "Review the Owner claim",
     raisedAtUtc: f.home.asOf,
   });
-  let panel = await expanded(page, f.home.id, concern.summary);
-  await panel.getByRole("link", { name: "Review concern", exact: true }).click();
-  await action(page, "Create concern follow-up");
+  await page.goto(`/home/collections/needs_action?propertyId=${f.home.id}`);
+  await page.getByRole("link", { name: new RegExp(concern.summary) }).click();
+  await page.getByRole("link", { name: "Add follow-up task", exact: true }).click();
   await page.getByLabel("Title (required)").fill("Review Owner request");
-  await save(page, "Create concern follow-up");
+  await save(page, "Add follow-up task");
   const current = await get<Schema["ConcernResponse"]>(
     request,
     `/api/owner-concerns/${concern.id}`,
@@ -483,11 +487,10 @@ test("Home Owner review actions persist independently of Finance and linked foll
   );
   if (rows.result.status !== "available") throw new Error("Unavailable source fixture");
   const row = rows.result.items.find((item) => item.source.id === report.id)!;
-  panel = await expanded(page, f.home.id, row.title);
-  await panel.getByRole("link", { name: "Review report", exact: true }).click();
+  await page.getByRole("link", { name: new RegExp(row.title) }).click();
   await action(page, "Reject owner rent report");
   await page.getByLabel("Reason (required)").fill("Owner withdrew this claim");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Reject owner rent report");
   const rejected = await get<Schema["OwnerRentReportResponse"]>(
     request,

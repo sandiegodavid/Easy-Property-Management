@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatDate } from "./presentation";
 
 export const officialIdLabels: Record<string, string> = {
   license: "License",
@@ -31,7 +32,7 @@ export function OfficialIdList({
             · {item.issuingCountry}
             {item.issuingRegion ? ` / ${item.issuingRegion}` : ""} · Ending in {item.lastFour}
           </span>
-          {item.expiresOn && <span> · Expires {item.expiresOn}</span>}
+          {item.expiresOn && <span> · Expires {formatDate(item.expiresOn)}</span>}
           {item.documentNumber && (
             <IdNumber key={item.documentNumber} number={item.documentNumber} />
           )}

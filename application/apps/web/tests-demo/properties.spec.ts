@@ -75,24 +75,22 @@ test("properties directory lists the seeded demo portfolio", async ({ page }) =>
   expect(headings.map((heading) => heading.trim())).toEqual(PROPERTY_NAMES);
 });
 
-test("property search filters by name and address", async ({ page }) => {
+test("property dropdown selects a single named property and can show all", async ({ page }) => {
   await page.goto("/properties");
-  const search = page.getByRole("textbox", { name: "Property name or address", exact: true });
+  const property = page.getByRole("combobox", { name: "Property", exact: true });
+  const cedar = property.getByRole("option", { name: /^Cedar Cottage — Vacant/ });
+  await property.selectOption((await cedar.getAttribute("value")) ?? "");
 
-  await search.fill("Cedar");
   await expect(page.getByText("1 matching property", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Cedar Cottage — Vacant", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Maple House", exact: true })).toHaveCount(0);
-  await expect(page).toHaveURL(/q=Cedar/);
+  await expect(page).toHaveURL(/propertyId=/);
 
-  await search.fill("Riverbend");
-  await expect(page.getByText("3 matching properties", { exact: true })).toBeVisible();
-  for (const name of ["Riverbend Condo 101", "Riverbend Condo 102", "Riverbend Condo 103"]) {
-    await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
-  }
-  await expect(page).toHaveURL(/q=Riverbend/);
+  await property.selectOption("");
+  await expect(page.getByText("14 matching properties", { exact: true })).toBeVisible();
+  await expect(page).not.toHaveURL(/propertyId=/);
 });
 
 test("portfolio status counts link to matching property filters", async ({ page }) => {
@@ -178,11 +176,7 @@ test("archived filter excludes seeded active properties and shows empty searches
     await expect(cardFor(page, name)).toHaveCount(0);
   }
 
-  const unmatched = "NoSuchDemoProperty";
-  await page
-    .getByRole("textbox", { name: "Property name or address", exact: true })
-    .fill(unmatched);
-  await expect(page).toHaveURL(new RegExp(`q=${unmatched}`));
+  await page.goto("/properties?state=archived&q=NoSuchDemoProperty");
   await expect(page.getByText("0 matching properties", { exact: true })).toBeVisible();
   await expect(page.getByText("No matching records on this page.", { exact: true })).toBeVisible();
 

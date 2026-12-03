@@ -1,11 +1,15 @@
 """Metadata-only concern projection; description and disposition notes stay private."""
 
+from dataclasses import replace
 from sqlalchemy import select
 from app.modules.owner_management.infrastructure.sqlalchemy_models import OwnerConcernModel
 from app.platform.sql_context_reads import bounded_page
 
 
 class SQLiteOwnerConcernSummaryReader:
+    def __init__(self, attention_previews=None):
+        self.attention_previews = attention_previews
+
     def locations(self):
         c = OwnerConcernModel.__table__
         return select(c.c.id.label("concern_id"), c.c.property_id, c.c.owner_party_id).subquery(
@@ -28,4 +32,13 @@ class SQLiteOwnerConcernSummaryReader:
             selection = selection.where(c.c.owner_party_id == scope.party_id)
         if not window.include_history:
             selection = selection.where(c.c.status.in_(("open", "in_progress")))
-        return bounded_page(connection, selection, window, descending=True)
+        page = bounded_page(connection, selection, window, descending=True)
+        if self.attention_previews is None:
+            return page
+        previews = self.attention_previews(
+            connection, [item["id"] for item in page.items], window.as_of
+        )
+        return replace(
+            page,
+            items=[{**item, "next_follow_up": previews.get(item["id"])} for item in page.items],
+        )

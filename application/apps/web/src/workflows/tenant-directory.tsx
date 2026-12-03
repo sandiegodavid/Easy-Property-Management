@@ -5,7 +5,6 @@ import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
-import { PageAsOf } from "../shared/page-as-of";
 import { CommandLinks } from "./command";
 import { readResult } from "./reads";
 
@@ -18,7 +17,9 @@ export function TenantDirectory() {
   const archived = params.get("archived") === "true";
   const filterKey = params.toString();
   const [entry, setEntry] = useState({ key: filterKey, value: search });
+  const [resetCount, setResetCount] = useState(0);
   const input = entry.key === filterKey ? entry.value : search;
+  const hasActiveFilters = Boolean(search || archived);
   const hasSearch = input.trim().length >= 2;
   const browsing = !hasSearch && input.trim() === "";
   const current = (hasSearch || browsing) && input.trim() === search;
@@ -58,6 +59,7 @@ export function TenantDirectory() {
         />
       </header>
       <DynamicFilterForm
+        key={`tenant-filters:${resetCount}`}
         className="tenant-directory-filters"
         aria-label="Tenant filters"
         onSubmit={(event) => {
@@ -89,6 +91,19 @@ export function TenantDirectory() {
           <input type="checkbox" name="archived" defaultChecked={archived} />
           Include archived tenants
         </label>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => {
+              setEntry({ key: "", value: "" });
+              setResetCount((count) => count + 1);
+              setParams({}, { replace: true, preventScrollReset: true });
+            }}
+          >
+            Clear filters
+          </button>
+        )}
       </DynamicFilterForm>
       {!hasSearch && input.trim() !== "" ? (
         <div className="tenant-directory-empty">
@@ -116,7 +131,6 @@ export function TenantDirectory() {
           )}
           {group?.availability === "available" && (
             <>
-              {results.data && <PageAsOf asOf={results.data.asOf} />}
               {!!group.matchingTotal && (
                 <p className="tenant-directory-count" role="status">
                   {group.matchingTotal} {browsing ? "" : "matching "}
@@ -148,8 +162,20 @@ export function TenantDirectory() {
                 </ul>
               ) : (
                 <div className="tenant-directory-empty">
-                  <h3>No tenants found</h3>
-                  <p>Try another name{archived ? "." : " or include archived tenants."}</p>
+                  {browsing && !archived ? (
+                    <>
+                      <h3>No tenants yet</h3>
+                      <p>
+                        <Link to="/tenants?workflow=tenant.create">Create a tenant</Link> to get
+                        started.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h3>No tenants found</h3>
+                      <p>Try another name{archived ? "." : " or include archived tenants."}</p>
+                    </>
+                  )}
                 </div>
               )}
               {(cursor || group.nextCursor) && (

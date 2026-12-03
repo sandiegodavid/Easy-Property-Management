@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -70,18 +70,34 @@ export function OwnershipFields({
         ),
     })),
   });
-  const existingOwners = useQuery({
+  const existingOwners = useInfiniteQuery({
     queryKey: scope.key("ownership-existing-owners"),
     enabled: adding && !creating && !input.trim() && search === undefined,
     staleTime: 30_000,
-    queryFn: async ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
       readResult(
         await api.GET("/api/operator/owners", {
           signal,
-          params: { query: { state: "active", relationshipScope: "all", limit: 25 } },
+          params: {
+            query: {
+              archiveState: "active",
+              relationshipScope: "all",
+              limit: 25,
+              cursor: pageParam,
+            },
+          },
         }),
       ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
+  const existingOwnerItems = [
+    ...new Map(
+      (existingOwners.data?.pages ?? [])
+        .flatMap((page) => page.items)
+        .map((item) => [item.partyId, item] as const),
+    ).values(),
+  ];
   const parties = useQuery({
     queryKey: scope.key("ownership-owner-search", search, cursor),
     enabled: adding && !creating && search !== undefined && !searchPending,
@@ -426,39 +442,53 @@ export function OwnershipFields({
                     aria-label="Existing owners"
                   >
                     {existingOwners.isPending && <p role="status">Loading owners…</p>}
-                    {existingOwners.data && existingOwners.data.items.length > 0 ? (
-                      <ul className="ownership-search-results">
-                        {existingOwners.data.items.map((item) => {
-                          const selected = owners.some((owner) => owner.partyId === item.partyId);
-                          return (
-                            <li key={item.partyId}>
-                              <div>
-                                <strong>{item.displayName}</strong>
-                                <span>
-                                  {item.partyKind === "organization" ? "Organization" : "Person"}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={disabled || selected}
-                                aria-label={
-                                  selected
-                                    ? `${item.displayName} already added`
-                                    : `Add ${item.displayName}`
-                                }
-                                onClick={() =>
-                                  add(
-                                    { ownerKind: "client_owner", partyId: item.partyId },
-                                    { id: item.partyId, label: item.displayName },
-                                  )
-                                }
-                              >
-                                {selected ? "Added" : "Add"}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                    {existingOwnerItems.length > 0 ? (
+                      <>
+                        <ul className="ownership-search-results">
+                          {existingOwnerItems.map((item) => {
+                            const selected = owners.some((owner) => owner.partyId === item.partyId);
+                            return (
+                              <li key={item.partyId}>
+                                <div>
+                                  <strong>{item.displayName}</strong>
+                                  <span>
+                                    {item.partyKind === "organization" ? "Organization" : "Person"}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={disabled || selected}
+                                  aria-label={
+                                    selected
+                                      ? `${item.displayName} already added`
+                                      : `Add ${item.displayName}`
+                                  }
+                                  onClick={() =>
+                                    add(
+                                      { ownerKind: "client_owner", partyId: item.partyId },
+                                      { id: item.partyId, label: item.displayName },
+                                    )
+                                  }
+                                >
+                                  {selected ? "Added" : "Add"}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {existingOwners.hasNextPage && (
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            disabled={disabled || existingOwners.isFetchingNextPage}
+                            onClick={() => void existingOwners.fetchNextPage()}
+                          >
+                            {existingOwners.isFetchingNextPage
+                              ? "Loading more owners…"
+                              : "Load more owners"}
+                          </button>
+                        )}
+                      </>
                     ) : (
                       !existingOwners.isPending && (
                         <p className="property-edit-hint">

@@ -92,6 +92,7 @@ export function DeductionSourceFields({
   const sourceKind = (Object.keys(sourceKinds) as SourceKind[]).find(
     (kind) => values.sourceKind === kind,
   );
+  const [showHistorical, setShowHistorical] = useState(false);
   const sourceId = scalar(values.sourceId);
   const accountId = scalar(account.id);
   const leaseId = scalar(account.leaseId);
@@ -104,8 +105,15 @@ export function DeductionSourceFields({
     ReturnType<typeof scope.key>,
     string | undefined
   >({
-    queryKey: scope.key("deduction-money-choices", sourceKind, propertyId, leaseId, spaceId),
-    enabled: sourceKind === "expense" || sourceKind === "rent_expectation",
+    queryKey: scope.key(
+      "deduction-evidence-choices",
+      sourceKind,
+      propertyId,
+      leaseId,
+      spaceId,
+      showHistorical,
+    ),
+    enabled: Boolean(sourceKind),
     retry: false,
     initialPageParam: undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
@@ -115,17 +123,48 @@ export function DeductionSourceFields({
         const page = readResult(
           await api.GET("/api/expenses", {
             signal,
-            params: { query: { ...query, propertyId } },
+            params: { query: { ...query, propertyId, spaceId, includePropertyWide: true } },
           }),
         );
         return {
           nextCursor: page.nextCursor,
-          items: page.items
-            .filter((item) => !item.spaceId || item.spaceId === spaceId)
-            .map((item) => ({
-              id: item.id,
-              name: `${item.payeeName} · ${item.description} · ${formatDate(item.paidOn)} · ${formatUsd(item.amount)}${item.voidedAt ? " · Voided" : ""}`,
-            })),
+          items: page.items.map((item) => ({
+            id: item.id,
+            name: `${item.payeeName} · ${item.description} · ${formatDate(item.paidOn)} · ${formatUsd(item.amount)}${item.voidedAt ? " · Voided" : ""}`,
+          })),
+        };
+      }
+      if (sourceKind === "inspection_observation" || sourceKind === "inspection_comparison") {
+        const page = readResult(
+          await api.GET("/api/leases/{lease_id}/condition-evidence/choices", {
+            signal,
+            params: {
+              path: { lease_id: leaseId },
+              query: {
+                kind: sourceKind === "inspection_observation" ? "observation" : "comparison",
+                includeHistorical: showHistorical,
+                cursor: pageParam,
+                limit: 25,
+              },
+            },
+          }),
+        );
+        return {
+          nextCursor: page.nextCursor,
+          items: page.items.map((item) => ({
+            id: item.id,
+            name: [
+              item.areaName,
+              item.itemName,
+              sourceKind === "inspection_comparison"
+                ? label(item.condition.replaceAll("_", " "))
+                : null,
+              formatDate(item.on),
+              label(item.status),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          })),
         };
       }
       const page = readResult(
@@ -143,61 +182,6 @@ export function DeductionSourceFields({
       };
     },
   });
-  const reports = useQuery({
-    queryKey: scope.key("deduction-inspection-choices", leaseId),
-    enabled: sourceKind === "inspection_observation",
-    retry: false,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/leases/{lease_id}/condition-reports", {
-          signal,
-          params: { path: { lease_id: leaseId } },
-        }),
-      ),
-  });
-  const comparison = useQuery({
-    queryKey: scope.key("deduction-comparison-choices", leaseId),
-    enabled: sourceKind === "inspection_comparison",
-    retry: false,
-    queryFn: async ({ signal }) => {
-      const response = await api.GET("/api/leases/{lease_id}/condition-comparison", {
-        signal,
-        params: { path: { lease_id: leaseId } },
-      });
-      return response.response.status === 404 ? null : readResult(response);
-    },
-  });
-  const observations = reports.data?.reports.flatMap((report) =>
-    report.areas.flatMap((area) =>
-      area.observations.map((observation) => ({
-        id: observation.id,
-        name: `${area.displayName} · ${observation.itemName} · ${formatDate(observation.observedOn)} · ${label(report.status)}`,
-      })),
-    ),
-  );
-  const comparisonReports = [comparison.data?.preReport, comparison.data?.postReport];
-  const observationNames = new Map(
-    comparisonReports.flatMap(
-      (report) =>
-        report?.areas.flatMap((area) =>
-          area.observations.map(
-            (observation) =>
-              [observation.id, `${area.displayName} · ${observation.itemName}`] as const,
-          ),
-        ) ?? [],
-    ),
-  );
-  const comparisons = comparison.data?.comparisons.map((item) => ({
-    id: item.id,
-    name: [
-      observationNames.get(item.postObservationId ?? "") ??
-        observationNames.get(item.preObservationId ?? ""),
-      label(item.comparisonState.replaceAll("_", " ")),
-      ...comparisonReports.map((report) => (report ? formatDate(report.walkthroughOn) : undefined)),
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  }));
   const attachedIds = new Set(
     Array.isArray(deduction?.sources)
       ? deduction.sources
@@ -206,19 +190,9 @@ export function DeductionSourceFields({
           .map((item) => item.sourceId)
       : [],
   );
-  const choices = (
-    (sourceKind === "inspection_observation"
-      ? observations
-      : sourceKind === "inspection_comparison"
-        ? comparisons
-        : pages.data?.pages.flatMap((page) => page.items)) ?? []
-  ).filter((item) => !attachedIds.has(item.id));
-  const options =
-    sourceKind === "inspection_observation"
-      ? reports
-      : sourceKind === "inspection_comparison"
-        ? comparison
-        : pages;
+  const choices = (pages.data?.pages.flatMap((page) => page.items) ?? []).filter(
+    (item) => !attachedIds.has(item.id),
+  );
 
   const selection = JSON.stringify([sourceKind, sourceId]);
   const [requested, setRequested] = useState<string>();
@@ -272,6 +246,17 @@ export function DeductionSourceFields({
             ))}
           </select>
         </label>
+        {(sourceKind === "inspection_observation" || sourceKind === "inspection_comparison") && (
+          <label>
+            <input
+              type="checkbox"
+              checked={showHistorical}
+              disabled={locked}
+              onChange={(event) => setShowHistorical(event.target.checked)}
+            />{" "}
+            Include superseded inspection evidence
+          </label>
+        )}
         {sourceKind && (
           <>
             <label>
@@ -292,17 +277,19 @@ export function DeductionSourceFields({
                 ))}
               </select>
             </label>
-            {options.isFetching && <p role="status">Loading evidence choices…</p>}
-            {options.isError && (
+            {pages.isFetching && <p role="status">Loading evidence choices…</p>}
+            {pages.isError && (
               <div role="alert">
                 <p>Some evidence choices could not be loaded.</p>
-                <button type="button" onClick={() => void options.refetch()}>
+                <button type="button" onClick={() => void pages.refetch()}>
                   Retry evidence choices
                 </button>
               </div>
             )}
-            {options.isSuccess && !choices.length && <p>No matching evidence in these results.</p>}
-            {options === pages && pages.hasNextPage && (
+            {pages.isSuccess && !pages.hasNextPage && !choices.length && (
+              <p>No matching evidence in these results.</p>
+            )}
+            {pages.hasNextPage && (
               <button
                 type="button"
                 disabled={pages.isFetching}

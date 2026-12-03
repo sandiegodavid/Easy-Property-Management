@@ -10,8 +10,9 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader } from "./command";
 import { Facts, readResult } from "./reads";
 import { WorkJournal } from "./work-journal";
-import type { Choices } from "./fields";
+import { Fields, type Choices } from "./fields";
 import { ProviderCreateFields, ProviderProfileFields } from "./provider-fields";
+import { officialIdProblem } from "./official-id-fields";
 import { OfficialIdList } from "../shared/official-identification";
 import { formatHomeTime } from "../shared/home-time";
 import { ReadableFacts } from "./readable-facts";
@@ -37,13 +38,23 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     queryKey: scope.key("provider-property-choices"),
     enabled: needsProperties,
     staleTime: 30_000,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/properties", {
-          signal,
-          params: { query: { pageSize: 100 } },
-        }),
-      ),
+    queryFn: async ({ signal }) => {
+      const items: components["schemas"]["app__modules__portfolio__api__router__PropertyResponse"][] =
+        [];
+      let cursor: string | undefined;
+      for (let pageCount = 0; pageCount < 20; pageCount += 1) {
+        const page = readResult(
+          await api.GET("/api/properties", {
+            signal,
+            params: { query: { pageSize: 100, cursor } },
+          }),
+        );
+        items.push(...page.items);
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      return { items };
+    },
   });
   const propertyNames = Object.fromEntries(
     (properties.data?.items ?? []).map((item) => [item.id, item.displayName]),
@@ -136,7 +147,11 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       );
     const initial: Record<string, unknown> =
       definition.formKey === "provider.create"
-        ? { party: { partyKind: "organization" }, selectionStatus: "neutral" }
+        ? {
+            party: { partyKind: "organization" },
+            selectionStatus: "neutral",
+            officialIds: [{ issuingCountry: "US" }],
+          }
         : definition.formKey === "provider.profile.patch"
           ? {
               selectionStatus: provider.data?.profile.selectionStatus,
@@ -162,6 +177,12 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       )?.revision;
     return (
       <>
+        {provider.data && definition.sourceKind === "provider" && (
+          <div className="selected-command-context">
+            <strong>{provider.data.party.displayName}</strong>
+            <span>{provider.data.profile.archivedAt ? "Archived" : "Active"}</span>
+          </div>
+        )}
         <CommandLoader
           definition={definition}
           sourceId={target}
@@ -203,11 +224,40 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                       onChange={onChange}
                     />
                   )
-                : undefined
+                : (values, locked, onChange) => {
+                    const notices: Record<string, string> = {
+                      "provider.archive":
+                        "Archiving hides this provider from active directories and maintenance pickers while preserving all work history, quotes, and expenses.",
+                      "provider.restore":
+                        "Restoring returns this provider to active directories and maintenance pickers with their existing history intact.",
+                    };
+                    const notice = notices[definition.formKey];
+                    return (
+                      <div className="tidy-form-sections">
+                        <section className="tidy-form-section" aria-label="Provider action details">
+                          {notice && (
+                            <div className="space-archive-notice">
+                              <p>{notice}</p>
+                            </div>
+                          )}
+                          <Fields
+                            schema={definition.schema}
+                            value={values}
+                            disabled={locked}
+                            onChange={(next) => onChange(record(next))}
+                            choices={choices}
+                            showChangeControls={false}
+                          />
+                        </section>
+                      </div>
+                    );
+                  }
           }
           checkSource={
             definition.formKey === "provider.create"
               ? async (values) => {
+                  const idProblem = officialIdProblem(values.officialIds);
+                  if (idProblem) throw new Error(idProblem);
                   const name = scalar(record(values.party).displayName, "").trim();
                   if (!name || values.confirmedNewParty === true) {
                     setDuplicateWarning(undefined);
@@ -228,7 +278,12 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                   }
                   setDuplicateWarning(undefined);
                 }
-              : undefined
+              : definition.formKey === "provider.profile.patch"
+                ? (values) => {
+                    const idProblem = officialIdProblem(values.officialIds);
+                    return idProblem ? Promise.reject(new Error(idProblem)) : Promise.resolve();
+                  }
+                : undefined
           }
         />
       </>
@@ -261,17 +316,35 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
               <span className="record-pill">{active ? "Active" : "Archived"}</span>
             </div>
           </div>
-          <CommandLinks
-            target={target}
-            keys={active ? ["provider.profile.patch", "provider.archive"] : ["provider.restore"]}
-            labels={{
-              "provider.profile.patch": "Edit provider",
-              "provider.archive": "Archive provider",
-            }}
-            title="Provider actions"
-            asButtons
-            collapsible={false}
-          />
+          <div className="lease-detail-actions">
+            <CommandLinks
+              target={target}
+              keys={active ? ["provider.profile.patch", "provider.archive"] : ["provider.restore"]}
+              labels={{
+                "provider.profile.patch": "Edit provider",
+                "provider.archive": "Archive provider",
+              }}
+              title="Provider actions"
+              asButtons
+              collapsible={false}
+            />
+            {active && scope.canWrite && (
+              <>
+                <Link
+                  className="button-link"
+                  to={`/conversations?workflow=communication.create&entityType=party&entityId=${item.party.id}&participantId=${item.party.id}`}
+                >
+                  Record conversation
+                </Link>
+                <Link
+                  className="button-link"
+                  to={`/tasks?workflow=task.create&relatedEntityType=party&relatedEntityId=${item.party.id}`}
+                >
+                  Add task
+                </Link>
+              </>
+            )}
+          </div>
         </header>
         <section className="record-detail-panel" aria-label="Provider summary">
           <Facts
@@ -296,6 +369,20 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
         <section className="context-section" aria-label="Official identification">
           <header className="person-detail-section-heading">
             <h3>Official identification</h3>
+            {active && (
+              <CommandLinks
+                target={target}
+                keys={["provider.profile.patch"]}
+                labels={{
+                  "provider.profile.patch": item.profile.officialIds.length
+                    ? "Edit official IDs"
+                    : "Add official ID",
+                }}
+                title={item.profile.officialIds.length ? "Edit official IDs" : "Add official ID"}
+                asButtons
+                collapsible={false}
+              />
+            )}
           </header>
           {item.profile.officialIds.length ? (
             <OfficialIdList items={item.profile.officialIds} />
@@ -768,6 +855,16 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
   const archive = params.get("archiveState"),
     selection = params.get("selectionStatus"),
     categoryState = params.get("categoryState");
+  const hasActiveFilters =
+    Boolean(params.get("q")) ||
+    Boolean(selection) ||
+    Boolean(params.get("categoryId")) ||
+    (Boolean(archive) && archive !== "active") ||
+    Boolean(categoryState) ||
+    Boolean(params.get("service")) ||
+    Boolean(params.get("serviceArea")) ||
+    params.get("hasReference") === "true" ||
+    Boolean(params.get("propertyId"));
   const result = useQuery({
     queryKey: scope.key("provider-directory", params.toString()),
     retry: false,
@@ -907,9 +1004,11 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
             other providers.
           </p>
         )}
-        <button type="reset" className="provider-clear-filters">
-          Clear filters
-        </button>
+        {hasActiveFilters && (
+          <button type="reset" className="provider-clear-filters">
+            Clear filters
+          </button>
+        )}
       </DynamicFilterForm>
       {result.isPending && <p role="status">Loading providers…</p>}
       {result.error && (
@@ -936,8 +1035,20 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
           )}
           {result.data.items.length === 0 && (
             <div className="provider-directory-empty">
-              <h3>No providers found</h3>
-              <p>Try another search or clear the filters.</p>
+              {!hasActiveFilters ? (
+                <>
+                  <h3>No providers yet</h3>
+                  <p>
+                    <Link to="/providers?workflow=provider.create">Add a provider</Link> to get
+                    started.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3>No providers found</h3>
+                  <p>Try another search or clear the filters.</p>
+                </>
+              )}
             </div>
           )}
           <ul className="provider-directory-grid">

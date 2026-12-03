@@ -18,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.files.application.errors import FileError
+from app.modules.files.application.service import FileService
 from app.modules.finance.api.conflicts import FinanceConflictDetail
 
 from app.platform.api_errors import domain_problem, workspace_unavailable
@@ -118,6 +120,7 @@ class ExpenseInput(ExpenseCommandInput):
     notes: str | None = Field(None, max_length=4000)
     replacesExpenseId: UUID | None = None
     duplicateConfirmed: StrictBool = False
+    duplicateReviewToken: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     historicalEntryConfirmed: StrictBool = False
     historicalEntryReason: str | None = Field(None, max_length=1000)
 
@@ -157,6 +160,7 @@ class ExpenseDuplicateCandidate(Contract):
 
 
 class ExpenseDuplicateReviewResponse(Contract):
+    reviewToken: str | None
     candidates: list[ExpenseDuplicateCandidate] = Field(max_length=10)
 
 
@@ -189,9 +193,12 @@ class RefundInput(ExpenseCommandInput):
     currencyCode: Literal["USD"]
     notes: str | None = Field(None, max_length=4000)
     replacesRefundId: UUID | None = None
+    duplicateConfirmed: StrictBool = False
 
 
 class CategoryResponse(Contract):
+    expenseCount: StrictInt | None = None
+    restoreConflictCategoryId: UUID | None = None
     revision: StrictInt = Field(ge=1)
     operationId: UUID | None = None
     id: UUID
@@ -250,7 +257,13 @@ class RefundResponse(Contract):
     lifecycleStatus: Literal["active", "voided"]
 
 
+class RetainedExpenseEvidenceInput(Contract):
+    sourceLinkId: UUID
+    confirmed: StrictBool
+
+
 class ExpenseCorrectionSummary(Contract):
+    voidReason: str | None = None
     id: UUID
     paidOn: date
     amount: str
@@ -308,6 +321,7 @@ class RefundMutationResponse(RefundResponse):
 
 
 class ExpenseConflictDetail(FinanceConflictDetail):
+    reviewToken: str | None = None
     candidates: list[ExpenseDuplicateCandidate] | None = None
     currentCategory: CategoryResponse | None = None
 
@@ -316,7 +330,9 @@ class ExpenseConflictResponse(Contract):
     detail: ExpenseConflictDetail
 
 
-def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRouter:
+def build_router(
+    service: ExpenseService, runtime: WorkspaceRuntime, files: FileService
+) -> APIRouter:
     router = APIRouter(tags=["expenses"], responses={409: {"model": ExpenseConflictResponse}})
 
     def ready(write=False):
@@ -333,7 +349,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                 error,
                 status_code=409,
                 code="possible_duplicate_expense",
-                candidates=error.candidates,
+                **error.review,
             ) from error
         except FinanceNotFoundError as error:
             raise domain_problem(error, status_code=404, code="finance_not_found") from error
@@ -485,6 +501,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                     data.duplicateConfirmed,
                     data.historicalEntryConfirmed,
                     data.historicalEntryReason,
+                    duplicate_review_token=data.duplicateReviewToken,
                 ),
                 expected_revision=data.expectedRevision,
             )
@@ -494,6 +511,9 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
     def expenses(
         propertyId: UUID | None = None,
         spaceId: UUID | None = None,
+        includePropertyWide: bool = False,
+        withoutMaintenanceLink: bool = False,
+        exactAmount: str | None = None,
         categoryId: UUID | None = None,
         providerPartyId: UUID | None = None,
         paidByKind: Literal["local_operator", "party"] | None = None,
@@ -504,6 +524,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
         includeVoided: bool = False,
         voidedOnly: bool = False,
         newestFirst: bool = False,
+        search: str | None = None,
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -513,6 +534,9 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                 ExpenseQueryCommand(
                     property_id=str(propertyId) if propertyId else None,
                     space_id=str(spaceId) if spaceId else None,
+                    include_property_wide=includePropertyWide,
+                    without_maintenance_link=withoutMaintenanceLink,
+                    exact_amount=exactAmount,
                     category_id=str(categoryId) if categoryId else None,
                     provider_party_id=str(providerPartyId) if providerPartyId else None,
                     paid_by_kind=paidByKind,
@@ -522,6 +546,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                     has_evidence=hasEvidence,
                     include_voided=includeVoided,
                     voided_only=voidedOnly,
+                    search=search,
                     cursor=cursor,
                     newest_first=newestFirst,
                     page_size=pageSize,
@@ -535,6 +560,56 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
     def expense(expense_id: UUID):
         ready()
         return invoke(lambda: service.expense(str(expense_id)))
+
+    @router.post(
+        "/api/expenses/{expense_id}/retained-evidence",
+        response_model=ExpenseResponse,
+        operation_id="linkRetainedExpenseEvidence",
+    )
+    def link_retained_evidence(expense_id: UUID, data: RetainedExpenseEvidenceInput):
+        ready(True)
+
+        def operation():
+            if not data.confirmed:
+                raise FinanceError("Confirm that the supporting file belongs to this replacement.")
+            replacement = service.expense(str(expense_id))
+            original_id = replacement["replacesExpenseId"]
+            if replacement["voidedAt"] or not original_id:
+                raise FinanceConflictError("Choose an active replacement expense.")
+            original = service.expense(original_id)
+            source = next(
+                (
+                    entry
+                    for entry in original["activeEvidence"]
+                    if entry["linkId"] == str(data.sourceLinkId)
+                ),
+                None,
+            )
+            if source is None or not source["available"]:
+                raise FinanceConflictError("The original file is unavailable for linking.")
+
+            def already_linked(expense):
+                return any(
+                    entry["fileId"] == source["fileId"] and entry["purpose"] == source["purpose"]
+                    for entry in expense["activeEvidence"]
+                )
+
+            if not already_linked(replacement):
+                try:
+                    files.link_existing_file(
+                        source["fileId"],
+                        entity_type="expense",
+                        entity_id=str(expense_id),
+                        purpose=source["purpose"],
+                    )
+                except FileError as error:
+                    if not already_linked(service.expense(str(expense_id))):
+                        raise FinanceConflictError(
+                            "The original file could not be linked."
+                        ) from error
+            return service.expense(str(expense_id))
+
+        return invoke(operation)
 
     @router.patch(
         "/api/expenses/{expense_id}",
@@ -600,6 +675,7 @@ def build_router(service: ExpenseService, runtime: WorkspaceRuntime) -> APIRoute
                     data.currencyCode,
                     data.notes,
                     str(data.replacesRefundId) if data.replacesRefundId else None,
+                    data.duplicateConfirmed,
                 ),
                 expected_revision=data.expectedRevision,
             )

@@ -219,6 +219,12 @@ def _validate_history(connection):
         raise ValueError("Orphan Concern command audit.")
 
 
+def _is_digest(value):
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
 def _transition(command, state, previous, now):
     payload = command.payload
     if command.action == "create":
@@ -226,8 +232,18 @@ def _transition(command, state, previous, now):
         if fields.get("follow_up") is not None:
             fields["follow_up"] = FollowUpInput(**fields["follow_up"])
         fields["idempotency_key"] = command.idempotency_key
+        historical_correction = bool(
+            fields.get("replaces_concern_id") and "correction_reason" not in fields
+        )
+        if historical_correction:
+            fields["correction_reason"] = "Previously recorded correction"
         normalized = asdict(ConcernCreateCommand(**fields))
+        if historical_correction:
+            normalized["correction_reason"] = None
         normalized.pop("idempotency_key")
+        for field in ("duplicate_review_token", "correction_reason"):
+            if normalized[field] is None:
+                normalized.pop(field)
         if normalized != payload:
             raise ValueError("Creation payload is not normalized.")
         if normalized["raised_at_utc"] is None:
@@ -291,8 +307,13 @@ def _transition(command, state, previous, now):
             "resolved": {"open"},
             "dismissed": {"open"},
         }
+        required = {"confirmed", "narrative"}
+        allowed_fields = required | (
+            {"task_review_token"} if command.action in {"resolved", "dismissed"} else set()
+        )
         if (
-            set(payload) != {"confirmed", "narrative"}
+            not required <= set(payload) <= allowed_fields
+            or ("task_review_token" in payload and not _is_digest(payload["task_review_token"]))
             or payload["confirmed"] is not True
             or command.action not in allowed[previous["status"]]
         ):
@@ -452,6 +473,8 @@ def _business_audits(command, state, previous, events, changed):
             historicalSelectionReason=command.payload["historical_selection_reason"],
             duplicateReason=command.payload["duplicate_reason"],
         )
+        if command.payload.get("correction_reason"):
+            expected_after["correctionReason"] = command.payload["correction_reason"]
     elif command.action == "open" and previous["status"] in {"resolved", "dismissed"}:
         expected_after["reopenReason"] = concern_text(
             command.payload["narrative"],

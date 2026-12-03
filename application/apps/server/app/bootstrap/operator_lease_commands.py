@@ -47,6 +47,8 @@ def _request(action, source_id, payload):
         ),
         "execute": lambda: _timeline(action, source_id, payload),
         "ended": lambda: _timeline(action, source_id, payload),
+        "early_move_out": lambda: _timeline(action, source_id, payload),
+        "correct_move_out": lambda: _timeline(action, source_id, payload),
         "terminated": lambda: _timeline(action, source_id, payload),
         "complete_termination_case": lambda: _timeline(action, source_id, payload),
         "void": lambda: _timeline(action, source_id, payload),
@@ -76,18 +78,10 @@ def _create(payload):
         term,
         participants,
         payload.get("notes"),
+        payload.get("predecessorLeaseId"),
+        payload.get("renewalOptionId"),
     )
-    body = {
-        "space_id": command.space_id,
-        "lease_kind": command.lease_kind,
-        "contract_starts_on": command.contract_starts_on,
-        "contract_ends_on": command.contract_ends_on,
-        "occupancy_starts_on": command.occupancy_starts_on,
-        "initial_term": asdict(term),
-        "participants": tuple(asdict(item) for item in participants),
-        "notes": command.notes,
-    }
-    return "space", command.space_id, body
+    return "space", command.space_id, command.request_payload()
 
 
 def _term(payload):
@@ -138,6 +132,13 @@ def _timeline(action, source_id, payload):
     if action == "execute":
         body = {
             "executedOn": payload["executedOn"],
+            "confirmed": payload["confirmed"],
+            "expectedSpaceRevision": payload["expectedSpaceRevision"],
+        }
+    elif action == "correct_move_out":
+        body = {
+            "actualMoveOutOn": payload["actualMoveOutOn"],
+            "reason": payload["reason"].strip(),
             "confirmed": payload["confirmed"],
             "expectedSpaceRevision": payload["expectedSpaceRevision"],
         }
@@ -201,6 +202,7 @@ def _renewal(action, source_id, payload):
             "decidedOn": payload["decidedOn"],
             "notes": normalize_renewal_decision_notes(payload.get("notes")),
             "notesSupplied": payload.get("notes") is not None,
+            **({"correctDecision": True} if payload.get("correctDecision") else {}),
         }
     return "lease", source_id, body
 

@@ -167,9 +167,7 @@ test("birch townhome lease detail shows its late-fee policy and paid assessment"
   const terms = page.getByRole("region", { name: "Late-fee terms", exact: true });
   await expect(terms).toContainText("Lease Section 6(b) — Late Charge Policy");
   await expect(terms).toContainText("USD 50.00 initial + USD 10.00/day");
-  const lateFees = page
-    .getByRole("navigation", { name: "Lease transactions", exact: true })
-    .getByRole("link", { name: "Late fees", exact: true });
+  const lateFees = terms.getByRole("link", { name: "View late-fee activity", exact: true });
   await lateFees.click();
   await expect(page).toHaveURL(/\/money\?tab=late_fees&leaseId=[^&]+$/);
   const queue = page.getByRole("region", { name: "Late fees queue", exact: true });

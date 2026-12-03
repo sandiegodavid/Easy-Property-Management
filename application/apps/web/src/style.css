@@ -514,6 +514,7 @@
   padding-top: 1rem;
 }
 .property-space-card {
+  scroll-margin-block-start: 1rem;
   min-width: 0;
   padding: 1.25rem;
   border: 1px solid var(--border);
@@ -791,6 +792,9 @@ a.home-item-card:hover {
   border-color: var(--accent);
   background: var(--row-hover);
 }
+.home-concern-actions {
+  flex-wrap: wrap;
+}
 .home-rent-balances {
   display: grid;
   justify-content: stretch;
@@ -985,10 +989,6 @@ a.home-item-card:hover {
   display: block;
 }
 
-.home-deposit-work {
-  flex-shrink: 0;
-}
-
 @media (min-width: 768px) {
   .home-grid .home-section {
     height: 19rem;
@@ -1019,14 +1019,6 @@ a.home-item-card:hover {
   }
   .home-grid .ui-region > div[aria-busy] > a {
     display: inline-block;
-  }
-  .home-work:has(.home-deposit-work) {
-    max-height: none;
-  }
-  .home-live:has(.home-deposit-work) > .home-section {
-    flex: none;
-    height: 32rem;
-    min-height: 0;
   }
 }
 @media (min-width: 801px) {
@@ -1595,6 +1587,42 @@ fieldset {
   align-items: center;
   gap: 0.5rem;
 }
+.feedback-screenshots-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.feedback-screenshot-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.feedback-screenshot-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.feedback-screenshot-thumb {
+  width: 44px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.feedback-screenshot-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .settings-save-bar {
   display: flex;
   flex-direction: column;
@@ -1833,6 +1861,7 @@ summary {
   align-content: start;
   gap: 0.375rem;
   min-inline-size: 0;
+  margin: 0;
 }
 .money-directory-filters :is(input, select) {
   box-sizing: border-box;
@@ -1840,8 +1869,38 @@ summary {
   min-inline-size: 0;
   margin: 0;
 }
-.money-directory-filters > :is(details, p) {
+.money-directory-filters > :is(details, p),
+.money-filter-actions {
   grid-column: 1 / -1;
+}
+.money-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.rent-payment-lookup {
+  margin-block: 1rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.rent-payment-lookup > summary {
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rent-payment-lookup > p.muted {
+  margin: 0.5rem 0 0;
+}
+.rent-payment-lookup > .money-directory-filters {
+  margin-block: 0.75rem 0.25rem;
+  padding: 0.75rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
 .money-more-filters {
   border-block-start: 1px solid var(--border);
@@ -1925,6 +1984,25 @@ summary {
 .rent-payment-rows > li {
   padding-block: 0.65rem;
   border-bottom: 1px solid var(--border);
+}
+.rent-void-impact {
+  margin-block: 1.5rem 2rem;
+}
+.rent-void-impact h3 {
+  margin-top: 0;
+}
+.rent-void-impact .rent-payment-rows > li:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.rent-void-impact .form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  margin-top: 1rem;
+}
+.rent-void-impact .form-actions:empty {
+  display: none;
 }
 .money-property-group {
   margin-block: 1.75rem;
@@ -2010,6 +2088,10 @@ summary {
   margin: 0 0 1rem;
 }
 .property-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
   margin-bottom: 1rem;
 }
 .property-details .workflow-actions-inline {
@@ -2596,6 +2678,7 @@ a.directory-coverage-card:focus-visible {
   flex-wrap: wrap;
   gap: 0.75rem;
   flex-basis: 100%;
+  margin-top: 1.25rem;
   padding-top: 1rem;
   border-top: 1px solid var(--border);
 }
@@ -2863,15 +2946,21 @@ a.directory-coverage-card:focus-visible {
 }
 .maintenance-directory-heading h2,
 .maintenance-directory-heading .workflow-actions,
-.maintenance-directory-heading .workflow-actions-inline {
+#workspace-content .maintenance-directory-heading nav {
   margin: 0;
 }
-.maintenance-directory-heading button {
+.maintenance-directory-heading button,
+.maintenance-directory-heading .concern-create-link {
   margin: 0;
   background: var(--accent);
   color: var(--surface);
   border-color: var(--accent);
   font-weight: 600;
+  line-height: 1.25;
+}
+.maintenance-directory-heading .concern-create-link:hover {
+  background: var(--accent-hover);
+  color: var(--surface);
 }
 .maintenance-directory-filters {
   display: grid;
@@ -3992,11 +4081,20 @@ a.directory-coverage-card:focus-visible {
   margin-block: 0 0.5rem;
   font-size: 1.1rem;
 }
+.lease-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
 .lease-detail-actions .workflow-actions-inline {
   gap: 0.5rem;
 }
+.button-link,
 .lease-detail-actions .workflow-actions-inline > a,
 .lease-participants .workflow-actions-inline > a {
+  display: inline-flex;
+  align-items: center;
   margin: 0;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-border);
@@ -4004,7 +4102,9 @@ a.directory-coverage-card:focus-visible {
   background: var(--surface);
   color: var(--text);
   text-decoration: none;
+  line-height: 1.25;
 }
+.button-link:hover,
 .lease-detail-actions .workflow-actions-inline > a:hover,
 .lease-participants .workflow-actions-inline > a:hover {
   background: var(--accent-soft);
@@ -4641,6 +4741,14 @@ a.directory-coverage-card:focus-visible {
   display: grid;
   gap: 0.5rem;
 }
+.person-edit-command .workflow-field label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+}
+.person-edit-command .workflow-field label input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}
 .person-edit-command .command-form-actions {
   margin-top: 1.5rem;
 }
@@ -4863,6 +4971,72 @@ a.directory-coverage-card:focus-visible {
   border-top: 1px solid var(--border);
   margin-top: 1rem;
   padding: 1rem 0 0;
+}
+.tidy-form-section > .owner-contact-fields {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+.new-tenant-dialog {
+  width: min(46rem, 100% - 2rem);
+}
+.new-tenant-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.new-tenant-dialog-header h2 {
+  margin: 0;
+}
+.new-tenant-dialog-actions {
+  margin-top: 1.25rem;
+}
+.lease-selected-entity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.625rem;
+  margin-bottom: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--accent);
+  border-inline-start-width: 3px;
+  border-radius: 0.5rem;
+  background: var(--accent-soft);
+}
+.lease-selected-entity-label {
+  color: var(--muted);
+  font-size: var(--type-small);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.lease-selected-entity-name {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+}
+.rent-period-groups {
+  display: grid;
+  gap: 1.25rem;
+}
+.rent-period-group-heading {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  color: var(--text);
+}
+details.rent-period-group {
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+details.rent-period-group > summary {
+  font-weight: 600;
+  color: var(--accent);
+}
+details.rent-period-group[open] > summary {
+  margin-bottom: 0.75rem;
 }
 .owner-contact-fields label {
   display: grid;
@@ -5483,15 +5657,17 @@ form[aria-label="Home filters"] select {
 .report-filters,
 .report-filter-details {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: start;
 }
 .report-control,
 .report-filter-details {
   display: grid;
+  align-content: start;
   gap: 0.375rem;
   min-inline-size: 0;
 }
 .report-filter-details {
-  gap: 0.75rem;
+  gap: 1rem;
   padding-block-start: 0.75rem;
 }
 .report-summary {
@@ -5819,6 +5995,10 @@ details.issue-detail-section > summary {
   margin-top: 1.5rem;
   padding-top: 1rem;
   border-top: 1px solid var(--border);
+}
+.saved-item > .lease-detail-actions,
+.saved-item > .button-link {
+  margin-top: 1.5rem;
 }
 .saved-item-section {
   display: grid;
@@ -6268,6 +6448,17 @@ details.issue-detail-section > summary {
   text-align: start;
   vertical-align: top;
   overflow-wrap: anywhere;
+}
+
+.inspection-photo img {
+  display: block;
+  max-inline-size: min(100%, 20rem);
+  max-block-size: 14rem;
+  object-fit: contain;
+}
+
+.inspection-print-item {
+  break-inside: avoid;
 }
 
 @media print {

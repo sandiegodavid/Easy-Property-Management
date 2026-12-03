@@ -27,47 +27,54 @@ class SQLiteInspectionContextReader:
     def comparison_context(
         self, connection: Any, comparison_id: str
     ) -> Mapping[str, object] | None:
+        return self.comparison_contexts(connection, [comparison_id]).get(comparison_id)
+
+    def comparison_contexts(self, connection: Any, comparison_ids: list[str]):
+        if not comparison_ids:
+            return {}
         reports = ConditionReportModel.__table__
         pre = reports.alias("pre_condition_report")
         post = reports.alias("post_condition_report")
-        return (
-            connection.execute(
-                select(
-                    ConditionComparisonModel.__table__.c.lease_id,
-                    ConditionComparisonModel.__table__.c.comparison_state,
-                    pre.c.status.label("pre_status"),
-                    post.c.status.label("post_status"),
-                )
-                .join(pre, ConditionComparisonModel.pre_report_id == pre.c.id)
-                .join(post, ConditionComparisonModel.post_report_id == post.c.id)
-                .where(ConditionComparisonModel.id == comparison_id)
+        comparison = ConditionComparisonModel.__table__
+        rows = connection.execute(
+            select(
+                comparison.c.id,
+                comparison.c.lease_id,
+                comparison.c.comparison_state,
+                pre.c.status.label("pre_status"),
+                post.c.status.label("post_status"),
             )
-            .mappings()
-            .first()
-        )
+            .join(pre, comparison.c.pre_report_id == pre.c.id)
+            .join(post, comparison.c.post_report_id == post.c.id)
+            .where(comparison.c.id.in_(comparison_ids))
+        ).mappings()
+        return {row["id"]: row for row in rows}
 
     def observation_context(
         self, connection: Any, observation_id: str
     ) -> Mapping[str, object] | None:
-        return (
-            connection.execute(
-                select(
-                    ConditionReportModel.lease_id,
-                    ConditionReportModel.space_id,
-                    ConditionReportModel.id.label("report_id"),
-                    ConditionReportModel.status,
-                    ConditionObservationModel.condition_state,
-                )
-                .join(
-                    ConditionAreaModel,
-                    ConditionObservationModel.condition_area_id == ConditionAreaModel.id,
-                )
-                .join(
-                    ConditionReportModel,
-                    ConditionAreaModel.condition_report_id == ConditionReportModel.id,
-                )
-                .where(ConditionObservationModel.id == observation_id)
+        return self.observation_contexts(connection, [observation_id]).get(observation_id)
+
+    def observation_contexts(self, connection: Any, observation_ids: list[str]):
+        if not observation_ids:
+            return {}
+        rows = connection.execute(
+            select(
+                ConditionObservationModel.id,
+                ConditionReportModel.lease_id,
+                ConditionReportModel.space_id,
+                ConditionReportModel.id.label("report_id"),
+                ConditionReportModel.status,
+                ConditionObservationModel.condition_state,
             )
-            .mappings()
-            .first()
-        )
+            .join(
+                ConditionAreaModel,
+                ConditionObservationModel.condition_area_id == ConditionAreaModel.id,
+            )
+            .join(
+                ConditionReportModel,
+                ConditionAreaModel.condition_report_id == ConditionReportModel.id,
+            )
+            .where(ConditionObservationModel.id.in_(observation_ids))
+        ).mappings()
+        return {row["id"]: row for row in rows}

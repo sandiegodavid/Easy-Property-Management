@@ -1,24 +1,43 @@
 import { record, scalar } from "@epm/contracts/workflows";
 import { officialIdLabels } from "../shared/official-identification";
 
+export function officialIdProblem(value: unknown): string | undefined {
+  const items = Array.isArray(value) ? value : [];
+  if (items.length === 0) return "Add at least one official ID.";
+  for (const entry of items) {
+    const item = record(entry);
+    const documentType = scalar(item.documentType, "").trim();
+    const lastFour = scalar(item.lastFour, "").trim();
+    const issuingCountry = scalar(item.issuingCountry, "").trim();
+    if (!documentType) return "Choose an ID type for each official ID.";
+    if (!/^[A-Za-z0-9]{4}$/.test(lastFour))
+      return "Enter the last four letters or digits for each official ID.";
+    if (!/^[A-Z]{2}$/.test(issuingCountry))
+      return "Enter a two-letter issuing country code (for example, US) for each official ID.";
+  }
+  return undefined;
+}
+
 export function OfficialIdFields({
   value,
   onChange,
   disabled,
   documentTypes,
   allowsFullNumber,
+  required = false,
 }: {
   value: unknown;
   onChange: (value: unknown) => void;
   disabled: boolean;
   documentTypes: (string | number)[];
   allowsFullNumber: boolean;
+  required?: boolean;
 }) {
   const items: unknown[] = Array.isArray(value) ? value : [];
   return (
     <fieldset disabled={disabled}>
       <legend className="workflow-array-heading">
-        <span>Official IDs</span>
+        <span>{required ? "Official IDs (at least 1 required)" : "Official IDs"}</span>
         <button
           type="button"
           className="workflow-array-add"
@@ -47,6 +66,7 @@ export function OfficialIdFields({
               <button
                 type="button"
                 className="workflow-array-remove"
+                disabled={required && items.length <= 1}
                 onClick={() => onChange(items.filter((_, position) => position !== index))}
               >
                 Remove
@@ -56,6 +76,7 @@ export function OfficialIdFields({
               <label>
                 ID type (required)
                 <select
+                  required
                   value={scalar(item.documentType, "")}
                   onChange={(event) => update("documentType", event.target.value)}
                 >
@@ -70,6 +91,7 @@ export function OfficialIdFields({
               <label>
                 Last four letters or digits (required)
                 <input
+                  required
                   value={scalar(item.lastFour, "")}
                   maxLength={4}
                   readOnly={!!item.documentNumber}
@@ -100,6 +122,7 @@ export function OfficialIdFields({
               <label>
                 Issuing country (required)
                 <input
+                  required
                   value={scalar(item.issuingCountry, "")}
                   maxLength={2}
                   placeholder="US"

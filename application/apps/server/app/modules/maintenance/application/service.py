@@ -547,8 +547,17 @@ class MaintenanceService:
         idempotency_key,
         *,
         expected_revision: int,
+        replaces_link_id: str | None = None,
+        confirmed: bool = False,
         transaction: MaintenanceTransaction | None = None,
     ):
+        payload = {"issue_id": issue_id, "expense_id": expense_id}
+        if replaces_link_id is not None:
+            uuid(replaces_link_id, "replacesLinkId")
+            if confirmed is not True:
+                raise MaintenanceError("Confirm that you want to transfer this expense link.")
+            payload |= {"replaces_link_id": replaces_link_id, "confirmed": confirmed}
+
         def op(tx):
             uuid(expense_id, "expenseId")
             uuid(idempotency_key, "idempotencyKey")
@@ -566,6 +575,29 @@ class MaintenanceService:
             if tx.active_expense_link(expense_id):
                 raise MaintenanceConflictError(
                     "Expense already has an active maintenance link.", "duplicate_expense_link"
+                )
+            if replaces_link_id:
+                old = self._require(tx.expense_link, replaces_link_id, "Expense link")
+                if (
+                    old["issue_id"] != issue_id
+                    or old["archived_at"]
+                    or expense["replaces_expense_id"] != old["expense_id"]
+                ):
+                    raise MaintenanceConflictError(
+                        "The selected expense does not replace the active link on this issue."
+                    )
+                reason = "Replaced by the corrected expense."
+                archived = {**old, "archived_at": _stamp(), "archive_reason": reason}
+                tx.replace_expense_link(replaces_link_id, archived)
+                self._audit(
+                    tx,
+                    "maintenance_expense_link",
+                    replaces_link_id,
+                    "archived",
+                    _dict(old),
+                    _dict(archived),
+                    "expense_link_archived",
+                    narrative=reason,
                 )
             item = {
                 "id": str(uuid4()),
@@ -595,7 +627,7 @@ class MaintenanceService:
             action="link_expense",
             target_kind="issue",
             target_id=issue_id,
-            payload={"issue_id": issue_id, "expense_id": expense_id},
+            payload=payload,
             idempotency_key=idempotency_key,
             expected_revision=expected_revision,
             transaction=transaction,

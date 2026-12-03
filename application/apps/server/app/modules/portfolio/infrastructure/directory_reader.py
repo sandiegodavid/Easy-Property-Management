@@ -67,15 +67,26 @@ class SQLitePortfolioDirectoryReader:
         sf = space_facts.c
         attention = exists(select(1).where(sf.property_id == p.c.id, sf.needs_attention == 1))
         predicates = []
+        if query.property_id is not None:
+            predicates.append(p.c.id == query.property_id)
         if query.status != "all":
             predicates.append(p.c.status == query.status)
         if query.ownership_context:
             predicates.append(context == query.ownership_context)
-        for field, value in (("occupancy", query.occupancy), ("availability", query.availability)):
-            if value:
-                predicates.append(
-                    exists(select(1).where(sf.property_id == p.c.id, sf[field] == value))
-                )
+        rental_filters = {
+            field: value
+            for field, value in (
+                ("occupancy", query.occupancy),
+                ("availability", query.availability),
+            )
+            if value
+        }
+        if rental_filters:
+            matching_rental = select(1).where(
+                sf.property_id == p.c.id,
+                *(sf[field] == value for field, value in rental_filters.items()),
+            )
+            predicates.append(exists(matching_rental))
         if query.needs_attention is not None:
             predicates.append(attention if query.needs_attention else ~attention)
         if query.text:
@@ -160,7 +171,14 @@ class SQLitePortfolioDirectoryReader:
         ]
         ids = [row["id"] for row in rows[: query.limit]]
         owners = self._owners(connection, ids, identities, captured)
-        spaces = _previews(connection, self._space_facts(captured, ids), ids, "display_name")
+        preview = self._space_facts(captured, ids)
+        if rental_filters:
+            preview = (
+                select(preview)
+                .where(*(preview.c[field] == value for field, value in rental_filters.items()))
+                .subquery()
+            )
+        spaces = _previews(connection, preview, ids, "display_name")
         for row in rows[: query.limit]:
             row["owners"], row["owner_count"] = owners.get(row["id"], ([], 0))
             row["spaces"], row["space_count"] = spaces.get(row["id"], ([], 0))
@@ -192,7 +210,9 @@ class SQLitePortfolioDirectoryReader:
             )
             .subquery()
         )
-        occupancy = func.coalesce(current.c.occupancy_status, "unknown")
+        occupancy = case(
+            (current.c.current_count == 1, current.c.occupancy_status), else_="unknown"
+        )
         availability = case(
             (
                 and_(a.c.availability_status == "available_on", a.c.available_on <= local_day),
@@ -309,14 +329,16 @@ def _previews(connection, facts, ids, label, *, limit=RECOGNITION_PREVIEW_LIMIT,
     return {key: (value, totals[key]) for key, value in items.items()}
 
 
-def portfolio_status_counts(connection, as_of):
+def portfolio_status_counts(connection, as_of, property_id=None):
     """Aggregate active inventory in one snapshot without hydrating source rows."""
     captured = as_of.astimezone(UTC).isoformat()
     connection.connection.driver_connection.create_function(
         "portfolio_local_day", 2, _local_day, deterministic=True
     )
     p, a = PropertyModel.__table__, SpaceAvailabilityModel.__table__
-    facts = SQLitePortfolioDirectoryReader._space_facts(captured)
+    facts = SQLitePortfolioDirectoryReader._space_facts(
+        captured, [property_id] if property_id else None
+    )
     sf = facts.c
 
     def count(predicate, name):
@@ -332,6 +354,8 @@ def portfolio_status_counts(connection, as_of):
                 count(sf.occupancy == "unknown", "unknown_occupancy_count"),
                 count(sf.availability == "available_now", "available_now_count"),
                 count(sf.availability == "available_on", "available_later_count"),
+                count(sf.availability == "not_available", "not_available_count"),
+                count(sf.availability == "unknown", "unknown_availability_count"),
                 func.min(case((sf.availability == "available_on", a.c.available_on))).label(
                     "nearest_available_on"
                 ),
@@ -343,7 +367,7 @@ def portfolio_status_counts(connection, as_of):
             .select_from(
                 p.outerjoin(facts, sf.property_id == p.c.id).outerjoin(a, a.c.space_id == sf.id)
             )
-            .where(p.c.status == "active")
+            .where(p.c.status == "active", p.c.id == property_id if property_id else literal(True))
         )
         .mappings()
         .one()

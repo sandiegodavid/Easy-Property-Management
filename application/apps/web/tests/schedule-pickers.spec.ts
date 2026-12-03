@@ -73,7 +73,7 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
       r.request().method() === "PATCH" &&
       r.url().endsWith(`/api/maintenance-appointments/${created.id}`),
   );
-  await page.getByRole("button", { name: "Save reschedule appointment", exact: true }).click();
+  await page.getByRole("button", { name: "Reschedule appointment", exact: true }).click();
   const changed = (await (await update).json()) as Schema["AppointmentCommandResponse"];
   expect(changed.startsAtUtc).toBe("2027-05-02T16:00:00Z");
   expect(changed.endsAtUtc).toBe("2027-05-02T17:15:00Z");
@@ -91,7 +91,7 @@ test("appointment pickers save a start-only visit, retain its zone and reschedul
       r.request().method() === "PATCH" &&
       r.url().endsWith(`/api/maintenance-appointments/${created.id}`),
   );
-  await page.getByRole("button", { name: "Save reschedule appointment", exact: true }).click();
+  await page.getByRole("button", { name: "Reschedule appointment", exact: true }).click();
   expect(
     ((await (await clear).json()) as Schema["AppointmentCommandResponse"]).endsAtUtc,
   ).toBeNull();

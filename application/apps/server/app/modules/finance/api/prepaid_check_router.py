@@ -4,13 +4,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
-
 from app.modules.finance.api.conflicts import FinanceConflictResponse
-
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
 from app.modules.finance.domain.models import (
     SAFE_MASKED_REFERENCE_PATTERN,
@@ -21,6 +15,9 @@ from app.modules.finance.domain.models import (
     PrepaidCheckTransitionCommand,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, status
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 
 class Contract(BaseModel):
@@ -82,6 +79,11 @@ class ReceiptSummary(Contract):
     id: str
     receivedOn: date
     voidedAt: str | None
+    maskedReference: str | None = None
+
+
+class ReceiptReview(ReceiptSummary):
+    reason: str
 
 
 class PrepaidCheckResponse(Contract):
@@ -90,6 +92,7 @@ class PrepaidCheckResponse(Contract):
     leaseId: str
     propertyId: str
     spaceId: str
+    rentalName: str | None = None
     payerPartyId: str
     receivedOn: date
     checkDatedOn: date
@@ -118,6 +121,7 @@ class PrepaidCheckResponse(Contract):
             "upcoming",
             "rent_paid",
             "rent_partially_paid",
+            "receipt_mismatch",
             "payer_inactive",
             "rent_unavailable",
         ]
@@ -130,7 +134,9 @@ class PrepaidCheckResponse(Contract):
 class PrepaidCheckDetailResponse(PrepaidCheckResponse):
     canDeposit: bool
     linkableReceipt: ReceiptSummary | None
+    receiptToReview: ReceiptReview | None
     rentPaid: bool
+    reminderReviewTitle: str | None
 
 
 class PrepaidCheckPageResponse(Contract):
@@ -216,6 +222,7 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
         status: Literal["scheduled", "deposited", "returned", "voided", "replaced"] | None = None,
         eligibility: Literal["not_yet_eligible", "eligible", "not_applicable"] | None = None,
         includeActionContext: bool = False,
+        workQueue: bool = False,
         newestFirst: bool = False,
         cursor: str | None = None,
         pageSize: int = 100,
@@ -231,6 +238,7 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
                 status=status,
                 eligibility=eligibility,
                 include_action_context=includeActionContext,
+                work_queue=workQueue,
                 cursor=cursor,
                 newest_first=newestFirst,
                 page_size=pageSize,

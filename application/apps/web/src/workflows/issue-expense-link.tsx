@@ -1,16 +1,47 @@
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
-import { scalar } from "@epm/contracts/workflows";
+import { record, scalar } from "@epm/contracts/workflows";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
+import { mutation, MutationFailure } from "../shared/mutations";
 import { useWorkspace } from "../app/workspace-gate";
 import { normalizeDollarString } from "./fields";
+import {
+  ExpenseDuplicateReview,
+  expenseDuplicateConflict,
+  expenseDuplicateKey,
+} from "./expense-duplicate-review";
+import { expensePayers } from "./expense-form-values";
 import { readResult } from "./reads";
 import { workChildren } from "./work-records";
 
-function localTodayIso() {
-  return new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+type PendingExpense = {
+  expenseKey: string;
+  linkKey: string;
+  revision: number;
+  expenseId?: string;
+};
+
+function readPendingExpense(key: string): PendingExpense | undefined {
+  try {
+    const stored = window.sessionStorage.getItem(key);
+    if (!stored) return undefined;
+    const value: unknown = JSON.parse(stored);
+    const { expenseKey, linkKey, revision, expenseId } = record(value);
+    if (
+      typeof expenseKey === "string" &&
+      typeof linkKey === "string" &&
+      typeof revision === "number" &&
+      Number.isSafeInteger(revision) &&
+      revision >= 0 &&
+      (expenseId === undefined || typeof expenseId === "string")
+    )
+      return { expenseKey, linkKey, revision, expenseId };
+  } catch {
+    // The form checks storage availability again before starting a payment.
+  }
+  return undefined;
 }
 
 export function IssueRecordAndLinkExpense({
@@ -29,7 +60,9 @@ export function IssueRecordAndLinkExpense({
   const queryClient = useQueryClient();
 
   const propertyId = scalar(issue.propertyId);
-  const spaceId = scalar(issue.spaceId) || undefined;
+  const issueSpaceId = scalar(issue.spaceId);
+  const [spaceId, setSpaceId] = useState(issueSpaceId);
+  const [showArchived, setShowArchived] = useState(false);
   const activeAssignment = workChildren(issue, "assignments").find((item) => !item.endedAt);
   const activeQuotes = workChildren(issue, "quotes").filter((item) => !item.withdrawnAt);
   const matchedQuote =
@@ -38,7 +71,7 @@ export function IssueRecordAndLinkExpense({
       : undefined) ?? (activeQuotes.length === 1 ? activeQuotes[0] : undefined);
 
   const [categoryId, setCategoryId] = useState("");
-  const [paidOn, setPaidOn] = useState(localTodayIso);
+  const [paidOn, setPaidOn] = useState<string>();
   const [amount, setAmount] = useState(() =>
     matchedQuote?.amountMinor != null ? (Number(matchedQuote.amountMinor) / 100).toFixed(2) : "",
   );
@@ -51,54 +84,107 @@ export function IssueRecordAndLinkExpense({
   const [paidByPartyId, setPaidByPartyId] = useState("");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
-  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
-  const [createdExpenseId, setCreatedExpenseId] = useState<string>();
+  const [duplicateReview, setDuplicateReview] =
+    useState<ReturnType<typeof expenseDuplicateConflict>>();
+  const [confirmedReview, setConfirmedReview] = useState<string>();
+  const pendingKey = `epm:issue-expense:${scope.workspaceId}:${issueId}`;
+  const [pending, setPending] = useState(() => readPendingExpense(pendingKey));
   const [formError, setFormError] = useState<string>();
 
-  const expenseKeyRef = useRef<string>(crypto.randomUUID());
-  const linkKeyRef = useRef<string>(crypto.randomUUID());
+  function remember(attempt: PendingExpense) {
+    try {
+      window.sessionStorage.setItem(pendingKey, JSON.stringify(attempt));
+    } catch {
+      throw new Error("Allow browser session storage to safely resume this payment after reload.");
+    }
+    setPending(attempt);
+  }
+
+  function clearPending() {
+    window.sessionStorage.removeItem(pendingKey);
+    setPending(undefined);
+  }
+
+  function changePayment(
+    change: Partial<{ paidOn: string; amount: string; providerPartyId: string; payeeName: string }>,
+  ) {
+    const payment = { propertyId, paidOn: effectivePaidOn, amount, providerPartyId, payeeName };
+    const next = { ...payment, ...change };
+    if (expenseDuplicateKey(payment) !== expenseDuplicateKey(next) && duplicateReview) {
+      setDuplicateReview(undefined);
+      setConfirmedReview(undefined);
+      setFormError(undefined);
+    }
+    if (change.paidOn !== undefined) {
+      setPaidOn(next.paidOn);
+      if (!expensePayers(property.data, next.paidOn).some((payer) => payer.id === paidByPartyId))
+        setPaidByPartyId("");
+    }
+    setAmount(next.amount);
+    setProviderPartyId(next.providerPartyId);
+    setPayeeName(next.payeeName);
+  }
 
   const categories = useQuery({
-    queryKey: scope.key("issue-expense-categories"),
+    queryKey: scope.key("issue-expense-categories", showArchived),
+    enabled: !pending,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/expense-categories", {
           signal,
-          params: { query: { includeArchived: false } },
+          params: { query: { includeArchived: showArchived } },
         }),
       ),
   });
 
   const providers = useQuery({
-    queryKey: scope.key("issue-expense-providers"),
+    queryKey: scope.key("issue-expense-providers", showArchived),
+    enabled: !pending,
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/providers", {
           signal,
-          params: { query: { archiveState: "active", limit: 100 } },
+          params: { query: { archiveState: showArchived ? "all" : "active", limit: 100 } },
         }),
       ),
   });
 
-  const payers = useQuery({
-    queryKey: scope.key("issue-expense-payers"),
-    enabled: paidByKind === "party",
+  const property = useQuery({
+    queryKey: scope.key("portfolio-record", propertyId),
+    enabled: !pending && Boolean(propertyId),
     queryFn: async ({ signal }) =>
       readResult(
-        await api.GET("/api/parties/selection", {
+        await api.GET("/api/properties/{property_id}", {
           signal,
-          params: { query: { includeArchived: false, limit: 100 } },
+          params: { path: { property_id: propertyId } },
         }),
       ),
   });
+  const propertyToday = property.data?.effectiveLocalDate;
+  const effectivePaidOn = paidOn ?? propertyToday ?? "";
+  const payerOptions = expensePayers(property.data, effectivePaidOn);
+  const futureDate = Boolean(propertyToday && effectivePaidOn > propertyToday);
+  const archivedReference = Boolean(
+    categories.data?.some((item) => item.id === categoryId && item.archivedAt) ||
+    property.data?.archivedAt ||
+    property.data?.spaces.some((space) => space.id === spaceId && space.archivedAt) ||
+    providers.data?.items.some(
+      (item) => item.party.id === providerPartyId && item.profile.archivedAt,
+    ),
+  );
+  const [historicalReason, setHistoricalReason] = useState("");
 
   const submit = useMutation({
     mutationFn: async () => {
-      let expenseId = createdExpenseId;
-      if (!expenseId) {
+      scope.requireWrite();
+      let attempt = pending;
+      if (!attempt) {
         const normalizedAmount = normalizeDollarString(amount);
         if (!categoryId) throw new Error("Choose an expense category.");
-        if (!paidOn) throw new Error("Choose the date paid.");
+        if (!effectivePaidOn) throw new Error("Choose the date paid.");
+        if (futureDate) throw new Error("Paid date cannot be in the future for the property.");
+        if (archivedReference && !historicalReason.trim())
+          throw new Error("Enter a reason for the historical expense.");
         if (!/^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$/.test(normalizedAmount))
           throw new Error("Enter a valid dollar amount (for example, 150 or 150.00).");
         if (!description.trim()) throw new Error("Enter a description for the expense.");
@@ -107,11 +193,12 @@ export function IssueRecordAndLinkExpense({
         if (paidByKind === "party" && !paidByPartyId)
           throw new Error("Choose who paid for this expense.");
 
+        attempt = { expenseKey: crypto.randomUUID(), linkKey: crypto.randomUUID(), revision };
         const body: components["schemas"]["ExpenseInput"] = {
           propertyId,
           ...(spaceId ? { spaceId } : {}),
           categoryId,
-          paidOn,
+          paidOn: effectivePaidOn,
           amount: normalizedAmount,
           currencyCode: "USD",
           description: description.trim(),
@@ -120,26 +207,75 @@ export function IssueRecordAndLinkExpense({
           ...(providerPartyId ? { providerPartyId } : { payeeName: payeeName.trim() }),
           ...(reference.trim() ? { reference: reference.trim() } : {}),
           ...(notes.trim() ? { notes: notes.trim() } : {}),
-          duplicateConfirmed,
-          historicalEntryConfirmed: false,
+          duplicateConfirmed: !!confirmedReview,
+          duplicateReviewToken: confirmedReview,
+          historicalEntryConfirmed: archivedReference,
+          ...(archivedReference ? { historicalEntryReason: historicalReason.trim() } : {}),
           expectedRevision: 0,
-          idempotencyKey: expenseKeyRef.current,
+          idempotencyKey: attempt.expenseKey,
         };
-        const created = readResult(await api.POST("/api/expenses", { body }));
-        expenseId = created.id;
-        setCreatedExpenseId(expenseId);
+        // Keep only the command identifiers so a reload can check the Finance receipt.
+        remember(attempt);
+        try {
+          const created = await mutation(async () => {
+            const response = await api.POST("/api/expenses", { body });
+            const duplicate = expenseDuplicateConflict(response.error);
+            if (duplicate) {
+              setDuplicateReview(duplicate);
+              setConfirmedReview(undefined);
+            }
+            return response;
+          });
+          attempt = { ...attempt, expenseId: created.id };
+          remember(attempt);
+        } catch (error) {
+          if (error instanceof MutationFailure && !error.outcomeUnknown) clearPending();
+          throw error;
+        }
       }
 
-      readResult(
-        await api.POST("/api/maintenance-issues/{issue_id}/expense-links", {
-          params: { path: { issue_id: issueId } },
-          body: {
-            expenseId,
-            expectedRevision: revision,
-            idempotencyKey: linkKeyRef.current,
-          },
-        }),
-      );
+      let expenseId = attempt.expenseId;
+      if (!expenseId) {
+        const response = await api.GET("/api/finance/command-operations/{idempotency_key}", {
+          params: { path: { idempotency_key: attempt.expenseKey } },
+        });
+        if (response.response.status === 404)
+          throw new Error(
+            "No saved payment was found for this attempt yet. Check again before recording another payment.",
+          );
+        const receipt = readResult(response);
+        if (receipt.scopeKind !== "expense" || receipt.action !== "record_expense")
+          throw new Error("The original payment could not be confirmed.");
+        expenseId = receipt.scopeId;
+        attempt = { ...attempt, expenseId };
+        remember(attempt);
+      }
+
+      scope.requireWrite();
+      const { linkKey, revision: linkRevision } = attempt;
+      try {
+        await mutation(() =>
+          api.POST("/api/maintenance-issues/{issue_id}/expense-links", {
+            params: { path: { issue_id: issueId } },
+            body: {
+              expenseId,
+              expectedRevision: linkRevision,
+              idempotencyKey: linkKey,
+              confirmed: false,
+            },
+          }),
+        );
+      } catch (error) {
+        if (error instanceof MutationFailure && error.problem.code === "stale_revision") {
+          const latest = Number(error.problem.currentRevision);
+          if (Number.isSafeInteger(latest) && latest > linkRevision) {
+            remember({ ...attempt, linkKey: crypto.randomUUID(), revision: latest });
+            throw new Error("The issue changed. Try linking the recorded payment again.");
+          }
+        }
+        throw error;
+      }
+      clearPending();
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: scope.key("work-record", "issue", issueId) });
@@ -152,51 +288,97 @@ export function IssueRecordAndLinkExpense({
 
   const disabled = !scope.canWrite || submit.isPending;
 
+  if (pending)
+    return (
+      <section className="tidy-form-section" aria-label="Resume linking a payment">
+        <p role="status">
+          {pending.expenseId
+            ? "Payment recorded in Money. Finish linking it to this issue."
+            : "The payment needs checking. Check the original attempt before recording another payment."}
+        </p>
+        {formError && <p role="alert">{formError}</p>}
+        <div className="workflow-actions-inline">
+          {pending.expenseId && (
+            <Link to={`/money?record=expense&id=${pending.expenseId}`}>View recorded expense</Link>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              setFormError(undefined);
+              submit.mutate();
+            }}
+          >
+            {submit.isPending
+              ? "Finishing payment link…"
+              : pending.expenseId
+                ? "Retry linking recorded payment"
+                : "Check recorded payment"}
+          </button>
+        </div>
+      </section>
+    );
+
   return (
     <form
+      className="command-editor"
+      aria-label="Record and link expense"
       onSubmit={(event) => {
         event.preventDefault();
         setFormError(undefined);
         submit.mutate();
       }}
     >
+      <h2>Record and link expense</h2>
       {formError && (
         <div role="alert" className="form-feedback">
           <strong>Couldn’t complete this action</strong>
           <p>{formError}</p>
-          {createdExpenseId && (
-            <p>
-              The payment was already recorded in Money. Click below to finish linking it without
-              creating a duplicate.
-            </p>
-          )}
-          {!createdExpenseId && formError.toLowerCase().includes("duplicate") && (
-            <label>
-              <input
-                type="checkbox"
-                checked={duplicateConfirmed}
-                disabled={disabled}
-                onChange={(event) => {
-                  setDuplicateConfirmed(event.target.checked);
-                  expenseKeyRef.current = crypto.randomUUID();
-                }}
-              />{" "}
-              Confirm this is a separate payment (not a duplicate)
-            </label>
-          )}
         </div>
+      )}
+
+      {duplicateReview && (
+        <ExpenseDuplicateReview
+          candidates={duplicateReview.candidates}
+          confirmed={confirmedReview === duplicateReview.reviewToken}
+          onConfirm={
+            disabled
+              ? undefined
+              : () => {
+                  setConfirmedReview(duplicateReview.reviewToken);
+                  setFormError(undefined);
+                }
+          }
+        />
       )}
 
       <div className="tidy-form-sections">
         <section className="tidy-form-section" aria-label="Payment details">
           <h3>Payment details</h3>
           <div className="tidy-form-grid">
+            {issueSpaceId && (
+              <div className="workflow-field">
+                <label htmlFor={`${id}-space`}>Rental</label>
+                <select
+                  id={`${id}-space`}
+                  value={spaceId}
+                  disabled={disabled}
+                  onChange={(event) => setSpaceId(event.target.value)}
+                >
+                  <option value="">Whole property</option>
+                  <option value={issueSpaceId}>
+                    {property.data?.spaces.find((item) => item.id === issueSpaceId)?.displayName ??
+                      "Issue rental"}
+                  </option>
+                </select>
+              </div>
+            )}
             <div className="workflow-field">
               <label htmlFor={`${id}-category`}>Category (required)</label>
               <select
                 id={`${id}-category`}
                 required
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={categoryId}
                 onChange={(event) => setCategoryId(event.target.value)}
               >
@@ -204,6 +386,7 @@ export function IssueRecordAndLinkExpense({
                 {categories.data?.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.displayName}
+                    {item.archivedAt ? " · Archived" : ""}
                   </option>
                 ))}
               </select>
@@ -220,9 +403,11 @@ export function IssueRecordAndLinkExpense({
                 id={`${id}-paid-on`}
                 type="date"
                 required
-                disabled={disabled || Boolean(createdExpenseId)}
-                value={paidOn}
-                onChange={(event) => setPaidOn(event.target.value)}
+                disabled={disabled}
+                value={effectivePaidOn}
+                max={propertyToday}
+                aria-invalid={futureDate}
+                onChange={(event) => changePayment({ paidOn: event.target.value })}
               />
             </div>
 
@@ -233,10 +418,10 @@ export function IssueRecordAndLinkExpense({
                 type="text"
                 inputMode="decimal"
                 required
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 placeholder="0.00"
                 value={amount}
-                onChange={(event) => setAmount(event.target.value)}
+                onChange={(event) => changePayment({ amount: event.target.value })}
                 onBlur={() => {
                   if (amount.trim()) {
                     const normalized = normalizeDollarString(amount);
@@ -252,7 +437,7 @@ export function IssueRecordAndLinkExpense({
                 id={`${id}-description`}
                 required
                 maxLength={500}
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
               />
@@ -267,17 +452,20 @@ export function IssueRecordAndLinkExpense({
               <label htmlFor={`${id}-provider`}>Saved provider (optional)</label>
               <select
                 id={`${id}-provider`}
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={providerPartyId}
                 onChange={(event) => {
-                  setProviderPartyId(event.target.value);
-                  if (event.target.value) setPayeeName("");
+                  changePayment({
+                    providerPartyId: event.target.value,
+                    ...(event.target.value ? { payeeName: "" } : {}),
+                  });
                 }}
               >
                 <option value="">None (enter merchant name)</option>
                 {providers.data?.items.map((item) => (
                   <option key={item.party.id} value={item.party.id}>
                     {item.party.displayName}
+                    {item.profile.archivedAt ? " · Archived" : ""}
                   </option>
                 ))}
               </select>
@@ -290,10 +478,10 @@ export function IssueRecordAndLinkExpense({
                   id={`${id}-payee`}
                   required
                   maxLength={200}
-                  disabled={disabled || Boolean(createdExpenseId)}
+                  disabled={disabled}
                   placeholder="e.g. Home Depot"
                   value={payeeName}
-                  onChange={(event) => setPayeeName(event.target.value)}
+                  onChange={(event) => changePayment({ payeeName: event.target.value })}
                 />
               </div>
             )}
@@ -302,7 +490,7 @@ export function IssueRecordAndLinkExpense({
               <label htmlFor={`${id}-paid-by-kind`}>Paid by</label>
               <select
                 id={`${id}-paid-by-kind`}
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={paidByKind}
                 onChange={(event) => {
                   const next = event.target.value as "local_operator" | "party";
@@ -311,7 +499,7 @@ export function IssueRecordAndLinkExpense({
                 }}
               >
                 <option value="local_operator">You</option>
-                <option value="party">Person or business</option>
+                <option value="party">Property owner</option>
               </select>
             </div>
 
@@ -321,14 +509,15 @@ export function IssueRecordAndLinkExpense({
                 <select
                   id={`${id}-paid-by-party`}
                   required
-                  disabled={disabled || Boolean(createdExpenseId)}
+                  disabled={disabled}
                   value={paidByPartyId}
                   onChange={(event) => setPaidByPartyId(event.target.value)}
                 >
                   <option value="">Choose a person or business</option>
-                  {payers.data?.items.map((item) => (
+                  {payerOptions.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.displayName}
+                      {item.name}
+                      {item.archived ? " · Archived" : ""}
                     </option>
                   ))}
                 </select>
@@ -337,15 +526,50 @@ export function IssueRecordAndLinkExpense({
           </div>
         </section>
 
-        <section className="tidy-form-section" aria-label="Reference and notes">
-          <h3>Reference &amp; notes</h3>
+        <label className="field-hint">
+          <input
+            type="checkbox"
+            checked={showArchived}
+            disabled={disabled}
+            onChange={(event) => {
+              setShowArchived(event.target.checked);
+              if (!event.target.checked) {
+                if (categories.data?.some((item) => item.id === categoryId && item.archivedAt))
+                  setCategoryId("");
+                if (
+                  providers.data?.items.some(
+                    (item) => item.party.id === providerPartyId && item.profile.archivedAt,
+                  )
+                )
+                  changePayment({ providerPartyId: "" });
+              }
+            }}
+          />{" "}
+          Show archived categories and providers
+        </label>
+        {archivedReference && (
+          <div className="workflow-field">
+            <label htmlFor={`${id}-historical`}>
+              Why are you recording against an archived record?
+            </label>
+            <input
+              id={`${id}-historical`}
+              required
+              maxLength={1000}
+              value={historicalReason}
+              onChange={(event) => setHistoricalReason(event.target.value)}
+            />
+          </div>
+        )}
+        <details className="tidy-form-section">
+          <summary>Reference and notes</summary>
           <div className="tidy-form-grid">
             <div className="workflow-field">
               <label htmlFor={`${id}-reference`}>Reference / invoice # (optional)</label>
               <input
                 id={`${id}-reference`}
                 maxLength={200}
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={reference}
                 onChange={(event) => setReference(event.target.value)}
               />
@@ -356,24 +580,18 @@ export function IssueRecordAndLinkExpense({
                 id={`${id}-notes`}
                 rows={3}
                 maxLength={4000}
-                disabled={disabled || Boolean(createdExpenseId)}
+                disabled={disabled}
                 value={notes}
                 onChange={(event) => setNotes(event.target.value)}
               />
             </div>
           </div>
-        </section>
+        </details>
       </div>
 
-      <div className="workflow-actions-inline">
+      <div className="workflow-actions-inline" role="group" aria-label="Form actions">
         <button type="submit" disabled={disabled}>
-          {submit.isPending
-            ? createdExpenseId
-              ? "Linking payment…"
-              : "Recording & linking…"
-            : createdExpenseId
-              ? "Retry linking recorded payment"
-              : "Record & link expense"}
+          {submit.isPending ? "Recording & linking…" : "Record & link expense"}
         </button>
       </div>
     </form>

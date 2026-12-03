@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@epm/contracts";
+import { useWorkspace } from "../app/workspace-gate";
+import { checkHostedResponse } from "../app/hosted-session-state";
+import { readResult } from "./reads";
+import type { InspectionReport } from "./inspection-review";
+
+type FileRecord = InspectionReport["areas"][number]["observations"][number]["files"][number];
+const previewable = /^image\/(jpeg|png|gif|webp|avif)$/i;
+
+export function InspectionPhoto({ file, print = false }: { file: FileRecord; print?: boolean }) {
+  const [shown, setShown] = useState(print);
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!shown || !file.available || !previewable.test(file.mediaType)) return;
+    const controller = new AbortController();
+    let allocated = "";
+    void (async () => {
+      try {
+        const response = await fetch(`/api/files/${file.id}/content`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        await checkHostedResponse(response);
+        const blob = await response.blob();
+        if (!response.ok || !previewable.test(blob.type)) throw new Error("Preview unavailable");
+        if (!controller.signal.aborted) {
+          allocated = URL.createObjectURL(blob);
+          setUrl(allocated);
+        }
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      }
+    })();
+    const cancel = () => {
+      controller.abort();
+      if (allocated) URL.revokeObjectURL(allocated);
+      setUrl("");
+      setShown(false);
+    };
+    window.addEventListener("epm-session-paused", cancel);
+    return () => {
+      window.removeEventListener("epm-session-paused", cancel);
+      controller.abort();
+      if (allocated) URL.revokeObjectURL(allocated);
+    };
+  }, [file.available, file.id, file.mediaType, shown]);
+  if (!file.available || !previewable.test(file.mediaType)) return null;
+  return (
+    <div className="inspection-photo">
+      {!print && (
+        <button
+          type="button"
+          aria-expanded={shown}
+          onClick={() => {
+            setUrl("");
+            setError(false);
+            setShown(!shown);
+          }}
+        >
+          {shown ? "Hide photo" : "Preview photo"}
+        </button>
+      )}
+      {shown && url && <img src={url} alt={file.originalName} onError={() => setError(true)} />}
+      {shown && !url && !error && <span role="status">Loading photo…</span>}
+      {shown && error && <p role="status">Photo preview unavailable.</p>}
+    </div>
+  );
+}
+
+type Attempt = { key: string; name: string; hash: string; revision: number };
+async function fingerprint(file: File) {
+  return Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer())),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export function InlineInspectionEvidence({
+  report,
+  observationId,
+}: {
+  report: InspectionReport;
+  observationId: string;
+}) {
+  const { scope } = useWorkspace();
+  const client = useQueryClient();
+  const storageKey = `inspection-evidence:${scope.workspaceId}:${observationId}`;
+  const [pending, setPending] = useState<Attempt | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(storageKey) ?? "null") as Attempt | null;
+    } catch {
+      return null;
+    }
+  });
+  const [retryOriginal, setRetryOriginal] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<{ name: string; message: string }[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const revision = useRef(report.revision);
+
+  function saveAttempt(attempt: Attempt | null) {
+    if (attempt) sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+    else sessionStorage.removeItem(storageKey);
+    setPending(attempt);
+  }
+
+  async function refresh() {
+    const next = readResult(
+      await api.GET("/api/condition-reports/{report_id}", {
+        params: { path: { report_id: report.id } },
+      }),
+    );
+    revision.current = next.revision;
+    client.setQueryData(scope.key("inspection-record", report.id), next);
+    void client.invalidateQueries({ queryKey: scope.key("inspection-readiness", report.id) });
+  }
+
+  async function upload(files: File[]) {
+    setRetryOriginal(false);
+    setBusy(true);
+    let expectedRevision = Math.max(report.revision, revision.current);
+    let unconfirmed = pending;
+    const next: typeof results = [];
+    try {
+      for (const file of files) {
+        if (!file.size || file.size > 50 * 1024 * 1024) {
+          next.push({ name: file.name, message: "Choose a non-empty file up to 50 MiB." });
+          continue;
+        }
+        const hash = await fingerprint(file);
+        if (unconfirmed && (unconfirmed.name !== file.name || unconfirmed.hash !== hash)) {
+          next.push({
+            name: file.name,
+            message: "Reselect the original file to retry an unconfirmed attachment.",
+          });
+          break;
+        }
+        const attempt = unconfirmed ?? {
+          key: crypto.randomUUID(),
+          name: file.name,
+          hash,
+          revision: expectedRevision,
+        };
+        saveAttempt(attempt);
+        unconfirmed = attempt;
+        const purpose = file.type.startsWith("image/") ? "condition_photo" : "supporting_document";
+        const body = new FormData();
+        body.set("file", file);
+        body.set("purpose", purpose);
+        body.set("expected_revision", String(attempt.revision));
+        body.set("idempotency_key", attempt.key);
+        const answer = await api.POST("/api/condition-observations/{observation_id}/evidence", {
+          params: { path: { observation_id: observationId } },
+          body: {
+            file: "",
+            purpose,
+            expected_revision: attempt.revision,
+            idempotency_key: attempt.key,
+          },
+          bodySerializer: () => body,
+        });
+        if (answer.response.status < 500) {
+          saveAttempt(null);
+          unconfirmed = null;
+        }
+        if (!answer.data) {
+          if (answer.response.status === 409) await refresh();
+          next.push({
+            name: file.name,
+            message: unconfirmed
+              ? "Submission needs checking."
+              : "Attachment rejected. Review the current report before retrying.",
+          });
+          if (unconfirmed || answer.response.status === 409) break;
+          continue;
+        }
+        expectedRevision = answer.data.revision;
+        revision.current = expectedRevision;
+        next.push({ name: file.name, message: "Attached." });
+        setResults([...next]);
+      }
+      await refresh();
+    } catch {
+      next.push({
+        name: unconfirmed?.name ?? "Evidence",
+        message: unconfirmed ? "Submission needs checking." : "Attachment could not be completed.",
+      });
+    } finally {
+      setResults(next);
+      setBusy(false);
+      if (picker.current) picker.current.value = "";
+      if (camera.current) camera.current.value = "";
+    }
+  }
+
+  async function check() {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      const outcome = await api.GET("/api/inspection-commands/by-key/{key}", {
+        params: { path: { key: pending.key } },
+      });
+      if (outcome.data) {
+        const name = pending.name;
+        await refresh();
+        saveAttempt(null);
+        setResults([{ name, message: "Attached." }]);
+      } else {
+        setRetryOriginal(outcome.response.status === 404);
+        setResults([
+          {
+            name: pending.name,
+            message:
+              outcome.response.status === 404
+                ? "No committed attachment found. Reselect the same file to retry."
+                : "The original result is unavailable. Try checking again.",
+          },
+        ]);
+      }
+    } catch {
+      setResults([
+        { name: pending.name, message: "The original result is unavailable. Try checking again." },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="inspection-upload">
+      <summary>Add photos or documents</summary>
+      <label>
+        Evidence files{" "}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          disabled={busy || Boolean(pending && !retryOriginal)}
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            if (files.length) void upload(files);
+          }}
+        />
+      </label>
+      <label>
+        Take a photo{" "}
+        <input
+          ref={camera}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          disabled={busy || Boolean(pending && !retryOriginal)}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) void upload([file]);
+          }}
+        />
+      </label>
+      {pending && (
+        <button type="button" disabled={busy} onClick={() => void check()}>
+          Check original attachment
+        </button>
+      )}
+      <div role="status">
+        {busy && <p>Saving evidence…</p>}
+        {pending && !busy && !retryOriginal && (
+          <p>Check the submission for {pending.name} before retrying.</p>
+        )}
+        {results.map((result, index) => (
+          <p key={index}>
+            {result.name} · {result.message}
+          </p>
+        ))}
+      </div>
+    </details>
+  );
+}

@@ -31,6 +31,9 @@ def concern_fingerprint(action, source, payload, key):
                 values["follow_up"] = FollowUpInput(**snake_fields(values["follow_up"]))
             request = asdict(ConcernCreateCommand(idempotency_key=key, **values))
             request.pop("idempotency_key")
+            for field in ("duplicate_review_token", "correction_reason"):
+                if request[field] is None:
+                    request.pop(field)
         elif action == "follow_up":
             request = asdict(FollowUpInput(**snake_fields(values)))
         elif action == "patch":
@@ -38,21 +41,29 @@ def concern_fingerprint(action, source, payload, key):
                 raise OperatorError("Complete the supplied patch fields.")
             request = values
         else:
-            if values.get("confirmed") is not True:
-                raise OperatorError("Confirm the concern transition.")
-            # Start ignores summary at the owning HTTP boundary. Other transitions
-            # fingerprint the raw narrative, before business-field normalization.
-            request = {
-                "confirmed": True,
-                "narrative": None if action == "in_progress" else values.get("summary"),
-            }
-            if action in {"resolved", "dismissed"} and not (request["narrative"] or "").strip():
-                raise OperatorError("Complete the transition summary.")
+            request = _transition_payload(action, values)
         return fingerprint(
             ConcernCommand(action, source, payload["expectedRevision"], key, request).request()
         )
     except OwnerConcernError as error:
         raise OperatorError(str(error)) from error
+
+
+def _transition_payload(action, values):
+    if values.get("confirmed") is not True:
+        raise OperatorError("Confirm the concern transition.")
+    # Start ignores summary at the owning HTTP boundary. Other transitions
+    # fingerprint the raw narrative, before business-field normalization.
+    request = {
+        "confirmed": True,
+        "narrative": None if action == "in_progress" else values.get("summary"),
+    }
+    if action in {"resolved", "dismissed"}:
+        if not (request["narrative"] or "").strip():
+            raise OperatorError("Complete the transition summary.")
+        if values.get("taskReviewToken") is not None:
+            request["task_review_token"] = values["taskReviewToken"]
+    return request
 
 
 def compose_concern_forms():

@@ -91,6 +91,128 @@ async function createOverdueLeaseFixture(request: APIRequestContext, monthsBack 
   return { property, tenant, lease, synced, today, start, through };
 }
 
+test("late-fee queue requires explicit scope and recovers from a failed sync and expired cursor", async ({
+  page,
+  request,
+}) => {
+  const f = await createOverdueLeaseFixture(request);
+  const owner = f.property.ownerships[0].partyId!;
+  const scopes: unknown[] = [];
+  const reads: string[] = [];
+  page.on("request", (entry) => {
+    if (new URL(entry.url()).pathname === "/api/late-fee-assessments") reads.push(entry.url());
+  });
+  await page.route("**/api/late-fees/sync", async (route) => {
+    scopes.push(route.request().postDataJSON());
+    if (scopes.length === 1) await route.fulfill({ status: 503, json: { detail: "Offline" } });
+    else await route.continue();
+  });
+  await page.route("**/api/late-fee-assessments?*", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("cursor") === "expired")
+      await route.fulfill({
+        status: 409,
+        json: { detail: { code: "cursor_expired", message: "Page expired." } },
+      });
+    else await route.continue();
+  });
+  await page.goto(`/money?tab=late_fees&ownerId=${owner}`);
+  const queue = page.getByRole("region", { name: "Late fees queue" });
+  await expect(queue.getByRole("button", { name: "Open workspace late fees" })).toBeVisible();
+  const property = queue.getByRole("combobox", { name: "Property", exact: true });
+  await expect(property.getByRole("option", { name: f.property.displayName })).toBeAttached();
+  expect(scopes).toHaveLength(0);
+  expect(reads).toHaveLength(0);
+  await property.selectOption(f.property.id);
+  await expect(
+    queue.getByText(/Couldn’t complete the late-fee check for this property/),
+  ).toBeVisible();
+  await queue.getByRole("button", { name: "Retry check" }).click();
+  await expect(queue.getByText(/No new fees were assessed/)).toBeVisible();
+  expect(scopes).toEqual(
+    Array(2).fill({ propertyId: f.property.id, leaseId: null, rentExpectationId: null }),
+  );
+  expect(reads.every((url) => new URL(url).searchParams.get("propertyId") === f.property.id)).toBe(
+    true,
+  );
+  await page.goto(
+    `/money?tab=late_fees&propertyId=${f.property.id}&settlementStatus=unpaid&cursor=expired`,
+  );
+  await expect(queue.getByRole("button", { name: "Back to first page" })).toBeVisible();
+  expect(scopes).toHaveLength(2);
+  await queue.getByRole("button", { name: "Back to first page" }).click();
+  await expect(page).toHaveURL(new RegExp(`propertyId=${f.property.id}&settlementStatus=unpaid$`));
+});
+
+test("standalone and combined payments allocate one receipt across two fees", async ({
+  page,
+  request,
+}) => {
+  const f = await createOverdueLeaseFixture(request, 2);
+  await post(request, `/api/leases/${f.lease.id}/late-fee-policies`, {
+    expectedRevision: f.synced.rentLedgerRevision,
+    idempotencyKey: crypto.randomUUID(),
+    effectiveOn: f.start,
+    ruleBasis: "Signed lease late-fee clause",
+    gracePeriodDays: 0,
+    calculationBasis: "unpaid_rent_at_grace_end",
+    formulaKind: "fixed_flat",
+    flatAmountMinor: 5000,
+    roundingMode: "half_up",
+    appliesToProratedPeriods: false,
+    operatorConfirmed: true,
+  });
+  await page.goto(`/money?tab=late_fees&leaseId=${f.lease.id}`);
+  const queue = page.getByRole("region", { name: "Late fees queue" });
+  const card = queue.locator(".late-fee-assessment-card").first();
+  await card.locator(":scope > summary").click();
+  await card.getByRole("button", { name: "Record late-fee payment", exact: true }).click();
+  const form = card.getByRole("form", { name: "Record late-fee payment" });
+  const date = form.getByLabel("Received date (required)");
+  await expect(date).toHaveValue("");
+  await date.fill(f.today);
+  await form.getByLabel("Amount USD (required)").fill("10.00");
+  await form.getByRole("button", { name: "Allocate to more fees" }).click();
+  await form.getByRole("button", { name: "Add fee allocation" }).click();
+  const additional = form.getByRole("combobox", { name: "Additional assessed late fee" });
+  await additional.selectOption({ index: 1 });
+  await form.getByRole("spinbutton", { name: /allocation USD/ }).fill("12.50");
+  await expect(form.getByText("Total received USD 22.50")).toBeVisible();
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/leases/${f.lease.id}/late-fee-receipts`) && response.ok(),
+  );
+  await form.getByRole("button", { name: "Save late-fee payment" }).click();
+  const receipt = (await (await saved).json()) as Schemas["LateFeeReceiptMutationResponse"];
+  expect(receipt.receivedOn).toBe(f.today);
+  expect(receipt.amountMinor).toBe(2250);
+  expect(receipt.allocations.map((line) => line.amountMinor)).toEqual([1000, 1250]);
+
+  await page.goto(
+    `/money?workflow=finance.rent_receipt.create&target=${f.lease.id}&child=${f.synced.items[0].id}`,
+  );
+  await page.getByRole("checkbox", { name: /Include assessed late fees/ }).check();
+  const combined = page.getByRole("form", { name: "Record combined rent and late-fee payment" });
+  await expect(combined.getByLabel("Received date (required)")).toHaveValue("");
+  await combined.getByLabel("Received date (required)").fill(f.today);
+  await combined.getByLabel("Rent subtotal USD (required)").fill("25.00");
+  await combined.getByLabel("Assessed late fee (required)").selectOption({ index: 1 });
+  await combined.getByLabel("Late fee subtotal USD (required)").fill("11.00");
+  await combined.getByRole("button", { name: "Add fee allocation" }).click();
+  await combined
+    .getByRole("combobox", { name: "Additional assessed late fee" })
+    .selectOption({ index: 1 });
+  await combined.getByRole("spinbutton", { name: /allocation USD/ }).fill("12.00");
+  await combined.getByRole("checkbox", { name: /I confirm the split/ }).check();
+  const combinedSaved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/leases/${f.lease.id}/combined-receipts`) && response.ok(),
+  );
+  await combined.getByRole("button", { name: "Save combined payment" }).click();
+  const result = (await (await combinedSaved).json()) as Schemas["CombinedReceiptMutationResponse"];
+  expect(result.lateFeeReceipt.amountMinor).toBe(2300);
+  expect(result.lateFeeReceipt.allocations.map((line) => line.amountMinor)).toEqual([1100, 1200]);
+});
+
 test("late fees end-to-end: policy, automatic assessment, partial waiver, combined payment, queue, and reporting", async ({
   page,
   request,
@@ -250,6 +372,7 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await page.getByRole("button", { name: "Record late-fee payment", exact: true }).click();
   const paymentForm = page.getByRole("form", { name: "Record late-fee payment", exact: true });
   await expect(paymentForm.getByLabel("Amount USD (required)")).toHaveValue("40.00");
+  await expect(paymentForm.getByLabel("Received date (required)")).toHaveValue("");
   await paymentForm.getByLabel("Received date (required)").fill(f.today);
   await paymentForm.getByLabel("Amount USD (required)").fill("10.00");
   await paymentForm.getByRole("button", { name: "Save late-fee payment" }).click();
@@ -522,6 +645,22 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await leaseWaiveForm.getByRole("button", { name: "Confirm lease-level waiver" }).click();
   await expect(lateFeesSection).toContainText("Late fees waived at lease level.");
 
+  await page.goto(`/money?record=expectation&id=${firstExpId}`);
+  await page
+    .getByRole("region", { name: "Applied payments" })
+    .getByRole("link", { name: "View receipt", exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole("region", { name: "Combined payment", exact: true })
+    .getByRole("link", { name: "View late-fee receipt", exact: true })
+    .click();
+  await expect(page.getByRole("region", { name: "Combined payment", exact: true })).toContainText(
+    "USD 30.00",
+  );
+  await page.getByRole("link", { name: "View rent receipt", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Rent payment", exact: true })).toBeVisible();
+
   // 7. Navigate to Money -> Reporting and verify Late fees received metric + drill-down
   await page.goto(
     `/money?tab=reporting&fromOn=${f.start}&throughOn=${f.today}&propertyState=all&propertyId=${f.property.id}`,
@@ -531,8 +670,19 @@ test("late fees end-to-end: policy, automatic assessment, partial waiver, combin
   await expect(
     reporting
       .getByRole("region", { name: "Income & expenses totals", exact: true })
-      .getByRole("link", { name: "View late fees received records", exact: true }),
+      .getByRole("link", { name: "View late fees received records, USD 40.00", exact: true }),
   ).toHaveText("USD 40.00");
+  await reporting
+    .getByRole("link", { name: "View late fees received records, USD 40.00", exact: true })
+    .click();
+  const source = reporting.locator(
+    `a[href="/money?record=late_fee_receipt&id=${receipt.lateFeeReceipt.id}"]`,
+  );
+  await expect(source.locator("xpath=ancestor::article")).toContainText("USD 30.00");
+  await source.click();
+  await expect(page.getByRole("heading", { name: "Late-fee payment", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: /Back to (Reports|Money)/ }).click();
+  await expect(source).toBeFocused();
 });
 
 test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, and accessibility", async ({
@@ -779,6 +929,12 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
   await expect(queue.getByRole("button", { name: "Clear policy filter" })).toBeVisible();
   await firstCard.getByRole("button", { name: "Void assessment", exact: true }).click();
   const queueVoidForm = firstCard.getByRole("form", { name: "Void late-fee assessment" });
+  await expect(queueVoidForm.getByText(/^Voiding is final\./)).toBeVisible();
+  await expect(
+    queueVoidForm.getByRole("checkbox", { name: /Confirm voiding/ }),
+  ).toHaveAccessibleDescription(
+    /Voiding is final.*keeps it in history.*Automatic assessment will skip this rent period/,
+  );
   await queueVoidForm.getByLabel("Void reason (required)").fill("Assessed in error");
   await queueVoidForm.getByLabel(/Confirm voiding/).check();
   const queueRefresh = page.waitForResponse(
@@ -794,7 +950,9 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
   await expect(voidedStatus).toBeInViewport({ ratio: 1 });
   await expect(firstSummary).toBeFocused();
   await expect(
-    firstCard.getByRole("status").filter({ hasText: "Late-fee assessment voided." }),
+    firstCard
+      .getByRole("status")
+      .filter({ hasText: "Late-fee assessment voided. This action is final." }),
   ).toBeInViewport({ ratio: 1 });
   await expect(queue.getByRole("checkbox", { name: "Include voided history" })).toHaveCount(0);
   const paymentStatus = queue.getByRole("combobox", { name: "Payment status", exact: true });
@@ -1042,13 +1200,37 @@ test("late fees review regressions: lost assessment void recovery, replacement h
   await voidReceiptForm.getByLabel("Confirm voiding this late-fee payment").check();
   await voidReceiptForm.getByRole("button", { name: "Confirm void payment" }).click();
 
+  let replacementTargets: Schemas["LateFeeAssessmentPageResponse"] | undefined;
+  await page.route("**/api/late-fee-assessments?*", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("settlementStatus") !== "open") return route.continue();
+    if (params.get("cursor") === "fixture-page-2") {
+      return route.fulfill({ json: replacementTargets });
+    }
+    if (params.get("leaseId") !== f.lease.id) return route.continue();
+    const response = await route.fetch();
+    replacementTargets = (await response.json()) as Schemas["LateFeeAssessmentPageResponse"];
+    await route.fulfill({
+      json: { ...replacementTargets, items: [], nextCursor: "fixture-page-2" },
+    });
+  });
   await receiptActions.getByRole("button", { name: "Record replacement late-fee payment" }).click();
+  const moreFees = receiptActions.getByRole("button", { name: "Load more late fees", exact: true });
+  await expect(moreFees).toBeVisible();
+  await expect(
+    receiptActions.getByText("No unpaid late-fee assessments remain on this lease."),
+  ).toHaveCount(0);
+  await moreFees.click();
   const replaceReceiptForm = receiptActions.getByRole("form", { name: "Record late-fee payment" });
+  await expect(
+    receiptActions.getByRole("combobox", { name: "Target late-fee assessment" }),
+  ).toHaveValue(replacement.id);
   await replaceReceiptForm.getByLabel("Received date (required)").fill(f.today);
   await replaceReceiptForm.getByLabel("Amount USD (required)").fill("25.00");
   await replaceReceiptForm.getByRole("button", { name: "Save late-fee payment" }).click();
 
   await expect(page.getByRole("link", { name: "Previous late-fee payment" })).toBeVisible();
+  await page.unroute("**/api/late-fee-assessments?*");
 
   // 4. Findings 10 & 11: Record rent receipt workflow includes "Include assessed late fees"
   // Assert exactly 1 combined request and 0 rent-only requests!

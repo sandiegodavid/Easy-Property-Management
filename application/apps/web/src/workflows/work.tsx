@@ -1,7 +1,8 @@
+import { ConcernNextStep } from "./concern-next-step";
+import { formatDate } from "../shared/presentation";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { filterFormData } from "../shared/instant-filter";
 import { useQuery } from "@tanstack/react-query";
-import { PageAsOf } from "../shared/page-as-of";
 import {
   IssueStatusCheckboxes,
   MaintenanceFilters,
@@ -78,7 +79,7 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
   return (
     <section
       aria-label="Work workspace"
-      className={current === "issue" ? "maintenance-directory" : undefined}
+      className={current === "issue" || current === "concern" ? "maintenance-directory" : undefined}
     >
       {current === "issue" ? (
         <header className="maintenance-directory-heading">
@@ -95,7 +96,17 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
           <h2>Owner concerns</h2>
           <Link
             className="concern-create-link"
-            to={`/maintenance?workflow=owner_concern.create${params.get("ownerId") ? `&ownerId=${encodeURIComponent(params.get("ownerId")!)}` : ""}`}
+            to={`/maintenance?${new URLSearchParams([
+              ["workflow", "owner_concern.create"],
+              ...[
+                "ownerId",
+                "propertyId",
+                "spaceId",
+                "leaseId",
+                "tenantPartyId",
+                "concernType",
+              ].flatMap((key) => (params.get(key) ? [[key, params.get(key)!]] : [])),
+            ])}`}
           >
             Record concern
           </Link>
@@ -169,7 +180,12 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") ?? undefined;
   const cursor = params.get("cursor") ?? undefined;
+  const priorPages = params.getAll("previousCursor");
   const propertyId = params.get("propertyId") ?? undefined;
+  const recordedFrom = params.get("raisedLocalOnOrAfter");
+  const recordedThrough = params.get("raisedLocalOnOrBefore");
+  const invalidConcernDates =
+    kind === "concern" && !!recordedFrom && !!recordedThrough && recordedFrom > recordedThrough;
   const entityType = params.get("entityType") ?? undefined;
   const entityId = params.get("entityId") ?? undefined;
   const follow = kind === "task" && params.get("followUps") === "true";
@@ -188,6 +204,8 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
   });
   const result = useQuery({
     queryKey: scope.key("work-directory", kind, params.toString()),
+    enabled: !invalidConcernDates,
+    refetchInterval: kind === "concern" && !cursor ? 30_000 : false,
     retry: false,
     queryFn: async ({ signal }) => {
       switch (kind) {
@@ -243,6 +261,17 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                 query: {
                   propertyId,
                   ownerPartyId: params.get("ownerId") ?? undefined,
+                  q: params.get("q") ?? undefined,
+                  queue:
+                    (params.get("queue") as
+                      "active" | "needs_action" | "waiting" | "closed" | "all" | null) ??
+                    (status ? undefined : "active"),
+                  activeTask: params.has("activeTask")
+                    ? params.get("activeTask") === "true"
+                    : undefined,
+                  linkedCommunication: params.has("linkedCommunication")
+                    ? params.get("linkedCommunication") === "true"
+                    : undefined,
                   spaceId: params.get("spaceId") ?? undefined,
                   leaseId: params.get("leaseId") ?? undefined,
                   tenantPartyId: params.get("tenantPartyId") ?? undefined,
@@ -415,7 +444,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
         />
       )}
       {kind === "concern" ? (
-        <ConcernFilters key={params.toString()} />
+        <ConcernFilters />
       ) : (
         <DynamicFilterForm
           key={filterReset}
@@ -658,20 +687,59 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   Clear related record filter
                 </button>
               )}
+              {(priority || due || params.get("state") || params.get("status")) && (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    for (const key of ["priority", "due", "state", "status", "cursor"])
+                      next.delete(key);
+                    setParams(next, {
+                      state: navigationState,
+                      replace: true,
+                      preventScrollReset: true,
+                    });
+                    setFilterReset((value) => value + 1);
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
             </>
           )}
         </DynamicFilterForm>
       )}
-      {result.isPending && (
+      {result.isPending && !invalidConcernDates && (
         <p role="status">
           {kind === "issue" ? "Loading maintenance issues…" : "Loading work records…"}
         </p>
       )}
       {result.error && <p role="alert">Records unavailable: {result.error.message}</p>}
-      {kind === "issue" && result.error && (
-        <button type="button" onClick={() => void result.refetch()}>
-          Retry loading issues
+      {result.error && kind === "concern" && cursor ? (
+        <button
+          type="button"
+          onClick={() => {
+            const first = new URLSearchParams(params);
+            first.delete("cursor");
+            first.delete("previousCursor");
+            setParams(first, { replace: true, state: navigationState, preventScrollReset: true });
+          }}
+        >
+          Back to first concerns page
         </button>
+      ) : (
+        result.error && (
+          <button type="button" onClick={() => void result.refetch()}>
+            {kind === "issue"
+              ? "Retry loading issues"
+              : kind === "task"
+                ? "Retry loading tasks"
+                : kind === "communication"
+                  ? "Retry loading conversations"
+                  : "Retry loading concerns"}
+          </button>
+        )
       )}
       {result.data &&
         (() => {
@@ -686,7 +754,6 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
               {"matchingTotal" in result.data && (
                 <p>{String(result.data.matchingTotal)} matching follow-ups</p>
               )}
-              {"asOf" in result.data && <PageAsOf asOf={String(result.data.asOf)} />}
               {visibleItems.length === 0 && (
                 <p className={kind === "issue" ? "maintenance-directory-empty" : undefined}>
                   {kind === "issue"
@@ -805,12 +872,21 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                         <article className="work-directory-card">
                           <header className="work-directory-card-heading">
                             <h3>
-                              <Link to={workUrl(kind, item.id)}>
-                                {scalar(
-                                  record(item).summary ??
-                                    record(item).subject ??
-                                    record(item).title,
-                                )}
+                              <Link
+                                to={workUrl(kind, item.id)}
+                                id={kind === "concern" ? `concern-card-${item.id}` : undefined}
+                                data-restore-record-focus={kind === "concern" ? true : undefined}
+                              >
+                                {kind === "task" &&
+                                record(item).relatedEntityType === "prepaid_check" &&
+                                record(item).title === "Deposit prepaid check" &&
+                                ["open", "in_progress"].includes(item.status)
+                                  ? "Review prepaid check"
+                                  : scalar(
+                                      record(item).summary ??
+                                        record(item).subject ??
+                                        record(item).title,
+                                    )}
                               </Link>
                             </h3>
                             <span className="maintenance-issue-status">
@@ -839,6 +915,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                 <button
                   onClick={() => {
                     const next = new URLSearchParams(params);
+                    if (kind === "concern") next.append("previousCursor", cursor ?? "");
                     next.set("cursor", result.data.nextCursor!);
                     setParams(next, { state: navigationState, preventScrollReset: true });
                   }}
@@ -847,7 +924,25 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                     ? "Next issues"
                     : kind === "task"
                       ? "Next tasks"
-                      : "Next work page"}
+                      : kind === "communication"
+                        ? "Next conversations"
+                        : "Next concerns"}
+                </button>
+              )}
+              {kind === "concern" && cursor && priorPages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.delete("previousCursor");
+                    const previous = priorPages.at(-1);
+                    if (previous) next.set("cursor", previous);
+                    else next.delete("cursor");
+                    priorPages.slice(0, -1).forEach((item) => next.append("previousCursor", item));
+                    setParams(next, { state: navigationState, preventScrollReset: true });
+                  }}
+                >
+                  Previous concerns
                 </button>
               )}
               {cursor && (
@@ -855,10 +950,11 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   onClick={() => {
                     const next = new URLSearchParams(params);
                     next.delete("cursor");
+                    next.delete("previousCursor");
                     setParams(next, { state: navigationState, preventScrollReset: true });
                   }}
                 >
-                  {kind === "issue" || kind === "task" ? "Back to first page" : "First work page"}
+                  {kind === "issue" || kind === "task" ? "Back to first page" : "First concerns"}
                 </button>
               )}
             </>
@@ -895,7 +991,16 @@ function WorkDirectoryFacts({ kind, value }: { kind: WorkKind; value: Record<str
             ["Property", scalar(value.propertyDisplayNameSnapshot)],
             ["Owner", scalar(value.ownerDisplayNameSnapshot)],
             ["Concern", workLabel(scalar(value.concernType))],
-            ["Priority", workLabel(scalar(value.priority))],
+            ["Rental", scalar(value.spaceDisplayNameSnapshot)],
+            [
+              "Lease",
+              scalar(value.leaseDisplaySnapshot).replace(
+                /^Lease (\d{4}-\d{2}-\d{2})$/,
+                (_, date: string) => `From ${formatDate(date)}`,
+              ),
+            ],
+            ["Priority", value.priority !== "normal" ? workLabel(scalar(value.priority)) : ""],
+            ["Conversations", scalar(value.linkedCommunicationCount, "0")],
             ["Recorded", value.raisedAtUtc ? formatHomeTime(scalar(value.raisedAtUtc)) : ""],
           ];
   return (
@@ -908,6 +1013,14 @@ function WorkDirectoryFacts({ kind, value }: { kind: WorkKind; value: Record<str
             <dd>{text}</dd>
           </div>
         ))}
+      {kind === "concern" && ["open", "in_progress"].includes(scalar(value.status)) && (
+        <div>
+          <dt>Next step</dt>
+          <dd>
+            <ConcernNextStep value={value} />
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -986,7 +1099,6 @@ function TaskSummaryBar() {
       </div>
       {result.data && (
         <>
-          <PageAsOf asOf={result.data.asOf} priority={1} />
           {result.data.dueRemindersTotal > 0 && (
             <div className="task-due-reminders" aria-label="Due reminders">
               <strong>Due reminders ({result.data.dueRemindersTotal}):</strong>{" "}

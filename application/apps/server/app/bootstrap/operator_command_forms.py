@@ -190,6 +190,11 @@ def issue_core_payload(action, source_id, values):
         result = {"issue_id": source_id, "command": correction}
     elif action == "link_expense":
         result = {"issue_id": source_id, "expense_id": values.get("expense_id")}
+        if values.get("replaces_link_id"):
+            result |= {
+                "replaces_link_id": values["replaces_link_id"],
+                "confirmed": values.get("confirmed"),
+            }
     elif action == "finish_appointment":
         return (
             "appointment",
@@ -299,6 +304,13 @@ def bind_related(reader, source_kind, family, actions, calculate):
     }
 
 
+def _missing_required_value(form_key, field, payload):
+    if (form_key, field) == ("lease.correct_move_out", "actualMoveOutOn"):
+        return field not in payload
+    value = payload.get(field)
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def require_complete_form(form_key, payload):
     """Incomplete autosaves are valid; dispatch attempts require the full choice."""
     required = {
@@ -338,6 +350,13 @@ def require_complete_form(form_key, payload):
         "lease.participant.remove": ("participantId",),
         "lease.execute": ("executedOn", "confirmed", "expectedSpaceRevision"),
         "lease.end": ("actualMoveOutOn", "confirmed", "expectedSpaceRevision"),
+        "lease.early_move_out": ("actualMoveOutOn", "confirmed", "expectedSpaceRevision"),
+        "lease.correct_move_out": (
+            "actualMoveOutOn",
+            "confirmed",
+            "reason",
+            "expectedSpaceRevision",
+        ),
         "lease.terminate": ("actualMoveOutOn", "endReason", "confirmed", "expectedSpaceRevision"),
         "lease.void": ("confirmed", "expectedSpaceRevision"),
         "lease.correct_start_date": (
@@ -450,7 +469,7 @@ def require_complete_form(form_key, payload):
         value = payload.get(field)
         if field in {"confirmed", "operatorConfirmed"} and value is not True:
             raise OperatorError("Check the confirmation box before continuing.")
-        if value is None or (isinstance(value, str) and not value.strip()):
+        if _missing_required_value(form_key, field, payload):
             raise OperatorError("Fill in all required fields before saving.")
     if form_key == "finance.rent_receipt.create":
         allocations = payload.get("allocations") or ()
@@ -618,6 +637,8 @@ def compose_command_forms(tasks, communications, issues, portfolio):
                 "lease.participant.remove": "remove_participant",
                 "lease.execute": "execute",
                 "lease.end": "ended",
+                "lease.early_move_out": "early_move_out",
+                "lease.correct_move_out": "correct_move_out",
                 "lease.terminate": "terminated",
                 "lease.void": "void",
                 "lease.correct_start_date": "correct_start_date",

@@ -2,6 +2,8 @@
 
 Operator workflow from signed lease to expected rent, received payments, and corrections. This work uses the existing Finance, Leasing, prepaid-check, late-fee, and owner-report rules. See the [implementation checkpoint](rent-workflow-remediation-checkpoint.md) for delivery and validation status.
 
+The [rent workflow follow-up](rent-workflow-follow-up.md) lists the remaining operator improvements in priority order.
+
 ## 1. Make the rent period the place to act
 
 The original Rent tab grouped dates and balances by property. Two rentals could have identical-looking periods. The detail used a generic title and gave routine and corrective actions equal emphasis.
@@ -10,6 +12,7 @@ The original Rent tab grouped dates and balances by property. Two rentals could 
 - Give the detail page the covered period as its heading and show property and rental together. Put **Record payment** beside the balance when eligible. Put **Void rent expectation** and **Review payment timing** under **More actions**. Explain the effect of each action in its form.
 - Put prepaid-check status, its relevant date, and **View prepaid check** together. Keep the separate **Money → Scheduled checks** queue for deposit work. If rent is paid another way, keep **Paid** and **Scheduled** visible together with the existing warning and a direct way to review the check.
 - Display applied rent payments as dated rows with the amount, method when available from the existing read, and **View receipt**. Let the operator scan the period’s receipts without opening each one. Put calculation inputs and correction history behind disclosure.
+- Use **Money → Rent → Rent periods** for paid, overdue, and upcoming periods. Retire the separate receipt directory. Preserve direct receipt links from applied payments, payment history, save confirmations, and prepaid checks. Send old receipt-list URLs to Rent periods with their property, owner, or lease scope.
 - Use the originating property, lease, or Money filter context for Back navigation, restoring the prior page, scroll, and focus. A direct rent-period URL falls back to the lease-scoped Rent tab.
 
 ## 2. Make partial payments as simple as full payments

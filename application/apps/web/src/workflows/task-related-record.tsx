@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import type { components } from "@epm/contracts/generated";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -49,7 +50,12 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
     enabled,
     queryFn: async ({
       signal,
-    }): Promise<{ label: string; url: string | null; leaseId?: string | null }> => {
+    }): Promise<{
+      label: string;
+      url: string | null;
+      leaseId?: string | null;
+      check?: components["schemas"]["PrepaidCheckDetailResponse"];
+    }> => {
       switch (entityType) {
         case "property": {
           const item = readResult(
@@ -159,6 +165,7 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
               : "Prepaid check",
             url: `/money?record=check&id=${entityId}`,
             leaseId: item.leaseId,
+            check: item,
           };
         }
         case "rent_expectation": {

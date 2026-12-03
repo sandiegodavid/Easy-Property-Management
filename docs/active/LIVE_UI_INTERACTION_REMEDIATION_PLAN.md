@@ -149,8 +149,14 @@ This plan organizes all confirmed defects into **4 risk-ordered batches**. Each 
 
 ## 5. Batch 4 — Tracked Deferred / Scope-Owned Items (Not Bugs in Current Slice)
 
-- **Property `Documents` sub-tab (`P-03`):** Currently renders `"This workflow is scheduled for a later UI slice."` — track under its owning document-management UI slice rather than patching ad hoc.
+- **Property `Documents` sub-tab (`P-03`):** Removed. See the [Property Documents removal checkpoint](#property-documents-removal-checkpoint).
 - **`/settings/ai` (`S-03`):** Intentionally disabled on Free Pilot 0 tier (`"AI connections are not enabled for the Free pilot. Contact the administrator."`).
+
+### Property Documents removal checkpoint
+
+December 3, 2026. The Property workspace exposes six tabs. The former Documents URL goes through the existing unavailable-page handler. Operators continue to attach and review files on the relevant records. The [operator manual](../../manual/tasks-and-evidence.md#attach-inspect-and-archive-files) and [P-03 interaction checklist](../ui/interaction-test-plan.md) cover the current workflow.
+
+The focused Chromium regression passed against the packaged application. It checks the six tab labels, destinations, and active Overview link. Frontend lint, formatting, and type checking passed.
 
 ---
 

@@ -2,6 +2,8 @@
 
 Implementation and verification are tracked in the [delivery checkpoint](leasing-workflow-remediation-checkpoint.md). See the [workflow findings and evidence](../ui/leasing-workflow-review.md). Keep the existing lease, inspection, finance, and recovery contracts. Change the entry points, presentation, and handoff labels. A saved-record confirmation should identify what changed and offer the next relevant step.
 
+The [follow-up design](leasing-workflow-follow-up.md) covers remaining improvements after this delivery, including changes that require their own review of source contracts.
+
 | Priority | Slice | Acceptance |
 | --- | --- | --- |
 | P1 | Find and create a lease | Operators can find a lease using named property, rental, tenant and status. From a rental, that rental is preselected. Standalone creation has a dependent property and eligible-rental picker and a tenant lookup. It accepts dollars, shows date meanings, saves unfinished input, and resumes with the same selections. Replacement prefills retained context, identifies the lease it replaces, and requires review. Directory lookup uses a bounded query with stable pagination and no per-card reads. |

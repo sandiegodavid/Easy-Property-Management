@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { Fields, type Choices } from "./fields";
+import { OwnerContactFields } from "./owner-contact-fields";
 
 const SELECTION_STATUSES = [
   ["neutral", "No preference"],
@@ -31,7 +32,6 @@ export function ProviderCreateFields({
     ? values.categoryIds.map(String)
     : [];
   const categoryOptions = choices.categoryIds ?? [];
-  const hasOfficialIds = Array.isArray(values.officialIds) && values.officialIds.length > 0;
   const showReason = selectionStatus !== "neutral" || Boolean(scalar(values.selectionReason));
 
   function updateParty(patch: Record<string, unknown>) {
@@ -48,11 +48,12 @@ export function ProviderCreateFields({
     onChange({ ...values, categoryIds: next });
   }
 
-  function fields(keys: string[]) {
+  function fields(keys: string[], requiredKeys: string[] = []) {
     return (
       <Fields
         schema={{
           ...schema,
+          required: [...new Set([...(schema.required ?? []), ...requiredKeys])],
           properties: Object.fromEntries(
             keys
               .filter((key) => schema.properties?.[key])
@@ -63,15 +64,6 @@ export function ProviderCreateFields({
         onChange={(next) => onChange(record(next))}
         disabled={disabled}
         showChangeControls={false}
-        arrayLabels={{
-          contacts: {
-            item: "Contact",
-            add: "Add contact",
-            remove: "Remove",
-            addInHeading: true,
-            removeInHeading: true,
-          },
-        }}
       />
     );
   }
@@ -87,7 +79,7 @@ export function ProviderCreateFields({
               id={`${id}-name`}
               name="displayName"
               required
-              maxLength={255}
+              maxLength={240}
               disabled={disabled}
               value={scalar(party.displayName)}
               onChange={(event) => updateParty({ displayName: event.target.value })}
@@ -103,54 +95,10 @@ export function ProviderCreateFields({
               onChange={(event) => updateParty({ partyKind: event.target.value })}
             >
               <option value="organization">Business</option>
-              <option value="person">Individual</option>
+              <option value="individual">Individual</option>
             </select>
           </label>
         </div>
-        <details className="task-exact-time-details">
-          <summary>Additional name details (optional)</summary>
-          <div className="tidy-form-grid">
-            {partyKind === "organization" ? (
-              <label htmlFor={`${id}-legal`}>
-                Legal name
-                <input
-                  id={`${id}-legal`}
-                  disabled={disabled}
-                  maxLength={255}
-                  value={scalar(party.legalName)}
-                  onChange={(event) => updateParty({ legalName: event.target.value || undefined })}
-                />
-              </label>
-            ) : (
-              <>
-                <label htmlFor={`${id}-given`}>
-                  First name
-                  <input
-                    id={`${id}-given`}
-                    disabled={disabled}
-                    maxLength={120}
-                    value={scalar(party.givenName)}
-                    onChange={(event) =>
-                      updateParty({ givenName: event.target.value || undefined })
-                    }
-                  />
-                </label>
-                <label htmlFor={`${id}-family`}>
-                  Last name
-                  <input
-                    id={`${id}-family`}
-                    disabled={disabled}
-                    maxLength={120}
-                    value={scalar(party.familyName)}
-                    onChange={(event) =>
-                      updateParty({ familyName: event.target.value || undefined })
-                    }
-                  />
-                </label>
-              </>
-            )}
-          </div>
-        </details>
       </section>
 
       <section className="tidy-form-section" aria-label="Categories and preference">
@@ -220,13 +168,16 @@ export function ProviderCreateFields({
       </section>
 
       <section className="tidy-form-section" aria-label="Contact details">
-        {fields(["contacts"])}
+        <OwnerContactFields
+          value={values.contacts}
+          disabled={disabled}
+          onChange={(contacts) => onChange({ ...values, contacts })}
+        />
       </section>
 
-      <details className="tidy-form-section" open={hasOfficialIds}>
-        <summary>Official identification (optional)</summary>
-        {fields(["officialIds"])}
-      </details>
+      <section className="tidy-form-section" aria-label="Official identification">
+        {fields(["officialIds"], ["officialIds"])}
+      </section>
 
       {(duplicateWarning || values.confirmedNewParty === true) && (
         <section className="tidy-form-section" aria-label="Duplicate confirmation">
@@ -316,6 +267,7 @@ export function ProviderProfileFields({
         <Fields
           schema={{
             ...schema,
+            required: [...new Set([...(schema.required ?? []), "officialIds"])],
             properties: schema.properties?.officialIds
               ? { officialIds: schema.properties.officialIds }
               : {},

@@ -2,38 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from importlib import import_module
 from contextlib import AsyncExitStack, asynccontextmanager
+from importlib import import_module
 from pathlib import Path
 
 from fastapi import FastAPI
 
-from app.platform.api_errors import register_api_error_handlers
-from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
-from app.platform.browser_transport import (
-    BrowserTransportMiddleware,
-    BrowserTransportPolicy,
-    TransportErrorResponse,
-)
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
-from app.bootstrap.hosted_access import compose_hosted_access
-from app.modules.hosted_access.api.router import build_session_router
-from app.modules.hosted_access.api.draft_leases import build_draft_lease_router
-from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
-    OperatorIdentityInputs,
-    compose_operator_identity,
-    managed_entry_metadata,
-)
-from app.modules.hosted_access.infrastructure.configuration import (
-    HostedConfigurationError,
-    load_hosted_deployment,
-    validate_workspace_binding,
-)
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
-from app.bootstrap.operator_support import compose_operator
+from app.bootstrap.hosted_access import compose_hosted_access
+from app.bootstrap.operator_home import compose_home_sources
 from app.bootstrap.operator_recovery import RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_attempt_namespaces
-from app.modules.operator.api.router import build_router as build_operator_router
+from app.bootstrap.operator_support import compose_operator
 from app.bootstrap.owner_concern_context import SQLiteOwnerConcernContext
 from app.modules.ai_governance.api.router import build_router as build_ai_governance_router
 from app.modules.ai_governance.application.external_effects import AiExternalEffectService
@@ -54,7 +35,7 @@ from app.modules.ai_governance.infrastructure.unit_of_work import SQLiteAiGovern
 from app.modules.audit.api.router import build_router as build_audit_router
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.domain.models import DEFAULT_SNAPSHOT_POLICY, AuditSnapshotPolicyRegistry
-from app.modules.tenants.domain.audit_policy import TENANT_ACTIVITY_POLICY
+from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.communications.api.router import build_router as build_communications_router
 from app.modules.communications.application.service import CommunicationService
@@ -66,8 +47,8 @@ from app.modules.files.application.service import FileService
 from app.modules.files.application.verification import FileStorageVerificationService
 from app.modules.files.domain.audit_policy import (
     FILE_ACTIVITY_SNAPSHOT_POLICY,
-    FILE_LINK_ACTIVITY_SNAPSHOT_POLICY,
     FILE_COMMAND_ACTIVITY_SNAPSHOT_POLICY,
+    FILE_LINK_ACTIVITY_SNAPSHOT_POLICY,
 )
 from app.modules.files.infrastructure.content_store import FilesystemContentStore, S3ContentStore
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
@@ -75,24 +56,16 @@ from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfW
 from app.modules.finance.api.deposit_router import build_router as build_deposit_router
 from app.modules.finance.api.expense_router import build_router as build_expense_router
 from app.modules.finance.api.late_fee_router import build_router as build_late_fee_router
+from app.modules.finance.api.money_router import build_router as build_money_router
 from app.modules.finance.api.prepaid_check_router import build_router as build_prepaid_check_router
 from app.modules.finance.api.router import build_router as build_finance_router
 from app.modules.finance.application.deposit_service import DepositService
 from app.modules.finance.application.expense_service import ExpenseService
 from app.modules.finance.application.late_fee_service import LateFeeService
+from app.modules.finance.application.money_models import MoneyWorkspaceUnavailable
+from app.modules.finance.application.money_service import MoneySummaryService
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
 from app.modules.finance.application.service import FinanceService
-from app.modules.finance.domain.command_audit_policy import FINANCE_COMMAND_ACTIVITY_POLICY
-from app.modules.finance.api.money_router import build_router as build_money_router
-from app.modules.finance.application.money_service import MoneySummaryService
-from app.modules.finance.application.money_models import MoneyWorkspaceUnavailable
-from app.modules.finance.infrastructure.lease_activity_reader import (
-    SQLiteLeaseFinanceActivityReader,
-)
-from app.modules.finance.infrastructure.money_unit_of_work import SQLiteMoneySummaryUnitOfWork
-from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
-from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
-from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.finance.domain.audit_policy import (
     ALLOCATION_ACTIVITY_POLICY,
     DEPOSIT_ACTIVITY_POLICY,
@@ -108,13 +81,30 @@ from app.modules.finance.domain.audit_policy import (
     RECEIPT_ACTIVITY_POLICY,
     REVIEW_ACTIVITY_POLICY,
 )
+from app.modules.finance.domain.command_audit_policy import FINANCE_COMMAND_ACTIVITY_POLICY
 from app.modules.finance.infrastructure.deposit_unit_of_work import SQLiteDepositUnitOfWork
 from app.modules.finance.infrastructure.expense_context_reader import SQLiteExpenseContextReader
 from app.modules.finance.infrastructure.expense_unit_of_work import SQLiteExpenseUnitOfWork
+from app.modules.finance.infrastructure.lease_activity_reader import (
+    SQLiteLeaseFinanceActivityReader,
+)
+from app.modules.finance.infrastructure.money_unit_of_work import SQLiteMoneySummaryUnitOfWork
 from app.modules.finance.infrastructure.receipt_transaction_operations import (
     SQLiteReceiptTransactionOperations,
 )
 from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
+from app.modules.hosted_access.api.draft_leases import build_draft_lease_router
+from app.modules.hosted_access.api.router import build_session_router
+from app.modules.hosted_access.infrastructure.configuration import (
+    HostedConfigurationError,
+    load_hosted_deployment,
+    validate_workspace_binding,
+)
+from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
+    OperatorIdentityInputs,
+    compose_operator_identity,
+    managed_entry_metadata,
+)
 from app.modules.inspections.api.router import build_router as build_inspection_router
 from app.modules.inspections.application.service import InspectionService
 from app.modules.inspections.domain.audit_policy import (
@@ -135,8 +125,8 @@ from app.modules.intake.infrastructure.unit_of_work import SQLiteIntakeUnitOfWor
 from app.modules.leases.api.router import build_router as build_lease_router
 from app.modules.leases.application.service import LeaseService
 from app.modules.leases.domain.audit_policy import LEASE_COMMAND_ACTIVITY_POLICY
-from app.modules.portfolio.domain.inventory_audit_policy import INVENTORY_ACTIVITY_POLICY
 from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
+from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
 from app.modules.leases.infrastructure.unit_of_work import (
     SQLiteLeaseParticipationGuard,
     SQLiteLeaseUnitOfWork,
@@ -146,6 +136,12 @@ from app.modules.maintenance.application.service import MaintenanceService
 from app.modules.maintenance.application.work_journal_service import WorkJournalService
 from app.modules.maintenance.domain.audit_policy import MAINTENANCE_ACTIVITY_POLICY
 from app.modules.maintenance.infrastructure.unit_of_work import SQLiteMaintenanceUnitOfWork
+from app.modules.operator.api.product_feedback import (
+    HostedFeedback,
+    configured_invite_request_url,
+    product_feedback_router,
+)
+from app.modules.operator.api.router import build_router as build_operator_router
 from app.modules.owner_accounting.api.router import build_router as build_owner_rent_report_router
 from app.modules.owner_accounting.application.service import OwnerRentReportService
 from app.modules.owner_accounting.domain.audit_policy import OWNER_REPORT_ACTIVITY_POLICY
@@ -171,7 +167,9 @@ from app.modules.parties.infrastructure.unit_of_work import (
 )
 from app.modules.portfolio.api.router import build_router as build_portfolio_router
 from app.modules.portfolio.application.service import PortfolioService
+from app.modules.portfolio.domain.inventory_audit_policy import INVENTORY_ACTIVITY_POLICY
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
+from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 from app.modules.portfolio.infrastructure.unit_of_work import (
     SQLitePortfolioLeaseOperations,
@@ -180,16 +178,17 @@ from app.modules.portfolio.infrastructure.unit_of_work import (
     SQLitePortfolioUnitOfWork,
 )
 from app.modules.tasks.api.router import build_router as build_tasks_router
-from app.modules.tasks.application.service import TaskService
 from app.modules.tasks.application.mutations import TaskMutationService
-from app.modules.tasks.application.waiting_service import TaskWaitingService
+from app.modules.tasks.application.service import TaskService
 from app.modules.tasks.application.waiting import WaitingUnavailable
+from app.modules.tasks.application.waiting_service import TaskWaitingService
 from app.modules.tasks.domain.audit_policy import TASK_ACTIVITY_POLICY
 from app.modules.tasks.infrastructure.context_reader import SQLiteTaskContextReader
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.tasks.infrastructure.unit_of_work import SQLiteTaskUnitOfWork
 from app.modules.tenants.api.router import build_router as build_tenant_router
 from app.modules.tenants.application.service import TenantService
+from app.modules.tenants.domain.audit_policy import TENANT_ACTIVITY_POLICY
 from app.modules.tenants.infrastructure.unit_of_work import (
     SQLiteTenantContactReferenceGuard,
     SQLiteTenantProfileAvailability,
@@ -199,6 +198,8 @@ from app.modules.tenants.infrastructure.unit_of_work import (
 )
 from app.modules.vendors.api.router import (
     build_category_router,
+)
+from app.modules.vendors.api.router import (
     build_router as build_provider_router,
 )
 from app.modules.vendors.application.service import ProviderService
@@ -217,18 +218,16 @@ from app.modules.workspace.api.router import build_router
 from app.modules.workspace.application.backup_service import BackupError, BackupService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.modules.workspace.application.service import WorkspaceService
+from app.platform.api_errors import register_api_error_handlers
+from app.platform.browser_transport import (
+    BrowserTransportMiddleware,
+    BrowserTransportPolicy,
+    TransportErrorResponse,
+)
 from app.platform.version import application_version
+from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
 
 logger = logging.getLogger(__name__)
-
-
-def _sync_startup_late_fees(late_fees: LateFeeService, runtime: WorkspaceRuntime) -> None:
-    if runtime.ready and runtime.can_write:
-        try:
-            late_fees.sync_auto_assessments()
-        except Exception:
-            # Non-fatal catch-up on startup; read endpoints retry idempotently.
-            pass
 
 
 # Keep dependency wiring visible in one composition root; service behavior remains in modules.
@@ -337,6 +336,7 @@ def create_app(  # noqa: C901, PLR0915
         space_time_zones=portfolio_lease_operations.space_time_zones,
         lease_context_reader=lease_context_reader,
         file_link_reader=file_link_reader,
+        lease_locations=SQLiteLeaseLocationRelation(SQLitePortfolioLocationRelations()),
     )
     maintenance_unit_of_work = SQLiteMaintenanceUnitOfWork(
         service.paths.database,
@@ -471,7 +471,6 @@ def create_app(  # noqa: C901, PLR0915
     )
     prepaid_checks = PrepaidCheckService(finance.unit_of_work)
     late_fees = LateFeeService(finance.unit_of_work)
-    _sync_startup_late_fees(late_fees, runtime)
     money_locations = SQLitePortfolioLocationRelations()
 
     def money_read_identity() -> tuple[str, str]:
@@ -531,7 +530,7 @@ def create_app(  # noqa: C901, PLR0915
         SQLiteOwnerConcernUnitOfWork(
             service.paths.database,
             recorder,
-            SQLiteOwnerConcernContext(task_transaction_operations),
+            SQLiteOwnerConcernContext(task_transaction_operations, compose_home_sources().concerns),
         )
     )
     inspections = InspectionService(inspection_unit_of_work, files)
@@ -873,7 +872,21 @@ def create_app(  # noqa: C901, PLR0915
             ),
         )
     )
-    app.include_router(build_expense_router(expenses, runtime))
+    app.include_router(build_expense_router(expenses, runtime, files))
+    app.include_router(
+        product_feedback_router(
+            HostedFeedback.configured(operator_identity_inputs.support_contact)
+            if operator_identity_inputs is not None
+            and operator_identity_inputs.business is not None
+            else None,
+            invite_request_url=(
+                configured_invite_request_url()
+                if operator_identity_inputs is not None
+                and operator_identity_inputs.business is not None
+                else None
+            ),
+        )
+    )
     app.include_router(build_deposit_router(deposits, runtime))
     app.include_router(build_communications_router(communications, runtime))
     app.include_router(build_intake_router(intake, runtime))

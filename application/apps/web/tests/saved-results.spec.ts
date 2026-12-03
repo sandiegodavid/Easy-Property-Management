@@ -87,13 +87,13 @@ test("standalone maintenance issue and owner concern creation retain their saved
     await page.goto(
       `/maintenance?workflow=${concern ? "owner_concern.create" : "maintenance.issue.create"}`,
     );
-    await page
-      .getByRole("combobox", { name: "Property (required)", exact: true })
-      .selectOption(home.id);
     if (concern) {
       await page
-        .getByRole("combobox", { name: "Owner (required)", exact: true })
-        .selectOption(home.ownerships[0].partyId);
+        .getByRole("combobox", { name: "Property (required)", exact: true })
+        .selectOption(home.id);
+      await expect(
+        page.getByRole("combobox", { name: "Owner (required)", exact: true }),
+      ).toHaveValue(home.ownerships[0].partyId!);
       await page
         .getByRole("combobox", { name: "Concern type (required)", exact: true })
         .selectOption("general_rental");
@@ -101,6 +101,9 @@ test("standalone maintenance issue and owner concern creation retain their saved
         page.getByLabel("Raised at (include time-zone offset) (required)", { exact: true }),
       ).toHaveCount(0);
     } else {
+      await page
+        .getByRole("combobox", { name: "Property (required)", exact: true })
+        .selectOption(home.id);
       await page
         .getByRole("combobox", { name: "Category (required)", exact: true })
         .selectOption("plumbing");
@@ -133,7 +136,7 @@ test("standalone maintenance issue and owner concern creation retain their saved
     );
     await savedContract(
       page,
-      `${concern ? "Owner concern" : "Maintenance issue"} saved`,
+      concern ? "Owner concern recorded" : "Maintenance issue saved",
       text,
       `Back to ${concern ? "owner concern" : "maintenance issue"}`,
       concern ? /\/maintenance\?record=concern&id=/ : /\/maintenance\?record=issue&id=/,

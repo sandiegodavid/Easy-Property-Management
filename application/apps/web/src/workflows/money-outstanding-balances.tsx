@@ -15,13 +15,32 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
   const [params, setParams] = useSearchParams();
   const rentCursor = params.get("rentCursor") ?? undefined;
   const feeCursor = params.get("feeCursor") ?? undefined;
+  const rentBand = (["today", "overdue"] as const).find((band) => band === params.get("rentBand"));
+  const totals = useQuery({
+    queryKey: scope.key("outstanding-report-totals", propertyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/money/outstanding-totals", {
+          signal,
+          params: { query: { propertyIds: propertyId ? [propertyId] : [] } },
+        }),
+      ),
+  });
   const rent = useQuery({
-    queryKey: scope.key("outstanding-rent", propertyId, rentCursor),
+    queryKey: scope.key("outstanding-rent", propertyId, rentCursor, rentBand),
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/rent-expectations", {
           signal,
-          params: { query: { propertyId, cursor: rentCursor, pageSize: 20, status: "open" } },
+          params: {
+            query: {
+              propertyId,
+              cursor: rentCursor,
+              pageSize: 20,
+              status: "open",
+              dueBand: rentBand,
+            },
+          },
         }),
       ),
   });
@@ -44,12 +63,72 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
     setParams(next, { state });
   }
 
+  function rentView(band?: "today" | "overdue") {
+    const target = new URLSearchParams(params);
+    target.delete("rentCursor");
+    if (band) target.set("rentBand", band);
+    else target.delete("rentBand");
+    return `/money?${target}#rentCursor`;
+  }
+
   return (
     <>
       <p>
         Current balances for {propertyId ? "the selected property" : "all properties"}, including
         archived records.
       </p>
+      {totals.isPending && <p role="status">Loading balance totals…</p>}
+      {totals.isError && (
+        <p role="alert">
+          Balance totals are unavailable.{" "}
+          <button type="button" onClick={() => void totals.refetch()}>
+            Retry balance totals
+          </button>
+        </p>
+      )}
+      {totals.data && !totals.isError && (
+        <section aria-label="Outstanding balance totals">
+          <p>
+            Totals as of <time dateTime={totals.data.asOf}>{formatHomeTime(totals.data.asOf)}</time>
+          </p>
+          <dl>
+            {(
+              [
+                ["rent", "Rent due"],
+                ["due_today", "Rent due today"],
+                ["overdue", "Overdue rent"],
+                ["fees", "Unpaid late fees"],
+              ] as const
+            ).map(([key, title]) => {
+              const balance = totals.data.balances[key];
+              if (!balance) return null;
+              return (
+                <div key={key}>
+                  <dt>{title}</dt>
+                  <dd>
+                    <Link
+                      to={
+                        key === "fees"
+                          ? `/money?${params}#feeCursor`
+                          : rentView(
+                              key === "due_today"
+                                ? "today"
+                                : key === "overdue"
+                                  ? "overdue"
+                                  : undefined,
+                            )
+                      }
+                    >
+                      {formatUsd(balance.amount)} · {balance.count} records
+                      <span className="ui-sr-only"> for {title.toLowerCase()}</span>
+                    </Link>
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        </section>
+      )}
       {(
         [
           {
@@ -84,6 +163,12 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
       ).map(({ name, key, query, rows }) => (
         <section key={key}>
           <h4 id={key}>{name}</h4>
+          {key === "rentCursor" && rentBand && (
+            <p>
+              {rentBand === "today" ? "Due today" : "Overdue only"} ·{" "}
+              <Link to={rentView()}>Show all rent due</Link>
+            </p>
+          )}
           {query.isPending && <p role="status">Loading {name.toLowerCase()}…</p>}
           {query.isError ? (
             <p role="alert">
@@ -125,13 +210,24 @@ export function OutstandingBalances({ propertyId }: { propertyId?: string }) {
                             </td>
                             <td>{row.timing}</td>
                             <td>
-                              <Link to={row.url}>{formatUsd(cents(row.amount))}</Link>
+                              <Link
+                                to={row.url}
+                                id={`report-balance-${key}-${row.id}`}
+                                data-restore-record-focus
+                              >
+                                {formatUsd(cents(row.amount))}
+                              </Link>
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
+                )}
+                {params.has(key) && (
+                  <button type="button" onClick={() => changePage(key)}>
+                    First {name.toLowerCase()} page
+                  </button>
                 )}
                 {query.data.nextCursor && (
                   <button

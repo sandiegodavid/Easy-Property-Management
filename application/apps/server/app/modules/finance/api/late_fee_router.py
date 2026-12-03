@@ -396,6 +396,9 @@ class LateFeeReceiptResponse(Contract):
     leaseId: UUID
     idempotencyKey: UUID
     paymentBatchId: UUID | None
+    pairedRentReceiptId: UUID | None = None
+    pairedRentAmountMinor: int | None = None
+    pairedRentVoided: bool | None = None
     receivedOn: date
     amountMinor: StrictInt = Field(ge=1)
     currencyCode: Literal["USD"]

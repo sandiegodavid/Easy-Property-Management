@@ -1,6 +1,7 @@
 """Enumerated, bounded property directory query contract."""
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Query
 from pydantic import Field
@@ -27,6 +28,7 @@ class OwnerDirectoryInput(Contract):
 
 
 class PropertyDirectoryInput(Contract):
+    propertyId: UUID | None = None
     q: str = Field("", max_length=240)
     status: PropertyState = "active"
     ownershipContext: OwnershipContext | None = None
@@ -59,6 +61,7 @@ def register_directory(router, service, invoke):
             lambda: service.properties(
                 text=query.q,
                 status=query.status,
+                property_id=str(query.propertyId) if query.propertyId else None,
                 ownership_context=query.ownershipContext,
                 occupancy=query.occupancy,
                 availability=query.availability,

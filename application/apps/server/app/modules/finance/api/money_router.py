@@ -8,7 +8,12 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from app.modules.finance.application.money_models import Metric, MoneyError, MoneyQuery
+from app.modules.finance.application.money_models import (
+    DepositAccountView,
+    Metric,
+    MoneyError,
+    MoneyQuery,
+)
 from app.modules.finance.application.money_ports import MoneySummaryReader
 from app.platform.api_errors import api_problem, workspace_unavailable
 
@@ -51,6 +56,15 @@ class SourceInput(PageInput):
     metric: Metric
 
 
+class AccountInput(PageInput):
+    view: DepositAccountView = "all"
+
+
+class OutstandingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    propertyIds: list[UUID] = Field(default_factory=list, max_length=100)
+
+
 class PropertyPeriodInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fromOn: date
@@ -71,6 +85,17 @@ class ScopeResponse(Contract):
 
 
 Money = Annotated[str, Field(pattern=r"^-?(0|[1-9][0-9]*)\.[0-9]{2}$")]
+
+
+class OutstandingAmountResponse(Contract):
+    amount: Money
+    count: int
+
+
+class OutstandingTotalsResponse(Contract):
+    as_of: datetime
+    source_revision: str
+    balances: dict[Literal["rent", "fees", "due_today", "overdue"], OutstandingAmountResponse]
 
 
 class OperatingResponse(Contract):
@@ -164,6 +189,8 @@ class ContributionResponse(Contract):
     parent_id: UUID | None
     authorization_id: UUID | None
     party_id: UUID | None
+    property_name: str | None = None
+    rental_name: str | None = None
 
 
 class SourcePageResponse(Contract):
@@ -198,6 +225,7 @@ class AccountResponse(Contract):
     settlement_id: UUID | None
     settlement_status: str | None
     approved_refund_due: Money | None
+    approved_refund_remaining: Money | None
     unresolved: bool
     requires_review: bool
     detail_route: str
@@ -274,7 +302,21 @@ def build_router(reader: MoneySummaryReader, runtime):
         response_model=AccountPageResponse,
         operation_id="getMoneyDepositAccounts",
     )
-    def accounts(query: Annotated[PageInput, Query()]):
-        return invoke(lambda: reader.deposit_accounts(query.command()))
+    def accounts(query: Annotated[AccountInput, Query()]):
+        return invoke(lambda: reader.deposit_accounts(query.command(), query.view))
+
+    @router.get(
+        "/api/money/outstanding-totals",
+        response_model=OutstandingTotalsResponse,
+        operation_id="getMoneyOutstandingTotals",
+    )
+    def outstanding_totals(query: Annotated[OutstandingInput, Query()]):
+        return invoke(
+            lambda: reader.outstanding_totals(
+                MoneyQuery(
+                    "2000-01-01", "2000-01-01", property_ids=tuple(map(str, query.propertyIds))
+                )
+            )
+        )
 
     return router

@@ -361,13 +361,22 @@ class ExpenseWorkflowTests(unittest.TestCase):
             )
         expected = []
         for _ in range(12):
+            review = self.expenses.review_duplicates(
+                ExpenseDuplicateReviewCommand(
+                    property_id=self.property_id,
+                    paid_on=self.command().paid_on,
+                    amount="125.00",
+                    payee_name="ÉCLAIR  / Merchant",
+                )
+            )
             expected.append(
                 expense_command(
                     self.expenses,
                     "record_expense",
                     self.command(
                         payee_name="ÉCLAIR  / Merchant",
-                        duplicate_confirmed=True,
+                        duplicate_confirmed=bool(review["reviewToken"]),
+                        duplicate_review_token=review["reviewToken"],
                     ),
                 )["id"]
             )
@@ -412,6 +421,44 @@ class ExpenseWorkflowTests(unittest.TestCase):
                 422,
             )
         self.assertEqual(len(self.expenses.list_expenses()["items"]), 24)
+
+    def test_duplicate_review_is_bound_to_payment_and_fresh_matches(self):
+        def record_expense(command):
+            return expense_command(self.expenses, "record_expense", command)
+
+        def review(payee):
+            return self.expenses.review_duplicates(
+                ExpenseDuplicateReviewCommand(
+                    self.property_id, self.command().paid_on, "125.00", payee_name=payee
+                )
+            )["reviewToken"]
+
+        record_expense(self.command(payee_name="First merchant"))
+        record_expense(self.command(payee_name="Second merchant"))
+        first = review("First merchant")
+        with self.assertRaises(PossibleDuplicateExpenseError):
+            record_expense(self.command(payee_name="First merchant", duplicate_confirmed=True))
+        with self.assertRaises(PossibleDuplicateExpenseError):
+            record_expense(
+                self.command(
+                    payee_name="Second merchant",
+                    duplicate_confirmed=True,
+                    duplicate_review_token=first,
+                )
+            )
+        approved = self.command(
+            payee_name="FIRST merchant", duplicate_confirmed=True, duplicate_review_token=first
+        )
+        concurrent = self.command(
+            payee_name="First merchant", duplicate_confirmed=True, duplicate_review_token=first
+        )
+        created = record_expense(concurrent)
+        with self.assertRaises(PossibleDuplicateExpenseError) as rejected:
+            record_expense(approved)
+        self.assertEqual(len(rejected.exception.review["candidates"]), 2)
+        self.assertNotEqual(rejected.exception.review["reviewToken"], first)
+        self.assertEqual(record_expense(concurrent), created)
+        self.assertEqual(len(self.expenses.list_expenses()["items"]), 3)
 
     def test_expense_link_limit_is_enforced_but_archival_remains_available(self):
         expense = expense_command(self.expenses, "record_expense", self.command())

@@ -8,7 +8,13 @@ from sqlalchemy import event, select, update
 
 from app.modules.leases.infrastructure.attention_reader import SQLiteLeaseAttentionReader
 from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
-from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseRenewalOptionModel
+from app.modules.leases.infrastructure.sqlalchemy_models import (
+    LeaseCommandOperationModel,
+    LeaseModel,
+    LeaseRenewalOptionModel,
+    LeaseTerminationCaseModel,
+    LeaseTerminationProposalModel,
+)
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
 from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
@@ -35,6 +41,9 @@ def database(tmp_path):
         SpaceOccupancyPeriodModel,
         LeaseModel,
         LeaseRenewalOptionModel,
+        LeaseCommandOperationModel,
+        LeaseTerminationCaseModel,
+        LeaseTerminationProposalModel,
     ):
         model.__table__.create(engine)
     with engine.connect() as connection:
@@ -279,7 +288,8 @@ def test_exercised_renewal_and_unlinked_executed_contract_do_not_silently_confir
         original = (
             connection.execute(select(facts).where(facts.c.id == identity(1))).mappings().one()
         )
-    assert original["exercised_renewal"] and result.matching_total == 1
+    assert original["review_label"] == "Create renewal draft"
+    assert result.matching_total == 1
     assert result.candidates[0].key.source_id == identity(1)
 
 

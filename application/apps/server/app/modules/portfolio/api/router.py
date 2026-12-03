@@ -139,7 +139,7 @@ class AvailabilityRequest(ContractModel):
     @model_validator(mode="after")
     def validate_date(self) -> "AvailabilityRequest":
         if (self.availabilityStatus == "available_on") != (self.availableOn is not None):
-            raise ValueError('A date is required only for "Open for leasing later".')
+            raise ValueError('A date is required only for "Available later".')
         return self
 
 
@@ -235,6 +235,8 @@ class PortfolioStatusSummaryResponse(ContractModel):
     unknownOccupancyCount: int
     availableNowCount: int
     availableLaterCount: int
+    notAvailableCount: int
+    unknownAvailabilityCount: int
     nearestAvailableOn: date | None
     needsAttentionSpaceCount: int
     needsAttentionPropertyCount: int
@@ -451,9 +453,11 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
         response_model=PortfolioStatusSummaryResponse,
         operation_id="getPortfolioStatusSummary",
     )
-    def get_portfolio_status_summary():
+    def get_portfolio_status_summary(property_id: UUID | None = Query(None, alias="propertyId")):
         require_ready()
-        return invoke(service.portfolio_status_summary)
+        return invoke(
+            lambda: service.portfolio_status_summary(str(property_id) if property_id else None)
+        )
 
     @router.patch(
         "/api/properties/{property_id}",
