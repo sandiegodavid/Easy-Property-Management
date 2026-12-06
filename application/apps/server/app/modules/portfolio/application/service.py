@@ -59,6 +59,13 @@ class PortfolioNotFoundError(PortfolioError):
     pass
 
 
+class PropertyDuplicateReview(PortfolioError):
+    def __init__(self, candidates: list[Property], token: str) -> None:
+        super().__init__("An existing property has this address. Review the match before saving.")
+        self.candidates = candidates
+        self.token = token
+
+
 _PAST_AVAILABILITY_DATE = (
     "A leasing date cannot be in the past. Choose today or a future date for Available later."
 )
@@ -296,7 +303,12 @@ class PortfolioService:
         return self.unit_of_work.write(write)
 
     def create_property(
-        self, command: PropertyCreateCommand, *, expected_revision: int, idempotency_key: str
+        self,
+        command: PropertyCreateCommand,
+        *,
+        expected_revision: int,
+        idempotency_key: str,
+        duplicate_review_token: str | None = None,
     ) -> dict[str, object]:
         as_of, correlation_id = self._instant(), str(uuid4())
         now = as_of.isoformat()
@@ -321,6 +333,14 @@ class PortfolioService:
         )
 
         def write(transaction: PortfolioTransaction) -> Property:
+            if duplicate_review_token is not None:
+                candidates = transaction.properties_at_address(property)
+                if candidates:
+                    token = fingerprint(
+                        canonical_json([(item.id, item.property_revision) for item in candidates])
+                    )
+                    if token != duplicate_review_token:
+                        raise PropertyDuplicateReview(candidates, token)
             ownership_inputs = self._resolve_ownership_inputs(
                 transaction, command.ownerships, correlation_id, now
             )
@@ -365,26 +385,59 @@ class PortfolioService:
 
         return self._inventory_write(
             InventoryCommand(
-                "create_property", None, expected_revision, idempotency_key, asdict(command)
+                "create_property",
+                None,
+                expected_revision,
+                idempotency_key,
+                {
+                    **asdict(command),
+                    **(
+                        {"duplicateReviewToken": duplicate_review_token}
+                        if duplicate_review_token is not None
+                        else {}
+                    ),
+                },
             ),
             write,
             as_of,
             correlation_id,
         )
 
-    def get_property(self, property_id: str) -> dict[str, object]:
+    def get_property(
+        self,
+        property_id: str,
+        *,
+        include_ownership_timeline: bool = False,
+        include_archive_readiness: bool = False,
+    ) -> dict[str, object]:
         as_of = self._instant()
-        property = self.unit_of_work.get_property(property_id)
-        if property is None:
-            raise PortfolioNotFoundError("Property was not found.")
-        ownerships = self.unit_of_work.ownerships(property_id)
-        parties = self.unit_of_work.parties_for_ownerships(ownerships)
-        spaces = self.unit_of_work.spaces(property_id)
-        return self._with_statuses(
-            self._property_view(property, ownerships, parties, spaces, as_of=as_of),
-            spaces,
-            as_of=as_of,
-        )
+
+        def read(transaction: PortfolioTransaction) -> dict[str, object]:
+            records = transaction.property_views_for_ids([property_id])
+            if not records:
+                raise PortfolioNotFoundError("Property was not found.")
+            property, ownerships, parties, spaces = records[0]
+            periods, availability = transaction.space_statuses([item.id for item in spaces])
+            result = self._with_statuses(
+                self._property_view(property, ownerships, parties, spaces, as_of=as_of),
+                spaces,
+                periods,
+                availability,
+                as_of=as_of,
+            )
+            if include_ownership_timeline:
+                result["ownershipTimeline"] = [
+                    item.to_dict(parties.get(item.party_id))
+                    for item in ownerships
+                    if item.ends_on is None or item.ends_on > item.starts_on
+                ]
+            if include_archive_readiness:
+                result["archiveReadiness"] = self._archive_readiness(
+                    transaction, property, spaces, periods, as_of
+                )
+            return result
+
+        return self.unit_of_work.read(read)
 
     def list_properties(
         self,
@@ -599,7 +652,10 @@ class PortfolioService:
             if len(active_spaces) <= 1:
                 raise PortfolioError("Archive the property and its last active space together.")
             self._assert_space_can_archive(
-                transaction, current, self._local_day(transaction, current, as_of)
+                transaction,
+                current,
+                self._local_day(transaction, current, as_of),
+                transaction.signed_leases([current.id]).get(current.id, []),
             )
             archived = replace(
                 current,
@@ -1097,8 +1153,12 @@ class PortfolioService:
             )
             transaction.replace_property(updated)
             if status == "archived":
-                for space in transaction.spaces(property_id, active_only=True):
-                    self._assert_space_can_archive(transaction, space, today)
+                spaces = transaction.spaces(property_id, active_only=True)
+                signed_leases = transaction.signed_leases([space.id for space in spaces])
+                for space in spaces:
+                    self._assert_space_can_archive(
+                        transaction, space, today, signed_leases.get(space.id, [])
+                    )
                     archived_space = replace(
                         space,
                         status="archived",
@@ -1228,11 +1288,22 @@ class PortfolioService:
         ownerships: tuple[OwnershipInput, ...],
         effective_on: str,
         *,
+        schedule_from: str | None = None,
+        schedule_action: str | None = None,
+        confirmed: bool | None = None,
         expected_revision: int,
         idempotency_key: str,
     ) -> dict[str, object]:
         _validate_ownerships(ownerships)
         effective = _date(effective_on)
+        if schedule_from is not None or schedule_action is not None or confirmed is not None:
+            if (
+                schedule_action not in {"reschedule", "cancel"}
+                or not schedule_from
+                or confirmed is not True
+            ):
+                raise PortfolioError("Confirm the scheduled ownership change before saving.")
+            schedule_from = _date(schedule_from)
         correlation_id, as_of = str(uuid4()), self._instant()
         now = as_of.isoformat()
 
@@ -1243,6 +1314,17 @@ class PortfolioService:
             today = as_of.astimezone(ZoneInfo(property.time_zone)).date().isoformat()
             if property.status != "active":
                 raise PortfolioError("Ownership can only be changed for an active property.")
+            if schedule_action and schedule_from:
+                return self._edit_scheduled_ownership(
+                    transaction,
+                    property_id,
+                    schedule_from,
+                    effective,
+                    today,
+                    schedule_action,
+                    now,
+                    correlation_id,
+                )
             future = transaction.future_ownerships(property_id, effective)
             extending_initial = False
             if future:
@@ -1303,7 +1385,11 @@ class PortfolioService:
                     action="ended",
                     before=item.to_dict(),
                     after=ended.to_dict(),
-                    reason="ownership_replaced",
+                    reason=(
+                        "same_day_ownership_superseded"
+                        if ended.starts_on == ended.ends_on
+                        else "ownership_replaced"
+                    ),
                     correlation_id=correlation_id,
                 )
             created = self._new_ownerships(property_id, resolved_inputs, effective, now)
@@ -1342,12 +1428,96 @@ class PortfolioService:
                 property_id,
                 expected_revision,
                 idempotency_key,
-                {"ownerships": [asdict(item) for item in ownerships], "effectiveOn": effective},
+                {
+                    "ownerships": [asdict(item) for item in ownerships],
+                    "effectiveOn": effective,
+                    **(
+                        {
+                            "scheduledFrom": schedule_from,
+                            "scheduleAction": schedule_action,
+                            "confirmed": True,
+                        }
+                        if schedule_action
+                        else {}
+                    ),
+                },
             ),
             write,
             as_of,
             correlation_id,
         )
+
+    def _edit_scheduled_ownership(
+        self, transaction, property_id, scheduled, effective, today, action, now, correlation_id
+    ) -> list[PropertyOwnership]:
+        if scheduled <= today:
+            raise PortfolioError("Only future ownership changes can be rescheduled or cancelled.")
+        periods = [
+            row
+            for row in transaction.all_ownerships(property_id)
+            if row.ends_on is None or row.ends_on > row.starts_on
+        ]
+        selected = [row for row in periods if row.starts_on == scheduled]
+        previous = [row for row in periods if row.ends_on == scheduled]
+        if not selected or not previous:
+            raise PortfolioError("This scheduled ownership change is no longer available.")
+        following = selected[0].ends_on
+        if action == "reschedule" and (
+            effective <= today
+            or effective <= max(row.starts_on for row in previous)
+            or (following is not None and effective >= following)
+        ):
+            raise PortfolioError("Choose a future date between the neighboring ownership changes.")
+        if action == "reschedule" and effective == scheduled:
+            return selected
+
+        reason = (
+            "ownership_schedule_cancelled"
+            if action == "cancel"
+            else "ownership_schedule_rescheduled"
+        )
+
+        def change(row, updated):
+            transaction.end_ownership(updated)
+            transaction.record_change(
+                entity_type="property_ownership",
+                entity_id=row.id,
+                action="updated",
+                before=row.to_dict(),
+                after=updated.to_dict(),
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+
+        for row in selected:
+            change(row, replace(row, ends_on=scheduled, ended_at=now))
+        previous_end = following if action == "cancel" else effective
+        for row in previous:
+            change(row, replace(row, ends_on=previous_end, ended_at=now if previous_end else None))
+        result = []
+        if action == "reschedule":
+            for row in selected:
+                added = replace(
+                    row,
+                    id=str(uuid4()),
+                    starts_on=effective,
+                    created_at=now,
+                )
+                transaction.insert_ownership(added)
+                transaction.record_change(
+                    entity_type="property_ownership",
+                    entity_id=added.id,
+                    action="created",
+                    before=None,
+                    after=added.to_dict(),
+                    reason=reason,
+                    correlation_id=correlation_id,
+                )
+                result.append(added)
+        return result or [
+            replace(row, ends_on=previous_end, ended_at=now if previous_end else None)
+            for row in previous
+        ]
 
     def list_parties(
         self, *, active_only: bool = False, search: str | None = None
@@ -2399,11 +2569,58 @@ class PortfolioService:
             correlation_id=correlation_id,
         )
 
-    @staticmethod
+    def _archive_readiness(
+        self,
+        transaction: PortfolioTransaction,
+        current: Property,
+        spaces: list[Space],
+        period_map: dict[str, list[SpaceOccupancyPeriod]],
+        as_of: datetime,
+    ) -> dict[str, object]:
+        today = as_of.astimezone(ZoneInfo(current.time_zone)).date().isoformat()
+        signed_leases = transaction.signed_leases(
+            [space.id for space in spaces if space.status == "active"]
+        )
+        return {
+            "blockers": transaction.property_archive_conflicts(current.id)
+            if current.status == "active"
+            else [],
+            "rentals": [
+                {
+                    "id": space.id,
+                    "displayName": space.display_name,
+                    "status": space.status,
+                    "restoresWithProperty": space.archived_by_property_operation_id is not None,
+                    "blockers": self._space_archive_blockers(
+                        period_map.get(space.id, []), today, signed_leases.get(space.id, [])
+                    ),
+                    "signedLeaseIds": signed_leases.get(space.id, []),
+                }
+                for space in spaces
+            ],
+        }
+
+    @classmethod
     def _assert_space_can_archive(
-        transaction: PortfolioTransaction, space: Space, today: str
+        cls,
+        transaction: PortfolioTransaction,
+        space: Space,
+        today: str,
+        signed_leases: list[str],
     ) -> None:
-        periods = transaction.occupancy_periods(space.id)
+        blockers = cls._space_archive_blockers(
+            transaction.occupancy_periods(space.id), today, signed_leases
+        )
+        if blockers:
+            raise PortfolioError(blockers[0])
+
+    @staticmethod
+    def _space_archive_blockers(
+        periods: list[SpaceOccupancyPeriod], today: str, signed_leases: list[str]
+    ) -> list[str]:
+        blockers = []
+        if signed_leases:
+            blockers.append("Resolve the signed lease before archiving this rental.")
         if any(
             item.record_state == "valid"
             and item.occupancy_status == "occupied"
@@ -2411,9 +2628,10 @@ class PortfolioService:
             and (item.ends_on is None or item.ends_on > today)
             for item in periods
         ):
-            raise PortfolioError("An occupied space cannot be archived.")
+            blockers.append("An occupied space cannot be archived.")
         if any(item.record_state == "valid" and item.starts_on > today for item in periods):
-            raise PortfolioError("Cancel a scheduled occupancy change before archiving this space.")
+            blockers.append("Cancel a scheduled occupancy change before archiving this space.")
+        return blockers
 
     @staticmethod
     def _space_status_view(

@@ -5,6 +5,11 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, StrictBool, StrictInt, field_validator
+from app.modules.leases.api.clauses import (
+    DraftParticipantDates,
+    SignedLeaseClauses,
+    SignedTermClauses,
+)
 from app.modules.finance.domain.models import SAFE_MASKED_REFERENCE_PATTERN
 
 from app.modules.operator.domain.models import Contract
@@ -86,6 +91,8 @@ class CommunicationCreateForm(CommunicationForm, RevisionForm):
 
 
 class CommunicationPatchForm(RevisionForm):
+    direction: Literal["inbound", "outbound", "internal"] | None = None
+    channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = None
     subject: str | None = Field(None, max_length=240)
     body: str | None = Field(None, max_length=10000)
     occurredAtUtc: AwareDatetime | None = None
@@ -280,12 +287,21 @@ class LeaseRevisionForm(Contract):
     expectedRevision: StrictInt | None = Field(None, ge=0)
 
 
-class LeaseTermForm(Contract):
+class LeaseTermForm(SignedTermClauses, Contract):
     baseRentMinor: StrictInt | None = Field(None, gt=0)
     currencyCode: str | None = Field(None, min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     paymentFrequency: Literal["monthly", "weekly"] | None = None
     paymentDueDay: StrictInt | None = Field(None, ge=1, le=31)
     agreedSecurityDepositMinor: StrictInt | None = Field(None, ge=0)
+
+
+class LeaseOperatingNoteForm(LeaseRevisionForm):
+    category: Literal["permission", "insurance", "utilities", "other"] | None = None
+    effectiveOn: date | None = None
+    note: str | None = Field(None, max_length=2000)
+    sourceReference: str | None = Field(None, max_length=500)
+    supersedesId: UUID | None = None
+    correctionReason: str | None = Field(None, max_length=1000)
 
 
 class LeaseParticipantForm(Contract):
@@ -298,7 +314,7 @@ class LeaseParticipantForm(Contract):
     notes: str | None = Field(None, max_length=2000)
 
 
-class LeaseCreateForm(LeaseRevisionForm):
+class LeaseCreateForm(SignedLeaseClauses, LeaseRevisionForm):
     spaceId: UUID | None = None
     leaseKind: Literal["residential", "commercial"] | None = None
     contractStartsOn: date | None = None
@@ -311,11 +327,16 @@ class LeaseCreateForm(LeaseRevisionForm):
     renewalOptionId: UUID | None = None
 
 
-class LeasePatchForm(LeaseRevisionForm):
+class DraftParticipantDatesForm(DraftParticipantDates):
+    startsOn: date | None = None
+
+
+class LeasePatchForm(SignedLeaseClauses, LeaseRevisionForm):
     contractStartsOn: date | None = None
     contractEndsOn: date | None = None
     occupancyStartsOn: date | None = None
     notes: str | None = Field(None, max_length=4000)
+    participantDates: list[DraftParticipantDatesForm] | None = Field(None, max_length=100)
 
 
 class LeaseTermMutationForm(LeaseTermForm, LeaseRevisionForm):
@@ -428,6 +449,7 @@ class FinanceRevisionForm(Contract):
 
 
 class ExpectationSynchronizeForm(FinanceRevisionForm):
+    scheduleReviewFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     leaseTermId: UUID | None = None
     throughOn: date | None = None
     trackingStartsOn: date | None = None
@@ -726,6 +748,7 @@ COMMAND_SCHEMAS = {
     "lease.create": LeaseCreateForm,
     "lease.patch": LeasePatchForm,
     "lease.term.replace": LeaseTermMutationForm,
+    "lease.operating_note.record": LeaseOperatingNoteForm,
     "lease.participant.add": LeaseParticipantMutationForm,
     "lease.participant.update": LeaseParticipantEditForm,
     "lease.participant.remove": LeaseParticipantRemoveForm,
@@ -811,6 +834,8 @@ def financial_source_kind(form_key):
         "finance.expense.create",
         "finance.expense_category.create",
         "finance.deposit_account.create",
+        "finance.deposit_receipt.create_for_lease",
+        "finance.deposit_settlement.create_for_lease",
         "owner_rent_report.create",
     }:
         return None

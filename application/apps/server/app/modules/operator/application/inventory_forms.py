@@ -63,6 +63,7 @@ class PropertyChanges(Contract):
 
 
 class PropertyCreateForm(PropertyChanges, InventoryRevision):
+    duplicateReviewToken: str | None = Field(None, max_length=64)
     expectedPropertyRevision: StrictInt | None = Field(None, ge=0, le=0)
     propertyType: Literal["single_family_home", "condo", "townhome", "office"] | None = None
     inventoryLayout: Literal["single_space", "whole_office", "office_suites"] | None = None
@@ -81,6 +82,9 @@ class InventoryArchiveForm(InventoryRevision):
 class OwnershipReplaceForm(InventoryRevision):
     ownerships: list[InventoryOwner] | None = Field(None, max_length=100)
     effectiveOn: date | None = None
+    scheduledFrom: date | None = None
+    scheduleAction: Literal["reschedule", "cancel"] | None = None
+    confirmed: StrictBool | None = None
 
 
 class SpaceCreateForm(InitialSpace, InventoryRevision):

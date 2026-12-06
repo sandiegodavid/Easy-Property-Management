@@ -20,7 +20,7 @@ class CoverageTarget(Contract):
     subjectKind: Literal["property", "owner"]
     subjectId: UUID
     section: Literal["coverage"]
-    relationshipScope: Literal["current", "former", "all"]
+    relationshipScope: Literal["current", "former", "scheduled", "all"]
 
 
 class CoveragePreview(Contract):
@@ -136,7 +136,7 @@ class OwnerCard(Contract):
 class OwnerQueryEcho(Contract):
     q: str
     archiveState: PropertyState
-    relationshipScope: Literal["current", "former", "all"]
+    relationshipScope: Literal["current", "former", "scheduled", "all"]
     propertyState: PropertyState
     limit: StrictInt
 

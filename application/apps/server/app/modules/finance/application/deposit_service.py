@@ -10,7 +10,7 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from json import dumps
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from app.modules.finance.application.commands import (
@@ -126,6 +126,9 @@ class DepositService:
                 "outstandingAmount": money(source["outstandingAmountMinor"])
                 if "outstandingAmountMinor" in source
                 else None,
+                "netExpenseAmount": money(_expense_evidence_amount(source))
+                if source_kind == "expense"
+                else None,
             }
 
         return self.unit_of_work.read(read)
@@ -185,6 +188,118 @@ class DepositService:
             scope_id=account_id,
             effective=lambda: effective,
         )
+
+    def _ensure_account_in_tx(
+        self,
+        tx,
+        lease_id: str,
+        lease_term_id: str | None,
+        instant: datetime,
+        idempotency_key: str,
+    ) -> tuple[str, int]:
+        context = (
+            tx.lease_context(lease_id, lease_term_id)
+            if lease_term_id is not None
+            else tx.latest_lease_context(lease_id)
+        )
+        if context is None:
+            raise FinanceNotFoundError("Lease or lease term was not found.")
+        if context["status"] in {"draft", "void"}:
+            raise FinanceConflictError("A security deposit requires a signed lease.")
+        resolved_term_id = lease_term_id or context["leaseTermId"]
+        account_id = str(uuid4())
+        account_key = str(uuid5(NAMESPACE_URL, f"epm:deposit-account:{idempotency_key}"))
+        stamp = _stamp(instant)
+
+        def create_op(command_context):
+            item = {
+                "id": account_id,
+                "lease_id": lease_id,
+                "lease_term_id": resolved_term_id,
+                "property_id": context["propertyId"],
+                "space_id": context["spaceId"],
+                "agreed_amount_minor": context["agreedSecurityDepositMinor"],
+                "currency_code": "USD",
+                "created_at": stamp,
+                "updated_at": stamp,
+            }
+            tx.insert("account", item)
+            self._audit(
+                tx,
+                "security_deposit_account",
+                item["id"],
+                "created",
+                None,
+                _account_view(item),
+                command_context.correlation_id,
+            )
+            return self._account_view(tx, item, instant=instant)
+
+        apply_finance_command(
+            tx.commands,
+            FinanceCommandIdentity(
+                FinanceScope("deposit_account", account_id),
+                "create_account",
+                lease_id,
+                0,
+                account_key,
+                {"lease_term_id": resolved_term_id},
+            ),
+            lambda command_context: FinanceCommandOutcome(create_op(command_context), True),
+            instant=instant,
+        )
+        return account_id, 1
+
+    def _lease_command_write(
+        self,
+        lease_id: str,
+        lease_term_id: str | None,
+        operation_factory,
+        *,
+        action: str,
+        payload: dict[str, object],
+        expected_revision: int,
+        idempotency_key: str,
+        instant: datetime,
+    ):
+        validate_command_concurrency(expected_revision, idempotency_key)
+
+        def write(tx):
+            prior = tx.commands.command_operation(idempotency_key)
+            if prior is not None:
+                account_id = prior["scope_id"]
+                effective_revision = prior["expected_revision"]
+            else:
+                existing = tx.account_for_lease(lease_id)
+                if existing is not None:
+                    account_id = existing["id"]
+                    effective_revision = expected_revision
+                else:
+                    if expected_revision != 0:
+                        raise FinanceConflictError(
+                            "The record changed before this request. Refresh and retry."
+                        )
+                    account_id, effective_revision = self._ensure_account_in_tx(
+                        tx, lease_id, lease_term_id, instant, idempotency_key
+                    )
+            identity = FinanceCommandIdentity(
+                FinanceScope("deposit_account", account_id),
+                action,
+                account_id,
+                effective_revision,
+                idempotency_key,
+                payload,
+            )
+            return apply_finance_command(
+                tx.commands,
+                identity,
+                lambda context: FinanceCommandOutcome(
+                    operation_factory(account_id)(tx, context), True
+                ),
+                instant=instant,
+            )
+
+        return self.unit_of_work.write(write)
 
     def _command_write(
         self,
@@ -401,14 +516,10 @@ class DepositService:
 
         return self.unit_of_work.read(operation)
 
-    def record_receipt(
-        self, account_id: str, command: DepositReceiptCommand, *, expected_revision: int
+    def _receipt_operation(
+        self, account_id: str, command: DepositReceiptCommand, instant: datetime
     ):
-        instant = self.now()
-        effective = True
-
         def operation(tx, command_context):
-            nonlocal effective
             existing = tx.receipt_by_key(command.idempotency_key)
             if existing:
                 raise FinanceConflictError("Receipt key has no corresponding command result.")
@@ -514,8 +625,14 @@ class DepositService:
             )
             return _receipt_view(item)
 
+        return operation
+
+    def record_receipt(
+        self, account_id: str, command: DepositReceiptCommand, *, expected_revision: int
+    ):
+        instant = self.now()
         return self._command_write(
-            operation,
+            self._receipt_operation(account_id, command, instant),
             action="record_receipt",
             target_id=account_id,
             kind="account",
@@ -524,7 +641,27 @@ class DepositService:
             idempotency_key=command.idempotency_key,
             instant=instant,
             scope_id=None,
-            effective=lambda: effective,
+            effective=lambda: True,
+        )
+
+    def record_receipt_for_lease(
+        self,
+        lease_id: str,
+        command: DepositReceiptCommand,
+        *,
+        lease_term_id: str | None = None,
+        expected_revision: int,
+    ):
+        instant = self.now()
+        return self._lease_command_write(
+            lease_id,
+            lease_term_id,
+            lambda account_id: self._receipt_operation(account_id, command, instant),
+            action="record_receipt",
+            payload=asdict(command),
+            expected_revision=expected_revision,
+            idempotency_key=command.idempotency_key,
+            instant=instant,
         )
 
     def void_receipt(
@@ -571,19 +708,17 @@ class DepositService:
             effective=lambda: effective,
         )
 
-    def create_settlement(
-        self,
-        account_id: str,
-        command: SettlementCreateCommand,
-        *,
-        expected_revision: int,
-        idempotency_key: str,
+    def _settlement_operation(
+        self, account_id: str, command: SettlementCreateCommand, instant: datetime
     ):
-        instant = self.now()
-        effective = True
+        copy = {
+            "deductions": command.copy_deduction_ids,
+            "credits": command.copy_credit_ids,
+            "sources": command.copy_source_ids,
+            "files": command.copy_file_link_ids,
+        }
 
         def operation(tx, command_context):
-            nonlocal effective
             account = _required(tx.account(account_id), "Security-deposit account was not found.")
             if any(row["status"] != "voided" for row in tx.settlements(account_id)):
                 raise FinanceConflictError("Only one non-voided settlement is allowed.")
@@ -637,6 +772,8 @@ class DepositService:
                 "updated_at": stamp,
             }
             tx.insert("settlement", item)
+            if any(copy.values()):
+                self._copy_settlement_lines(tx, account, item, copy, command_context.correlation_id)
             self._audit(
                 tx,
                 "security_deposit_settlement",
@@ -648,18 +785,139 @@ class DepositService:
             )
             return self._settlement_view(tx, item)
 
+        return operation
+
+    def create_settlement(
+        self,
+        account_id: str,
+        command: SettlementCreateCommand,
+        *,
+        expected_revision: int,
+        idempotency_key: str,
+    ):
+        instant = self.now()
         return self._command_write(
-            operation,
+            self._settlement_operation(account_id, command, instant),
             action="create_settlement",
             target_id=account_id,
             kind="account",
-            payload=asdict(command),
+            payload=command.request_payload(),
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             instant=instant,
             scope_id=None,
-            effective=lambda: effective,
+            effective=lambda: True,
         )
+
+    def create_settlement_for_lease(
+        self,
+        lease_id: str,
+        command: SettlementCreateCommand,
+        *,
+        lease_term_id: str | None = None,
+        expected_revision: int,
+        idempotency_key: str,
+    ):
+        instant = self.now()
+        return self._lease_command_write(
+            lease_id,
+            lease_term_id,
+            lambda account_id: self._settlement_operation(account_id, command, instant),
+            action="create_settlement",
+            payload=command.request_payload(),
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            instant=instant,
+        )
+
+    def _copy_settlement_lines(self, tx, account, settlement, selection, correlation_id):
+        """Copy selected draft material in the same write as replacement creation."""
+        original_id = settlement["replaces_settlement_id"]
+        new_id = settlement["id"]
+        stamp = settlement["created_at"]
+        remaining_sources = set(selection.get("sources", []))
+        remaining_files = set(selection.get("files", []))
+        for kind, originals in (
+            ("deduction", tx.deductions(original_id)),
+            ("credit", tx.credits(original_id)),
+        ):
+            requested = set(selection.get(f"{kind}s", []))
+            if not requested <= {row["id"] for row in originals}:
+                raise FinanceConflictError(
+                    "The selected lines must belong to the original settlement."
+                )
+            for old in originals:
+                if old["id"] not in requested:
+                    continue
+                line = {
+                    **old,
+                    "id": str(uuid4()),
+                    "settlement_id": new_id,
+                    "created_at": stamp,
+                    "updated_at": stamp,
+                }
+                tx.insert(kind, line)
+                self._audit(
+                    tx,
+                    f"security_deposit_{kind}",
+                    line["id"],
+                    "created",
+                    None,
+                    _line_view(line),
+                    correlation_id,
+                )
+                if kind == "credit":
+                    continue
+                for original in tx.deduction_sources(old["id"]):
+                    if original["id"] not in remaining_sources:
+                        continue
+                    current = tx.source_context(original["source_kind"], original["source_id"])
+                    source = {
+                        **original,
+                        "id": str(uuid4()),
+                        "deduction_id": line["id"],
+                        "created_at": stamp,
+                        "historical_confirmed": False,
+                        "historical_reason": None,
+                        "duplicate_use_confirmed": original["source_kind"] == "expense",
+                    }
+                    problem = _deduction_source_problem(tx, account, line["id"], source, current)
+                    if problem:
+                        raise FinanceConflictError(
+                            f"Review the evidence for {old['description']} before copying it. {problem[1]}"
+                        )
+                    source["source_summary"] = _reviewed_source_summary(
+                        source["source_kind"], current
+                    )
+                    source["outstanding_amount_minor"] = current.get("outstandingAmountMinor")
+                    tx.insert_source(source)
+                    self._audit(
+                        tx,
+                        "security_deposit_deduction_source",
+                        source["id"],
+                        "created",
+                        None,
+                        _source_view(source),
+                        correlation_id,
+                    )
+                    remaining_sources.remove(original["id"])
+                for link in tx.evidence("security_deposit_deduction", old["id"]):
+                    if link["id"] not in remaining_files:
+                        continue
+                    if link["archived_at"] or link["storage_state"] != "available":
+                        raise FinanceConflictError(
+                            f"The selected file for {old['description']} is unavailable. Review the evidence and try again."
+                        )
+                    tx.copy_deduction_file(
+                        link,
+                        link_id=str(uuid4()),
+                        deduction_id=line["id"],
+                        stamp=stamp,
+                        correlation_id=correlation_id,
+                    )
+                    remaining_files.remove(link["id"])
+        if remaining_sources or remaining_files:
+            raise FinanceConflictError("The selected evidence must belong to a copied deduction.")
 
     def add_deduction(
         self,
@@ -1145,7 +1403,7 @@ class DepositService:
                 "deduction_id": deduction_id,
                 "source_kind": source_kind,
                 "source_id": source_id,
-                "source_summary": source["summary"],
+                "source_summary": _reviewed_source_summary(source_kind, source),
                 "outstanding_amount_minor": source.get("outstandingAmountMinor"),
                 "historical_confirmed": historical_confirmed,
                 "historical_reason": historical_reason,
@@ -1691,6 +1949,13 @@ class DepositService:
             if settlement and settlement["refund_due_minor"] is not None
             else None
         )
+        move_out = context["actualMoveOutOn"]
+        window = context["depositReturnWindowDays"]
+        ordinal = (
+            date.fromisoformat(move_out).toordinal() + window
+            if move_out and window is not None
+            else None
+        )
         view.update(
             activeReceivedAmount=money(received),
             activeRefundedAmount=money(refunded),
@@ -1700,6 +1965,12 @@ class DepositService:
             replacementSourceSettlementId=replacement_source["id"] if replacement_source else None,
             deadlineState=deadline_state,
             actualMoveOutOn=context["actualMoveOutOn"],
+            depositReturnWindowDays=window,
+            depositInterestRateBasisPoints=context["depositInterestRateBasisPoints"],
+            depositRuleReference=context["depositRuleReference"],
+            suggestedSettlementDueOn=date.fromordinal(ordinal).isoformat()
+            if ordinal and ordinal <= date.max.toordinal()
+            else None,
             leaseStatus=context["status"],
             unresolvedBalance=(
                 bool(receipts or refunds)
@@ -1844,8 +2115,15 @@ class DepositService:
                 elif not current["active"]:
                     source_warnings.append(f"historical_source:{source['id']}")
                 if draft:
-                    if current is not None and source["sourceKind"] == "rent_expectation":
-                        source["outstandingAmount"] = money(current["outstandingAmountMinor"])
+                    if current is not None:
+                        if source["sourceKind"] == "rent_expectation":
+                            source["reviewedAmount"] = source["outstandingAmount"]
+                            source["outstandingAmount"] = money(current["outstandingAmountMinor"])
+                            source["currentAmount"] = (
+                                source["outstandingAmount"] if current["active"] else "0.00"
+                            )
+                        elif source["sourceKind"] == "expense":
+                            source["currentAmount"] = money(_expense_evidence_amount(current))
                     problem = _deduction_source_problem(
                         tx,
                         account,
@@ -1939,6 +2217,7 @@ class DepositService:
         view.update(
             unsettledReceiptAmount=money(unsettled),
             leaseId=account["lease_id"],
+            leasePartyIds=sorted(set(tx.participants(account["lease_id"]))),
             propertyName=context["propertyName"],
             rentalName=context["rentalName"],
             actualMoveOutOn=context["actualMoveOutOn"],
@@ -1994,6 +2273,17 @@ class DepositService:
             reason=None,
             correlation_id=correlation,
         )
+
+
+def _expense_evidence_amount(source):
+    return max(0, source["amountMinor"] - source["refundedMinor"]) if source["active"] else 0
+
+
+def _reviewed_source_summary(kind, source):
+    if kind == "expense":
+        whole, cents = divmod(_expense_evidence_amount(source), 100)
+        return f"{source['summary']} · reviewed net amount USD {whole:,}.{cents:02d}"
+    return source["summary"]
 
 
 def _deduction_source_problem(tx, account, deduction_id, source, current, expense_users=None):
@@ -2062,7 +2352,7 @@ def _settlement_timing_problem(context, settlement):
     early = context["status"] not in {"ended", "terminated", "void"} or (
         context["status"] != "void" and not context["actualMoveOutOn"]
     )
-    if early != (settlement["eligibility_override_reason"] is not None):
+    if early and settlement["eligibility_override_reason"] is None:
         return "This settlement timing requires explicit eligibility confirmation and reason."
     if (
         context["actualMoveOutOn"]

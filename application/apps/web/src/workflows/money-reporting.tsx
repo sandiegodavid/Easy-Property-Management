@@ -172,12 +172,12 @@ export function MoneyReporting() {
     throughOn,
     propertyState,
     propertyIds: propertyId ? [propertyId] : [],
+    ownerId: ownerId ?? undefined,
     pageSize: 20,
     cursor,
     sourceRevision,
   };
-  const enabled =
-    !outstanding && !!fromOn && !!throughOn && (!ownerId || !!propertyId) && !params.has("leaseId");
+  const enabled = !outstanding && !!fromOn && !!throughOn && !params.has("leaseId");
   const properties = useQuery({
     queryKey: scope.key("money-reporting", query),
     enabled: enabled && !metric,
@@ -339,11 +339,14 @@ export function MoneyReporting() {
           )}
         </div>
       )}
-      {ownerId && !propertyId && (
+      {ownerId && (
         <p>
-          Select a related Property from{" "}
-          <Link to={`/owners/${ownerId}/money`}>Owner money context</Link> before requesting
-          whole-property reporting.
+          Whole-property activity for this owner’s current properties.{" "}
+          <Link
+            to={`/owners/${ownerId}/money?${new URLSearchParams({ fromOn: fromOn ?? "", throughOn: throughOn ?? "" })}`}
+          >
+            Back to owner money
+          </Link>
         </p>
       )}
       <DynamicFilterForm
@@ -811,15 +814,21 @@ export function MoneyReporting() {
                       )}
                     </p>
                   )}
-                  {item.leaseId && <Link to={`/leases/${item.leaseId}`}>View related lease</Link>}
-                  {url && (
-                    <Link
-                      to={url}
-                      id={`report-source-${item.sourceKind}-${item.sourceId}`}
-                      data-restore-record-focus
-                    >
-                      View source record
-                    </Link>
+                  {(item.leaseId || url) && (
+                    <div className="money-record-links">
+                      {item.leaseId && (
+                        <Link to={`/leases/${item.leaseId}`}>View related lease</Link>
+                      )}
+                      {url && (
+                        <Link
+                          to={url}
+                          id={`report-source-${item.sourceKind}-${item.sourceId}`}
+                          data-restore-record-focus
+                        >
+                          View source record
+                        </Link>
+                      )}
+                    </div>
                   )}
                 </article>
               );

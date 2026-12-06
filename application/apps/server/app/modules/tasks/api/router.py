@@ -213,6 +213,31 @@ def build_router(
     def reschedule(task_id: UUID, data: FollowUpRequest):
         return waiting_change(task_id, data, "reschedule")
 
+    @router.get(
+        "/due-reminders", response_model=TaskReminderPage, operation_id="listDueTaskReminders"
+    )
+    def due_reminders(
+        cursor: UUID | None = None,
+        limit: int = Query(10, ge=1, le=100),
+        relatedEntityType: str | None = None,
+        relatedEntityId: UUID | None = None,
+    ):
+        ready()
+        if bool(relatedEntityType) != bool(relatedEntityId):
+            raise api_problem(
+                422, "task_validation", "Select a related record and its type together."
+            )
+        scope = (relatedEntityType, str(relatedEntityId)) if relatedEntityType else None
+        page = service.unit_of_work.reminder_queue(
+            now=service.instant().isoformat(),
+            limit=limit,
+            after=str(cursor) if cursor else None,
+            scope=scope,
+        )
+        if page is None:
+            raise api_problem(404, "task_not_found", "Reminder page is no longer available.")
+        return page
+
     @router.get("/{task_id}", response_model=TaskResponse, operation_id="getTask")
     def get(task_id: UUID):
         ready()
@@ -296,6 +321,33 @@ def build_router(
     )
     def cancel(task_id: UUID, data: OutcomeRequest):
         return task_change(task_id, data, "cancel")
+
+    @router.get(
+        "/{task_id}/reminder-page",
+        response_model=TaskReminderPage,
+        operation_id="getTaskReminderPage",
+    )
+    def reminder_page(
+        task_id: UUID,
+        cursor: UUID | None = None,
+        anchor: UUID | None = None,
+        view: Literal["all", "pending", "history"] = "all",
+        limit: int = Query(20, ge=1, le=100),
+    ):
+        ready()
+        page = service.unit_of_work.reminder_queue(
+            now=service.instant().isoformat(),
+            limit=limit,
+            task_id=str(task_id),
+            after=str(cursor) if cursor else None,
+            anchor=str(anchor) if anchor else None,
+            view=view,
+        )
+        if page is None:
+            raise api_problem(
+                404, "task_not_found", "Task or reminder page is no longer available."
+            )
+        return page
 
     @router.get(
         "/{task_id}/reminders",
@@ -531,6 +583,19 @@ class ReminderResponse(Contract):
     acknowledgedAtUtc: AwareDatetime | None
     dismissedAtUtc: AwareDatetime | None
     createdAtUtc: AwareDatetime
+
+
+class TaskReminderListItem(ReminderResponse):
+    taskTitle: str
+    reminderTimeZone: str | None
+
+
+class TaskReminderPage(Contract):
+    items: list[TaskReminderListItem]
+    matchingTotal: int
+    nextCursor: UUID | None
+    deleteBlocker: Literal["status", "active_reminders"] | None
+    asOf: AwareDatetime
 
 
 class TaskMutationResponse(Contract):

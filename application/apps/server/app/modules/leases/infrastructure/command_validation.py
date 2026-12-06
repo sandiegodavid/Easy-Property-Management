@@ -27,6 +27,7 @@ BUSINESS_AUDITS = {
     "create": (("lease", "created"), ("lease_term", "created"), ("lease_participant", "created")),
     "patch": (("lease", "updated"),),
     "replace_initial_term": (("lease_term", "replaced"),),
+    "record_operating_note": (("lease_operating_note", "created"),),
     "add_participant": (("lease_participant", "created"),),
     "update_participant": (("lease_participant", "updated"),),
     "remove_participant": (("lease_participant", "deleted"),),
@@ -162,7 +163,7 @@ def _history(connection, source_operations):
     effects_by_correlation = {}
     business_by_correlation = {}
     for event in connection.exec_driver_sql(
-        "SELECT * FROM audit_events WHERE entity_type IN ('lease', 'lease_command_operation', 'lease_term', 'lease_participant', 'lease_renewal_option', 'lease_termination_case', 'lease_termination_proposal', 'space_occupancy')"
+        "SELECT * FROM audit_events WHERE entity_type IN ('lease', 'lease_command_operation', 'lease_term', 'lease_operating_note', 'lease_participant', 'lease_renewal_option', 'lease_termination_case', 'lease_termination_proposal', 'space_occupancy')"
     ).mappings():
         audits.setdefault((event["entity_type"], event["entity_id"], event["action"]), []).append(
             event
@@ -353,7 +354,22 @@ def _history(connection, source_operations):
 
 
 def _validate_children(connection, revisions):
-    from app.modules.leases.domain.models import LeaseTerm, LeaseParticipant, LeaseRenewalOption
+    from app.modules.leases.domain.models import (
+        LeaseParticipant,
+        LeaseRenewalOption,
+        LeaseTerm,
+        LeaseTermRecurringCharge,
+    )
+
+    charges_by_term: dict[str, list[LeaseTermRecurringCharge]] = {}
+    for row in connection.exec_driver_sql(
+        "SELECT * FROM lease_term_recurring_charges ORDER BY lease_term_id, sort_order, id"
+    ).mappings():
+        data = dict(row)
+        data["prorate"] = bool(data["prorate"])
+        charges_by_term.setdefault(data["lease_term_id"], []).append(
+            LeaseTermRecurringCharge(**data)
+        )
 
     for table, domain, key in (
         ("lease_term_versions", LeaseTerm, "terms"),
@@ -362,7 +378,13 @@ def _validate_children(connection, revisions):
     ):
         grouped = {}
         for row in connection.exec_driver_sql(f"SELECT * FROM {table}").mappings():
-            grouped.setdefault(row["lease_id"], []).append(domain(**row).to_dict())
+            if domain is LeaseTerm:
+                record = LeaseTerm(
+                    **row, recurring_charges=tuple(charges_by_term.get(row["id"], ()))
+                )
+            else:
+                record = domain(**row)
+            grouped.setdefault(row["lease_id"], []).append(record.to_dict())
         for identity, snapshot in revisions.items():
             if not isinstance(identity, tuple) or identity[1] != "children":
                 continue

@@ -16,7 +16,7 @@ import { leaseLastCoveredOn } from "./lease-dates";
 import { leaseStatusLabel } from "./leasing-status";
 import { formatHomeTemporal, formatScheduledTime } from "./home-time";
 
-type Conversation = components["schemas"]["CommunicationResponse"];
+type Conversation = components["schemas"]["CommunicationDetailResponse"];
 type Source = {
   title: string;
   facts: Record<string, string | number | null>;

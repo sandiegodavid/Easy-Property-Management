@@ -22,6 +22,8 @@ Follow-up is actionable at its exact instant. A future instant today is still sc
 
 `/api/tasks` supplies detail and bounded task pages; `/summary` supplies the existing task buckets; `/follow-ups` supplies active waiting tasks and full matching counts. Follow-ups order overdue, due, future today, unscheduled, then other future, with stable identity ties. Pages freeze classification at `asOf`; changed or expired continuations require a fresh first page.
 
+The Task directory filters status and scope before paging, and orders terminal-only views by the recorded outcome. `GET /api/tasks/due-reminders` pages pending reminders through the current instant, optionally scoped to a typed source. `GET /api/tasks/{task_id}/reminder-page` supports a reminder anchor and pending, history, and all views. It returns delete eligibility across the full reminder set. These reads use bounded SQL and a single property’s zone where one can be resolved.
+
 Task source adapters accept the consumer's connection and captured instant, return capped previews and full counts, and avoid per-parent queries. Communications and other sources may create linked tasks inside a coordinated transaction. Their command remains the authority for that coordinated creation; it does not create an independent browser retry operation.
 
 ## Developer guardrails
@@ -36,7 +38,7 @@ Active waiting Tasks expose Set waiting context again for complete replacement, 
 
 TASK-001 is complete. The Task directory combines status, priority, due period (overdue, today, next seven days, all dates or no date), and related-record filters; changing criteria resets the cursor. Priority also applies to waiting follow-ups. Deadline filtering applies to the ordinary Task directory, while waiting uses its separate follow-up state.
 
-Inline quick add begins with the Task title and a due-date/no-date choice; choosing a date creates an all-day deadline in the displayed browser time zone. Optional details include exact deadline/time-zone fields and expand without losing input. The form uses the existing saved-form and original-result recovery contract. Completion checkboxes inside expanded deadline/directory rows open the confirmed completion form. Completed/cancelled rows and detail show the retained outcome note and timestamp together in a read-only history section. These presentations use existing page/summary fields without per-row detail requests.
+Create task accepts a title and optional calendar deadline. The form uses the related property’s zone when there is one, and preserves exact times and zone overrides in saved forms. Card, detail and Home completion entry points use the registered confirmation form. Task transitions and reminder actions reconcile through the existing original-result recovery contract. Completed and cancelled records show the retained outcome note and timestamp.
 
 ## Implementation map
 

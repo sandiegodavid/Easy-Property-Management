@@ -89,6 +89,7 @@ async function source(
   target?: string,
   signal?: AbortSignal,
   journalCursor?: string,
+  reminderId?: string,
 ): Promise<Source> {
   const result: Source = { revision: 0, value: {}, children: [], choices: {} };
   if (definition.sourceKind) {
@@ -139,13 +140,14 @@ async function source(
           }));
       }
     }
-    if (definition.childKey === "reminderId") {
-      result.children = readResult(
-        await api.GET("/api/tasks/{task_id}/reminders", {
+    if (definition.childKey === "reminderId" && reminderId) {
+      const page = readResult(
+        await api.GET("/api/tasks/{task_id}/reminder-page", {
           signal,
-          params: { path: { task_id: target }, query: { limit: 100 } },
+          params: { path: { task_id: target }, query: { anchor: reminderId, limit: 1 } },
         }),
-      ).map(record);
+      );
+      result.children = page.items.filter((item) => item.id === reminderId).map(record);
     }
   }
   if (definition.formKey === "maintenance.issue.create") {
@@ -174,33 +176,6 @@ async function source(
     }));
     result.properties = allProperties;
   }
-  if (["maintenance.quote.create", "maintenance.assignment.create"].includes(definition.formKey)) {
-    const providerChoices: NonNullable<Choices["providerPartyId"]> = [];
-    let cursor: string | undefined;
-    for (let pageCount = 0; pageCount < 20; pageCount += 1) {
-      const page = readResult(
-        await api.GET("/api/providers", {
-          signal,
-          params: { query: { limit: 100, cursor, archiveState: "active" } },
-        }),
-      );
-      providerChoices.push(
-        ...page.items.map((item) => ({
-          id: item.party.id,
-          label: `${item.party.displayName}${
-            item.profile.selectionStatus === "neutral"
-              ? ""
-              : item.profile.selectionStatus === "preferred"
-                ? " · Preferred"
-                : " · Avoid"
-          }`,
-        })),
-      );
-      if (!page.nextCursor) break;
-      cursor = page.nextCursor;
-    }
-    result.choices.providerPartyId = providerChoices;
-  }
   return result;
 }
 export function WorkCommand() {
@@ -214,6 +189,11 @@ export function WorkCommand() {
   );
   const target = params.get("target") ?? undefined,
     child = params.get("child") ?? undefined;
+  const [providerChoice, setProviderChoice] = useState<{ id: string; label: string }>();
+  const [providerEligibility, setProviderEligibility] = useState<{
+    id: string;
+    problem?: string;
+  }>();
   const [reviewedConcern, setReviewedConcern] = useState<Source>();
   const [identities, setIdentities] = useState<Choices["partyId"]>([]);
   const [nowMs] = useState(() => Date.now());
@@ -283,18 +263,51 @@ export function WorkCommand() {
         }),
       ),
   });
+  const reminderId = child ?? scalar(saved.data?.payload.reminderId);
+  const providerChoices = useQuery({
+    queryKey: scope.key("maintenance-provider-choices"),
+    enabled: ["maintenance.quote.create", "maintenance.assignment.create"].includes(
+      definition?.formKey ?? "",
+    ),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const page = readResult(
+        await api.GET("/api/providers", {
+          signal,
+          params: { query: { limit: 100, archiveState: "active" } },
+        }),
+      );
+      return page.items.map((item) => ({
+        id: item.party.id,
+        label:
+          item.party.displayName +
+          (item.profile.selectionStatus === "preferred"
+            ? " · Preferred"
+            : item.profile.selectionStatus === "avoid"
+              ? " · Avoid"
+              : ""),
+      }));
+    },
+  });
   const loaded = useQuery({
     queryKey: scope.key(
       "work-command-source",
       definition?.formKey,
       target,
       child,
+      reminderId,
       params.get("journalCursor"),
       params.get("ownerId"),
     ),
     enabled: !!definition,
     queryFn: ({ signal }) =>
-      source(definition!, target, signal, params.get("journalCursor") ?? undefined),
+      source(
+        definition!,
+        target,
+        signal,
+        params.get("journalCursor") ?? undefined,
+        reminderId || undefined,
+      ),
     retry: false,
   });
   if (
@@ -331,7 +344,14 @@ export function WorkCommand() {
   if (loaded.error && resume && saved.isPending)
     return <p role="status">Loading original attempt…</p>;
   if (loaded.error && !originalOnly)
-    return <p role="alert">Command context unavailable: {loaded.error.message}</p>;
+    return (
+      <p role="alert">
+        Command context unavailable.{" "}
+        <button type="button" onClick={() => void loaded.refetch()}>
+          Retry command context
+        </button>
+      </p>
+    );
   const context: Source = reviewedConcern ??
     loaded.data ?? {
       revision: Number(saved.data?.payload.expectedRevision ?? saved.data?.baseSourceRevision ?? 0),
@@ -454,7 +474,6 @@ export function WorkCommand() {
       channel: intakeChannel,
       ...(intake?.subject ? { subject: intake.subject } : {}),
       ...(intake?.body ? { body: intake.body } : {}),
-      occurredAtUtc: intake?.occurredAtContext ?? new Date().toISOString(),
       record: true,
       participants:
         communicationIssue.data?.reporter.subjectKind === "party" &&
@@ -604,6 +623,17 @@ export function WorkCommand() {
                       : "/maintenance";
   const choices = {
     ...context.choices,
+    ...(providerChoices.isEnabled
+      ? {
+          providerPartyId: [
+            ...(providerChoice &&
+            !providerChoices.data?.some((item) => item.id === providerChoice.id)
+              ? [providerChoice]
+              : []),
+            ...(providerChoices.data ?? []),
+          ],
+        }
+      : {}),
     ...(identities.length || contextualParty.length
       ? {
           partyId: [...contextualParty, ...identities],
@@ -760,30 +790,39 @@ export function WorkCommand() {
           initial={initial}
           choices={choices}
           submitBlockedReason={
-            closedFollowUp
-              ? () =>
-                  canReopenConcern
-                    ? "This concern is closed. Reopen it before adding a follow-up task."
-                    : "This concern is closed and can no longer accept follow-up tasks."
-              : definition.formKey === "maintenance.expense.link"
-                ? (values) =>
-                    values.replacesLinkId && values.confirmed !== true
-                      ? "Confirm that you want to transfer this expense link."
-                      : undefined
-                : definition.formKey === "owner_concern.create"
-                  ? (values) => {
-                      if (
-                        values.replacesConcernId &&
-                        (!priorConcern.data ||
-                          priorConcern.data.status !== "dismissed" ||
-                          record(priorConcern.data.successor).id)
-                      )
-                        return "The prior concern is unavailable for correction. Review its latest record.";
-                      if (values.replacesConcernId && !scalar(values.correctionReason).trim())
-                        return "Enter a reason for correcting the concern.";
-                      return concernProblem(values);
-                    }
-                  : undefined
+            definition.formKey === "maintenance.assignment.create"
+              ? (values) => {
+                  const selected = scalar(values.providerPartyId);
+                  return !selected
+                    ? "Choose a provider."
+                    : providerEligibility?.id !== selected
+                      ? "Checking provider eligibility…"
+                      : providerEligibility.problem;
+                }
+              : closedFollowUp
+                ? () =>
+                    canReopenConcern
+                      ? "This concern is closed. Reopen it before adding a follow-up task."
+                      : "This concern is closed and can no longer accept follow-up tasks."
+                : definition.formKey === "maintenance.expense.link"
+                  ? (values) =>
+                      values.replacesLinkId && values.confirmed !== true
+                        ? "Confirm that you want to transfer this expense link."
+                        : undefined
+                  : definition.formKey === "owner_concern.create"
+                    ? (values) => {
+                        if (
+                          values.replacesConcernId &&
+                          (!priorConcern.data ||
+                            priorConcern.data.status !== "dismissed" ||
+                            record(priorConcern.data.successor).id)
+                        )
+                          return "The prior concern is unavailable for correction. Review its latest record.";
+                        if (values.replacesConcernId && !scalar(values.correctionReason).trim())
+                          return "Enter a reason for correcting the concern.";
+                        return concernProblem(values);
+                      }
+                    : undefined
           }
           canSubmit={(values) =>
             definition.formKey === "maintenance.appointment.create" ||
@@ -816,10 +855,30 @@ export function WorkCommand() {
           }
           renderFields={
             definition.formKey === "maintenance.assignment.create"
-              ? (values, locked, onChange) => (
+              ? (values, locked, onChange, _expenseSetup, openProviderSetup) => (
                   <QuoteCommandContext
                     values={values}
                     source={context.value}
+                    onEligibility={setProviderEligibility}
+                    onProviderChoice={setProviderChoice}
+                    openProviderSetup={openProviderSetup}
+                    retryProviderChoices={
+                      providerChoices.error ? () => void providerChoices.refetch() : undefined
+                    }
+                    onSelectProvider={
+                      locked
+                        ? undefined
+                        : (id) =>
+                            onChange({
+                              ...values,
+                              providerPartyId: id,
+                              quoteId: undefined,
+                              selectionReason: undefined,
+                              directAssignmentConfirmed: true,
+                              avoidOverrideConfirmed: undefined,
+                              avoidOverrideReason: undefined,
+                            })
+                    }
                     renderAssignment={(providerSelectionStatus) => (
                       <WorkCommandFields
                         formKey={definition.formKey}
@@ -951,10 +1010,7 @@ export function WorkCommand() {
                                 "task.cancel",
                                 "task.delete",
                                 "task.reopen",
-                                "task.waiting.set",
-                                "task.waiting.reschedule",
                                 "task.waiting.clear",
-                                "task.reminder.add",
                               ].includes(definition.formKey)
                             ? (values, locked, onChange) => {
                                 const notices: Record<string, string> = {
@@ -1197,7 +1253,7 @@ export function WorkCommand() {
                                   : undefined
           }
           choicesForValues={resolveChoicesForValues}
-          renderContext={(values, locked, onChange) =>
+          renderContext={(values, locked, onChange, openProviderSetup) =>
             definition.formKey.startsWith("communication.") &&
             !["communication.create", "communication.patch", "communication.correct"].includes(
               definition.formKey,
@@ -1253,7 +1309,18 @@ export function WorkCommand() {
                   />
                 )}
                 {definition.formKey === "maintenance.quote.create" && (
-                  <QuoteCommandContext values={values} source={context.value} />
+                  <QuoteCommandContext
+                    values={values}
+                    source={context.value}
+                    openProviderSetup={openProviderSetup}
+                    retryProviderChoices={
+                      providerChoices.error ? () => void providerChoices.refetch() : undefined
+                    }
+                    onProviderChoice={setProviderChoice}
+                    onSelectProvider={
+                      locked ? undefined : (id) => onChange({ ...values, providerPartyId: id })
+                    }
+                  />
                 )}
                 {definition.formKey === "maintenance.expense.archive" && child && (
                   <UnlinkExpenseSummary
@@ -1279,7 +1346,13 @@ export function WorkCommand() {
           reviewSource={
             definition.sourceKind
               ? async () => {
-                  const latest = await source(definition, target);
+                  const latest = await source(
+                    definition,
+                    target,
+                    undefined,
+                    undefined,
+                    reminderId || undefined,
+                  );
                   return {
                     revision: latest.revision,
                     value: latest.value,
@@ -1293,7 +1366,13 @@ export function WorkCommand() {
           }
           checkSource={async (values) => {
             if (closingConcern) {
-              const latest = await source(definition, target);
+              const latest = await source(
+                definition,
+                target,
+                undefined,
+                undefined,
+                reminderId || undefined,
+              );
               if (values.taskReviewToken !== latest.value.taskReviewToken)
                 throw new Error(
                   "Follow-up tasks changed. Review the latest concern before closing.",
@@ -1357,7 +1436,13 @@ export function WorkCommand() {
               ? scalar(values[definition.childKey], child)
               : undefined;
             if (selectedChild) {
-              const latest = await source(definition, target);
+              const latest = await source(
+                definition,
+                target,
+                undefined,
+                undefined,
+                reminderId || undefined,
+              );
               if (!latest.children.some((item) => item.id === selectedChild))
                 throw new Error(
                   "The child record does not belong to this source, or lies beyond the bounded selection. Review it before submission.",

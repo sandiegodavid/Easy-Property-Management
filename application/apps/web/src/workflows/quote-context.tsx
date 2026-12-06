@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
@@ -33,10 +33,20 @@ export function QuoteCommandContext({
   values,
   source,
   renderAssignment,
+  onEligibility,
+  openProviderSetup,
+  onSelectProvider,
+  onProviderChoice,
+  retryProviderChoices,
 }: {
   values: Record<string, unknown>;
   source: Record<string, unknown>;
   renderAssignment?: (providerSelectionStatus?: string) => ReactNode;
+  onEligibility?: (value: { id: string; problem?: string }) => void;
+  onProviderChoice?: (choice: { id: string; label: string }) => void;
+  retryProviderChoices?: () => void;
+  onSelectProvider?: (id: string) => void;
+  openProviderSetup?: (url: string, select?: boolean) => void;
 }) {
   const { scope } = useWorkspace();
   const id = scalar(values.providerPartyId, "");
@@ -46,6 +56,36 @@ export function QuoteCommandContext({
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/providers/{party_id}", { signal, params: { path: { party_id: id } } }),
+      ),
+  });
+  const name = provider.data?.party.displayName;
+  useEffect(() => {
+    if (id && name) onProviderChoice?.({ id, label: name });
+  }, [id, name, onProviderChoice]);
+  const problem = !id
+    ? "Choose a provider."
+    : provider.isPending
+      ? "Checking provider eligibility…"
+      : provider.isError
+        ? "Retry the provider details before assigning work."
+        : provider.data?.profile.archivedAt || provider.data?.party.archivedAt
+          ? "Choose an active provider."
+          : !provider.data?.profile.officialIds.length
+            ? "Add an official ID before assigning this provider."
+            : undefined;
+  useEffect(() => {
+    onEligibility?.({ id, problem });
+  }, [id, onEligibility, problem]);
+  const [search, setSearch] = useState("");
+  const matches = useQuery({
+    queryKey: scope.key("maintenance-provider-search", search),
+    enabled: !!search.trim(),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/providers", {
+          signal,
+          params: { query: { search: search.trim(), archiveState: "active", limit: 15 } },
+        }),
       ),
   });
   const activeQuotes = (Array.isArray(source.quotes) ? source.quotes.map(record) : []).filter(
@@ -64,20 +104,94 @@ export function QuoteCommandContext({
       {!id && (
         <p className="field-hint">
           Provider not listed yet?{" "}
-          <Link to="/providers?workflow=provider.create">+ New provider</Link>
+          {openProviderSetup ? (
+            <button
+              type="button"
+              onClick={() => openProviderSetup("/providers?workflow=provider.create", true)}
+            >
+              New provider
+            </button>
+          ) : (
+            <Link to="/providers?workflow=provider.create">New provider</Link>
+          )}
         </p>
+      )}
+      {retryProviderChoices && (
+        <p role="alert">
+          The provider list is unavailable.{" "}
+          <button type="button" onClick={retryProviderChoices}>
+            Retry provider list
+          </button>
+        </p>
+      )}
+      {onSelectProvider && (
+        <details>
+          <summary>Find a provider by name</summary>
+          <label>
+            Provider name
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          {matches.isError && (
+            <p role="alert">
+              Search unavailable.{" "}
+              <button type="button" onClick={() => void matches.refetch()}>
+                Retry provider search
+              </button>
+            </p>
+          )}
+          {search.trim() && matches.isPending && <p role="status">Finding providers…</p>}
+          {matches.data?.items.length === 0 && <p>No matching providers.</p>}
+          {matches.data?.items.map(({ party }) => (
+            <button
+              key={party.id}
+              type="button"
+              onClick={() => {
+                onProviderChoice?.({ id: party.id, label: party.displayName });
+                onSelectProvider(party.id);
+                setSearch("");
+              }}
+            >
+              {party.displayName}
+            </button>
+          ))}
+        </details>
       )}
       {renderAssignment?.(provider.data?.profile.selectionStatus)}
       {(provider.data || provider.error || quote) && (
         <section aria-label="Selected provider and quote" className="record-detail-note">
-          {provider.error && <p role="alert">Provider details are unavailable.</p>}
+          {provider.error && (
+            <p role="alert">
+              Provider details are unavailable.{" "}
+              <button type="button" onClick={() => void provider.refetch()}>
+                Retry provider details
+              </button>
+            </p>
+          )}
           {provider.data && (
             <p>
               <Link to={`/providers/${id}/details`}>View provider details</Link>
             </p>
           )}
           {renderAssignment && provider.data && !provider.data.profile.officialIds.length && (
-            <p role="alert">Add an official ID in the provider’s details before assigning work.</p>
+            <p>
+              {openProviderSetup && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openProviderSetup(
+                      `/providers?workflow=provider.profile.patch&target=${id}#provider-official-ids`,
+                      true,
+                    )
+                  }
+                >
+                  Add official ID
+                </button>
+              )}
+            </p>
           )}
           {quote && (
             <MoneyFacts value={quote} fields={["scopeSummary", "amountMinor", "validThrough"]} />

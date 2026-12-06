@@ -5,7 +5,7 @@ import {
 } from "./deduction-evidence";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -53,7 +53,11 @@ import { addLeaseMonthsExclusive, leaseLastCoveredOn } from "../shared/lease-dat
 import { leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { depositSettlementFieldHints } from "./deposit-settlement-guidance";
-import { depositSettlementState } from "./deposit-settlement-state";
+import {
+  depositCompletionProblem,
+  depositDraftTotals,
+  depositSettlementState,
+} from "./deposit-settlement-state";
 import { cents, rentPeriodLabel } from "./money-presentation";
 import {
   ReceiptFields,
@@ -63,9 +67,10 @@ import {
 } from "./receipt-fields";
 import {
   DepositContext,
+  DepositCreditFields,
   DepositReceiptFields,
   DepositRefundFields,
-  InterestCreditReview,
+  DepositSettlementFields,
   creditReady,
   depositDuplicates,
   depositPaymentProblem,
@@ -111,6 +116,7 @@ function expectationChoices(periods: ReceiptPeriods["items"], prepaid: boolean):
         item.outstandingAmountMinor > 0 &&
         (!prepaid ||
           (!item.prepaidCheck &&
+            !item.isPartialPeriod &&
             !item.isProrated &&
             item.outstandingAmountMinor === item.expectedAmountMinor)),
     )
@@ -180,9 +186,7 @@ async function commandSource(
               leaseTermId: term.id,
               scheduleAnchorOn: expectations.items.length
                 ? scalar(expectations.items[0].scheduleAnchorOn)
-                : ledger.rentLedgerRevision === 0
-                  ? rentScheduleSuggestedAnchor(term)
-                  : undefined,
+                : rentScheduleSuggestedAnchor(term),
             }
           : {}),
         ...(defaultThroughOn ? { throughOn: defaultThroughOn } : {}),
@@ -330,7 +334,8 @@ async function commandSource(
     if (kind === "deposit") {
       if (
         definition.formKey === "finance.deposit_receipt.create" ||
-        definition.formKey === "finance.deposit_refund.create"
+        definition.formKey === "finance.deposit_refund.create" ||
+        definition.formKey === "finance.deposit_credit.create"
       ) {
         const space = await api.GET("/api/spaces/{space_id}/status", {
           signal,
@@ -430,18 +435,41 @@ async function commandSource(
     let propertyId: string | undefined;
     let propertyName: string | undefined;
     try {
-      const contexts = readResult(
-        await api.GET("/api/money/property-contexts", {
-          signal,
-          params: { query: { leaseIds: [leaseId] } },
-        }),
-      );
+      const [contexts, space] = await Promise.all([
+        api
+          .GET("/api/money/property-contexts", {
+            signal,
+            params: { query: { leaseIds: [leaseId] } },
+          })
+          .then(readResult),
+        api
+          .GET("/api/spaces/{space_id}/status", {
+            signal,
+            params: { path: { space_id: lease.spaceId } },
+          })
+          .then(readResult),
+      ]);
       propertyId = contexts.leaseProperties[leaseId];
       if (propertyId) propertyName = contexts.propertyNames[propertyId];
+      source.receivedToday = space.effectiveLocalDate;
     } catch {
       // Fall back cleanly if property context is unavailable.
     }
+    const latestTerm = lease.terms.at(-1);
     source.depositLease = { lease, propertyId, propertyName };
+    source.value = {
+      leaseId: lease.id,
+      leaseStatus: lease.status,
+      propertyId,
+      agreedAmount: latestTerm ? cents(latestTerm.agreedSecurityDepositMinor) : "0.00",
+      activeReceivedAmount: "0.00",
+      activeRefundedAmount: "0.00",
+      unresolvedBalance: "0.00",
+      actualMoveOutOn: lease.actualMoveOutOn,
+      depositRuleReference: latestTerm?.depositRuleReference ?? null,
+      depositReturnWindowDays: latestTerm?.depositReturnWindowDays ?? null,
+      currencyCode: "USD",
+    };
     source.choices.leaseTermId = lease.terms.map((term) => ({
       id: term.id,
       label: `${formatDate(term.effectiveOn)} · ${formatUsd(cents(term.agreedSecurityDepositMinor))} deposit · ${label(term.paymentFrequency)}`,
@@ -474,11 +502,11 @@ export function MoneyCommand() {
   const [mode, setMode] = useState<"existing" | "create">();
   const [receiptKey] = useState(() => crypto.randomUUID());
   const [confirmedSchedule, setConfirmedSchedule] = useState<string>();
-  const [confirmedInterest, setConfirmedInterest] = useState<string>();
   const [confirmedSource, setConfirmedSource] = useState<string>();
   const [includeLateFees, setIncludeLateFees] = useState(false);
   const [enteredReceiptDate, setEnteredReceiptDate] = useState<{ leaseId: string; date: string }>();
   const [combinedPayment, setCombinedPayment] = useState<CombinedPaymentResult>();
+  const [pickedDepositLeaseId, setPickedDepositLeaseId] = useState<string>();
   const [receiptDuplicates, setReceiptDuplicates] = useState<RentReceipt[]>([]);
   function showCombinedPayment(result: CombinedPaymentResult) {
     setCombinedPayment(result);
@@ -535,24 +563,101 @@ export function MoneyCommand() {
     (definition?.childKey && saved.data
       ? scalar(saved.data.payload[definition.childKey])
       : undefined);
-  const leaseId = (params.get("leaseId") ?? scalar(saved.data?.payload.leaseId)) || undefined;
+  const explicitLeaseId =
+    (params.get("leaseId") ?? scalar(saved.data?.payload.leaseId)) || undefined;
+  const depositPropertyId = params.get("propertyId") ?? undefined;
   const depositSetup = definition?.formKey === "finance.deposit_account.create";
+  const leaseDepositReceipt = definition?.formKey === "finance.deposit_receipt.create_for_lease";
+  const leaseDepositSettlement =
+    definition?.formKey === "finance.deposit_settlement.create_for_lease";
+  const leaseDepositAction = depositSetup || leaseDepositReceipt || leaseDepositSettlement;
+  const propertyDepositLeases = useQuery({
+    queryKey: scope.key("deposit-property-leases", depositPropertyId ?? "all", definition?.formKey),
+    enabled: leaseDepositAction && !explicitLeaseId && !resume,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const [leasesPage, depositsPage] = await Promise.all([
+        api
+          .GET("/api/leases/directory", {
+            signal,
+            params: {
+              query: {
+                ...(depositPropertyId ? { propertyId: depositPropertyId } : {}),
+                status: "executed",
+                limit: 50,
+              },
+            },
+          })
+          .then(readResult),
+        depositPropertyId
+          ? api
+              .GET("/api/security-deposits", {
+                signal,
+                params: { query: { propertyId: depositPropertyId, pageSize: 100 } },
+              })
+              .then(readResult)
+          : Promise.resolve({ items: [] as { leaseId: string }[] }),
+      ]);
+      const existingLeaseIds = new Set(depositsPage.items.map((item) => item.leaseId));
+      const withoutDeposit =
+        depositPropertyId && !leaseDepositReceipt
+          ? leasesPage.items.filter((item) => !existingLeaseIds.has(item.id))
+          : leasesPage.items;
+      const candidates = withoutDeposit.length > 0 ? withoutDeposit : leasesPage.items;
+      const partyIds = [
+        ...new Set(candidates.map((item) => item.primaryPartyId).filter(Boolean) as string[]),
+      ];
+      const names = partyIds.length
+        ? await partyNames(partyIds, signal)
+        : new Map<string, string>();
+      return candidates.map((item) => {
+        const lastDay = leaseLastCoveredOn(item.contractEndsOn);
+        const dates = lastDay
+          ? `${formatDate(item.contractStartsOn)} – ${formatDate(lastDay)}`
+          : `${formatDate(item.contractStartsOn)} · Month-to-month`;
+        const tenant = item.primaryPartyId ? names.get(item.primaryPartyId) : undefined;
+        const propPrefix = !depositPropertyId && item.propertyName ? `${item.propertyName} · ` : "";
+        return {
+          id: item.id,
+          label: `${propPrefix}${tenant ? `${tenant} · ` : ""}${dates}`,
+        };
+      });
+    },
+  });
+  const eligiblePropertyLeases = propertyDepositLeases.data ?? [];
+  const leaseId =
+    explicitLeaseId ??
+    pickedDepositLeaseId ??
+    (depositPropertyId && eligiblePropertyLeases.length === 1
+      ? eligiblePropertyLeases[0].id
+      : undefined);
+  const [startedWithoutDeposit, setStartedWithoutDeposit] = useState<string | null>(null);
   const existingDeposit = useQuery({
     queryKey: scope.key("lease-deposit-account", leaseId),
-    enabled: depositSetup && !!leaseId && !resume,
+    enabled:
+      leaseDepositAction && !!leaseId && !resume && !completed && startedWithoutDeposit !== leaseId,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
     retry: false,
     queryFn: async ({ signal }) => {
       const response = await api.GET("/api/leases/{lease_id}/security-deposit", {
         signal,
         params: { path: { lease_id: leaseId! } },
       });
-      return response.response.status === 404 ? null : readResult(response);
+      if (response.response.status === 404) {
+        setStartedWithoutDeposit(leaseId!);
+        return null;
+      }
+      return readResult(response);
     },
   });
   const sourceKey = scope.key("money-command-source", session, target, selectedChild, leaseId);
   const source = useQuery({
     queryKey: sourceKey,
-    enabled: !!definition && (!resume || !!saved.data),
+    enabled:
+      !!definition &&
+      (!resume || !!saved.data) &&
+      (!propertyDepositLeases.isEnabled || !propertyDepositLeases.isPending),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }) => commandSource(definition!, target, selectedChild, leaseId, signal),
@@ -620,6 +725,7 @@ export function MoneyCommand() {
     return <p role="alert">Select the owning money record first.</p>;
   if (
     source.isPending ||
+    (propertyDepositLeases.isEnabled && propertyDepositLeases.isPending) ||
     (priorReport.isEnabled && priorReport.isPending) ||
     (resume && saved.isPending) ||
     (definition.formKey === "finance.rent_receipt.create" &&
@@ -640,24 +746,93 @@ export function MoneyCommand() {
           priorReport.error?.message}
       </p>
     );
-  if (depositSetup && leaseId && !resume && existingDeposit.isError)
+  if (leaseDepositAction && !leaseId && !resume && !completed)
+    return (
+      <section className="tidy-form-sections" aria-label="Select lease for security deposit">
+        <ParentBackLink
+          to={
+            depositPropertyId
+              ? `/money?propertyId=${depositPropertyId}&tab=deposits`
+              : "/money?tab=deposits"
+          }
+        >
+          ← Back to deposits
+        </ParentBackLink>
+        <h2>{definition.title}</h2>
+        <div className="tidy-form-section">
+          {eligiblePropertyLeases.length === 0 ? (
+            <p>No signed leases are available for security deposit tracking yet.</p>
+          ) : (
+            <label>
+              Select a lease
+              <select
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) setPickedDepositLeaseId(event.target.value);
+                }}
+              >
+                <option value="">Choose a lease…</option>
+                {eligiblePropertyLeases.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      </section>
+    );
+  if (leaseDepositAction && leaseId && !resume && existingDeposit.isError)
     return (
       <div role="alert">
-        <p>The lease’s deposit account could not be checked.</p>
+        <p>The lease’s security deposit could not be checked.</p>
         <button type="button" onClick={() => void existingDeposit.refetch()}>
-          Retry deposit account
+          Retry security deposit
         </button>
       </div>
     );
-  if (depositSetup && leaseId && !resume && existingDeposit.isPending)
-    return <p role="status">Checking for an existing deposit account…</p>;
-  if (depositSetup && !resume && existingDeposit.data && !completed)
+  if (leaseDepositAction && leaseId && !resume && existingDeposit.isPending)
+    return <p role="status">Checking security deposit…</p>;
+  if (
+    leaseDepositReceipt &&
+    !resume &&
+    existingDeposit.data &&
+    !completed &&
+    startedWithoutDeposit !== leaseId
+  )
     return (
-      <section aria-label="Existing deposit account">
+      <Navigate
+        replace
+        to={`/money?workflow=finance.deposit_receipt.create&target=${existingDeposit.data.id}`}
+      />
+    );
+  if (
+    leaseDepositSettlement &&
+    !resume &&
+    existingDeposit.data &&
+    !completed &&
+    startedWithoutDeposit !== leaseId
+  )
+    return (
+      <Navigate
+        replace
+        to={`/money?workflow=finance.deposit_settlement.create&target=${existingDeposit.data.id}`}
+      />
+    );
+  if (
+    depositSetup &&
+    !resume &&
+    existingDeposit.data &&
+    !completed &&
+    startedWithoutDeposit !== leaseId
+  )
+    return (
+      <section aria-label="Existing security deposit">
         <ParentBackLink to="/money?tab=deposits">← Back to deposits</ParentBackLink>
-        <h2>Deposit account already set up</h2>
+        <h2>Security deposit already set up</h2>
         <Link className="button-link" to={moneyRecordUrl("deposit", existingDeposit.data.id)}>
-          View deposit account
+          View security deposit
         </Link>
       </section>
     );
@@ -747,6 +922,12 @@ export function MoneyCommand() {
     state.choices.leaseTermId?.some(({ id }) => id === requestedTerm)
   ) {
     initial.leaseTermId = requestedTerm;
+    const matchedTerm = (Array.isArray(state.value.terms) ? state.value.terms : [])
+      .map(record)
+      .find((item) => item.id === requestedTerm);
+    if (matchedTerm && !initial.scheduleAnchorOn) {
+      initial.scheduleAnchorOn = rentScheduleSuggestedAnchor(matchedTerm);
+    }
   }
   if (linkingPrepaidReceipt && receiptChoices.length === 1) {
     initial.existingReceiptId = receiptChoices[0].id;
@@ -852,18 +1033,44 @@ export function MoneyCommand() {
     initial.currencyCode = "USD";
     initial.replacesRefundId = prior.id;
   }
-  if (definition.formKey === "finance.deposit_receipt.create") {
+  if (
+    definition.formKey === "finance.deposit_receipt.create" ||
+    definition.formKey === "finance.deposit_receipt.create_for_lease"
+  ) {
+    const agreedAmount = scalar(state.value.agreedAmount);
+    const activeReceived = scalar(state.value.activeReceivedAmount);
+    const prefillAmount =
+      !resume &&
+      !params.has("replacesReceiptId") &&
+      (!activeReceived || activeReceived === "0.00") &&
+      agreedAmount &&
+      agreedAmount !== "0.00"
+        ? agreedAmount
+        : undefined;
     Object.assign(initial, {
       currencyCode: "USD",
       receivedByKind: "local_operator",
       ...(!params.has("replacesReceiptId") ? { receivedOn: state.receivedToday } : {}),
+      ...(prefillAmount ? { amount: prefillAmount } : {}),
     });
   }
   if (definition.formKey === "finance.deposit_refund.create") {
     initial.currencyCode = "USD";
     if (!params.has("replacesRefundId")) initial.paidOn = state.receivedToday;
   }
-  if (definition.formKey === "finance.deposit_account.create" && leaseId) {
+  if (definition.formKey === "finance.deposit_credit.create") {
+    initial.kind = "interest";
+    initial.description = "Security deposit interest";
+  }
+  if (
+    (definition.formKey === "finance.deposit_settlement.create" ||
+      definition.formKey === "finance.deposit_settlement.create_for_lease") &&
+    !resume
+  ) {
+    initial.settlementDueOn = state.value.suggestedSettlementDueOn ?? undefined;
+    initial.legalRuleReference = state.value.depositRuleReference ?? undefined;
+  }
+  if (leaseDepositAction && leaseId) {
     initial.leaseId = leaseId;
     const defaultTermId =
       state.depositLease?.lease.terms.at(-1)?.id ?? state.choices.leaseTermId?.at(-1)?.id;
@@ -1215,10 +1422,49 @@ export function MoneyCommand() {
                           onChange={onChange}
                         />
                       );
+                    if (
+                      definition.formKey === "finance.deposit_settlement.create" ||
+                      definition.formKey === "finance.deposit_settlement.patch"
+                    )
+                      return (
+                        <DepositSettlementFields
+                          formKey={definition.formKey}
+                          account={state.value}
+                          schema={editor.schema}
+                          values={values}
+                          disabled={locked}
+                          onChange={onChange}
+                          fieldHints={settlementFieldHints}
+                        />
+                      );
+                    if (
+                      definition.formKey === "finance.deposit_credit.create" ||
+                      definition.formKey === "finance.deposit_credit.update"
+                    )
+                      return (
+                        <DepositCreditFields
+                          suggestedRate={
+                            typeof state.value.depositInterestRateBasisPoints === "number"
+                              ? state.value.depositInterestRateBasisPoints
+                              : undefined
+                          }
+                          schema={editor.schema}
+                          values={values}
+                          disabled={locked}
+                          onChange={onChange}
+                          fieldHints={settlementFieldHints}
+                        />
+                      );
                     const properties = { ...editor.schema.properties };
                     delete properties.approvalFingerprint;
-                    if (definition.formKey === "finance.deposit_settlement.create")
-                      delete properties.replacesSettlementId;
+                    if (
+                      definition.formKey === "finance.deposit_settlement.complete" ||
+                      (definition.formKey === "finance.deposit_settlement.approve" &&
+                        selected &&
+                        depositDraftTotals(selected).received !== 0n)
+                    ) {
+                      delete properties.zeroDollarClosureConfirmed;
+                    }
                     return (
                       <Fields
                         schema={{ ...editor.schema, properties }}
@@ -1226,14 +1472,17 @@ export function MoneyCommand() {
                         onChange={(next) => onChange(record(next))}
                         disabled={locked}
                         choices={choices}
-                        showChangeControls={definition.method.toLowerCase() === "patch"}
+                        showChangeControls={false}
                         fieldHints={settlementFieldHints}
                         fieldLabels={
                           definition.formKey === "finance.deposit_settlement.complete" &&
                           selected?.refundDue === "0.00"
                             ? { confirmed: "I confirm no refund is due" }
-                            : definition.formKey === "finance.deposit_settlement.create"
-                              ? { settlementDueOn: "Settlement deadline" }
+                            : definition.formKey === "finance.deposit_settlement.approve"
+                              ? {
+                                  zeroDollarClosureConfirmed:
+                                    "I confirm no deposit receipts are recorded",
+                                }
                               : undefined
                         }
                       />
@@ -1351,7 +1600,8 @@ export function MoneyCommand() {
                                   onChange={onChange}
                                 />
                               )
-                            : definition.formKey === "finance.deposit_receipt.create"
+                            : definition.formKey === "finance.deposit_receipt.create" ||
+                                definition.formKey === "finance.deposit_receipt.create_for_lease"
                               ? (values, locked, onChange) => (
                                   <DepositReceiptFields
                                     account={state.value}
@@ -1361,286 +1611,410 @@ export function MoneyCommand() {
                                     onChange={onChange}
                                   />
                                 )
-                              : definition.formKey === "finance.deposit_account.create" &&
-                                  leaseId &&
-                                  state.depositLease
-                                ? (values, locked, onChange) => {
-                                    const { lease, propertyId, propertyName } = state.depositLease!;
-                                    const selectedTerm =
-                                      lease.terms.find((term) => term.id === values.leaseTermId) ??
-                                      lease.terms.at(-1);
-                                    const lastDay = leaseLastCoveredOn(lease.contractEndsOn);
-                                    return (
-                                      <div className="tidy-form-sections">
-                                        <section
-                                          className="tidy-form-section"
-                                          aria-label="Deposit account summary"
-                                        >
-                                          <dl className="ui-facts">
-                                            {propertyName && (
-                                              <div>
-                                                <dt>Property</dt>
-                                                <dd>
-                                                  {propertyId ? (
-                                                    <Link to={`/properties/${propertyId}/overview`}>
-                                                      {propertyName}
-                                                    </Link>
-                                                  ) : (
-                                                    propertyName
-                                                  )}
-                                                </dd>
-                                              </div>
-                                            )}
-                                            <div>
-                                              <dt>Lease</dt>
-                                              <dd>
-                                                <Link to={`/leases/${lease.id}`}>
-                                                  {formatDate(lease.contractStartsOn)} –{" "}
-                                                  {lastDay ? formatDate(lastDay) : "Month-to-month"}
-                                                </Link>{" "}
-                                                <span className="record-pill">
-                                                  {leaseStatusLabel(lease.status)}
-                                                </span>
-                                              </dd>
-                                            </div>
-                                            {selectedTerm && (
-                                              <div>
-                                                <dt>Agreed security deposit</dt>
-                                                <dd>
-                                                  <strong>
-                                                    {formatUsd(
-                                                      cents(
-                                                        selectedTerm.agreedSecurityDepositMinor,
-                                                      ),
-                                                    )}
-                                                  </strong>
-                                                </dd>
-                                              </div>
-                                            )}
-                                          </dl>
-                                          {selectedTerm?.agreedSecurityDepositMinor === 0 && (
-                                            <p>
-                                              The selected term has no agreed deposit. An account is
-                                              optional unless you need to record deposit activity.
-                                            </p>
-                                          )}
-                                          {lease.terms.length > 1 && (
-                                            <div className="workflow-field">
-                                              <label>
-                                                Lease term (required)
-                                                <select
-                                                  disabled={locked}
-                                                  required
-                                                  value={scalar(values.leaseTermId)}
-                                                  onChange={(event) =>
-                                                    onChange({
-                                                      ...values,
-                                                      leaseTermId: event.target.value,
-                                                    })
-                                                  }
-                                                >
-                                                  {lease.terms.map((term) => (
-                                                    <option key={term.id} value={term.id}>
-                                                      {formatDate(term.effectiveOn)} ·{" "}
-                                                      {formatUsd(
-                                                        cents(term.agreedSecurityDepositMinor),
-                                                      )}{" "}
-                                                      deposit · {label(term.paymentFrequency)}
-                                                    </option>
-                                                  ))}
-                                                </select>
-                                              </label>
-                                            </div>
-                                          )}
-                                        </section>
-                                      </div>
-                                    );
-                                  }
-                                : depositingPrepaidCheck
-                                  ? (values, locked, onChange) => (
-                                      <Fields
-                                        schema={{
-                                          ...editor.schema,
-                                          required: [
-                                            ...(editor.schema.required ?? []),
-                                            "occurredOn",
-                                            ...(linkingPrepaidReceipt ? ["existingReceiptId"] : []),
-                                          ],
-                                          properties: linkingPrepaidReceipt
-                                            ? {
-                                                existingReceiptId:
-                                                  editor.schema.properties!.existingReceiptId,
-                                                occurredOn: editor.schema.properties!.occurredOn,
-                                              }
-                                            : {
-                                                occurredOn: editor.schema.properties!.occurredOn,
-                                                ...(receiptChoices.length > 0 && {
-                                                  existingReceiptId:
-                                                    editor.schema.properties!.existingReceiptId,
-                                                }),
-                                              },
-                                        }}
-                                        value={values}
-                                        onChange={(next) => onChange(record(next))}
-                                        choices={state.choices}
-                                        disabled={locked}
-                                        fieldLabels={{
-                                          ...(linkingPrepaidReceipt && {
-                                            existingReceiptId: "Receipt",
-                                          }),
-                                          occurredOn: "Deposit date",
-                                        }}
-                                        renderField={({ key, value }) =>
-                                          linkingPrepaidReceipt &&
-                                          key === "existingReceiptId" &&
-                                          receiptChoices.length === 1 &&
-                                          value === receiptChoices[0].id ? (
+                              : definition.formKey === "finance.deposit_settlement.create_for_lease"
+                                ? (values, locked, onChange) => (
+                                    <DepositSettlementFields
+                                      formKey={definition.formKey}
+                                      account={state.value}
+                                      schema={editor.schema}
+                                      values={values}
+                                      disabled={locked}
+                                      onChange={onChange}
+                                    />
+                                  )
+                                : definition.formKey === "finance.deposit_account.create" &&
+                                    leaseId &&
+                                    state.depositLease
+                                  ? (values, locked, onChange) => {
+                                      const { lease, propertyId, propertyName } =
+                                        state.depositLease!;
+                                      const selectedTerm =
+                                        lease.terms.find(
+                                          (term) => term.id === values.leaseTermId,
+                                        ) ?? lease.terms.at(-1);
+                                      const lastDay = leaseLastCoveredOn(lease.contractEndsOn);
+                                      return (
+                                        <div className="tidy-form-sections">
+                                          <section
+                                            className="tidy-form-section"
+                                            aria-label="Deposit account summary"
+                                          >
                                             <dl className="ui-facts">
+                                              {propertyName && (
+                                                <div>
+                                                  <dt>Property</dt>
+                                                  <dd>
+                                                    {propertyId ? (
+                                                      <Link
+                                                        to={`/properties/${propertyId}/overview`}
+                                                      >
+                                                        {propertyName}
+                                                      </Link>
+                                                    ) : (
+                                                      propertyName
+                                                    )}
+                                                  </dd>
+                                                </div>
+                                              )}
                                               <div>
-                                                <dt>Receipt</dt>
+                                                <dt>Lease</dt>
                                                 <dd>
-                                                  {receiptChoices[0].label}
-                                                  {" · "}
-                                                  {scalar(
-                                                    record(selected?.linkableReceipt)
-                                                      .maskedReference,
-                                                    "No masked reference recorded",
-                                                  )}
-                                                  {" · "}
-                                                  <Link
-                                                    to={`/money?record=receipt&id=${receiptChoices[0].id}`}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                  >
-                                                    View recorded receipt (opens in a new tab)
-                                                  </Link>
+                                                  <Link to={`/leases/${lease.id}`}>
+                                                    {formatDate(lease.contractStartsOn)} –{" "}
+                                                    {lastDay
+                                                      ? formatDate(lastDay)
+                                                      : "Month-to-month"}
+                                                  </Link>{" "}
+                                                  <span className="record-pill">
+                                                    {leaseStatusLabel(lease.status)}
+                                                  </span>
                                                 </dd>
                                               </div>
+                                              {selectedTerm && (
+                                                <div>
+                                                  <dt>Agreed security deposit</dt>
+                                                  <dd>
+                                                    <strong>
+                                                      {formatUsd(
+                                                        cents(
+                                                          selectedTerm.agreedSecurityDepositMinor,
+                                                        ),
+                                                      )}
+                                                    </strong>
+                                                  </dd>
+                                                </div>
+                                              )}
                                             </dl>
-                                          ) : undefined
-                                        }
-                                      />
-                                    )
-                                  : voidingPrepaidCheck || returningPrepaidCheck
+                                            {selectedTerm?.agreedSecurityDepositMinor === 0 && (
+                                              <p>
+                                                The selected term has no agreed deposit. An account
+                                                is optional unless you need to record deposit
+                                                activity.
+                                              </p>
+                                            )}
+                                            {lease.terms.length > 1 && (
+                                              <div className="workflow-field">
+                                                <label>
+                                                  Lease term (required)
+                                                  <select
+                                                    disabled={locked}
+                                                    required
+                                                    value={scalar(values.leaseTermId)}
+                                                    onChange={(event) =>
+                                                      onChange({
+                                                        ...values,
+                                                        leaseTermId: event.target.value,
+                                                      })
+                                                    }
+                                                  >
+                                                    {lease.terms.map((term) => (
+                                                      <option key={term.id} value={term.id}>
+                                                        {formatDate(term.effectiveOn)} ·{" "}
+                                                        {formatUsd(
+                                                          cents(term.agreedSecurityDepositMinor),
+                                                        )}{" "}
+                                                        deposit · {label(term.paymentFrequency)}
+                                                      </option>
+                                                    ))}
+                                                  </select>
+                                                </label>
+                                              </div>
+                                            )}
+                                          </section>
+                                        </div>
+                                      );
+                                    }
+                                  : depositingPrepaidCheck
                                     ? (values, locked, onChange) => (
                                         <Fields
                                           schema={{
                                             ...editor.schema,
-                                            properties: {
-                                              ...(returningPrepaidCheck && {
-                                                returnedOn: editor.schema.properties!.returnedOn,
-                                              }),
-                                              reason: editor.schema.properties!.reason,
-                                            },
+                                            required: [
+                                              ...(editor.schema.required ?? []),
+                                              "occurredOn",
+                                              ...(linkingPrepaidReceipt
+                                                ? ["existingReceiptId"]
+                                                : []),
+                                            ],
+                                            properties: linkingPrepaidReceipt
+                                              ? {
+                                                  existingReceiptId:
+                                                    editor.schema.properties!.existingReceiptId,
+                                                  occurredOn: editor.schema.properties!.occurredOn,
+                                                }
+                                              : {
+                                                  occurredOn: editor.schema.properties!.occurredOn,
+                                                  ...(receiptChoices.length > 0 && {
+                                                    existingReceiptId:
+                                                      editor.schema.properties!.existingReceiptId,
+                                                  }),
+                                                },
                                           }}
                                           value={values}
                                           onChange={(next) => onChange(record(next))}
                                           choices={state.choices}
                                           disabled={locked}
-                                          showChangeControls={false}
+                                          fieldLabels={{
+                                            ...(linkingPrepaidReceipt && {
+                                              existingReceiptId: "Receipt",
+                                            }),
+                                            occurredOn: "Deposit date",
+                                          }}
+                                          renderField={({ key, value }) =>
+                                            linkingPrepaidReceipt &&
+                                            key === "existingReceiptId" &&
+                                            receiptChoices.length === 1 &&
+                                            value === receiptChoices[0].id ? (
+                                              <dl className="ui-facts">
+                                                <div>
+                                                  <dt>Receipt</dt>
+                                                  <dd>
+                                                    {receiptChoices[0].label}
+                                                    {" · "}
+                                                    {scalar(
+                                                      record(selected?.linkableReceipt)
+                                                        .maskedReference,
+                                                      "No masked reference recorded",
+                                                    )}
+                                                    {" · "}
+                                                    <Link
+                                                      to={`/money?record=receipt&id=${receiptChoices[0].id}`}
+                                                      target="_blank"
+                                                      rel="noreferrer"
+                                                    >
+                                                      View recorded receipt (opens in a new tab)
+                                                    </Link>
+                                                  </dd>
+                                                </div>
+                                              </dl>
+                                            ) : undefined
+                                          }
                                         />
                                       )
-                                    : definition.formKey ===
-                                          "finance.rent_expectation.timeliness_review" ||
-                                        definition.formKey === "finance.rent_receipt.void" ||
-                                        definition.formKey === "finance.rent_expectation.void"
+                                    : voidingPrepaidCheck || returningPrepaidCheck
                                       ? (values, locked, onChange) => (
-                                          <div className="tidy-form-sections">
-                                            <section
-                                              className="tidy-form-section"
-                                              aria-label="Rent action details"
-                                            >
-                                              {definition.formKey ===
-                                                "finance.rent_expectation.void" && (
-                                                <div className="space-archive-notice">
-                                                  <p>
-                                                    Voiding marks this rent charge as inactive while
-                                                    keeping it in history. Any active payments
-                                                    applied to it must be voided first.
-                                                  </p>
-                                                </div>
-                                              )}
-                                              <Fields
-                                                schema={editor.schema}
-                                                value={values}
-                                                onChange={(next) => onChange(record(next))}
-                                                disabled={locked}
-                                                showChangeControls={false}
-                                                fieldLabels={{
-                                                  confirmed:
-                                                    definition.formKey ===
-                                                    "finance.rent_receipt.void"
-                                                      ? "I confirm I want to void this payment"
-                                                      : definition.formKey ===
-                                                          "finance.rent_expectation.void"
-                                                        ? "I confirm I want to void this rent expectation"
-                                                        : "I confirm this payment timing review",
-                                                }}
-                                              />
-                                            </section>
-                                          </div>
+                                          <Fields
+                                            schema={{
+                                              ...editor.schema,
+                                              properties: {
+                                                ...(returningPrepaidCheck && {
+                                                  returnedOn: editor.schema.properties!.returnedOn,
+                                                }),
+                                                reason: editor.schema.properties!.reason,
+                                              },
+                                            }}
+                                            value={values}
+                                            onChange={(next) => onChange(record(next))}
+                                            choices={state.choices}
+                                            disabled={locked}
+                                            showChangeControls={false}
+                                          />
                                         )
                                       : definition.formKey ===
-                                          "finance.rent_expectation.synchronize"
+                                            "finance.rent_expectation.timeliness_review" ||
+                                          definition.formKey === "finance.rent_receipt.void" ||
+                                          definition.formKey === "finance.rent_expectation.void"
                                         ? (values, locked, onChange) => (
                                             <div className="tidy-form-sections">
                                               <section
                                                 className="tidy-form-section"
-                                                aria-label="Rent schedule parameters"
+                                                aria-label="Rent action details"
                                               >
-                                                <div className="space-archive-notice">
-                                                  <p>
-                                                    <strong>Preview through:</strong> How far ahead
-                                                    to generate rent periods (for example, the end
-                                                    of the lease term or year).
-                                                  </p>
-                                                  <p>
-                                                    <strong>Start tracking on (optional):</strong>{" "}
-                                                    Leave blank to track from the start of the lease
-                                                    term. For an existing lease where earlier months
-                                                    were already handled outside the app, enter the
-                                                    first day of the rent period you want to start
-                                                    recording.
-                                                  </p>
-                                                </div>
+                                                {definition.formKey ===
+                                                  "finance.rent_expectation.void" && (
+                                                  <div className="space-archive-notice">
+                                                    <p>
+                                                      Voiding marks this rent charge as inactive
+                                                      while keeping it in history. Any active
+                                                      payments applied to it must be voided first.
+                                                    </p>
+                                                  </div>
+                                                )}
                                                 <Fields
                                                   schema={editor.schema}
                                                   value={values}
-                                                  onChange={(next) => {
-                                                    setConfirmedSchedule(undefined);
-                                                    onChange(record(next));
-                                                  }}
-                                                  choices={state.choices}
+                                                  onChange={(next) => onChange(record(next))}
                                                   disabled={locked}
                                                   showChangeControls={false}
                                                   fieldLabels={{
-                                                    leaseTermId: "Rent terms",
-                                                    throughOn: "Preview through",
-                                                    trackingStartsOn: "Start tracking on",
+                                                    confirmed:
+                                                      definition.formKey ===
+                                                      "finance.rent_receipt.void"
+                                                        ? "I confirm I want to void this payment"
+                                                        : definition.formKey ===
+                                                            "finance.rent_expectation.void"
+                                                          ? "I confirm I want to void this rent expectation"
+                                                          : "I confirm this payment timing review",
                                                   }}
                                                 />
                                               </section>
                                             </div>
                                           )
-                                        : definition.formKey.startsWith("owner_rent_report.")
-                                          ? (values, locked, onChange) => (
-                                              <div className="tidy-form-sections">
-                                                <section
-                                                  className="tidy-form-section"
-                                                  aria-label="Owner rent report details"
-                                                >
-                                                  <Fields
-                                                    schema={editor.schema}
-                                                    value={values}
-                                                    onChange={(next) => onChange(record(next))}
-                                                    choices={state.choices}
-                                                    disabled={locked}
-                                                    showChangeControls={false}
-                                                  />
-                                                </section>
-                                              </div>
-                                            )
-                                          : undefined
+                                        : definition.formKey ===
+                                            "finance.rent_expectation.synchronize"
+                                          ? (values, locked, onChange) => {
+                                              const terms = (
+                                                Array.isArray(state.value.terms)
+                                                  ? state.value.terms
+                                                  : []
+                                              ).map(record);
+                                              const selectedTerm = terms.find(
+                                                (item) => item.id === values.leaseTermId,
+                                              );
+                                              const suggestedAnchor =
+                                                selectedTerm &&
+                                                rentScheduleSuggestedAnchor(selectedTerm);
+                                              return (
+                                                <div className="tidy-form-sections">
+                                                  <section
+                                                    className="tidy-form-section"
+                                                    aria-label="Rent schedule parameters"
+                                                  >
+                                                    <div className="space-archive-notice">
+                                                      <p>
+                                                        <strong>Preview through:</strong> How far
+                                                        ahead to generate rent periods (for example,
+                                                        the end of the lease term or year).
+                                                      </p>
+                                                      <p>
+                                                        <strong>
+                                                          Start tracking on (optional):
+                                                        </strong>{" "}
+                                                        Leave blank to track from the start of the
+                                                        lease term. For an existing lease where
+                                                        earlier months were already handled outside
+                                                        the app, enter the first day of the rent
+                                                        period you want to start recording.
+                                                      </p>
+                                                    </div>
+                                                    <Fields
+                                                      schema={editor.schema}
+                                                      value={values}
+                                                      onChange={(next) => {
+                                                        const nextValues = record(next);
+                                                        if (
+                                                          nextValues.leaseTermId !==
+                                                          values.leaseTermId
+                                                        ) {
+                                                          const nextTerm = terms.find(
+                                                            (item) =>
+                                                              item.id === nextValues.leaseTermId,
+                                                          );
+                                                          const nextSuggestion =
+                                                            nextTerm &&
+                                                            rentScheduleSuggestedAnchor(nextTerm);
+                                                          if (
+                                                            nextSuggestion &&
+                                                            (!nextValues.scheduleAnchorOn ||
+                                                              nextValues.scheduleAnchorOn ===
+                                                                suggestedAnchor)
+                                                          ) {
+                                                            nextValues.scheduleAnchorOn =
+                                                              nextSuggestion;
+                                                          }
+                                                        }
+                                                        setConfirmedSchedule(undefined);
+                                                        onChange({
+                                                          ...nextValues,
+                                                          scheduleReviewFingerprint: undefined,
+                                                        });
+                                                      }}
+                                                      choices={state.choices}
+                                                      disabled={locked}
+                                                      showChangeControls={false}
+                                                      fieldLabels={{
+                                                        leaseTermId: "Rent terms",
+                                                        throughOn: "Preview through",
+                                                        trackingStartsOn: "Start tracking on",
+                                                      }}
+                                                      renderField={({
+                                                        key,
+                                                        value: fieldValue,
+                                                        required,
+                                                        onChange: onFieldChange,
+                                                      }) => {
+                                                        if (key === "scheduleReviewFingerprint")
+                                                          return null;
+                                                        if (
+                                                          key === "scheduleAnchorOn" &&
+                                                          suggestedAnchor
+                                                        ) {
+                                                          const currentValue =
+                                                            typeof fieldValue === "string"
+                                                              ? fieldValue
+                                                              : "";
+                                                          const matchesSuggestion =
+                                                            currentValue === suggestedAnchor;
+                                                          return (
+                                                            <div key={key} className="field-block">
+                                                              <label>
+                                                                Billing cycle start date
+                                                                <input
+                                                                  type="date"
+                                                                  value={currentValue}
+                                                                  required={required}
+                                                                  disabled={locked}
+                                                                  onChange={(event) =>
+                                                                    onFieldChange(
+                                                                      event.target.value ||
+                                                                        undefined,
+                                                                    )
+                                                                  }
+                                                                />
+                                                              </label>
+                                                              {matchesSuggestion ? (
+                                                                <p className="field-hint">
+                                                                  Suggested billing cycle start:{" "}
+                                                                  {formatDate(suggestedAnchor)}{" "}
+                                                                  (first full cycle on or after rent
+                                                                  start; any earlier partial period
+                                                                  is prorated automatically).
+                                                                </p>
+                                                              ) : (
+                                                                <p className="field-hint">
+                                                                  Suggested billing cycle start:{" "}
+                                                                  {formatDate(suggestedAnchor)}{" "}
+                                                                  <button
+                                                                    type="button"
+                                                                    className="button-link"
+                                                                    disabled={locked}
+                                                                    onClick={() =>
+                                                                      onFieldChange(suggestedAnchor)
+                                                                    }
+                                                                  >
+                                                                    Use suggested date
+                                                                  </button>
+                                                                </p>
+                                                              )}
+                                                            </div>
+                                                          );
+                                                        }
+                                                        return undefined;
+                                                      }}
+                                                    />
+                                                  </section>
+                                                </div>
+                                              );
+                                            }
+                                          : definition.formKey.startsWith("owner_rent_report.")
+                                            ? (values, locked, onChange) => (
+                                                <div className="tidy-form-sections">
+                                                  <section
+                                                    className="tidy-form-section"
+                                                    aria-label="Owner rent report details"
+                                                  >
+                                                    <Fields
+                                                      schema={editor.schema}
+                                                      value={values}
+                                                      onChange={(next) => onChange(record(next))}
+                                                      choices={state.choices}
+                                                      disabled={locked}
+                                                      showChangeControls={false}
+                                                    />
+                                                  </section>
+                                                </div>
+                                              )
+                                            : undefined
             }
             choicesForValues={(values) => ({
               ...choices,
@@ -1694,17 +2068,27 @@ export function MoneyCommand() {
                                       ? "This settlement is no longer awaiting approval."
                                       : deductionsBlockApproval(selected)
                                         ? "Resolve the issues listed under Before approval."
-                                        : values.confirmed === true
-                                          ? undefined
-                                          : "Confirm that you reviewed the proposal."
-                                : (values) =>
-                                    depositPaymentProblem(
-                                      definition.formKey,
-                                      values,
-                                      state.value,
-                                      selected,
-                                      state.receivedToday,
-                                    )
+                                        : values.confirmed !== true
+                                          ? "Confirm that you reviewed the proposal."
+                                          : selected &&
+                                              depositDraftTotals(selected).received === 0n &&
+                                              values.zeroDollarClosureConfirmed !== true
+                                            ? "Confirm that no deposit receipts are recorded."
+                                            : undefined
+                                : definition.formKey === "finance.deposit_settlement.complete"
+                                  ? (values) =>
+                                      depositCompletionProblem(selected) ??
+                                      (values.confirmed === true
+                                        ? undefined
+                                        : "Confirm that you are ready to close the settlement.")
+                                  : (values) =>
+                                      depositPaymentProblem(
+                                        definition.formKey,
+                                        values,
+                                        state.value,
+                                        selected,
+                                        state.receivedToday,
+                                      )
             }
             canSubmit={(values) =>
               verification
@@ -1715,7 +2099,7 @@ export function MoneyCommand() {
                     ? true
                     : definition.formKey === "finance.deposit_credit.create" ||
                         definition.formKey === "finance.deposit_credit.update"
-                      ? creditReady(values, confirmedInterest)
+                      ? creditReady(values)
                       : definition.formKey === "finance.deposit_deduction_source.add"
                         ? confirmedSource === sourceReviewKey(values)
                         : depositDuplicates(definition.formKey, values, state.children).length > 0
@@ -1815,27 +2199,15 @@ export function MoneyCommand() {
                   )}
                 </>
               ) : definition.formKey.startsWith("finance.deposit_") ? (
-                <>
-                  <DepositContext
-                    formKey={definition.formKey}
-                    account={state.value}
-                    selected={selected}
-                    children={state.children}
-                    values={values}
-                    locked={locked}
-                    onChange={onChange}
-                  />
-                  {(definition.formKey === "finance.deposit_credit.create" ||
-                    definition.formKey === "finance.deposit_credit.update") && (
-                    <InterestCreditReview
-                      values={values}
-                      locked={locked}
-                      onChange={onChange}
-                      onConfirm={setConfirmedInterest}
-                      confirmed={confirmedInterest}
-                    />
-                  )}
-                </>
+                <DepositContext
+                  formKey={definition.formKey}
+                  account={state.value}
+                  selected={selected}
+                  children={state.children}
+                  values={values}
+                  locked={locked}
+                  onChange={onChange}
+                />
               ) : null
             }
             reviewSource={
@@ -1927,7 +2299,7 @@ export function MoneyCommand() {
               if (
                 (definition.formKey === "finance.deposit_credit.create" ||
                   definition.formKey === "finance.deposit_credit.update") &&
-                !creditReady(values, confirmedInterest)
+                !creditReady(values)
               )
                 throw new Error(
                   "Review the current interest inputs and applied credit; confirm any override reason before saving.",
@@ -1948,9 +2320,13 @@ export function MoneyCommand() {
                 );
               if (
                 definition.formKey === "finance.rent_receipt.create" &&
-                receiptBalance(values).remaining !== 0n
+                (receiptBalance(values).remaining === undefined ||
+                  receiptBalance(values).remaining! < 0n ||
+                  (values.allowUnappliedCredit !== true && receiptBalance(values).remaining !== 0n))
               )
-                throw new Error("Receipt and allocated totals must match before recording money.");
+                throw new Error(
+                  "Receipt and allocated totals must match (or keep the remainder as tenant credit) before recording money.",
+                );
               if (
                 verification &&
                 (!!values.existingReceiptId === !!values.receiptIdempotencyKey ||

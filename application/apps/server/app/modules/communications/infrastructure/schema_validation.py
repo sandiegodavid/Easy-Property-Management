@@ -291,7 +291,7 @@ def _validate_data(connection, context: CommunicationContextOperations | None) -
             action == "created"
             and target is None
             and result in by_id
-            or action in {"recorded", "patched"}
+            or action in {"recorded", "patched", "discarded"}
             and target == result
             and target in by_id
             or action == "corrected"
@@ -352,6 +352,8 @@ def _validate_receipt(connection, row, by_id) -> None:
             command = _request_payload(value, patch=True)
         elif action == "recorded":
             command = FollowUpInput(**value) if value is not None else None
+        elif action == "discarded" and value is None:
+            command = None
         else:
             raise ValueError("action")
         if action in {"created", "corrected"}:
@@ -447,6 +449,7 @@ def _validate_receipt(connection, row, by_id) -> None:
             "corrected": "created",
             "recorded": "recorded",
             "patched": "updated",
+            "discarded": "discarded",
         }[action]
         matching = [
             event
@@ -462,7 +465,7 @@ def _validate_receipt(connection, row, by_id) -> None:
         if after != {key: response[key] for key in keys}:
             raise ValueError("result snapshot")
         if (
-            action in {"patched", "recorded"}
+            action in {"patched", "recorded", "discarded"}
             and json.loads(matching[0]["before_snapshot"])["revision"] != expected
         ):
             raise ValueError("before revision")
@@ -536,14 +539,14 @@ def _request_payload(value, *, patch):
 
 def _validate_payload_result(command, action, response, task_id):
     payload = command[0] if action == "corrected" else command
-    if action != "recorded":
+    if action not in {"recorded", "discarded"}:
         names = {
             "subject": "subject",
             "body": "body",
             "occurred_at_utc": "occurredAtUtc",
             "occurred_timezone": "occurredTimezone",
         }
-        if action in {"created", "corrected"}:
+        if action in {"created", "corrected", "patched"}:
             names.update({"direction": "direction", "channel": "channel"})
         for name, key in names.items():
             value = getattr(payload, name)
@@ -578,6 +581,8 @@ def _validate_payload_result(command, action, response, task_id):
         and response["status"] != "recorded"
         or action == "patched"
         and response["status"] != "draft"
+        or action == "discarded"
+        and response["status"] != "discarded"
     ):
         raise ValueError("result lifecycle")
     follow_up = command if action == "recorded" else getattr(payload, "follow_up", None)
@@ -609,7 +614,7 @@ def _validate_revisions(connection, by_id, operations):
             raise MigrationSchemaError("COM-001 revision history is incomplete.")
         latest = connection.execute(
             text(
-                "SELECT after_snapshot FROM audit_events WHERE entity_type = 'communication' AND entity_id = :id AND action IN ('created','updated','recorded','superseded')"
+                "SELECT after_snapshot FROM audit_events WHERE entity_type = 'communication' AND entity_id = :id AND action IN ('created','updated','recorded','superseded','discarded')"
             ),
             {"id": item_id},
         ).scalars()
@@ -652,6 +657,7 @@ def _has_operation_audit(
         "created": ((result, "created"),),
         "recorded": ((target, "recorded"),),
         "patched": ((target, "updated"),),
+        "discarded": ((target, "discarded"),),
         "corrected": ((target, "superseded"), (result, "created")),
     }[action]
     for entity_id, audit_action in expected:
@@ -750,7 +756,7 @@ def _validate_audit_operation_coverage(connection, operations) -> None:
     events = connection.execute(
         text(
             "SELECT entity_id, action, correlation_id FROM audit_events WHERE entity_type = 'communication' "
-            "AND action IN ('created', 'recorded', 'updated', 'superseded')"
+            "AND action IN ('created', 'recorded', 'updated', 'superseded', 'discarded')"
         )
     ).mappings()
     for event in events:
@@ -775,6 +781,8 @@ def _validate_audit_operation_coverage(connection, operations) -> None:
                 or (fact[0] == "created" and fact[2] == entity_id and fact[3] == correlation)
                 for fact in operation_facts
             )
+        elif action == "discarded":
+            valid = ("discarded", entity_id, entity_id, correlation) in operation_facts
         elif action == "updated":
             valid = ("patched", entity_id, entity_id, correlation) in operation_facts
         else:

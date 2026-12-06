@@ -40,11 +40,15 @@ Read [source_timeline.py](../../application/apps/server/app/modules/portfolio/ap
 
 ## Browser workflow boundary
 
-`Space` is the internal model/API term, not the property navigation label. The browser uses **Home** for `single_space`, **Office** for `whole_office` and **Suites** for `office_suites`, in the property tab and its detailed status view. Use **rental units** as the collective term in directory counts and previews; retain the specific Home, Office or Suites labels within each property. Use **Units** only as a generic navigation label when the layout is not yet available. Individual suite names remain visible; edit, classify, archive and restore actions use home/office/suite wording. The internal `availability` field is presented as **Leasing status**, with **Change leasing status** as its manual action. Internal `/units` and `/spaces` routes, model names, revisions and persisted identifiers remain unchanged. Operator instructions belong in the [Portfolio manual](../../manual/portfolio-and-people.md).
+The browser uses **Occupancy & availability** for the Property tab and names each home, office, or suite in its rental card. Use **rental units** as the collective term in directory counts and previews. Individual suite names remain visible. Edit, classify, archive and restore actions use the applicable rental wording. The internal `/units` and `/spaces` routes, model names, revisions and persisted identifiers are unchanged. Operator instructions belong in the [Portfolio manual](../../manual/portfolio-and-people.md).
 
 Portfolio browser forms cover Property/Space inventory, lifecycle, ownership and manual status with source revision review and original receipts. Property/Owner directories and workspaces use Operator compositions; progressive setup never infers vacancy or fabricates local-operator owner identity. See the [workflow guide](../ui/workflows.md) and [browser validation](../ui/validation.md) for implementation and evidence entry points.
 
 PORT-003 is complete. Portfolio counts link to matching Property filters and disclose their captured instant and Space scope. Property Overview shows compact status, information review, Relationships and contextual Tasks; dedicated tabs hold Home/Office/Suites, Lease, Money, Maintenance and Conversation detail without duplicate Overview sections; bounded directory previews display plain-language occupancy and availability with explicit status-review links. Space cards distinguish recorded intention from effective availability, show scheduled changes and prior occupancy records, and link Lease-owned occupancy to Leasing. Manual schedule edits and cancellations apply to the latest eligible record. The current manual record can be corrected with its original date and reason. Both initial classification and later changes validate leasing dates in the property time zone. Archived Spaces retain history without manual status controls. Invalid available-later input stays editable through a typed OPS validation response.
+
+The Property form includes a duplicate-review token on create. The write transaction normalizes address components including the unit, finds active and archived matches, and returns a review challenge. The token binds to the matched records and their revisions. A retry with the original committed idempotency key returns its receipt before rechecking candidates. API callers that omit the token retain the direct-create behavior used by fixture and import paths. No database shape changes are required.
+
+Archive and restore forms request the optional archive-readiness projection from the Property source. It reports blockers and identifies rentals restored with the property. Mutations still apply transactional lifecycle checks. Property Money passes the selected period and Property scope to Money reporting. [Property workflow verification and proposed slices](../active/property-workflow-audit-follow-up.md).
 
 ## Implementation map
 
@@ -69,3 +73,8 @@ Completion validation on October 12, 2026 passed 109 Portfolio/directory tests, 
 - [Portfolio browser acceptance](../../application/apps/web/tests/portfolio-status.spec.ts).
 
 Use the [shared validation matrix](../platform/persistence.md#validation-matrix) when changing this boundary. Core browser acceptance is recorded in [browser validation](../ui/validation.md); later capability acceptance remains in [active work](../active/README.md).
+
+
+## Owner transfers and period reads
+
+The ownership editor requests the opt-in `includeOwnershipTimeline` Property read and builds its proposal against the entered property-local effective date. Scheduled reschedule and cancel use the existing revisioned ownership command with an explicit original date, action and confirmation. They preserve other scheduled changes and record superseded versions in audit. Former membership counts only periods that covered an effective day. See the [Owner delivery checkpoint](../active/owner-workflow-checkpoint.md).

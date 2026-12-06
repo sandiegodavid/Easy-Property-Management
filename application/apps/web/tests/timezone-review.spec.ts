@@ -125,9 +125,9 @@ test.describe("property-local saved reminder", () => {
       idempotencyKey: crypto.randomUUID(),
     });
     await page.goto(`/tasks?workflow=task.reminder.add&target=${task.id}`);
-    await expect(page.getByLabel("Reminder time zone", { exact: true })).toHaveValue(
-      "America/New_York",
-    );
+    await expect(
+      page.getByText("Reminder time zone America/New_York", { exact: true }),
+    ).toBeVisible();
     const draftResponse = page.waitForResponse(
       (r) => r.request().method() === "PUT" && r.url().includes("/api/operator/recovery/"),
     );

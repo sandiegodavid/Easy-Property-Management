@@ -7,12 +7,13 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validato
 from decimal import Decimal
 
 from app.modules.finance.application.money_models import MoneySummary
+from app.modules.leases.application.summary_ports import LEASE_DRAFT_PREVIEW_LIMIT
 from app.modules.owner_management.api.router import FollowUpSummary
 from app.modules.operator.api.directory_contracts import Availability, Occupancy
 from app.modules.operator.domain.models import Contract
 from app.modules.operator.application.coverage_models import CoverageResult
 
-RelationshipScope = Literal["current", "former", "all"]
+RelationshipScope = Literal["current", "former", "scheduled", "all"]
 SectionKind = Literal[
     "properties",
     "relationships",
@@ -61,6 +62,7 @@ class OwnerIdentity(Contract):
     displayName: str
     partyKind: Literal["individual", "organization"]
     archived: StrictBool
+    hasActiveProperty: StrictBool
 
 
 class OwnershipPeriod(Contract):
@@ -169,6 +171,7 @@ class CommunicationItem(Contract):
     status: Literal["recorded", "superseded"]
     occurredAtUtc: AwareDatetime
     occurredTimezone: str
+    ownerOnly: bool = False
     target: EntityTarget
 
 
@@ -253,11 +256,22 @@ class SpaceSection(CollectionSection):
     items: list[SpaceItem] | None = Field(None, max_length=50)
 
 
+class LeaseDraftCandidateItem(Contract):
+    id: UUID
+    contractStartsOn: date
+    contractEndsOn: date | None
+    createdAt: AwareDatetime
+
+
+class RentalLeaseDraftCandidates(Contract):
+    matchingTotal: StrictInt = Field(ge=1)
+    items: list[LeaseDraftCandidateItem] = Field(min_length=1, max_length=LEASE_DRAFT_PREVIEW_LIMIT)
+
+
 class LeaseSection(CollectionSection):
     kind: Literal["leases"]
     items: list[LeaseItem] | None = Field(None, max_length=50)
-    pastStartDrafts: dict[UUID, UUID] | None = None
-    latestDrafts: dict[UUID, UUID] | None = None
+    draftCandidates: dict[UUID, RentalLeaseDraftCandidates] | None = None
     vacancyLeases: (
         dict[UUID, Literal["draft", "executed", "ended", "terminated", "void"]] | None
     ) = None

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from json import loads
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from app.modules.audit.application.recorder import invocation_actor
 from app.modules.inspections.application.attention import inspection_attention
 from app.modules.leases.application.directory_cursor import (
     cursor_scope,
@@ -26,13 +27,17 @@ from app.modules.leases.application.ports import (
     LeaseTransaction,
     LeaseUnitOfWork,
 )
+from app.modules.leases.domain.clauses import POLICY_ENUMS, POLICY_NAMES, TERM_NAMES, utility_json
 from app.modules.leases.domain.models import (
     Lease,
+    LeaseOperatingNote,
     LeaseParticipant,
     LeaseRenewalOption,
     LeaseTerm,
+    LeaseTermRecurringCharge,
     LeaseTerminationCase,
     LeaseTerminationProposal,
+    RECURRING_CHARGE_KINDS,
     termination_end_reason,
 )
 from app.modules.portfolio.application.source_timeline import SourceTimelineChangeSet
@@ -66,12 +71,31 @@ class _UnchangedLease:
 
 
 @dataclass(frozen=True)
+class RecurringChargeCommand:
+    charge_kind: str
+    label: str
+    amount_minor: int
+    prorate: bool = True
+
+    def __post_init__(self) -> None:
+        if self.charge_kind not in RECURRING_CHARGE_KINDS:
+            raise LeaseError("Unsupported recurring charge kind.")
+        object.__setattr__(self, "label", _text(self.label, "Recurring charge label", 100))
+        if type(self.amount_minor) is not int or self.amount_minor <= 0:
+            raise LeaseError("Recurring charge amount must be a positive integer.")
+        if type(self.prorate) is not bool:
+            raise LeaseError("Recurring charge prorate must be boolean.")
+
+
+@dataclass(frozen=True)
 class TermCommand:
     base_rent_minor: int
     currency_code: str
     payment_frequency: str
     payment_due_day: int | None
     agreed_security_deposit_minor: int
+    clause_changes: dict = dataclass_field(default_factory=dict)
+    recurring_charges: tuple[RecurringChargeCommand, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.base_rent_minor) is not int or self.base_rent_minor <= 0:
@@ -89,6 +113,10 @@ class TermCommand:
                 raise LeaseError("Monthly rent requires a due day from 1 to 31.")
         elif self.payment_due_day is not None:
             raise LeaseError("Weekly rent does not use a monthly due day.")
+        if not isinstance(self.recurring_charges, tuple) or len(self.recurring_charges) > 20:
+            raise LeaseError("A lease term may have at most 20 recurring charges.")
+        if any(not isinstance(item, RecurringChargeCommand) for item in self.recurring_charges):
+            raise LeaseError("Recurring charges must be valid charge definitions.")
         object.__setattr__(self, "currency_code", currency)
 
 
@@ -126,6 +154,7 @@ class LeaseCreateCommand:
 
     predecessor_lease_id: str | None = None
     renewal_option_id: str | None = None
+    policy_changes: dict = dataclass_field(default_factory=dict)
 
     def request_payload(self):
         return {
@@ -170,11 +199,38 @@ class LeasePatchCommand:
     occupancy_starts_on: str | None = None
     notes: str | None = None
     supplied_fields: frozenset[str] = frozenset()
+    policy_changes: dict = dataclass_field(default_factory=dict)
+    participant_dates: tuple[dict, ...] = ()
 
     def __post_init__(self) -> None:
         allowed = {"contract_starts_on", "contract_ends_on", "occupancy_starts_on", "notes"}
-        if not self.supplied_fields or not self.supplied_fields <= allowed:
+        if (
+            not self.supplied_fields and not self.policy_changes and not self.participant_dates
+        ) or not self.supplied_fields <= allowed:
             raise LeaseError("A lease patch requires supported fields.")
+
+
+@dataclass(frozen=True)
+class OperatingNoteCommand:
+    category: str
+    effective_on: str
+    note: str
+    source_reference: str | None = None
+    supersedes_id: str | None = None
+    correction_reason: str | None = None
+
+    def __post_init__(self):
+        if self.category not in {"permission", "insurance", "utilities", "other"}:
+            raise LeaseError("Choose an operating note category.")
+        object.__setattr__(self, "effective_on", _date(self.effective_on, "Effective date"))
+        object.__setattr__(self, "note", _text(self.note, "Operating note", 2000))
+        object.__setattr__(
+            self, "source_reference", _optional(self.source_reference, "Source reference", 500)
+        )
+        reason = _optional(self.correction_reason, "Correction reason", 1000)
+        if bool(self.supersedes_id) != bool(reason):
+            raise LeaseError("Select the note to correct and give a reason.")
+        object.__setattr__(self, "correction_reason", reason)
 
 
 @dataclass(frozen=True)
@@ -358,6 +414,7 @@ class LeaseService:
                 created_at=now,
                 updated_at=now,
                 lease_revision=1,
+                **_lease_policies(command.lease_kind, command.policy_changes),
             )
             tx.insert_lease(lease)
             term = _term(lease, command.initial_term, now)
@@ -611,19 +668,37 @@ class LeaseService:
                 occupancy_starts_on=occupancy,
                 notes=notes,
                 updated_at=now,
+                **_lease_policies(lease.lease_kind, command.policy_changes, lease),
             )
-            for participant in tx.participants(lease_id):
-                _participant_range(updated, participant.starts_on, participant.ends_on)
-            if replace(updated, updated_at=lease.updated_at) == lease:
+            changes = _draft_participant_date_changes(
+                tx.participants(lease_id), updated, command.participant_dates, now
+            )
+            if replace(updated, updated_at=lease.updated_at) == lease and not changes:
                 return _UnchangedLease(lease.id)
             tx.replace_lease(updated)
             terms = tx.terms(lease_id)
             if len(terms) != 1:
                 raise LeaseConflictError("A draft lease must have exactly one initial term.")
             prior_term = terms[0]
-            updated_term = replace(prior_term, effective_on=start, ends_on=end)
+            updated_term = replace(
+                prior_term,
+                effective_on=start,
+                ends_on=end,
+                end_of_term_behavior=prior_term.end_of_term_behavior if end else None,
+            )
             tx.delete_terms(lease_id)
             tx.insert_term(updated_term)
+            for before, after in changes:
+                tx.replace_participant(after)
+                tx.record_change(
+                    entity_type="lease_participant",
+                    entity_id=after.id,
+                    action="updated",
+                    before=before.to_dict(),
+                    after=after.to_dict(),
+                    reason="lease_draft_dates_updated",
+                    correlation_id=correlation,
+                )
             tx.record_change(
                 entity_type="lease",
                 entity_id=lease.id,
@@ -653,7 +728,7 @@ class LeaseService:
                 lease_id,
                 expected_revision,
                 idempotency_key,
-                _command_fields(command),
+                lease_patch_payload(command),
             ),
             now=now,
             correlation=correlation,
@@ -671,12 +746,14 @@ class LeaseService:
             lease = _required_lease(tx, lease_id)
             _require_draft(lease)
             prior = tx.terms(lease_id)
-            if len(prior) == 1 and all(
-                getattr(prior[0], field) == value for field, value in asdict(command).items()
+            old_term = prior[0] if len(prior) == 1 else None
+            term = _term(lease, command, now, old_term)
+            if (
+                old_term
+                and replace(term, id=old_term.id, created_at=old_term.created_at) == old_term
             ):
                 return _UnchangedLease(lease.id)
             tx.delete_terms(lease_id)
-            term = _term(lease, command, now)
             tx.insert_term(term)
             tx.record_change(
                 entity_type="lease_term",
@@ -693,6 +770,85 @@ class LeaseService:
             write,
             LeaseCommandIdentity(
                 "replace_initial_term",
+                "lease",
+                lease_id,
+                expected_revision,
+                idempotency_key,
+                asdict(command),
+            ),
+            now=now,
+            correlation=correlation,
+            response_kind="lease",
+        )
+
+    def operating_notes(self, lease_id, *, before=None, limit=20):
+        def read(tx):
+            _required_lease(tx, lease_id)
+            cursor = None
+            if before is not None:
+                prior = tx.operating_note(before)
+                if prior is None or prior.lease_id != lease_id:
+                    raise LeaseError("The operating note history page no longer exists.")
+                cursor = (prior.recorded_at, prior.id)
+            notes = tx.operating_notes(lease_id, before=cursor, limit=limit + 1)
+            return {
+                "items": notes[:limit],
+                "nextBefore": notes[limit - 1]["id"] if len(notes) > limit else None,
+            }
+
+        return self.unit_of_work.read(read)
+
+    def operating_note(self, lease_id, note_id):
+        def read(tx):
+            note = tx.operating_note(note_id)
+            if note is None or note.lease_id != lease_id:
+                raise KeyError
+            return {**note.to_dict(), "superseded": tx.operating_note_superseded(note_id)}
+
+        return self.unit_of_work.read(read)
+
+    def record_operating_note(self, lease_id, command, *, expected_revision, idempotency_key):
+        correlation, now = str(uuid4()), _now()
+
+        def write(tx):
+            lease = _required_lease(tx, lease_id)
+            if lease.status != "executed":
+                raise LeaseConflictError(
+                    "Record operating notes while the lease is signed and open."
+                )
+            if command.supersedes_id is not None:
+                prior = tx.operating_note(command.supersedes_id)
+                if (
+                    prior is None
+                    or prior.lease_id != lease.id
+                    or tx.operating_note_superseded(prior.id)
+                ):
+                    raise LeaseConflictError("Select a current operating note on this lease.")
+            actor_kind, actor_reference = invocation_actor("local_operator", None)
+            note = LeaseOperatingNote(
+                id=str(uuid4()),
+                lease_id=lease.id,
+                actor_kind=actor_kind,
+                actor_reference=actor_reference,
+                recorded_at=now,
+                **asdict(command),
+            )
+            tx.insert_operating_note(note)
+            tx.record_change(
+                entity_type="lease_operating_note",
+                entity_id=note.id,
+                action="created",
+                before=None,
+                after=note.to_dict(),
+                reason="lease_operating_note_recorded",
+                correlation_id=correlation,
+            )
+            return lease.id
+
+        return self._command_write(
+            write,
+            LeaseCommandIdentity(
+                "record_operating_note",
                 "lease",
                 lease_id,
                 expected_revision,
@@ -877,20 +1033,20 @@ class LeaseService:
                 "Record at least one official ID for every tenant before executing the lease. Only masked ID details are needed.",
                 missing,
             )
-        required_role = (
-            "primary_tenant" if lease.lease_kind == "residential" else "business_signatory"
+        required_roles = (
+            {"primary_tenant", "co_tenant"}
+            if lease.lease_kind == "residential"
+            else {"business_signatory"}
         )
-        if (
-            sum(
-                item.participant_role == required_role
-                and _active_on(item.starts_on, item.ends_on, lease.occupancy_starts_on)
-                for item in participants
-            )
-            != 1
+        if not any(
+            item.participant_role in required_roles
+            and _active_on(item.starts_on, item.ends_on, lease.occupancy_starts_on)
+            for item in participants
         ):
+            required_label = "tenant" if lease.lease_kind == "residential" else "business signatory"
             yield (
                 "participant_role",
-                f"Execution requires exactly one active {required_role.replace('_', ' ')}.",
+                f"Execution requires at least one active {required_label}.",
                 [],
             )
         terms = tx.terms(lease.id)
@@ -953,10 +1109,17 @@ class LeaseService:
             signing = []
             correction = None
             void = None
+            correction_sources = []
+            void_sources = []
             existing_blocker = None
             existing_occupancy = None
             move_out_blocker = None
             move_out_correction_blocker = None
+            move_out_dependencies = (
+                tx.move_out_financial_dependencies(lease.id)
+                if lease.status in {"ended", "terminated"} or early_move_out is not None
+                else []
+            )
             if lease.status == "draft":
                 signing = [
                     {"code": code, "message": message, "partyIds": party_ids}
@@ -1007,29 +1170,40 @@ class LeaseService:
                     move_out_blocker = "Review rental occupancy before recording move-out."
                 if owned is None:
                     correction = void = "The lease-owned occupancy period is missing."
+                    correction_sources = void_sources = ["occupancy"]
                 else:
                     if early_move_out is not None:
                         correction = "Early move-out is already recorded for this lease."
+                        correction_sources = ["move_out"]
                     elif tx.has_rent_expectations(lease.id):
                         correction = "The lease already has generated rent charges."
+                        correction_sources = ["rent"]
                     elif tx.has_active_financial_activity(lease.id):
                         correction = "The lease already has recorded rent or deposit payments."
+                        correction_sources = ["rent", "deposit"]
                     if lease.occupancy_starts_on < today:
                         void = "This lease cannot be voided after occupancy begins."
+                        void_sources = ["occupancy", "move_out"]
                     elif lease.occupancy_starts_on == today and self._has_settled_same_day_activity(
                         tx, lease.id
                     ):
                         void = "This lease already has payments or a finalized inspection."
+                        void_sources = ["rent", "deposit", "inspections"]
                 if early_move_out is not None:
                     try:
-                        self._move_out_correction_periods(tx, lease, periods)
+                        self._move_out_correction_periods(
+                            tx, lease, periods, dependencies=move_out_dependencies
+                        )
                     except LeaseConflictError as error:
                         move_out_correction_blocker = str(error)
                 if any(case.status == "accepted" for case in tx.termination_cases(lease.id)):
                     void = "Record rescission of the accepted termination agreement before voiding."
+                    void_sources = ["termination"]
             elif lease.status in {"ended", "terminated"}:
                 try:
-                    self._move_out_correction_periods(tx, lease, periods)
+                    self._move_out_correction_periods(
+                        tx, lease, periods, dependencies=move_out_dependencies
+                    )
                 except LeaseConflictError as error:
                     move_out_correction_blocker = str(error)
             return {
@@ -1039,6 +1213,7 @@ class LeaseService:
                 "earlyMoveOutOn": early_move_out,
                 "moveOutBlocker": move_out_blocker,
                 "moveOutCorrectionBlocker": move_out_correction_blocker,
+                "moveOutFinancialDependencies": move_out_dependencies,
                 "canRecordEarlyMoveOut": lease.status == "executed"
                 and early_move_out is None
                 and move_out_blocker is None
@@ -1046,6 +1221,8 @@ class LeaseService:
                 "signingIssues": signing,
                 "correctionBlocker": correction,
                 "voidBlocker": void,
+                "correctionBlockerSources": correction_sources,
+                "voidBlockerSources": void_sources,
                 "existingBlocker": existing_blocker,
                 "existingOccupancy": existing_occupancy,
                 "existingRecordedAt": tx.existing_recorded_at(lease.id)
@@ -2224,7 +2401,7 @@ class LeaseService:
             )
 
     @staticmethod
-    def _move_out_correction_periods(tx, lease, periods):
+    def _move_out_correction_periods(tx, lease, periods, *, dependencies=None):
         vacancy_on = (
             tx.early_move_out_on(lease.id)
             if lease.status == "executed"
@@ -2263,13 +2440,11 @@ class LeaseService:
             )
         if "post_move_out" in tx.finalized_inspection_report_kinds(lease.id):
             raise LeaseConflictError("A finalized move-out inspection needs reconciliation first.")
-        if (
-            tx.has_rent_expectations(lease.id)
-            or tx.has_active_financial_activity(lease.id)
-            or tx.has_move_out_financial_dependencies(lease.id)
-        ):
+        if dependencies is None:
+            dependencies = tx.move_out_financial_dependencies(lease.id)
+        if dependencies:
             raise LeaseConflictError(
-                "Review recorded rent, scheduled checks, and deposit activity before correcting move-out."
+                "Reconcile the financial records linked to this move-out before correcting the date."
             )
         return occupied, vacant
 
@@ -2739,16 +2914,17 @@ class LeaseService:
         tx: LeaseTransaction, lease: Lease, predecessor: Lease
     ) -> None:
         start = lease.occupancy_starts_on
+        continuing_roles = {"primary_tenant", "co_tenant", "business_signatory"}
         prior_tenants = {
             participant.tenant_party_id
             for participant in tx.participants(predecessor.id)
-            if participant.participant_role in {"primary_tenant", "business_signatory"}
+            if participant.participant_role in continuing_roles
             and participant.starts_on < start
             and (participant.ends_on is None or participant.ends_on >= start)
         }
         continued = any(
             participant.tenant_party_id in prior_tenants
-            and participant.participant_role in {"primary_tenant", "business_signatory"}
+            and participant.participant_role in continuing_roles
             and _active_on(participant.starts_on, participant.ends_on, start)
             for participant in tx.participants(lease.id)
         )
@@ -2768,7 +2944,7 @@ class LeaseService:
             )
         if not continued:
             raise LeaseConflictError(
-                "A continuous renewal requires the same primary tenant or business signatory."
+                "A continuous renewal requires at least one continuing tenant or business signatory."
             )
 
     @staticmethod
@@ -3158,6 +3334,23 @@ def _command_fields(command) -> dict[str, object]:
     }
 
 
+def lease_patch_payload(command: LeasePatchCommand):
+    payload = _command_fields(command)
+    return {
+        **payload,
+        **({"policy_changes": command.policy_changes} if command.policy_changes else {}),
+        **(
+            {
+                "participant_dates": sorted(
+                    command.participant_dates, key=lambda row: row["participantId"]
+                )
+            }
+            if command.participant_dates
+            else {}
+        ),
+    }
+
+
 def _required_lease(tx: LeaseTransaction, lease_id: str) -> Lease:
     lease = tx.lease(lease_id)
     if lease is None:
@@ -3190,9 +3383,105 @@ def _require_draft(lease: Lease) -> None:
         raise LeaseConflictError("Only a draft lease can be edited.")
 
 
-def _term(lease: Lease, command: TermCommand, now: str) -> LeaseTerm:
+def _bounded_clause(value, name, minimum, maximum):
+    if value is not None and (type(value) is not int or not minimum <= value <= maximum):
+        raise LeaseError(f"{name} must be between {minimum} and {maximum}.")
+    return value
+
+
+def _lease_policies(kind, changes, prior=None):
+    if not changes.keys() <= POLICY_NAMES:
+        raise LeaseError("Unsupported lease policy field.")
+    values = dict(changes)
+    if "utilities" in values:
+        try:
+            values["utilities"] = utility_json(values["utilities"])
+        except ValueError as error:
+            raise LeaseError(str(error)) from error
+    for key, options in POLICY_ENUMS.items():
+        if values.get(key) is not None and values[key] not in options:
+            raise LeaseError(f"Unsupported {key.replace('_', ' ')}.")
+    for key, maximum in (("early_termination_terms", 1000), ("policy_notes", 2000)):
+        if key in values:
+            values[key] = _optional(values[key], key.replace("_", " ").capitalize(), maximum)
+    if "max_occupants" in values:
+        _bounded_clause(values["max_occupants"], "Occupancy cap", 1, 100)
+    required = values.get(
+        "renters_insurance_required", getattr(prior, "renters_insurance_required", None)
+    )
+    minimum = values.get(
+        "renters_insurance_min_liability_minor",
+        getattr(prior, "renters_insurance_min_liability_minor", None),
+    )
+    if required is not None and type(required) is not bool:
+        raise LeaseError("Choose whether renter’s insurance is required.")
+    if (
+        "renters_insurance_required" in values
+        and required is not True
+        and "renters_insurance_min_liability_minor" not in values
+    ):
+        values["renters_insurance_min_liability_minor"] = minimum = None
+    if minimum is not None and required is not True:
+        raise LeaseError("Minimum liability coverage requires renter’s insurance.")
+    _bounded_clause(minimum, "Minimum liability coverage", 1, 9999999999)
+    if kind != "residential" and (
+        values.get("pet_policy", getattr(prior, "pet_policy", None)) is not None
+        or required is not None
+    ):
+        raise LeaseError("Pet and renter’s insurance clauses are available on residential leases.")
+    return values
+
+
+def _term_clauses(lease, command, prior):
+    changes = command.clause_changes
+    if not changes.keys() <= TERM_NAMES:
+        raise LeaseError("Unsupported rent or deposit clause.")
+    values = {name: changes.get(name, getattr(prior, name, None)) for name in TERM_NAMES}
+    method = values["proration_method"]
+    if method is None and "proration_method" in changes:
+        raise LeaseError("Choose a proration method.")
+    method = values["proration_method"] = method or "actual_days"
+    if method not in {"actual_days", "thirty_day_month", "none"}:
+        raise LeaseError("Choose a supported proration method.")
+    if method == "thirty_day_month" and command.payment_frequency != "monthly":
+        raise LeaseError("30-day month proration requires monthly rent.")
+    behavior = values["end_of_term_behavior"]
+    if behavior is not None and (
+        lease.contract_ends_on is None
+        or behavior not in {"month_to_month", "fixed_end", "renewal_required"}
+    ):
+        raise LeaseError("Choose an end-of-term clause only for a fixed term.")
+    _bounded_clause(values["deposit_return_window_days"], "Deposit return window", 0, 365)
+    _bounded_clause(
+        values["deposit_interest_rate_basis_points"], "Annual deposit interest rate", 0, 100000
+    )
+    values["notice_clause"] = _optional(values["notice_clause"], "Notice clause", 1000)
+    values["deposit_rule_reference"] = _optional(
+        values["deposit_rule_reference"], "Deposit rule reference", 500
+    )
+    return values
+
+
+def _term(
+    lease: Lease, command: TermCommand, now: str, prior: LeaseTerm | None = None
+) -> LeaseTerm:
+    clauses = _term_clauses(lease, command, prior)
+    term_id = str(uuid4())
+    recurring = tuple(
+        LeaseTermRecurringCharge(
+            id=str(uuid4()),
+            lease_term_id=term_id,
+            charge_kind=item.charge_kind,
+            label=item.label,
+            amount_minor=item.amount_minor,
+            prorate=item.prorate,
+            sort_order=index,
+            created_at=now,
+        )
+        for index, item in enumerate(command.recurring_charges)
+    )
     return LeaseTerm(
-        str(uuid4()),
+        term_id,
         lease.id,
         lease.contract_starts_on,
         lease.contract_ends_on,
@@ -3202,7 +3491,30 @@ def _term(lease: Lease, command: TermCommand, now: str) -> LeaseTerm:
         command.payment_due_day,
         command.agreed_security_deposit_minor,
         now,
+        **clauses,
+        recurring_charges=recurring,
     )
+
+
+def _draft_participant_date_changes(participants, updated_lease, supplied, now):
+    dates = {row["participantId"]: row for row in supplied}
+    if len(dates) != len(supplied) or dates.keys() - {row.id for row in participants}:
+        raise LeaseConflictError("Select each participant on this draft only once.")
+    changes = []
+    for current in participants:
+        row = dates.get(current.id)
+        start = _date(row.get("startsOn"), "Participant start date") if row else current.starts_on
+        end = (
+            _date(row["endsOn"], "Participant end date")
+            if row and row.get("endsOn")
+            else (None if row else current.ends_on)
+        )
+        _participant_range(updated_lease, start, end)
+        if (start, end) != (current.starts_on, current.ends_on):
+            changes.append(
+                (current, replace(current, starts_on=start, ends_on=end, updated_at=now))
+            )
+    return changes
 
 
 def _participant_range(lease: Lease, starts_on: str, ends_on: str | None) -> None:

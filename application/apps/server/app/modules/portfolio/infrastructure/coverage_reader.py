@@ -227,6 +227,8 @@ def _subjects(properties, include_history):
         literal("property").label("subject_kind"),
         literal("maintenance").label("area"),
         p.c.id.label("property_id"),
+        p.c.display_name.label("property_name"),
+        p.c.display_name.label("subject_name"),
         (prefix + literal("0")).label("sort_key"),
     ).select_from(p.join(properties, properties.c.property_id == p.c.id))
     selections = [maintenance]
@@ -236,6 +238,8 @@ def _subjects(properties, include_history):
             literal("space").label("subject_kind"),
             literal(area).label("area"),
             p.c.id.label("property_id"),
+            p.c.display_name.label("property_name"),
+            s.c.display_name.label("subject_name"),
             (
                 prefix
                 + literal("1:")

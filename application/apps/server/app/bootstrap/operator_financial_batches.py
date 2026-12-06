@@ -49,8 +49,10 @@ EXPENSE_ACTIONS = {
 DEPOSIT_ACTIONS = {
     "finance.deposit_account.create": "create_account",
     "finance.deposit_receipt.create": "record_receipt",
+    "finance.deposit_receipt.create_for_lease": "record_receipt",
     "finance.deposit_receipt.void": "void_receipt",
     "finance.deposit_settlement.create": "create_settlement",
+    "finance.deposit_settlement.create_for_lease": "create_settlement",
     "finance.deposit_settlement.patch": "patch_settlement",
     "finance.deposit_settlement.approve": "approve_settlement",
     "finance.deposit_settlement.complete": "complete_settlement",
@@ -161,7 +163,12 @@ DEPOSIT_MODELS = {
 def deposit_payload(action, payload, key):
     supplied = values(payload)
     if action in DEPOSIT_MODELS:
-        return asdict(construct(DEPOSIT_MODELS[action], {**supplied, "idempotency_key": key}))
+        command = construct(DEPOSIT_MODELS[action], {**supplied, "idempotency_key": key})
+        return (
+            command.request_payload()
+            if isinstance(command, SettlementCreateCommand)
+            else asdict(command)
+        )
     return deposit_scalar_payload(action, supplied)
 
 
@@ -213,8 +220,13 @@ def deposit_scalar_payload(action, supplied):
 
 
 def deposit_request(action, source, payload, key):
-    scope = key if action == "create_account" else source
-    if action == "create_account":
+    lease_scoped = source is None and action in {
+        "create_account",
+        "record_receipt",
+        "create_settlement",
+    }
+    scope = key if lease_scoped else source
+    if lease_scoped:
         target = payload["leaseId"]
     elif action in {"record_receipt", "create_settlement"}:
         target = source
@@ -282,7 +294,13 @@ def bind_batch(reader, family, actions, request):
     return {
         form: RecoveryBinding(
             None
-            if form.endswith(".create") and action in {"record_expense", "create_account", "create"}
+            if (
+                (
+                    form.endswith(".create")
+                    and action in {"record_expense", "create_account", "create"}
+                )
+                or form.endswith(".create_for_lease")
+            )
             else source_kind,
             action,
             family,

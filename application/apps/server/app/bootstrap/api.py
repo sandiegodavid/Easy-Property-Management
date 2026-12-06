@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.bootstrap.hosted_access import compose_hosted_access
-from app.bootstrap.operator_home import compose_home_sources
+from app.bootstrap.operator_home import compose_home_sources, compose_task_locations
 from app.bootstrap.operator_recovery import RecoverySourcePorts
 from app.bootstrap.operator_recovery_composition import compose_attempt_namespaces
 from app.bootstrap.operator_support import compose_operator
@@ -64,6 +64,9 @@ from app.modules.finance.application.expense_service import ExpenseService
 from app.modules.finance.application.late_fee_service import LateFeeService
 from app.modules.finance.application.money_models import MoneyWorkspaceUnavailable
 from app.modules.finance.application.money_service import MoneySummaryService
+from app.modules.parties.infrastructure.identity_relations import SQLitePartyIdentityRelations
+from app.modules.portfolio.application.owner_read_ports import PortfolioSubject
+from app.modules.portfolio.infrastructure.owner_context_reader import SQLiteOwnerContextReader
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
 from app.modules.finance.application.service import FinanceService
 from app.modules.finance.domain.audit_policy import (
@@ -129,6 +132,7 @@ from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextR
 from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
 from app.modules.leases.infrastructure.unit_of_work import (
     SQLiteLeaseParticipationGuard,
+    SQLiteLeaseRentalArchiveGuard,
     SQLiteLeaseUnitOfWork,
 )
 from app.modules.maintenance.api.router import build_router as build_maintenance_router
@@ -384,10 +388,12 @@ def create_app(  # noqa: C901, PLR0915
         lambda database: AuditRecorder(SQLiteAuditRepository(database)),
         remote_materializer=remote_materializer,
     )
-    tasks = TaskService(SQLiteTaskUnitOfWork(service.paths.database, recorder))
+    tasks = TaskService(
+        SQLiteTaskUnitOfWork(service.paths.database, recorder, relations=compose_task_locations())
+    )
 
     def task_read_identity():
-        if not runtime.ready or not runtime.can_write:
+        if not runtime.ready or runtime.error:
             raise WaitingUnavailable("Workspace is unavailable.")
         return runtime.workspace_id or "", runtime.read_epoch
 
@@ -407,6 +413,7 @@ def create_app(  # noqa: C901, PLR0915
             (SQLiteTenantRoleActivityGuard(),),
             (owner_concern_guard,),
             party_operations,
+            rental_archive_guard=SQLiteLeaseRentalArchiveGuard(),
         ),
         party_reads=party_reads,
         time_zone_resolver=BundledAddressTimeZoneResolver(),
@@ -480,12 +487,20 @@ def create_app(  # noqa: C901, PLR0915
             )
         return runtime.workspace_id or "", runtime.read_epoch
 
+    owner_context = SQLiteOwnerContextReader(SQLitePartyIdentityRelations())
+
+    def money_owner_scope(connection, owner_id, instant):
+        return owner_context.property_scope(
+            connection, PortfolioSubject("owner", owner_id), as_of=instant
+        )
+
     money = MoneySummaryService(
         SQLiteMoneySummaryUnitOfWork(
             service.paths.database,
             money_locations,
             SQLiteLeaseLocationRelation(money_locations),
             SQLiteAuditReadMarker(),
+            owner_scope=money_owner_scope,
         ),
         read_identity=money_read_identity,
     )

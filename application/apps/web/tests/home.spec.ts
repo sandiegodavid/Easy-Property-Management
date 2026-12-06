@@ -51,14 +51,10 @@ test("Home explains aggregate availability and shared Task rows reach real sourc
     }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Task deadlines and reminders" }).click();
-  const summary = page.getByRole("button", { name: new RegExp(title) });
-  await summary.focus();
-  await page.keyboard.press("Enter");
-  const panel = page.getByRole("region", { name: new RegExp(title) });
-  await panel.getByRole("link", { name: "Review Task and actions" }).click();
-  await expect(page).toHaveURL(new RegExp(task.id));
+  await page.getByRole("link", { name: title, exact: true }).click();
+  await expect(page).toHaveURL(`/tasks?record=task&id=${task.id}`);
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Start task", exact: true }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
   await page.getByRole("button", { name: "Start task", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   const current = await request.get(`/api/tasks/${task.id}`);
@@ -81,6 +77,6 @@ test("Home explains aggregate availability and shared Task rows reach real sourc
   await expect(waitingSummary).toContainText("Waiting for Contractor · Overdue");
   await waitingSummary.click();
   await expect(
-    waitingSection.getByRole("link", { name: "Review Task and follow-up" }),
+    waitingSection.getByRole("link", { name: "Review task and follow-up" }),
   ).toBeVisible();
 });

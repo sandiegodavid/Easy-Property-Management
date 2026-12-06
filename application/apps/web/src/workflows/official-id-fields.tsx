@@ -1,9 +1,9 @@
 import { record, scalar } from "@epm/contracts/workflows";
 import { officialIdLabels } from "../shared/official-identification";
 
-export function officialIdProblem(value: unknown): string | undefined {
+export function officialIdProblem(value: unknown, required = true): string | undefined {
   const items = Array.isArray(value) ? value : [];
-  if (items.length === 0) return "Add at least one official ID.";
+  if (required && items.length === 0) return "Add at least one official ID.";
   for (const entry of items) {
     const item = record(entry);
     const documentType = scalar(item.documentType, "").trim();

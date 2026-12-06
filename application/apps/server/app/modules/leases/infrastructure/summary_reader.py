@@ -5,8 +5,11 @@ from sqlalchemy import exists, func, or_, select, literal
 
 from app.modules.leases.application.location_ports import LeaseLocationRelation
 from app.modules.leases.application.summary_ports import (
+    LEASE_DRAFT_PREVIEW_LIMIT,
     LEASE_TENANT_PREVIEW_LIMIT,
+    LeaseDraftCandidate,
     PropertyLeasePage,
+    RentalDraftCandidates,
 )
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseRenewalOptionModel
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseParticipantModel
@@ -81,32 +84,46 @@ class SQLiteLeaseSummaryReader:
         ]
         if property_id is None:
             return ReadPage(page.total, items, page.next_key)
-        past = or_(lease.c.contract_starts_on < day, lease.c.occupancy_starts_on < day)
-        recency = (lease.c.created_at.desc(), lease.c.id.desc())
         ranked = (
             select(
                 lease.c.space_id,
                 lease.c.id,
-                past.label("past"),
+                lease.c.contract_starts_on,
+                lease.c.contract_ends_on,
+                lease.c.created_at,
+                func.count().over(partition_by=lease.c.space_id).label("total"),
                 func.row_number()
-                .over(partition_by=lease.c.space_id, order_by=recency)
-                .label("latest"),
-                func.row_number()
-                .over(partition_by=(lease.c.space_id, past), order_by=recency)
-                .label("past_rank"),
+                .over(
+                    partition_by=lease.c.space_id,
+                    order_by=(lease.c.created_at.desc(), lease.c.id.desc()),
+                )
+                .label("position"),
             )
             .join(locations, lease.c.id == locations.c.lease_id)
             .where(locations.c.property_id == property_id, lease.c.status == "draft")
             .subquery()
         )
-        latest = select(literal("draft"), ranked.c.space_id, ranked.c.id).where(
-            ranked.c.latest == 1
-        )
-        past_drafts = select(literal("past_draft"), ranked.c.space_id, ranked.c.id).where(
-            ranked.c.past, ranked.c.past_rank == 1
-        )
+        drafts = select(
+            literal("draft").label("kind"),
+            ranked.c.space_id.label("key"),
+            ranked.c.id.label("value"),
+            ranked.c.contract_starts_on,
+            ranked.c.contract_ends_on,
+            ranked.c.created_at,
+            ranked.c.total,
+            ranked.c.position,
+        ).where(ranked.c.position <= LEASE_DRAFT_PREVIEW_LIMIT)
         vacancies = (
-            select(literal("vacancy"), lease.c.id, lease.c.status)
+            select(
+                literal("vacancy"),
+                lease.c.id,
+                lease.c.status,
+                literal(None),
+                literal(None),
+                literal(None),
+                literal(None),
+                literal(None),
+            )
             .join(locations, lease.c.id == locations.c.lease_id)
             .where(
                 locations.c.property_id == property_id,
@@ -123,17 +140,20 @@ class SQLiteLeaseSummaryReader:
                 ),
             )
         )
-        actions: dict[str, dict[str, str]] = {"draft": {}, "past_draft": {}, "vacancy": {}}
-        for kind, key, value in connection.execute(latest.union_all(past_drafts, vacancies)):
-            actions[kind][key] = value
-        return PropertyLeasePage(
-            page.total,
-            items,
-            page.next_key,
-            actions["past_draft"],
-            actions["draft"],
-            actions["vacancy"],
-        )
+        candidates: dict[str, RentalDraftCandidates] = {}
+        vacancy_states: dict[str, str] = {}
+        for row in connection.execute(drafts.union_all(vacancies).order_by("key", "position")):
+            if row.kind == "vacancy":
+                vacancy_states[row.key] = row.value
+            else:
+                if row.key not in candidates:
+                    candidates[row.key] = RentalDraftCandidates(row.total, [])
+                candidates[row.key].items.append(
+                    LeaseDraftCandidate(
+                        row.value, row.contract_starts_on, row.contract_ends_on, row.created_at
+                    )
+                )
+        return PropertyLeasePage(page.total, items, page.next_key, candidates, vacancy_states)
 
     def _tenant_previews(self, connection, lease_ids):
         if not lease_ids:

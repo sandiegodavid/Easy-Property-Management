@@ -58,7 +58,10 @@ class MoneySummaryService:
         cursor = _decode_cursor(query.cursor, kind) if query.cursor else None
 
         def read(tx):
-            revision = _hash({"identity": identity, "marker": tx.source_marker()})
+            marker = tx.source_marker()
+            if query.owner_id:
+                marker = (marker, tx.bind_owner_scope(query.owner_id, instant))
+            revision = _hash({"identity": identity, "marker": marker})
             if query.source_revision is not None and query.source_revision != revision:
                 raise MoneyViewChanged("Recorded sources changed. Refresh the money view.")
             if cursor and (
@@ -379,6 +382,7 @@ def _filters_dict(query):
         "throughOn": query.through_on,
         "propertyState": query.property_state,
         "propertyIds": query.property_ids,
+        **({"ownerId": query.owner_id} if query.owner_id else {}),
     }
 
 

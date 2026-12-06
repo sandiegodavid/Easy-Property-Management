@@ -128,6 +128,7 @@ type Parent = {
   scroll: number;
   paneScroll?: number;
   focusId?: string;
+  directoryPages?: string[];
 };
 function safePath(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return;
@@ -243,12 +244,7 @@ export function useSourceNavigationState() {
         rootReturnScroll: back.parentScroll,
       }
     : {};
-  return (
-    supplied?: unknown,
-    to?: LinkProps["to"],
-    trigger?: HTMLAnchorElement,
-    resumeFrom?: string,
-  ) => {
+  return (supplied?: unknown, to?: LinkProps["to"], trigger?: HTMLElement, resumeFrom?: string) => {
     const href = location.pathname + location.search + location.hash;
     const target = to ? resolvePath(to, location.pathname) : undefined;
     const samePage = target && pageIdentity(target.pathname + target.search) === pageIdentity(href);
@@ -266,8 +262,13 @@ export function useSourceNavigationState() {
             ),
           ).displayName
         : undefined;
+      const directoryPages = record(location.state).directoryPages;
       trail.push({
         href: returnHref,
+        ...(Array.isArray(directoryPages) &&
+          directoryPages.every((cursor): cursor is string => typeof cursor === "string") && {
+            directoryPages,
+          }),
         label: typeof name === "string" && name.length <= 300 ? name : parentLabel(href),
         scroll: window.scrollY,
         ...(trigger?.hasAttribute("data-restore-record-focus") && {
@@ -349,6 +350,7 @@ export function ParentBackLink({ to, children }: { to: string; children?: ReactN
         parentScroll: parent?.scroll,
         parentPaneScroll: parent?.paneScroll,
         parentFocusId: parent?.focusId,
+        directoryPages: parent?.directoryPages,
         ...(home && href === home.href
           ? {
               homeScroll: home.scroll,

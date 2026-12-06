@@ -300,7 +300,13 @@ def test_populated_finance_and_review_evidence_match_single_reads(populated):
     assert len(statements) <= 50
     OverviewResponse.model_validate(response)
     for item in response["sections"]["coverage"]["items"]:
-        assert item == coverage.read(item["subjectKind"], item["subjectId"], item["area"])
+        assert item["propertyName"] == "Rent home"
+        assert item["subjectName"]
+        assert {
+            key: value
+            for key, value in item.items()
+            if key not in {"subjectName", "propertyId", "propertyName"}
+        } == coverage.read(item["subjectKind"], item["subjectId"], item["area"])
     PropertyDirectoryPage.model_validate(directories.properties())
 
 

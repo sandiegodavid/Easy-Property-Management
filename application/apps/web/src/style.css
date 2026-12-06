@@ -328,6 +328,10 @@
   border-bottom: 1px solid var(--border);
   margin-block: 1rem;
 }
+.property-workspace-header .page-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
 .page-tabs > :is(a, button) {
   flex-shrink: 0;
   margin: 0;
@@ -1991,6 +1995,16 @@ summary {
 .rent-void-impact h3 {
   margin-top: 0;
 }
+.deposit-credit-review {
+  margin-block: 1.25rem 0;
+}
+.deposit-credit-review h5 {
+  margin-top: 0;
+  font-size: 1rem;
+}
+.deposit-credit-review .lease-detail-actions {
+  margin-top: 1rem;
+}
 .rent-void-impact .rent-payment-rows > li:last-child {
   border-bottom: 0;
   padding-bottom: 0;
@@ -2037,6 +2051,12 @@ summary {
 .money-record-date {
   color: var(--muted);
   font-size: var(--type-small);
+}
+.money-record-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-top: 0.5rem;
 }
 .money-record-card .workflow-facts {
   display: grid;
@@ -2293,7 +2313,14 @@ a.directory-coverage-card:focus-visible {
   color: var(--muted);
   font-size: var(--type-small);
 }
+.property-workspace-content {
+  min-inline-size: 0;
+}
+[aria-label="Property maintenance issues"] .relationship-filter {
+  flex-wrap: wrap;
+}
 .property-maintenance-header {
+  min-width: 0;
   display: grid;
   gap: 0.75rem;
   margin-bottom: 1rem;
@@ -2315,7 +2342,6 @@ a.directory-coverage-card:focus-visible {
 }
 .property-maintenance-review-banner > a {
   font-weight: 600;
-  white-space: nowrap;
 }
 .property-maintenance-review-summary {
   display: flex;
@@ -3441,8 +3467,10 @@ a.directory-coverage-card:focus-visible {
 }
 .lease-late-fee-terms {
   margin-block-start: 1rem;
+  scroll-margin-top: 1.5rem;
 }
 .lease-late-fee-terms > .child-record-heading {
+  justify-content: space-between;
   margin-block-end: 0.5rem;
 }
 .lease-late-fee-actions {
@@ -4125,12 +4153,61 @@ a.directory-coverage-card:focus-visible {
 .lease-detail-panel > h3 {
   margin-top: 0;
 }
+.lease-detail > .lease-next-action {
+  border-inline-start: 0.25rem solid var(--accent);
+  margin-block-end: 1rem;
+}
+.lease-next-action h3,
+.lease-next-action p {
+  margin-block: 0;
+}
+.lease-next-action p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  align-items: baseline;
+  margin-block-start: 0.5rem;
+}
+.lease-next-action time {
+  color: var(--muted);
+}
+.lease-term-clauses {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 1rem;
+}
+.lease-term-clauses > h4,
+.lease-term-clauses > h5,
+.lease-term-clauses > .lease-detail-section-heading > h4,
+.lease-finance-panel h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+.lease-utilities-fieldset {
+  display: grid;
+  gap: 0.75rem;
+}
+.lease-utilities-presets button {
+  margin: 0;
+}
+.lease-utilities-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem 1rem;
+}
+.lease-finance-panel .lease-money-links {
+  margin-block: 1rem 0;
+}
 .lease-detail-facts,
 .lease-detail-panel .workflow-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   gap: 1.25rem;
   margin-block: 1.25rem;
+}
+.lease-detail-panel .lease-term-clauses > .workflow-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 0.75rem 0;
 }
 .lease-detail-facts dt,
 .lease-detail-note,
@@ -4156,8 +4233,28 @@ a.directory-coverage-card:focus-visible {
   margin-top: 0;
 }
 .lease-detail > details > summary,
-.lease-detail-section > details > summary {
+.lease-detail-section > details > summary,
+.lease-termination > details > summary {
   font-weight: 600;
+}
+.lease-ending-options {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+.lease-ending-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.lease-ending-option .field-hint {
+  margin: 0;
+}
+.lease-termination {
+  margin-top: 0.75rem;
 }
 .lease-participants {
   margin: 0;
@@ -4189,6 +4286,24 @@ a.directory-coverage-card:focus-visible {
 }
 .lease-directory-count {
   margin: 1.5rem 0 1rem;
+}
+.lease-directory-groups {
+  display: grid;
+  gap: 1.5rem;
+  margin-top: 1rem;
+}
+.lease-directory-group > h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+}
+.lease-directory-archive {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+.lease-directory-archive > summary {
+  font-weight: 600;
+  cursor: pointer;
+  margin-bottom: 0.75rem;
 }
 .lease-directory-grid {
   display: grid;
@@ -6485,5 +6600,39 @@ details.issue-detail-section > summary {
   .deposit-print-sheet .ui-facts > div {
     background: white;
     break-inside: avoid;
+  }
+}
+
+.task-summary-bar .relationship-filter,
+.task-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.task-summary-bar .relationship-filter > label {
+  min-block-size: 2rem;
+  white-space: normal;
+}
+
+.task-due-reminders ul {
+  display: grid;
+  gap: 0.5rem;
+  padding-inline-start: 1.25rem;
+}
+
+.task-due-reminders a,
+.task-reminder-card h4 {
+  overflow-wrap: anywhere;
+}
+
+.task-reminder-card {
+  scroll-margin-block: 1rem;
+}
+
+@media (pointer: coarse) {
+  .task-summary-bar .relationship-filter > label {
+    min-block-size: 44px;
   }
 }

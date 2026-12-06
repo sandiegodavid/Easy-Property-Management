@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { type RequestSchema, scalar } from "@epm/contracts/workflows";
 import { type Choices } from "./fields";
 import { TaskRelatedRecord } from "./task-related-record";
@@ -6,16 +6,16 @@ import { TimeZoneSelect, ZonedDateTimeInput, zonedInstant } from "../shared/zone
 import { useDefaultTimeZone } from "../shared/form-time-zone";
 
 function localDateOffset(days: number, timeZone: string) {
-  const target = new Date(Date.now() + days * 86_400_000);
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(target);
-  return ["year", "month", "day"]
-    .map((part) => parts.find((item) => item.type === part)?.value)
-    .join("-");
+  }).formatToParts(new Date());
+  const [year, month, day] = ["year", "month", "day"].map((part) =>
+    Number(parts.find((item) => item.type === part)?.value),
+  );
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
 function localMorningOffset(days: number, timeZone: string) {
@@ -226,10 +226,11 @@ export function TaskWaitingFields({
 }) {
   const id = useId();
   const defaultZone = useDefaultTimeZone();
+  const [selectedZone, setSelectedZone] = useState<string>();
   const timeZone =
     typeof value.followUpTimezone === "string" && value.followUpTimezone
       ? value.followUpTimezone
-      : defaultZone;
+      : (selectedZone ?? defaultZone);
   const followUpAt = typeof value.followUpAt === "string" ? value.followUpAt : "";
 
   function setFollowUp(nextUtc: string | null) {
@@ -314,7 +315,7 @@ export function TaskWaitingFields({
           ))}
           {(followUpAt || formKey === "task.waiting.reschedule") && (
             <button type="button" disabled={disabled} onClick={() => setFollowUp(null)}>
-              Clear follow-up
+              Remove follow-up date
             </button>
           )}
         </div>
@@ -328,12 +329,10 @@ export function TaskWaitingFields({
           label="Follow-up time zone"
           value={timeZone}
           disabled={disabled}
-          onChange={(next) =>
-            onChange({
-              ...value,
-              followUpTimezone: followUpAt ? next : null,
-            })
-          }
+          onChange={(next) => {
+            setSelectedZone(next);
+            if (followUpAt) onChange({ ...value, followUpTimezone: next });
+          }}
         />
       </details>
     </>
@@ -357,11 +356,13 @@ export function TaskReminderFields({
     <div className="task-due-date-field">
       <ZonedDateTimeInput
         label="Remind at"
+        required
         value={remindAtUtc}
         timeZone={timeZone}
         disabled={disabled}
         onChange={(next) => onChange({ ...value, remindAtUtc: next })}
       />
+      <p className="field-hint">Reminder time zone {timeZone}</p>
       <div className="review-date-presets" role="group" aria-label="Quick reminder presets">
         <button
           type="button"

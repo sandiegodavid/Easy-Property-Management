@@ -86,12 +86,15 @@ test("Home Task actions reload current state, retain input on conflict, reconcil
     expectedRevision: 0,
     idempotencyKey: crypto.randomUUID(),
   });
-  const panel = await expanded(page, home.id, task.title);
+  await page.goto(`/home/collections/needs_action?propertyId=${home.id}`);
+  const link = page.getByRole("link", { name: new RegExp(task.title) });
+  await expect(link).toBeVisible();
+  await expect(page).toHaveURL((url) => url.searchParams.has("limit"));
   const homeUrl = page.url();
-  await panel.getByRole("link", { name: "View", exact: true }).click();
+  await link.click();
   await action(page, "Complete task");
   await page.getByLabel("Outcome note", { exact: true }).fill("Confirmed by telephone");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await post(request, `/api/tasks/${task.id}/start`, {
     expectedRevision: task.revision,
     idempotencyKey: crypto.randomUUID(),
@@ -101,12 +104,13 @@ test("Home Task actions reload current state, retain input on conflict, reconcil
     "Confirmed by telephone",
   );
   await expect(
-    page.getByRole("button", { name: "Review current source", exact: true }),
+    page.getByRole("button", { name: "Review current task", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Review current source", exact: true }).click();
+  await page.getByRole("button", { name: "Review current task", exact: true }).click();
   await page
     .getByRole("button", { name: "Keep my edits with this reviewed revision", exact: true })
     .click();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   let calls = 0;
   await page.route(`**/api/tasks/${task.id}/complete`, async (route) => {
     calls += 1;
@@ -197,7 +201,11 @@ test("grouped previews count linked tasks once and open the owning issue", async
   await taskLinks.click();
   const reminders = page.getByRole("region", { name: "Task reminders", exact: true });
   await reminders.getByRole("button", { name: "Acknowledge", exact: true }).click();
-  await expect(reminders.getByRole("term").filter({ hasText: "Acknowledged" })).toBeVisible();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
+  await save(page, "Acknowledge reminder");
+  await page.getByRole("link", { name: "← Back to task", exact: true }).click();
+  await reminders.getByLabel("Show reminders").selectOption("history");
+  await expect(reminders.locator(".record-pill").filter({ hasText: "Acknowledged" })).toBeVisible();
   const current = await get<Schema["IssueResponse"]>(
     request,
     `/api/maintenance-issues/${f.issue.id}`,

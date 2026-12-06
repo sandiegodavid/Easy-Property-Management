@@ -243,15 +243,16 @@ export function DepositQueue() {
         <>
           {leaseId && <Link to={`/leases/${leaseId}`}>Lease and rent terms</Link>}
           <CommandLinks
-            keys={["finance.deposit_account.create"]}
+            keys={["finance.deposit_receipt.create_for_lease"]}
+            query={{ leaseId, propertyId }}
             title="Money actions"
             asButtons
             collapsible={false}
           />
-          {result.isFetching && <p role="status">Loading deposit accounts…</p>}
+          {result.isFetching && <p role="status">Loading security deposits…</p>}
           {result.isError && (
             <div role="alert">
-              <p>Deposit accounts are unavailable.</p>
+              <p>Security deposits are unavailable.</p>
               <button
                 type="button"
                 onClick={() => (cursor ? changeCursor() : void result.refetch())}
@@ -261,7 +262,7 @@ export function DepositQueue() {
             </div>
           )}
           {!result.isError && result.data?.items.length === 0 && (
-            <p>No deposit accounts match these filters.</p>
+            <p>No security deposits match these filters.</p>
           )}
           {!result.isError &&
             depositQueueStages.map(({ value, label }) => {

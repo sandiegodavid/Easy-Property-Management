@@ -10,6 +10,8 @@ Contract start/end and actual occupancy/move-out are separate. Term and occupanc
 
 Drafts can be edited and their initial terms/participants maintained. Execution checks active property/rentable Space, required terms and participant roles, active Tenant profiles with at least one recorded masked official ID each, and a valid nonoverlapping occupancy timeline. Official-ID eligibility is read through the Tenant-owned transaction-aware port, not Tenant persistence imports. Missing inspections generate attention without blocking truthful execution or move-out.
 
+A draft patch can carry a bounded set of participant date changes alongside new contract and occupancy dates. The service checks membership and resulting ranges before writing, records each changed participant under the same Lease command, and retains existing participant and term IDs. An invalid change leaves the draft and its children intact.
+
 Execute/end/terminate/void and renewal transitions coordinate through the Portfolio-owned complete source-timeline operation. The Lease revision protects contractual state and the independent Space revision protects occupancy. Domain effects, timeline, immutable command result and correlated audits commit or roll back together. A missing or incompatible owned timeline conflicts; it is never guessed or incrementally patched into a false success.
 
 Renewal options record proposed dates, decision/deadline context and operator decisions. Renewal does not silently overwrite prior terms or prior financial expectations. A termination case records the request, versioned proposals, acceptance and explicit completion. Accepted fee/rent-responsibility terms are context for separate Finance workflows, not automatic payment or receivable creation. A normal lease end or eligible void withdraws any unresolved termination request and open proposal, preserving their history. An accepted agreement requires rescission before a lease can be voided. Only accepted agreements on executed leases and completed agreements on terminated leases supply Finance with termination rent-responsibility terms.
@@ -25,6 +27,8 @@ Replacement termination proposals keep the prior agreement effective until confi
 ## Documents, reads and recovery
 
 `/api/leases` provides draft and lifecycle commands, participant and renewal children, termination cases, detail and a bounded `/directory`. Action readiness reads the current Lease and Space revisions, signing prerequisites, correction and void blockers, and linked predecessor or successor. Literal directory and operation routes precede dynamic record routes. Mutation responses expose the original operation identity. Key and ID lookup return committed original results after later lifecycle changes.
+
+Action readiness identifies the source areas for correction and void blockers. The property lease summary reads a bounded latest-first draft preview and a total per rental, independently of the visible lease page. Operating-note correction reads the original note by lease and note ID, while the command retains supersession history.
 
 Lease documents use registered File link policies and retain evidence history. Child commands verify membership and share Lease revision. Inspection revision remains independent, and an Inspection failure cannot erase an already committed Lease.
 
@@ -66,3 +70,9 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 ## Planned portal publication
 
 [PORTAL-001/002](../active/PORTALS_IMPLEMENTATION_PLAN.md) add operator-reviewed publication of authorized lease terms/documents to tenants and owners. A published read does not grant contractual editing or expose private participant evidence. Lease remains contractual authority; [Finance owns late-fee calculation and assessment](late-fees.md) against confirmed terms and PAY-001/002 own payment execution. These follow HOSTED-001 and are not part of Pilot 0.
+
+## Signed clauses and operating notes
+
+The initial term records the optional proration method, notice and fixed-term ending clauses, deposit return window, interest rate and reference. Lease-level signed clauses cover utilities, occupancy limits, use policies and applicable insurance. Notice and fixed-term clauses describe the contract. Existing actions still govern renewal, vacancy and rent responsibility. Renewal drafts offer applicable signed values for review. [Extension design](../active/LEASE_TERMS_EXTENSION_DESIGN.md)
+
+The signed clauses are read-only after execution. An open signed lease can add a separate internal operating note. Corrections append a replacement to its history. Record and read notes through the lease-scoped `/operating-notes` paths. The command shares the Lease revision and original-result recovery. History reads are bounded and do not mutate Finance.

@@ -52,12 +52,10 @@ test("task property selection changes only the default and recovered overrides r
 }) => {
   const f = await issue(request);
   await page.goto("/tasks?workflow=task.create");
-  await page.getByLabel("Title (required)", { exact: true }).fill("Property-local task");
-  await page.getByLabel("No due date", { exact: true }).uncheck();
-  await page.getByText("Optional Task details", { exact: true }).click();
+  await page.getByLabel("Title", { exact: true }).fill("Property-local task");
+  await page.getByText("Exact time & time zone", { exact: true }).click();
   await expect(page.getByLabel("Due time zone", { exact: true })).toHaveValue("UTC");
-  await page.getByLabel("Find a related record").fill(f.property.displayName);
-  await page.getByRole("button", { name: `Use ${f.property.displayName}`, exact: true }).click();
+  await page.getByRole("combobox", { name: "Property", exact: true }).selectOption(f.property.id);
   await expect(page.getByLabel("Due time zone", { exact: true })).toHaveValue(f.property.timeZone);
   await expect(page.getByLabel("Due at", { exact: true })).toBeEnabled();
   await page.getByLabel("Due time zone", { exact: true }).selectOption("Asia/Tokyo");
@@ -65,10 +63,10 @@ test("task property selection changes only the default and recovered overrides r
   const draft = page.waitForResponse(
     (r) => r.request().method() === "PUT" && r.url().includes("/api/operator/recovery/"),
   );
-  await page.getByLabel("Notes", { exact: true }).fill("Retain the chosen zone");
+  await page.getByLabel("Notes (optional)", { exact: true }).fill("Retain the chosen zone");
   const recovery = (await (await draft).json()) as Schema["RecoveryResponse"];
   await page.goto(`/tasks?workflow=task.create&resume=${recovery.id}`);
-  await page.getByText("Optional Task details", { exact: true }).click();
+  await page.getByText("Exact time & time zone", { exact: true }).click();
   await expect(page.getByLabel("Due time zone", { exact: true })).toHaveValue("Asia/Tokyo");
   await expect(page.getByLabel("Due at", { exact: true })).toHaveValue("2027-05-01T10:30");
   const response = page.waitForResponse(
@@ -83,6 +81,7 @@ test("task property selection changes only the default and recovered overrides r
     "May 1, 2027, 10:30 AM · Asia/Tokyo",
   );
   await page.goto(`/tasks?workflow=task.edit&target=${created.id}`);
+  await page.getByText("Exact time & time zone", { exact: true }).click();
   await expect(page.getByLabel("Due time zone", { exact: true })).toHaveValue("Asia/Tokyo");
 });
 
@@ -144,11 +143,12 @@ for (const kind of ["space", "lease", "maintenance_issue", "owner_concern"] as c
       idempotencyKey: crypto.randomUUID(),
     });
     await page.goto(`/tasks?workflow=task.reminder.add&target=${task.id}`);
-    await expect(page.getByLabel("Reminder time zone", { exact: true })).toHaveValue(
-      f.property.timeZone,
-    );
+    await expect(
+      page.getByText(`Reminder time zone ${f.property.timeZone}`, { exact: true }),
+    ).toBeVisible();
     await page.goto(`/tasks?workflow=task.waiting.set&target=${task.id}`);
-    await expect(page.getByLabel("Follow up timezone", { exact: true })).toHaveValue(
+    await page.getByText(`Time zone (${f.property.timeZone})`, { exact: true }).click();
+    await expect(page.getByLabel("Follow-up time zone", { exact: true })).toHaveValue(
       f.property.timeZone,
     );
   });
@@ -176,7 +176,7 @@ for (const multiple of [false, true]) {
   }) => {
     const home = await property(request);
     const homes = multiple ? [home, await property(request)] : [home];
-    const conversation = await post<Schema["CommunicationResponse"]>(
+    const conversation = await post<Schema["CommunicationDetailResponse"]>(
       request,
       "/api/communications",
       {
@@ -199,10 +199,18 @@ for (const multiple of [false, true]) {
       expectedRevision: 0,
       idempotencyKey: crypto.randomUUID(),
     });
+    if (!multiple) {
+      await page.goto(`/tasks?record=task&id=${task.id}`);
+      const link = page.getByRole("link", { name: conversation.subject, exact: true });
+      await link.click();
+      await expect(page).toHaveURL(`/conversations?record=communication&id=${conversation.id}`);
+      await page.getByRole("link", { name: "← Back to task", exact: true }).click();
+      await expect(link).toBeFocused();
+    }
     await page.goto(`/tasks?workflow=task.reminder.add&target=${task.id}`);
-    await expect(page.getByLabel("Reminder time zone", { exact: true })).toHaveValue(
-      multiple ? "UTC" : home.timeZone,
-    );
+    await expect(
+      page.getByText(`Reminder time zone ${multiple ? "UTC" : home.timeZone}`, { exact: true }),
+    ).toBeVisible();
     await expect(page.getByLabel("Remind at (required)", { exact: true })).toBeEnabled();
   });
 }

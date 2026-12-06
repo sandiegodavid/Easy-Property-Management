@@ -21,6 +21,7 @@ async function fixture(
   rentMonthsBack = 0,
   office = false,
   fixedTerm = false,
+  termClauses: Record<string, unknown> = {},
 ) {
   await post(request, "/__test__/lease-clock", { days: 0 });
   const property = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
@@ -79,6 +80,7 @@ async function fixture(
       paymentFrequency: "monthly",
       paymentDueDay: 1,
       agreedSecurityDepositMinor: 100000,
+      ...termClauses,
     },
     participants: [
       {
@@ -997,7 +999,7 @@ test("paid Expense creation selects Property Space Provider and a Party payer wi
   );
 });
 
-test("Expense property filter finds and resolves a property beyond the first page", async ({
+test("Expense property dropdown includes properties beyond the first page", async ({
   page,
   request,
 }) => {
@@ -1009,11 +1011,11 @@ test("Expense property filter finds and resolves a property beyond the first pag
   }));
   const omitted = { id: f.property.id, displayName: f.property.displayName, status: "active" };
   await page.route("**/api/operator/properties?*", (route) => {
-    const q = new URL(route.request().url()).searchParams.get("q");
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
     return route.fulfill({
       json: {
-        items: q ? (omitted.displayName.includes(q) ? [omitted] : []) : firstPage,
-        nextCursor: q ? null : "more-properties",
+        items: cursor ? [omitted] : firstPage,
+        nextCursor: cursor ? null : "more-properties",
       },
     });
   });
@@ -1021,10 +1023,10 @@ test("Expense property filter finds and resolves a property beyond the first pag
   await page.goto(`/money?tab=expenses&propertyId=${omitted.id}`);
   await expect(selected.locator("option:checked")).toHaveText(omitted.displayName);
   await selected.selectOption("");
-  await expect(selected.locator(`option[value="${omitted.id}"]`)).toHaveCount(0);
-  await page
-    .getByRole("searchbox", { name: "Find a property", exact: true })
-    .fill(omitted.displayName);
+  await expect(page.getByRole("searchbox", { name: "Find a property", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(selected.getByRole("option", { name: omitted.displayName })).toBeAttached();
   await selected.selectOption(omitted.id);
   await expect(page).toHaveURL(new RegExp(`propertyId=${omitted.id}`));
 });
@@ -1751,6 +1753,60 @@ test("rent preview requires a separately confirmed responsibility override and r
   await expect(
     rentActions.getByRole("button", { name: "Record prepaid check", exact: true }),
   ).toHaveCount(0);
+});
+
+test("full-price partial rent extends coverage without another charge", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request, 0, false, false, { prorationMethod: "none" });
+  const route = `/money?workflow=finance.rent_expectation.synchronize&target=${f.lease.id}`;
+  for (const [day, message] of [
+    ["15", "Partial period charged in full"],
+    ["16", "Coverage only, no new charge"],
+  ]) {
+    await page.goto(route);
+    await page.getByLabel("Preview through (required)").fill(f.through);
+    await page
+      .getByLabel("Custom rent end date", { exact: true })
+      .fill(`${f.start.slice(0, 8)}${day}`);
+    await page.getByLabel("Override reason", { exact: true }).fill("Verified responsibility date");
+    await page.getByLabel("Override confirmed", { exact: true }).check();
+    await page.getByRole("button", { name: "Preview rent schedule", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Rent schedule preview" })).toContainText(
+      message,
+    );
+    await page
+      .getByLabel("I confirm this anchor and every previewed period", { exact: true })
+      .check();
+    await save(page, "Synchronize rent schedule");
+  }
+  const result = await get<Schemas["ExpectationPageResponse"]>(
+    request,
+    `/api/rent-expectations?leaseId=${f.lease.id}`,
+  );
+  expect(result.items).toHaveLength(1);
+  expect(result.items[0]).toMatchObject({
+    expectedAmountMinor: 100000,
+    isPartialPeriod: true,
+    isProrated: false,
+  });
+  await page.goto(route);
+  await page.getByLabel("Preview through (required)").fill(f.through);
+  await page.getByLabel("Custom rent end date", { exact: true }).fill(`${f.start.slice(0, 8)}14`);
+  await page.getByLabel("Override reason", { exact: true }).fill("Review a shorter boundary");
+  await page.getByLabel("Override confirmed", { exact: true }).check();
+  await page.getByRole("button", { name: "Preview rent schedule", exact: true }).click();
+  const affected = page.getByRole("region", { name: "Affected rent records" });
+  await expect(affected.getByRole("link", { name: /^Rent charge/ })).toHaveAttribute(
+    "href",
+    `/money?record=expectation&id=${result.items[0].id}`,
+  );
+  await expect(page.getByLabel("I confirm this anchor and every previewed period")).toHaveCount(0);
+  await page.goto(`/money?record=expectation&id=${result.items[0].id}`);
+  await expect(page.getByRole("button", { name: "Record prepaid check", exact: true })).toHaveCount(
+    0,
+  );
 });
 
 for (const method of [
@@ -3440,7 +3496,7 @@ test("deposit interest review uses exact cents and requires renewed approval for
   await page.getByLabel("Amount (required)").fill("1.00");
   await page.getByLabel("Description (required)").fill("Reviewed simple interest");
   await page.getByLabel("Calculator principal", { exact: true }).fill("1000.00");
-  await page.getByLabel("Annual rate basis points", { exact: true }).fill("500");
+  await page.getByLabel("Annual interest rate (%)", { exact: true }).fill("5");
   await page.getByLabel("Starts on", { exact: true }).fill("2025-01-01");
   await page.getByLabel("Ends on", { exact: true }).fill("2025-01-31");
   const review = page.getByRole("region", { name: "Simple interest review", exact: true });
@@ -3449,19 +3505,16 @@ test("deposit interest review uses exact cents and requires renewed approval for
     page.getByRole("button", { name: "Add settlement credit", exact: true }),
   ).toBeDisabled();
   await review.getByRole("button", { name: "Use calculated interest", exact: true }).click();
-  await review
-    .getByRole("button", { name: "Confirm interest calculation and applied credit", exact: true })
-    .click();
-  await page.getByLabel("Annual rate basis points", { exact: true }).fill("600");
+  await expect(
+    page.getByRole("button", { name: "Add settlement credit", exact: true }),
+  ).toBeEnabled();
+  await page.getByLabel("Annual interest rate (%)", { exact: true }).fill("6");
   await expect(
     page.getByRole("button", { name: "Add settlement credit", exact: true }),
   ).toBeDisabled();
   await expect(review).toContainText("USD 4.93");
   await page.getByLabel("Amount (required)").fill("5.00");
   await page.getByLabel("Override reason", { exact: true }).fill("Documented applied adjustment");
-  await review
-    .getByRole("button", { name: "Confirm interest calculation and applied credit", exact: true })
-    .click();
   await save(page, "Add settlement credit");
   const current = await get<Schemas["SettlementResponse"]>(
     request,
@@ -3557,12 +3610,12 @@ test("deposit Party selection reviews duplicate receipts and retains void replac
   });
   await expect(duplicate).toContainText("USD 400.00");
   await expect(
-    page.getByRole("button", { name: "Record deposit receipt", exact: true }),
+    page.getByRole("button", { name: "Record deposit payment", exact: true }),
   ).toBeDisabled();
   await duplicate
     .getByRole("button", { name: "Record separate deposit payment", exact: true })
     .click();
-  await save(page, "Record deposit receipt");
+  await save(page, "Record deposit payment");
   await page.goto(
     `/money?workflow=finance.deposit_receipt.void&target=${account.id}&child=${receipt.id}`,
   );
@@ -3576,7 +3629,7 @@ test("deposit Party selection reviews duplicate receipts and retains void replac
     .click();
   await expect(page.getByLabel("Amount (required)")).toHaveValue("400.00");
   await page.getByRole("button", { name: "Record separate deposit payment", exact: true }).click();
-  await save(page, "Record deposit receipt");
+  await save(page, "Record deposit payment");
   await expect(page.getByRole("heading", { name: "Replacement deposit recorded" })).toBeVisible();
   await expect(balance).toContainText("USD 200.00");
   await expect(page.getByRole("link", { name: "View replacement payment" })).toBeVisible();
@@ -3874,6 +3927,105 @@ test("draft deposit evidence can be archived without losing its file or deductio
   ).toContainText("deduction-proof.txt");
 });
 
+test("deposit replacement copies only selected deductions, credits and evidence", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const { account, receipt } = await depositFixture(request, f);
+  const timing = {
+    settlementDueOn: f.through,
+    eligibilityOverrideConfirmed: true,
+    eligibilityOverrideReason: "Reviewed settlement before move-out",
+  };
+  const draft = await post<Schemas["SettlementMutationResponse"]>(
+    request,
+    `/api/security-deposits/${account.id}/settlements`,
+    {
+      ...timing,
+      idempotencyKey: crypto.randomUUID(),
+      expectedRevision: receipt.depositAccountRevision,
+    },
+  );
+  const deduction = await post<Schemas["DeductionLineMutationResponse"]>(
+    request,
+    `/api/security-deposit-settlements/${draft.id}/deductions`,
+    {
+      expectedRevision: draft.depositAccountRevision,
+      idempotencyKey: crypto.randomUUID(),
+      category: "damage",
+      amount: "10.00",
+      description: "Repair wall",
+      rationale: "Verified repair",
+    },
+  );
+  await post(request, `/api/security-deposit-settlements/${draft.id}/credits`, {
+    expectedRevision: deduction.depositAccountRevision,
+    idempotencyKey: crypto.randomUUID(),
+    kind: "other",
+    amount: "5.00",
+    description: "Credit to omit",
+  });
+  await page.goto(
+    `/money?workflow=file.upload&entityType=security_deposit_deduction&entityId=${deduction.id}&accountId=${account.id}`,
+  );
+  await page.getByLabel("Evidence file (required)").setInputFiles({
+    name: "repair-proof.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Replacement test proof"),
+  });
+  await save(page, "Attach supporting evidence");
+  const original = await get<Schemas["SettlementResponse"]>(
+    request,
+    `/api/security-deposit-settlements/${draft.id}`,
+  );
+  const current = await get<Schemas["DepositResponse"]>(
+    request,
+    `/api/security-deposits/${account.id}`,
+  );
+  await post(request, `/api/security-deposit-settlements/${draft.id}/void`, {
+    expectedRevision: current.depositAccountRevision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    reason: "Revisit the retained items",
+  });
+  await page.goto(
+    `/money?workflow=finance.deposit_settlement.create&target=${account.id}&replacesSettlementId=${draft.id}`,
+  );
+  const copy = page.getByRole("group", {
+    name: "Copy items from the original settlement (optional)",
+  });
+  await copy.getByRole("checkbox", { name: /Repair wall/ }).check();
+  await copy.getByRole("checkbox", { name: "repair-proof.txt" }).check();
+  await expect(copy.getByRole("checkbox", { name: /Credit to omit/ })).not.toBeChecked();
+  await expect(page.getByRole("region", { name: "Replacement draft preview" })).toContainText(
+    "USD 390.00",
+  );
+  await page.getByLabel("Settlement deadline (required)").fill(f.through);
+  await page.getByLabel("Eligibility override confirmed", { exact: true }).check();
+  await page
+    .getByLabel("Eligibility override reason", { exact: true })
+    .fill(timing.eligibilityOverrideReason);
+  await save(page, "Prepare replacement settlement");
+  const replacementAccount = await get<Schemas["DepositResponse"]>(
+    request,
+    `/api/security-deposits/${account.id}`,
+  );
+  const replacement = await get<Schemas["SettlementResponse"]>(
+    request,
+    `/api/security-deposit-settlements/${replacementAccount.settlementId}`,
+  );
+  expect(replacement.status).toBe("draft");
+  expect(replacement.credits).toHaveLength(0);
+  expect(replacement.deductions).toHaveLength(1);
+  expect(replacement.deductions[0].evidence[0].fileId).toBe(
+    original.deductions[0].evidence[0].fileId,
+  );
+  expect(replacement.deductions[0].evidence[0].linkId).not.toBe(
+    original.deductions[0].evidence[0].linkId,
+  );
+});
+
 test("deposit approval compares concurrent changes and requires a fresh confirmation", async ({
   page,
   request,
@@ -3966,12 +4118,6 @@ test("deposit account receipt and zero-dollar settlement approval/completion are
 }) => {
   const f = await fixture(request);
   await page.goto(`/money?workflow=finance.deposit_account.create&propertyId=${f.property.id}`);
-  const picker = page.getByRole("region", { name: "Choose lease for deposit" });
-  const chosenLease = picker.getByLabel("Lease (required)");
-  await expect(
-    chosenLease.getByRole("option", { name: new RegExp(f.property.displayName) }),
-  ).toBeAttached();
-  await chosenLease.selectOption(f.lease.id);
   await expect(page.getByRole("region", { name: "Deposit account summary" })).toContainText(
     "USD 1,000.00",
   );
@@ -3982,7 +4128,7 @@ test("deposit account receipt and zero-dollar settlement approval/completion are
   );
   await page.goto(`/money?workflow=finance.deposit_account.create&leaseId=${f.lease.id}`);
   await expect(
-    page.getByRole("link", { name: "View deposit account", exact: true }),
+    page.getByRole("link", { name: "View security deposit", exact: true }),
   ).toHaveAttribute("href", `/money?record=deposit&id=${account.id}`);
   await page.goto(`/money?tab=deposits&propertyId=${f.property.id}`);
   const depositLink = page.getByRole("link", {
@@ -3994,7 +4140,7 @@ test("deposit account receipt and zero-dollar settlement approval/completion are
   );
   await page.goto(`/money?record=deposit&id=${account.id}`);
   await expect(
-    page.getByRole("button", { name: "Record deposit receipt", exact: true }),
+    page.getByRole("button", { name: "Record deposit payment", exact: true }),
   ).toBeVisible();
   const depositBalance = page.getByRole("region", { name: "Deposit balance and next step" });
   await expect(depositBalance.getByText("Still to collect")).toBeVisible();
@@ -4022,7 +4168,15 @@ test("deposit account receipt and zero-dollar settlement approval/completion are
   await expect(page).toHaveURL(`/money?record=settlement&id=${updated.settlementId}`);
   await page.getByRole("button", { name: "Approve deposit settlement", exact: true }).click();
   await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
-  await page.getByLabel("Zero dollar closure confirmed", { exact: true }).check();
+  const approvalAction = page.getByRole("button", {
+    name: "Approve deposit settlement",
+    exact: true,
+  });
+  await expect(approvalAction).toBeDisabled();
+  await expect(
+    page.getByText("Confirm that no deposit receipts are recorded.", { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("I confirm no deposit receipts are recorded", { exact: true }).check();
   await save(page, "Approve deposit settlement");
   await expect(page.getByRole("heading", { name: "Settlement approved" })).toBeVisible();
   await page.goto(`/money?record=deposit&id=${account.id}`);
@@ -4083,16 +4237,16 @@ test("settlement evidence, child deletion recovery and partial refunds preserve 
   await page.goto(depositUrl);
   const collection = page.getByRole("region", { name: "Deposit balance and next step" });
   await expect(collection.getByText("Deposit fully received", { exact: true })).toHaveCount(0);
-  await collection.getByRole("button", { name: "Record deposit receipt", exact: true }).click();
-  await page.getByLabel("Amount (required)").fill("1000.00");
+  await collection.getByRole("button", { name: "Record deposit payment", exact: true }).click();
+  await expect(page.getByLabel("Amount (required)")).toHaveValue("1000.00");
   await expect(page.getByLabel("Received on (required)")).toHaveValue(f.today);
   await page.getByLabel("Find a person or business", { exact: true }).fill(f.tenant.displayName);
   await page.getByRole("button", { name: `Select ${f.tenant.displayName}`, exact: true }).click();
-  await save(page, "Record deposit receipt");
+  await save(page, "Record deposit payment");
   await page.goto(depositUrl);
   await expect(collection.getByText("Deposit fully received", { exact: true })).toBeVisible();
   await expect(
-    collection.getByRole("button", { name: "Record deposit receipt", exact: true }),
+    collection.getByRole("button", { name: "Record deposit payment", exact: true }),
   ).toHaveCount(0);
   await expect(
     collection.getByRole("button", { name: "Record extra deposit payment", exact: true }),
@@ -4214,6 +4368,12 @@ test("settlement evidence, child deletion recovery and partial refunds preserve 
     .filter({ hasText: "Repair deduction" })
     .first();
   await expect(affected.getByText("Ineligible evidence", { exact: true })).toBeVisible();
+  await expect(affected).toContainText(`reviewed net amount USD ${paid.amount}`);
+  await expect(affected).toContainText("Current net expense USD 0.00");
+  await expect(affected.getByRole("link", { name: /reviewed net amount/ }).first()).toHaveAttribute(
+    "href",
+    `/money?record=expense&id=${paid.id}`,
+  );
   await expect(
     page.getByRole("button", { name: "Approve deposit settlement", exact: true }),
   ).toHaveCount(0);
@@ -4306,6 +4466,17 @@ test("settlement evidence, child deletion recovery and partial refunds preserve 
   await save(page, "Approve deposit settlement");
   settlement = await get(request, `/api/security-deposit-settlements/${settlementId}`);
   expect(settlement.refundDue).toBe("990.00");
+  await page.goto(
+    `/money?workflow=finance.deposit_settlement.complete&target=${account.id}&child=${settlementId}`,
+  );
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
+  await expect(
+    page.getByRole("button", { name: "Complete deposit settlement", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByText("USD 990.00 still to refund.", { exact: false })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Record deposit refund", exact: true }),
+  ).toBeVisible();
   for (const [amount, remaining] of [
     ["400.00", "590.00"],
     ["590.00", "0.00"],
@@ -4465,6 +4636,9 @@ test("deposit settlement corrections explain captured receipts and retain refund
   const statement = page.getByRole("region", { name: "Deposit statement preview" });
   await expect(statement).toContainText("Approved settlement");
   await expect(statement).toContainText("Version approved");
+  await expect(statement).toContainText("Settlement reference");
+  await expect(statement.getByText(f.tenant.displayName, { exact: true }).first()).toBeVisible();
+  await expect(statement).toContainText("Lease parties");
   await expect(statement).toContainText("Lease dates");
   await expect(statement).toContainText(formatDate(f.start));
   await expect(statement).toContainText("Move-out date");
@@ -4518,7 +4692,7 @@ test("deposit settlement corrections explain captured receipts and retain refund
   await expect(needsReview).toContainText("New receipts");
   await expect(needsReview).toContainText("USD 100.00");
   await page.getByRole("combobox", { name: "Next step" }).selectOption("ready_to_complete");
-  await expect(page.getByText("No deposit accounts match these filters.")).toBeVisible();
+  await expect(page.getByText("No security deposits match these filters.")).toBeVisible();
   await page.getByRole("combobox", { name: "Next step" }).selectOption("needs_review");
   await needsReview.getByRole("link", { name: "Review settlement correction" }).click();
   await expect(

@@ -216,6 +216,7 @@ class LeaseTerminationTests(unittest.TestCase):
             any(event.reason == "lease_renewal_decision_corrected" for event in history)
         )
 
+    @fast_backup_encryption()
     def test_late_continuous_renewal_and_actual_successor_move_out(self):
         _, command = self._exercise_renewal()
         original_id = self.lease["id"]
@@ -270,6 +271,39 @@ class LeaseTerminationTests(unittest.TestCase):
         )
         self.assertEqual(prior.ends_on, following.starts_on)
         self.assertEqual(following.ends_on, move_out.isoformat())
+        archive = Path(self.temp.name) / "renewal.epm-backup"
+        restored_root = Path(self.temp.name) / "restored-renewal"
+        passphrase = "a sufficiently long test passphrase"
+        backups = BackupService(
+            self.workspace,
+            AuditRecorder(self.audit),
+            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        )
+        backups.create_backup(passphrase, output_path=archive)
+        backups.restore(archive, passphrase, restored_root)
+        restored_database = restored_root / "database" / "property-management.sqlite"
+        validate_latest_schema(restored_database)
+        with sqlite3.connect(restored_database) as connection:
+            restored_intervals = connection.execute(
+                """
+                SELECT source_id, starts_on, ends_on FROM space_occupancy_periods
+                WHERE space_id = ? AND source_id IN (?, ?) AND occupancy_status = 'occupied'
+                AND record_state = 'valid' ORDER BY starts_on
+                """,
+                (self.space_id, original_id, successor_id),
+            ).fetchall()
+            self.assertEqual(
+                restored_intervals,
+                [
+                    (original_id, prior.starts_on, prior.ends_on),
+                    (successor_id, following.starts_on, following.ends_on),
+                ],
+            )
+            receipt = connection.execute(
+                "SELECT response_json FROM lease_command_operations WHERE id = ?",
+                (result["operationId"],),
+            ).fetchone()
+            self.assertEqual(json.loads(receipt[0]), result)
 
     def test_renewal_after_recorded_vacancy_creates_a_new_occupancy_period(self):
         _, command = self._exercise_renewal()
@@ -1759,6 +1793,48 @@ class LeaseTerminationTests(unittest.TestCase):
         self.assertEqual(updated["contractEndsOn"], new_end.isoformat())
         self.assertEqual(updated["terms"][0]["endsOn"], new_end.isoformat())
 
+    def test_draft_dates_and_participants_commit_together_and_replay(self):
+        draft = self._new_draft(starts_on=date.today() + timedelta(days=1))
+        participant = draft["participants"][0]
+        start = (date.fromisoformat(draft["contractStartsOn"]) + timedelta(days=7)).isoformat()
+        end = (date.fromisoformat(start) + timedelta(days=365)).isoformat()
+        dates = {
+            "contract_starts_on": start,
+            "contract_ends_on": end,
+            "occupancy_starts_on": start,
+        }
+        revision = draft["leaseRevision"]
+        key = str(uuid4())
+        with self.assertRaises(LeaseError):
+            self.service.patch(
+                draft["id"],
+                LeasePatchCommand(**dates, supplied_fields=frozenset(dates)),
+                expected_revision=revision,
+                idempotency_key=key,
+            )
+        self.assertEqual(self.service.get(draft["id"])["leaseRevision"], revision)
+        command = LeasePatchCommand(
+            **dates,
+            supplied_fields=frozenset(dates),
+            participant_dates=(
+                {"participantId": participant["id"], "startsOn": start, "endsOn": end},
+            ),
+        )
+        result = self.service.patch(
+            draft["id"], command, expected_revision=revision, idempotency_key=key
+        )
+        self.assertEqual(result["leaseRevision"], revision + 1)
+        self.assertEqual(result["terms"][0]["id"], draft["terms"][0]["id"])
+        self.assertEqual(result["terms"][0]["effectiveOn"], start)
+        self.assertEqual(result["participants"][0]["id"], participant["id"])
+        self.assertEqual(result["participants"][0]["endsOn"], end)
+        self.assertEqual(
+            self.service.patch(
+                draft["id"], command, expected_revision=revision, idempotency_key=key
+            ),
+            result,
+        )
+
     def test_contract_and_renewal_due_filters_are_available(self) -> None:
         today = date.today()
         due = today + timedelta(days=10)
@@ -2315,6 +2391,134 @@ class LeaseTerminationTests(unittest.TestCase):
             )
             self.assertEqual(blocked.status_code, 409)
             self.assertIn("rent expectations", blocked.text)
+
+    def test_execution_allows_multiple_primary_tenants_or_co_tenant_only_and_rejects_guarantor_only(
+        self,
+    ) -> None:
+        today = date.today()
+        second_tenant = self.tenants.create(
+            TenantCreateCommand(
+                "individual",
+                "Co-Signer Tenant",
+                official_ids=(
+                    {"document_type": "passport", "issuing_country": "US", "last_four": "9999"},
+                ),
+            ),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )["id"]
+
+        # Two spaces so we can execute two independent leases cleanly.
+        prop_a = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Maple Duplex A",
+                "100 Maple St",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_a = self.portfolio.get_property(prop_a.id)["spaces"][0]["id"]
+        prop_b = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Maple Duplex B",
+                "102 Maple St",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_b = self.portfolio.get_property(prop_b.id)["spaces"][0]["id"]
+
+        # 1. Guarantor-only draft is still blocked at execution.
+        guarantor_only = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_a,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (ParticipantCommand(self.tenant_id, "guarantor"),),
+            ),
+        )
+        readiness = self.service.action_readiness(guarantor_only["id"])
+        self.assertEqual(
+            [issue["message"] for issue in readiness["signingIssues"]],
+            ["Execution requires at least one active tenant."],
+        )
+        with self.assertRaises(LeaseError):
+            lease_command(
+                self.service,
+                "execute",
+                guarantor_only["id"],
+                executed_on=today,
+                confirmed=True,
+                expected_revision=self.portfolio.get_space_status(space_a)["revision"],
+            )
+
+        # 2. Multiple primary tenants on a residential lease can execute.
+        multi_primary = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_a,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (
+                    ParticipantCommand(self.tenant_id, "primary_tenant"),
+                    ParticipantCommand(second_tenant, "primary_tenant"),
+                ),
+            ),
+        )
+        executed_multi = lease_command(
+            self.service,
+            "execute",
+            multi_primary["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_a)["revision"],
+        )
+        self.assertEqual(executed_multi["status"], "executed")
+
+        # 3. Co-tenant-only residential lease can execute and resolves primaryPartyId in directory.
+        co_tenant_only = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_b,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (ParticipantCommand(second_tenant, "co_tenant"),),
+            ),
+        )
+        executed_co = lease_command(
+            self.service,
+            "execute",
+            co_tenant_only["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_b)["revision"],
+        )
+        self.assertEqual(executed_co["status"], "executed")
+        directory = self.service.directory_page(identity=("test",), space_id=space_b)["items"]
+        self.assertEqual(directory[0]["primaryPartyId"], second_tenant)
 
 
 if __name__ == "__main__":

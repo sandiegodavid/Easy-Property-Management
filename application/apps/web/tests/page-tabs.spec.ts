@@ -62,7 +62,7 @@ test("page navigation shares Property Detail tab styling and scrolls within narr
           path: `/properties/${property.id}/overview`,
           nav: "property sections",
           active: "Overview",
-          next: "Property setup",
+          next: "Conversations",
         },
         {
           path: `/owners/${ownerId}/overview`,
@@ -70,13 +70,18 @@ test("page navigation shares Property Detail tab styling and scrolls within narr
           active: "Overview",
           next: "Money",
         },
-        { path: "/money", nav: "Money views", active: "Rent", next: "Reporting" },
-        { path: "/tasks", nav: "Work views", active: "Tasks", next: "Conversations" },
+        { path: "/money", nav: "Money views", active: "Rent", next: "Reports" },
+        {
+          path: "/maintenance",
+          nav: "Maintenance views",
+          active: "Issues",
+          next: "Owner concerns",
+        },
         {
           path: "/conversations?intake=true",
-          nav: "Source views",
+          nav: "Conversation views",
           active: "Retained sources",
-          next: "Recorded conversations",
+          next: "Conversations",
         },
       ]) {
         await page.goto(view.path);
@@ -92,7 +97,10 @@ test("page navigation shares Property Detail tab styling and scrolls within narr
         await active.focus();
         await expect(active).toHaveCSS("outline-style", "solid");
         await expect(active).toHaveCSS("outline-width", "3px");
-        expect(await nav.evaluate((element) => getComputedStyle(element).flexWrap)).toBe("nowrap");
+        if (view.nav === "property sections")
+          expect(await nav.evaluate((element) => getComputedStyle(element).flexWrap)).toBe(
+            "nowrap",
+          );
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
         ).toBe(true);
@@ -106,13 +114,7 @@ test("page navigation shares Property Detail tab styling and scrolls within narr
           expect(await nav.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
         }
         await next.click();
-        const destination =
-          view.nav === "Source views"
-            ? page.getByRole("navigation", { name: "Work views", exact: true })
-            : nav;
-        await expect(destination.locator('[aria-current="page"]')).toHaveText(
-          view.next === "Recorded conversations" ? "Conversations" : view.next,
-        );
+        await expect(nav.locator('[aria-current="page"]')).toHaveText(view.next);
       }
     }
   }

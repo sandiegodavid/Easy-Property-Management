@@ -310,6 +310,8 @@ def _unbound_command_state(references, connection, value, payload):
         "provider.create",
         "finance.expense.create",
         "finance.deposit_account.create",
+        "finance.deposit_receipt.create_for_lease",
+        "finance.deposit_settlement.create_for_lease",
         "owner_rent_report.create",
     }:
         state = references.commands[value["form_key"]].reader.creation_state(connection, payload)
@@ -342,7 +344,12 @@ def command_lifecycle(binding, status):
     if binding.family == "intake":
         return status in ({"ready", "failed"} if binding.action == "correct" else {"ready"})
     if binding.family == "finance":
-        return status in {"executed", "ended", "terminated"}
+        allowed = (
+            {"draft", "executed", "ended", "terminated"}
+            if binding.action in {"create_late_fee_policy", "void_late_fee_policy"}
+            else {"executed", "ended", "terminated"}
+        )
+        return status in allowed
     if binding.family in {"expense", "deposit"}:
         return status == "active"
     if binding.family == "expense_category":
@@ -373,6 +380,7 @@ def command_lifecycle(binding, status):
         ("maintenance_issue", "correct_reporter"): {"open", "in_progress", "resolved", "cancelled"},
         ("lease", "patch"): {"draft"},
         ("lease", "replace_initial_term"): {"draft"},
+        ("lease", "record_operating_note"): {"executed"},
         ("lease", "add_participant"): {"draft"},
         ("lease", "update_participant"): {"draft"},
         ("lease", "remove_participant"): {"draft"},

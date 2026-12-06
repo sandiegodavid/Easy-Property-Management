@@ -42,30 +42,31 @@ from app.modules.portfolio.infrastructure.location_relations import SQLitePortfo
 from app.modules.tasks.infrastructure.attention_reader import SQLiteTaskAttentionReader
 
 
+def compose_task_locations():
+    locations = SQLitePortfolioLocationRelations()
+    leases = SQLiteLeaseLocationRelation(locations)
+    issues = SQLiteIssueTaskLocations(locations)
+    concerns = SQLiteConcernTaskLocations(locations)
+    finance = SQLiteFinanceTaskLocations(leases)
+    references = HomeTaskRelations(locations, leases, issues, concerns, additional=(finance,))
+    return HomeTaskRelations(
+        locations,
+        leases,
+        issues,
+        concerns,
+        additional=(finance, SQLiteCommunicationTaskLocations(references)),
+    )
+
+
 def compose_home_sources():
     locations = SQLitePortfolioLocationRelations()
     leases = SQLiteLeaseLocationRelation(locations)
     portfolio = SQLitePortfolioAttentionReader()
-    issue_locations, concern_locations = (
-        SQLiteIssueTaskLocations(locations),
-        SQLiteConcernTaskLocations(locations),
-    )
-    finance_locations = SQLiteFinanceTaskLocations(leases)
     portfolio_context = SQLitePortfolioContextReader()
     lease_context = SQLiteLeaseContextReader(portfolio_context)
     check_titles = SQLitePrepaidCheckReminderTitles(lease_context, portfolio_context)
-    references = HomeTaskRelations(
-        locations, leases, issue_locations, concern_locations, additional=(finance_locations,)
-    )
     tasks = SQLiteTaskAttentionReader(
-        HomeTaskRelations(
-            locations,
-            leases,
-            issue_locations,
-            concern_locations,
-            additional=(finance_locations, SQLiteCommunicationTaskLocations(references)),
-        ),
-        related_titles={"prepaid_check": check_titles.titles},
+        compose_task_locations(), related_titles={"prepaid_check": check_titles.titles}
     )
     issues = SQLiteMaintenanceAttentionReader(locations, tasks)
     concerns = SQLiteOwnerConcernAttentionReader(locations, tasks)

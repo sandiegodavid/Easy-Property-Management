@@ -44,6 +44,7 @@ from app.modules.portfolio.application.service import (
     PortfolioNotFoundError,
     PortfolioService,
     PropertyCreateCommand,
+    PropertyDuplicateReview,
     SpaceClassificationCommand,
     SpaceCreateCommand,
 )
@@ -93,6 +94,7 @@ class OwnershipRequest(ContractModel):
 
 
 class PropertyCreateRequest(InventoryRequest):
+    duplicateReviewToken: str | None = Field(None, max_length=64)
     timeZone: str | None = Field(None, min_length=1, max_length=100)
     expectedPropertyRevision: StrictInt = Field(ge=0, le=0)
     displayName: str = Field(min_length=1, max_length=240)
@@ -203,6 +205,9 @@ class PropertyPatchRequest(InventoryRequest):
 class OwnershipReplaceRequest(InventoryRequest):
     effectiveOn: date
     ownerships: list[OwnershipRequest] = Field(min_length=1)
+    scheduledFrom: date | None = None
+    scheduleAction: Literal["reschedule", "cancel"] | None = None
+    confirmed: StrictBool | None = None
 
 
 class ConfirmationRequest(ContractModel):
@@ -265,6 +270,20 @@ class OwnershipResponse(ContractModel):
     sharePercent: Decimal | None = Field(gt=0, le=100, max_digits=5, decimal_places=2)
 
 
+class PropertyArchiveRental(ContractModel):
+    id: UUID
+    displayName: str
+    status: Literal["active", "archived"]
+    restoresWithProperty: bool
+    blockers: list[str]
+    signedLeaseIds: list[UUID]
+
+
+class PropertyArchiveReadiness(ContractModel):
+    blockers: list[str]
+    rentals: list[PropertyArchiveRental]
+
+
 class PropertyResponse(ContractModel):
     propertyRevision: StrictInt = Field(ge=1)
     id: UUID
@@ -285,6 +304,8 @@ class PropertyResponse(ContractModel):
     inventoryLayout: Literal["single_space", "whole_office", "office_suites"]
     ownershipContext: Literal["self_owned", "managed_for_owner", "mixed"]
     ownerships: list[OwnershipResponse]
+    archiveReadiness: PropertyArchiveReadiness | None = None
+    ownershipTimeline: list[OwnershipResponse] | None = None
     spaces: list[SpaceStatusResponse]
     statusSummary: PropertyStatusSummaryResponse
     asOf: AwareDatetime
@@ -386,6 +407,17 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
                     **{key: value for key, value in detail.items() if key != "message"},
                 ) from error
             raise domain_problem(error, status_code=409, code=error.code) from error
+        except PropertyDuplicateReview as error:
+            raise domain_problem(
+                error,
+                status_code=400,
+                code="portfolio_duplicate_review",
+                reviewToken=error.token,
+                candidates=[
+                    {"id": item.id, "displayName": item.display_name, "status": item.status}
+                    for item in error.candidates[:10]
+                ],
+            ) from error
         except PortfolioError as error:
             raise domain_problem(error, status_code=400, code="portfolio_validation") from error
         except PartyValidationError as error:
@@ -408,6 +440,7 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
                 _create(data),
                 expected_revision=data.expectedPropertyRevision,
                 idempotency_key=data.idempotencyKey,
+                duplicate_review_token=data.duplicateReviewToken,
             )
         )
 
@@ -444,9 +477,19 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
         response_model=PropertyResponse,
         operation_id="getPortfolioProperty",
     )
-    def get_property(property_id: UUID):
+    def get_property(
+        property_id: UUID,
+        includeOwnershipTimeline: bool = False,
+        includeArchiveReadiness: bool = False,
+    ):
         require_ready()
-        return invoke(lambda: service.get_property(str(property_id)))
+        return invoke(
+            lambda: service.get_property(
+                str(property_id),
+                include_ownership_timeline=includeOwnershipTimeline,
+                include_archive_readiness=includeArchiveReadiness,
+            )
+        )
 
     @router.get(
         "/api/portfolio/status-summary",
@@ -527,6 +570,9 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
                 str(property_id),
                 _ownerships(data.ownerships),
                 data.effectiveOn.isoformat(),
+                schedule_from=data.scheduledFrom.isoformat() if data.scheduledFrom else None,
+                schedule_action=data.scheduleAction,
+                confirmed=data.confirmed,
                 expected_revision=data.expectedPropertyRevision,
                 idempotency_key=data.idempotencyKey,
             )

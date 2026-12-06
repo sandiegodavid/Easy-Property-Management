@@ -197,7 +197,7 @@ def calculate_late_fee_preview(
             "periodStartsOn": expectation.period_starts_on,
             "periodEndsOn": expectation.period_ends_on,
             "dueOn": expectation.due_on,
-            "isProrated": bool(expectation.is_prorated),
+            "isProrated": bool(expectation.is_partial_period),
             "expectedAmountMinor": expectation.expected_amount_minor,
             "policyVersionId": policy.id if policy else None,
             "policyVersionNumber": policy.version_number if policy else None,
@@ -241,7 +241,7 @@ def calculate_late_fee_preview(
         )
         return _result(eligibility_status="no_applicable_policy")
 
-    if expectation.is_prorated and not policy.applies_to_prorated_periods:
+    if expectation.is_partial_period and not policy.applies_to_prorated_periods:
         steps.append(
             CalculationStep(
                 step_code="proration_check",

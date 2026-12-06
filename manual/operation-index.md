@@ -192,7 +192,7 @@ Use this index for uncommon actions. Action names below are checked against the 
 - Create deposit account
 - Record deposit receipt
 - Void deposit receipt
-- Prepare deposit settlement
+- Prepare deposit settlement, including a replacement draft with selected items from the original
 - Edit deposit settlement
 - Approve deposit settlement
 - Complete deposit settlement

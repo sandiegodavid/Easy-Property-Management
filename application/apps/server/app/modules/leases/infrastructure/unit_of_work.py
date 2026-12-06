@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, case, func, or_, select, tuple_
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.application.recorder import AuditRecorder
+from dataclasses import replace
+
 from app.modules.inspections.application.ports import InspectionContextReader
 from app.modules.leases.application.ports import (
     LeaseConflictError,
@@ -22,9 +24,11 @@ from app.modules.leases.application.ports import (
 )
 from app.modules.leases.domain.models import (
     Lease,
+    LeaseOperatingNote,
     LeaseParticipant,
     LeaseRenewalOption,
     LeaseTerm,
+    LeaseTermRecurringCharge,
     LeaseTerminationCase,
     LeaseTerminationProposal,
 )
@@ -32,11 +36,13 @@ from app.modules.leases.infrastructure.review_dates import lease_review_date
 from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseCommandOperationModel,
     LeaseModel,
+    LeaseOperatingNoteModel,
     LeaseParticipantModel,
     LeaseRenewalOptionModel,
     LeaseTerminationCaseModel,
     LeaseTerminationProposalModel,
     LeaseTermModel,
+    LeaseTermRecurringChargeModel,
 )
 from app.modules.portfolio.application.ports import PortfolioConflictError
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -165,14 +171,28 @@ class SQLiteLeaseUnitOfWork:
                 select(participant.tenant_party_id)
                 .where(
                     participant.lease_id == model.id,
-                    participant.participant_role.in_(("primary_tenant", "business_signatory")),
+                    participant.participant_role.in_(
+                        ("primary_tenant", "business_signatory", "co_tenant")
+                    ),
                     participant.starts_on <= model.occupancy_starts_on,
                     or_(
                         participant.ends_on.is_(None),
                         participant.ends_on > model.occupancy_starts_on,
                     ),
                 )
-                .order_by(participant.starts_on, participant.id)
+                .order_by(
+                    case(
+                        (
+                            participant.participant_role.in_(
+                                ("primary_tenant", "business_signatory")
+                            ),
+                            0,
+                        ),
+                        else_=1,
+                    ),
+                    participant.starts_on,
+                    participant.id,
+                )
                 .limit(1)
                 .scalar_subquery()
             )
@@ -429,12 +449,15 @@ class _Transaction:
         return self.tenant_profiles.without_official_id(self.connection, party_ids)
 
     def terms(self, lease_id):
-        return _mapped_many(
+        return _attach_recurring_charges(
             self.connection,
-            LeaseTermModel,
-            LeaseTerm,
-            LeaseTermModel.lease_id == lease_id,
-            LeaseTermModel.effective_on,
+            _mapped_many(
+                self.connection,
+                LeaseTermModel,
+                LeaseTerm,
+                LeaseTermModel.lease_id == lease_id,
+                LeaseTermModel.effective_on,
+            ),
         )
 
     def participants(self, lease_id):
@@ -499,10 +522,10 @@ class _Transaction:
             return False
         return self.finance_activity_reader.has_active_financial_activity(self.connection, lease_id)
 
-    def has_move_out_financial_dependencies(self, lease_id):
+    def move_out_financial_dependencies(self, lease_id):
         if self.finance_activity_reader is None:
-            return False
-        return self.finance_activity_reader.has_move_out_financial_dependencies(
+            return []
+        return self.finance_activity_reader.move_out_financial_dependencies(
             self.connection, lease_id
         )
 
@@ -510,6 +533,44 @@ class _Transaction:
         if self.finance_activity_reader is None:
             return False
         return self.finance_activity_reader.has_rent_expectations(self.connection, lease_id)
+
+    def operating_note(self, note_id):
+        return _mapped(self.connection, LeaseOperatingNoteModel, note_id, LeaseOperatingNote)
+
+    def operating_notes(self, lease_id, *, before, limit):
+        model = LeaseOperatingNoteModel
+        later = model.__table__.alias("correction")
+        superseded = select(later.c.id).where(later.c.supersedes_id == model.id).exists()
+        query = select(model.__table__, superseded.label("superseded")).where(
+            model.lease_id == lease_id
+        )
+        if before is not None:
+            query = query.where(tuple_(model.recorded_at, model.id) < before)
+        rows = self.connection.execute(
+            query.order_by(model.recorded_at.desc(), model.id.desc()).limit(limit)
+        ).mappings()
+        return [
+            {
+                **LeaseOperatingNote(
+                    **{key: value for key, value in row.items() if key != "superseded"}
+                ).to_dict(),
+                "superseded": bool(row["superseded"]),
+            }
+            for row in rows
+        ]
+
+    def operating_note_superseded(self, note_id):
+        return (
+            self.connection.execute(
+                select(LeaseOperatingNoteModel.id).where(
+                    LeaseOperatingNoteModel.supersedes_id == note_id
+                )
+            ).first()
+            is not None
+        )
+
+    def insert_operating_note(self, note):
+        self.connection.execute(LeaseOperatingNoteModel.__table__.insert().values(**note.__dict__))
 
     def insert_lease(self, item):
         self.connection.execute(LeaseModel.__table__.insert().values(**item.__dict__))
@@ -520,16 +581,45 @@ class _Transaction:
         )
 
     def insert_term(self, item):
-        self.connection.execute(LeaseTermModel.__table__.insert().values(**item.__dict__))
+        values = {k: v for k, v in item.__dict__.items() if k != "recurring_charges"}
+        self.connection.execute(LeaseTermModel.__table__.insert().values(**values))
+        for charge in item.recurring_charges:
+            self.connection.execute(
+                LeaseTermRecurringChargeModel.__table__.insert().values(
+                    **{**charge.__dict__, "prorate": int(bool(charge.prorate))}
+                )
+            )
 
     def replace_term(self, item):
+        values = {k: v for k, v in item.__dict__.items() if k != "recurring_charges"}
         self.connection.execute(
-            LeaseTermModel.__table__.update()
-            .where(LeaseTermModel.id == item.id)
-            .values(**item.__dict__)
+            LeaseTermModel.__table__.update().where(LeaseTermModel.id == item.id).values(**values)
         )
+        self.connection.execute(
+            LeaseTermRecurringChargeModel.__table__.delete().where(
+                LeaseTermRecurringChargeModel.lease_term_id == item.id
+            )
+        )
+        for charge in item.recurring_charges:
+            self.connection.execute(
+                LeaseTermRecurringChargeModel.__table__.insert().values(
+                    **{**charge.__dict__, "prorate": int(bool(charge.prorate))}
+                )
+            )
 
     def delete_terms(self, lease_id):
+        term_ids = [
+            row[0]
+            for row in self.connection.execute(
+                select(LeaseTermModel.id).where(LeaseTermModel.lease_id == lease_id)
+            )
+        ]
+        if term_ids:
+            self.connection.execute(
+                LeaseTermRecurringChargeModel.__table__.delete().where(
+                    LeaseTermRecurringChargeModel.lease_term_id.in_(term_ids)
+                )
+            )
         self.connection.execute(
             LeaseTermModel.__table__.delete().where(LeaseTermModel.lease_id == lease_id)
         )
@@ -605,6 +695,19 @@ class _Transaction:
         self.recorder.record_change(self.connection.connection.driver_connection, **change)
 
 
+class SQLiteLeaseRentalArchiveGuard:
+    def signed_leases(self, connection, space_ids: list[str]) -> dict[str, list[str]]:
+        rows = connection.execute(
+            select(LeaseModel.space_id, LeaseModel.id)
+            .where(LeaseModel.space_id.in_(space_ids), LeaseModel.status == "executed")
+            .order_by(LeaseModel.contract_starts_on, LeaseModel.id)
+        )
+        result: dict[str, list[str]] = {}
+        for space_id, lease_id in rows:
+            result.setdefault(space_id, []).append(lease_id)
+        return result
+
+
 class SQLiteLeaseParticipationGuard:
     def __init__(self, space_time_zones=None) -> None:
         self._space_time_zones = space_time_zones
@@ -672,13 +775,37 @@ def _view_record(session: Session, row: LeaseModel, *, file_link_reader=None):
     return _lease_snapshot(session.connection(), lease, file_link_reader=file_link_reader)
 
 
+def _attach_recurring_charges(connection, terms: list[LeaseTerm]) -> list[LeaseTerm]:
+    if not terms:
+        return terms
+    term_ids = [term.id for term in terms]
+    grouped: dict[str, list[LeaseTermRecurringCharge]] = {tid: [] for tid in term_ids}
+    rows = connection.execute(
+        LeaseTermRecurringChargeModel.__table__.select()
+        .where(LeaseTermRecurringChargeModel.lease_term_id.in_(term_ids))
+        .order_by(
+            LeaseTermRecurringChargeModel.lease_term_id,
+            LeaseTermRecurringChargeModel.sort_order,
+            LeaseTermRecurringChargeModel.id,
+        )
+    ).mappings()
+    for row in rows:
+        data = dict(row)
+        data["prorate"] = bool(data["prorate"])
+        grouped[data["lease_term_id"]].append(LeaseTermRecurringCharge(**data))
+    return [replace(term, recurring_charges=tuple(grouped.get(term.id, ()))) for term in terms]
+
+
 def _lease_snapshot(connection, lease: Lease, *, file_link_reader=None):
-    terms = _mapped_many(
+    terms = _attach_recurring_charges(
         connection,
-        LeaseTermModel,
-        LeaseTerm,
-        LeaseTermModel.lease_id == lease.id,
-        LeaseTermModel.effective_on,
+        _mapped_many(
+            connection,
+            LeaseTermModel,
+            LeaseTerm,
+            LeaseTermModel.lease_id == lease.id,
+            LeaseTermModel.effective_on,
+        ),
     )
     participants = _mapped_many(
         connection,

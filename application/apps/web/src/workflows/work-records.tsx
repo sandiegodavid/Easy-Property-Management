@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import type { components } from "@epm/contracts/generated";
+import { useEffect, useRef, useState } from "react";
 import { findExpenseReplacement } from "./expense-form-values";
 
 import { ConcernNextStep } from "./concern-next-step";
@@ -7,8 +8,8 @@ import {
   LinkConcernConversation,
   UnlinkConcernConversation,
 } from "./concern-evidence";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useMutation, useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { CoverageLinks } from "../shared/coverage";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { ConversationDetail } from "../shared/source-detail";
@@ -24,8 +25,8 @@ import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, workflowUrl } from "./command";
 import { History, readResult } from "./reads";
-import { TaskOutcome } from "./task-controls";
-import { useRelatedRecordMeta } from "./task-related-record";
+import { TaskOutcome, taskDeadlineLabel } from "./task-controls";
+import { RelatedRecordMissing, useRelatedRecordMeta } from "./task-related-record";
 import { prepaidCheckNextStep } from "./check-context";
 import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
@@ -35,15 +36,6 @@ function humanWorkLabel(value: unknown) {
   return scalar(value)
     .replaceAll("_", " ")
     .replace(/^./, (letter) => letter.toUpperCase());
-}
-function taskDeadlineLabel(value: Record<string, unknown>) {
-  if (!value.dueAtUtc) return "No due date";
-  if (value.isAllDay && value.dueTimezone)
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: "long",
-      timeZone: scalar(value.dueTimezone),
-    }).format(new Date(scalar(value.dueAtUtc)));
-  return formatScheduledTime(scalar(value.dueAtUtc), scalar(value.dueTimezone, ""));
 }
 export async function loadWorkRecord(
   kind: WorkKind,
@@ -195,10 +187,18 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
       {result.isPending && <p role="status">Loading current record…</p>}
       {result.error && (
         <div role="alert">
-          <p>Current record unavailable: {result.error.message}</p>
-          {kind === "concern" && (
+          <p>
+            {value
+              ? "Could not refresh this record. Showing the last loaded details."
+              : `Current record unavailable: ${result.error.message}`}
+          </p>
+          {(kind === "concern" || kind === "communication" || kind === "task") && (
             <button type="button" onClick={() => void result.refetch()}>
-              Retry concern
+              {kind === "task"
+                ? "Retry task"
+                : kind === "communication"
+                  ? "Retry conversation"
+                  : "Retry concern"}
             </button>
           )}
         </div>
@@ -243,13 +243,11 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
           )}
           {kind === "task" && (
             <TaskDetailSections
+              key={id}
               id={id}
               value={value}
               active={!!active}
               reminderZone={reminderZone}
-              onMutated={() => {
-                void result.refetch();
-              }}
             />
           )}
           {kind === "communication" && (
@@ -325,13 +323,21 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     Retry owner concern options
                   </button>
                 )}
-                {value.status !== "superseded" && (
+                {scope.canWrite && value.status === "recorded" && (
                   <Link
                     className="button-link"
                     to={`/tasks?workflow=task.create&relatedEntityType=communication&relatedEntityId=${id}`}
                   >
                     Add follow-up task
                   </Link>
+                )}
+                {scope.canWrite && value.status === "draft" && (
+                  <DiscardConversationDraft
+                    key={id}
+                    id={id}
+                    revision={Number(value.revision)}
+                    onDiscarded={() => void result.refetch()}
+                  />
                 )}
               </section>
               {!!workChildren(value, "links").length && (
@@ -340,7 +346,23 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   <ul>
                     {workChildren(value, "links").map((item) => (
                       <li key={scalar(item.id)}>
-                        <RelatedLink kind={scalar(item.entityType)} id={scalar(item.entityId)} />
+                        <RelatedLink
+                          kind={scalar(item.entityType)}
+                          id={scalar(item.entityId)}
+                          renewalLeaseId={scalar(record(item.context).leaseId) || undefined}
+                          intakeLabel={
+                            record(item.context).sourceKind
+                              ? `${humanWorkLabel(record(item.context).sourceKind)} · ${formatHomeTime(scalar(record(item.context).occurredAtUtc))}`
+                              : undefined
+                          }
+                        />
+                        {!!record(item.context).supersededBySourceId && (
+                          <Link
+                            to={`/conversations?intake=true&source=${scalar(record(item.context).supersededBySourceId)}`}
+                          >
+                            View replacement source
+                          </Link>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -368,6 +390,25 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   </ul>
                 </section>
               )}
+              {!!workChildren(value, "earlierFollowUpTasks").length && (
+                <section
+                  className="conversation-related"
+                  aria-label="Follow-up tasks from earlier versions"
+                >
+                  <h3>Open follow-ups from earlier versions</h3>
+                  <ul>
+                    {workChildren(value, "earlierFollowUpTasks").map((task) => (
+                      <li key={scalar(task.id)}>
+                        <Link to={workUrl("task", scalar(task.id))}>{scalar(task.title)}</Link>
+                        {" · From "}
+                        <Link to={workUrl("communication", scalar(task.originConversationId))}>
+                          {scalar(task.originSubject)}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {(["supersedesCommunicationId", "supersededByCommunicationId"] as const).map(
                 (key) =>
                   value[key] && (
@@ -376,7 +417,9 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                         ? "Corrects an earlier record:"
                         : "Replaced by a corrected record:"}{" "}
                       <Link to={workUrl("communication", scalar(value[key]))}>
-                        Conversation history
+                        {key === "supersedesCommunicationId"
+                          ? "View previous version"
+                          : "View corrected conversation"}
                       </Link>
                     </p>
                   ),
@@ -666,12 +709,14 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                     Conversations
                   </h3>
                   <div className="lease-detail-actions">
-                    <Link
-                      className="button-link"
-                      to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
-                    >
-                      {kind === "concern" ? "Log conversation" : "Record linked conversation"}
-                    </Link>
+                    {scope.canWrite && (
+                      <Link
+                        className="button-link"
+                        to={`${workflowUrl("communication.create")}&entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
+                      >
+                        {kind === "concern" ? "Log conversation" : "Record linked conversation"}
+                      </Link>
+                    )}
                     <Link
                       className="button-link"
                       to={`/conversations?entityType=${kind === "issue" ? "maintenance_issue" : "owner_concern"}&entityId=${id}`}
@@ -1363,45 +1408,63 @@ function TaskDetailSections({
   value,
   active,
   reminderZone,
-  onMutated,
 }: {
   id: string;
   value: Record<string, unknown>;
   active: boolean;
   reminderZone: { timeZone?: string; pending: boolean; error?: unknown };
-  onMutated: () => void;
 }) {
   const { scope } = useWorkspace();
-  const revision = Number(value.revision ?? 0);
-  const transition = useMutation({
-    mutationFn: async (action: "start" | "reopen" | "clear_waiting") => {
-      const idempotencyKey = crypto.randomUUID();
-      if (action === "start") {
-        return readResult(
-          await api.POST("/api/tasks/{task_id}/start", {
-            params: { path: { task_id: id } },
-            body: { expectedRevision: revision, idempotencyKey },
-          }),
-        );
-      }
-      if (action === "reopen") {
-        return readResult(
-          await api.POST("/api/tasks/{task_id}/reopen", {
-            params: { path: { task_id: id } },
-            body: { expectedRevision: revision, idempotencyKey, confirmed: true },
-          }),
-        );
-      }
-      return readResult(
-        await api.POST("/api/tasks/{task_id}/waiting/clear", {
-          params: { path: { task_id: id } },
-          body: { expectedRevision: revision, idempotencyKey, confirmed: true },
+  const [params] = useSearchParams();
+  const anchor = params.get("reminder") ?? undefined;
+  const [selection, setSelection] = useState<{
+    anchor?: string;
+    view: "pending" | "history" | "all";
+  }>();
+  const view =
+    selection?.anchor === anchor && selection
+      ? selection.view
+      : anchor
+        ? "all"
+        : active
+          ? "pending"
+          : "history";
+  const [pagination, setPagination] = useState<{ key: string; pages: string[] }>();
+  const focusAnchor = selection?.anchor === anchor ? undefined : anchor;
+  const focusedReminder = useRef<string | undefined>(undefined);
+  const filterKey = `${view}:${focusAnchor ?? ""}`;
+  const pages = pagination?.key === filterKey ? pagination.pages : [];
+  const cursor = pages.at(-1) || undefined;
+  const reminders = useQuery({
+    queryKey: scope.key("task-reminders", id, view, cursor, focusAnchor),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/tasks/{task_id}/reminder-page", {
+          signal,
+          params: {
+            path: { task_id: id },
+            query: { view, cursor, anchor: pages.length ? undefined : focusAnchor },
+          },
         }),
-      );
-    },
-    onSuccess: onMutated,
+      ),
   });
-
+  useEffect(() => {
+    if (!focusAnchor) {
+      focusedReminder.current = undefined;
+      return;
+    }
+    if (
+      focusedReminder.current === focusAnchor ||
+      !reminders.data?.items.some((item) => item.id === focusAnchor)
+    )
+      return;
+    const item = document.getElementById(`task-reminder-${focusAnchor}`);
+    if (!item) return;
+    focusedReminder.current = focusAnchor;
+    item.focus({ preventScroll: true });
+    item.scrollIntoView({ block: "nearest" });
+  }, [focusAnchor, reminders.data]);
   return (
     <>
       <section className="record-detail-panel task-summary-panel" aria-label="Task details">
@@ -1425,32 +1488,21 @@ function TaskDetailSections({
           kind={scalar(value.relatedEntityType)}
           id={scalar(value.relatedEntityId)}
           showCheckReview={active}
+          unavailableFallback={scalar(value.relatedLabel)}
         />
         <TaskOutcome value={value} />
         <div className="task-primary-actions">
-          {active && value.status === "open" && (
-            <button
-              type="button"
-              className="action-button"
-              disabled={!scope.canWrite || transition.isPending}
-              onClick={() => transition.mutate("start")}
-            >
-              {transition.isPending && transition.variables === "start" ? "Starting…" : "Start"}
-            </button>
+          {scope.canWrite && (value.status === "open" || !active) && (
+            <CommandLinks
+              target={id}
+              asButtons
+              collapsible={false}
+              title="Task status actions"
+              labels={{ "task.start": "Start" }}
+              keys={active ? ["task.start"] : ["task.reopen"]}
+            />
           )}
-          {!active && (
-            <button
-              type="button"
-              className="action-button"
-              disabled={!scope.canWrite || transition.isPending}
-              onClick={() => transition.mutate("reopen")}
-            >
-              {transition.isPending && transition.variables === "reopen"
-                ? "Reopening…"
-                : "Reopen task"}
-            </button>
-          )}
-          {active && (
+          {active && scope.canWrite && (
             <CommandLinks
               target={id}
               asButtons
@@ -1464,15 +1516,32 @@ function TaskDetailSections({
               keys={["task.complete", "task.edit", "task.cancel"]}
             />
           )}
-          <TaskDeleteAction id={id} status={scalar(value.status, "")} />
+          {scope.canWrite &&
+            value.status === "open" &&
+            (reminders.isError ? (
+              <p>Delete is unavailable until reminder status can be checked.</p>
+            ) : reminders.data?.deleteBlocker === "active_reminders" ? (
+              <p>
+                Pending or acknowledged reminders prevent deletion. You can cancel this task to keep
+                its history.
+              </p>
+            ) : reminders.data?.deleteBlocker === null ? (
+              <CommandLinks
+                target={id}
+                asButtons
+                collapsible={false}
+                labels={{ "task.delete": "Delete" }}
+                keys={["task.delete"]}
+                title="Delete task"
+              />
+            ) : null)}
         </div>
-        {transition.error && <p role="alert">{transition.error.message}</p>}
       </section>
       {(active || !!value.isWaiting) && (
         <section className="child-record-card" aria-label="Waiting and follow-up">
           <header className="person-detail-section-heading">
             <h3>Waiting and follow-up</h3>
-            {active && (
+            {active && scope.canWrite && (
               <div className="task-primary-actions">
                 <CommandLinks
                   target={id}
@@ -1482,25 +1551,14 @@ function TaskDetailSections({
                   labels={{
                     "task.waiting.set": value.isWaiting ? "Update waiting" : "Mark as waiting",
                     "task.waiting.reschedule": "Reschedule follow-up",
+                    "task.waiting.clear": "Clear waiting",
                   }}
                   keys={
                     value.isWaiting
-                      ? ["task.waiting.set", "task.waiting.reschedule"]
+                      ? ["task.waiting.set", "task.waiting.reschedule", "task.waiting.clear"]
                       : ["task.waiting.set"]
                   }
                 />
-                {!!value.isWaiting && (
-                  <button
-                    type="button"
-                    className="action-button"
-                    disabled={!scope.canWrite || transition.isPending}
-                    onClick={() => transition.mutate("clear_waiting")}
-                  >
-                    {transition.isPending && transition.variables === "clear_waiting"
-                      ? "Clearing…"
-                      : "Clear waiting"}
-                  </button>
-                )}
               </div>
             )}
           </header>
@@ -1531,105 +1589,52 @@ function TaskDetailSections({
       )}
       <TaskReminders
         id={id}
-        revision={revision}
         active={active}
-        timeZone={reminderZone.pending || reminderZone.error ? undefined : reminderZone.timeZone}
-        pending={reminderZone.pending}
-        unavailable={!!reminderZone.error}
-        onMutated={onMutated}
+        timeZone={reminderZone.timeZone}
+        result={reminders}
+        view={view}
+        onView={(next) => {
+          setSelection({ anchor, view: next });
+          setPagination(undefined);
+        }}
+        page={pages.length + 1}
+        onPrevious={() => setPagination({ key: filterKey, pages: pages.slice(0, -1) })}
+        onNext={() => {
+          if (reminders.data?.nextCursor)
+            setPagination({ key: filterKey, pages: [...pages, reminders.data.nextCursor] });
+        }}
       />
     </>
   );
 }
-function TaskDeleteAction({ id, status }: { id: string; status: string }) {
-  const { scope } = useWorkspace();
-  const reminders = useQuery({
-    queryKey: scope.key("task-reminders", id),
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/tasks/{task_id}/reminders", {
-          signal,
-          params: { path: { task_id: id }, query: { limit: 100 } },
-        }),
-      ),
-  });
-  if (status !== "open") return null;
-  if (reminders.isPending || reminders.data?.some((item) => item.status !== "dismissed"))
-    return null;
-  return (
-    <CommandLinks
-      target={id}
-      asButtons
-      collapsible={false}
-      labels={{ "task.delete": "Delete" }}
-      keys={["task.delete"]}
-      title="Delete task"
-    />
-  );
-}
+
 function TaskReminders({
   id,
-  revision,
   active,
   timeZone,
-  pending,
-  unavailable,
-  onMutated,
+  result,
+  view,
+  onView,
+  page,
+  onPrevious,
+  onNext,
 }: {
   id: string;
-  revision: number;
   active: boolean;
   timeZone?: string;
-  pending: boolean;
-  unavailable: boolean;
-  onMutated: () => void;
+  result: UseQueryResult<components["schemas"]["TaskReminderPage"]>;
+  view: "pending" | "history" | "all";
+  onView: (view: "pending" | "history" | "all") => void;
+  page: number;
+  onPrevious: () => void;
+  onNext: () => void;
 }) {
   const { scope } = useWorkspace();
-  const result = useQuery({
-    queryKey: scope.key("task-reminders", id),
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/tasks/{task_id}/reminders", {
-          signal,
-          params: { path: { task_id: id }, query: { limit: 100 } },
-        }),
-      ),
-  });
-  const reminderAction = useMutation({
-    mutationFn: async ({
-      reminderId,
-      kind,
-    }: {
-      reminderId: string;
-      kind: "acknowledge" | "dismiss";
-    }) => {
-      const body = {
-        expectedRevision: revision,
-        idempotencyKey: crypto.randomUUID(),
-        confirmed: true,
-      };
-      return readResult(
-        kind === "acknowledge"
-          ? await api.POST("/api/tasks/{task_id}/reminders/{reminder_id}/acknowledge", {
-              params: { path: { task_id: id, reminder_id: reminderId } },
-              body,
-            })
-          : await api.POST("/api/tasks/{task_id}/reminders/{reminder_id}/dismiss", {
-              params: { path: { task_id: id, reminder_id: reminderId } },
-              body,
-            }),
-      );
-    },
-    onSuccess: () => {
-      void result.refetch();
-      onMutated();
-    },
-  });
   return (
     <section className="record-detail-block" aria-label="Task reminders" id="task-reminders">
       <header className="person-detail-section-heading">
         <h3>Reminders</h3>
-        {active && (
+        {active && scope.canWrite && (
           <CommandLinks
             target={id}
             asButtons
@@ -1640,25 +1645,48 @@ function TaskReminders({
           />
         )}
       </header>
-      {result.error && <p role="alert">Reminders unavailable: {result.error.message}</p>}
-      {reminderAction.error && <p role="alert">{reminderAction.error.message}</p>}
-      {result.isPending && <p role="status">Loading reminders…</p>}
-      {result.data?.length === 0 && <p>No reminders scheduled.</p>}
-      {result.data?.length === 100 && (
-        <p>Showing the first 100 reminders; this is not the complete history.</p>
+      <label>
+        Show reminders
+        <select value={view} onChange={(event) => onView(event.target.value as typeof view)}>
+          <option value="pending">Scheduled and due</option>
+          <option value="history">History</option>
+          <option value="all">All reminders</option>
+        </select>
+      </label>
+      {result.error && (
+        <div role="alert">
+          <p>
+            {result.data
+              ? "Could not refresh reminders. Showing the last loaded page."
+              : `Reminders unavailable: ${result.error.message}`}
+          </p>
+          <button type="button" onClick={() => void result.refetch()}>
+            Retry reminders
+          </button>
+        </div>
       )}
-      {result.data?.map((item) => (
-        <article className="child-record-card task-reminder-card" key={item.id}>
+      {result.isPending && <p role="status">Loading reminders…</p>}
+      {result.data?.items.length === 0 && (
+        <p>{view === "history" ? "No reminder history." : "No reminders scheduled."}</p>
+      )}
+      {result.data?.items.map((item) => (
+        <article
+          className="child-record-card task-reminder-card"
+          key={item.id}
+          id={`task-reminder-${item.id}`}
+          tabIndex={-1}
+        >
           <header className="child-record-heading">
             <h4>
-              Reminder ·{" "}
-              {pending
-                ? "Loading property time…"
-                : unavailable
-                  ? "Property time unavailable"
-                  : formatScheduledTime(item.remindAtUtc, timeZone)}
+              Reminder · {formatScheduledTime(item.remindAtUtc, item.reminderTimeZone ?? timeZone)}
             </h4>
-            <span className="record-pill">{humanWorkLabel(item.status)}</span>
+            <span className="record-pill">
+              {item.status !== "pending"
+                ? humanWorkLabel(item.status)
+                : Date.parse(item.remindAtUtc) <= Date.parse(result.data.asOf)
+                  ? "Due"
+                  : "Scheduled"}
+            </span>
           </header>
           {(item.acknowledgedAtUtc || item.dismissedAtUtc) && (
             <ReadableFacts
@@ -1674,28 +1702,37 @@ function TaskReminders({
               ]}
             />
           )}
-          {active && item.status === "pending" && (
-            <div className="task-primary-actions">
-              <button
-                type="button"
-                className="action-button"
-                disabled={!scope.canWrite || reminderAction.isPending}
-                onClick={() => reminderAction.mutate({ reminderId: item.id, kind: "acknowledge" })}
-              >
-                Acknowledge
-              </button>
-              <button
-                type="button"
-                className="action-button"
-                disabled={!scope.canWrite || reminderAction.isPending}
-                onClick={() => reminderAction.mutate({ reminderId: item.id, kind: "dismiss" })}
-              >
-                Dismiss
-              </button>
-            </div>
+          {active && scope.canWrite && item.status === "pending" && (
+            <CommandLinks
+              target={id}
+              child={item.id}
+              asButtons
+              collapsible={false}
+              title="Reminder actions"
+              labels={{
+                "task.reminder.acknowledge": "Acknowledge",
+                "task.reminder.dismiss": "Dismiss",
+              }}
+              keys={["task.reminder.acknowledge", "task.reminder.dismiss"]}
+            />
           )}
         </article>
       ))}
+      {(page > 1 || result.data?.nextCursor) && (
+        <nav className="task-page-actions" aria-label="Reminder pages">
+          {page > 1 && (
+            <button type="button" onClick={onPrevious}>
+              Previous reminder page
+            </button>
+          )}
+          <span>Page {page}</span>
+          {result.data?.nextCursor && (
+            <button type="button" onClick={onNext}>
+              Next reminder page
+            </button>
+          )}
+        </nav>
+      )}
     </section>
   );
 }
@@ -1726,16 +1763,66 @@ function EvidenceLinks({ items, issueId }: { items: Record<string, unknown>[]; i
     </section>
   );
 }
+function DiscardConversationDraft({
+  id,
+  revision,
+  onDiscarded,
+}: {
+  id: string;
+  revision: number;
+  onDiscarded: () => void;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const attempt = useRef<{ expectedRevision: number; idempotencyKey: string } | null>(null);
+  const discard = useMutation({
+    mutationFn: async () => {
+      const body = (attempt.current ??= {
+        expectedRevision: revision,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      return readResult(
+        await api.POST("/api/communications/{communication_id}/discard", {
+          params: { path: { communication_id: id } },
+          body,
+        }),
+      );
+    },
+    onSuccess: onDiscarded,
+  });
+  return confirm ? (
+    <div className="space-archive-notice">
+      <p>Discard this conversation draft? Its notes will no longer be editable.</p>
+      {discard.error && <p role="alert">{discard.error.message}</p>}
+      <button type="button" disabled={discard.isPending} onClick={() => discard.mutate()}>
+        Confirm discard
+      </button>{" "}
+      <button type="button" disabled={discard.isPending} onClick={() => setConfirm(false)}>
+        Keep draft
+      </button>
+    </div>
+  ) : (
+    <button type="button" onClick={() => setConfirm(true)}>
+      Discard draft
+    </button>
+  );
+}
+
 function RelatedLink({
   kind,
   id,
   showCheckReview = false,
+  renewalLeaseId,
+  intakeLabel,
+  unavailableFallback,
 }: {
   kind: string;
   id: string;
   showCheckReview?: boolean;
+  renewalLeaseId?: string;
+  intakeLabel?: string;
+  unavailableFallback?: string;
 }) {
-  const meta = useRelatedRecordMeta(kind, id);
+  const meta = useRelatedRecordMeta(kind, id, renewalLeaseId);
   if (!id) return null;
   const fallbackUrl =
     kind === "maintenance_issue"
@@ -1767,9 +1854,22 @@ function RelatedLink({
                               : null;
   const url = meta.data?.url ?? fallbackUrl;
   const kindLabel = kind.replaceAll("_", " ");
-  const displayName = meta.data?.label;
+  const displayName = intakeLabel ?? meta.data?.label;
   const leaseId = meta.data?.leaseId;
   const check = meta.data?.check;
+  if (meta.error instanceof RelatedRecordMissing && unavailableFallback !== undefined) {
+    return <p role="status">{unavailableFallback || "Related record"} could not be found.</p>;
+  }
+  if (meta.isError && unavailableFallback !== undefined && kind !== "prepaid_check") {
+    return (
+      <p role="status">
+        {unavailableFallback || "Related record"} is unavailable.{" "}
+        <button type="button" onClick={() => void meta.refetch()}>
+          Retry related record
+        </button>
+      </p>
+    );
+  }
   return url ? (
     <>
       {showCheckReview && check?.reminderReviewTitle && <p>{prepaidCheckNextStep(check)}</p>}
@@ -1782,7 +1882,11 @@ function RelatedLink({
         </p>
       )}
       <p>
-        Related {kindLabel}: <Link to={url}>{displayName ?? `View ${kindLabel}`}</Link>
+        Related {kindLabel}:{" "}
+        <Link id={`related-${kind}-${id}`} data-restore-record-focus to={url}>
+          {displayName ?? `View ${kindLabel}`}
+        </Link>
+        {meta.data?.archived && <span className="record-pill">Archived</span>}
         {leaseId && (
           <>
             {" · "}
@@ -1793,7 +1897,7 @@ function RelatedLink({
     </>
   ) : (
     <p>
-      Related {kindLabel}: {displayName ?? id}
+      Related {kindLabel}: {displayName ?? "Record unavailable"}
     </p>
   );
 }

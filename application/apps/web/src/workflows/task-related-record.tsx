@@ -42,11 +42,22 @@ interface RelatedOption {
   detail?: string;
 }
 
-export function useRelatedRecordMeta(entityType: string, entityId: string) {
+export class RelatedRecordMissing extends Error {}
+
+function readRelatedRecord<T>(response: { data?: T; error?: unknown; response: Response }): T {
+  if (response.response.status === 404) throw new RelatedRecordMissing();
+  return readResult(response);
+}
+
+export function useRelatedRecordMeta(
+  entityType: string,
+  entityId: string,
+  renewalLeaseId?: string,
+) {
   const { scope } = useWorkspace();
   const enabled = Boolean(entityType && entityId);
   return useQuery({
-    queryKey: scope.key("related-record-meta", entityType, entityId),
+    queryKey: scope.key("related-record-meta", entityType, entityId, renewalLeaseId),
     enabled,
     queryFn: async ({
       signal,
@@ -54,11 +65,12 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
       label: string;
       url: string | null;
       leaseId?: string | null;
+      archived?: boolean;
       check?: components["schemas"]["PrepaidCheckDetailResponse"];
     }> => {
       switch (entityType) {
         case "property": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/properties/{property_id}", {
               signal,
               params: { path: { property_id: entityId } },
@@ -66,11 +78,30 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           );
           return {
             label: item.displayName || "Property",
+            archived: Boolean(item.archivedAt),
             url: `/properties/${entityId}/overview`,
           };
         }
+        case "space": {
+          const item = readRelatedRecord(
+            await api.GET("/api/spaces/{space_id}/status", {
+              signal,
+              params: { path: { space_id: entityId } },
+            }),
+          );
+          return {
+            label: item.displayName,
+            archived: Boolean(item.archivedAt),
+            url: `/properties/${item.propertyId}/units#rental-${entityId}`,
+          };
+        }
+        case "renewal_option":
+          return {
+            label: "Renewal option",
+            url: renewalLeaseId ? `/leases/${renewalLeaseId}#lease-renewal-${entityId}` : null,
+          };
         case "lease": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/leases/{lease_id}", {
               signal,
               params: { path: { lease_id: entityId } },
@@ -80,14 +111,14 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           let spaceName = "";
           if (item.spaceId) {
             try {
-              const space = readResult(
+              const space = readRelatedRecord(
                 await api.GET("/api/spaces/{space_id}/status", {
                   signal,
                   params: { path: { space_id: item.spaceId } },
                 }),
               );
               spaceName = space.displayName;
-              const prop = readResult(
+              const prop = readRelatedRecord(
                 await api.GET("/api/properties/{property_id}", {
                   signal,
                   params: { path: { property_id: space.propertyId } },
@@ -104,7 +135,7 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           return { label, url: `/leases/${entityId}` };
         }
         case "party": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/parties/{party_id}", {
               signal,
               params: { path: { party_id: entityId } },
@@ -112,12 +143,13 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           );
           const rec = record(item);
           return {
-            label: scalar(rec.displayName, "Person / Party"),
+            label: scalar(rec.displayName, "Person or organization"),
+            archived: Boolean(rec.archivedAt),
             url: `/parties?identity=${entityId}`,
           };
         }
         case "maintenance_issue": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/maintenance-issues/{issue_id}", {
               signal,
               params: { path: { issue_id: entityId } },
@@ -129,7 +161,7 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           };
         }
         case "owner_concern": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/owner-concerns/{concern_id}", {
               signal,
               params: { path: { concern_id: entityId } },
@@ -141,7 +173,7 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           };
         }
         case "task": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/tasks/{task_id}", {
               signal,
               params: { path: { task_id: entityId } },
@@ -153,7 +185,7 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           };
         }
         case "prepaid_check": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/prepaid-checks/{check_id}", {
               signal,
               params: { path: { check_id: entityId } },
@@ -169,33 +201,33 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
           };
         }
         case "rent_expectation": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/rent-expectations/{expectation_id}", {
               signal,
               params: { path: { expectation_id: entityId } },
             }),
           );
           return {
-            label: "Rent due",
+            label: `Rent period · ${formatDate(item.periodStartsOn)} – ${formatDate(item.periodEndsOn)}`,
             url: `/money?record=expectation&id=${entityId}`,
             leaseId: item.leaseId,
           };
         }
         case "rent_receipt": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/rent-receipts/{receipt_id}", {
               signal,
               params: { path: { receipt_id: entityId } },
             }),
           );
           return {
-            label: "Rent receipt",
+            label: `Rent receipt · ${formatDate(item.receivedOn)}`,
             url: `/money?record=receipt&id=${entityId}`,
             leaseId: item.leaseId,
           };
         }
         case "expense": {
-          const item = readResult(
+          const item = readRelatedRecord(
             await api.GET("/api/expenses/{expense_id}", {
               signal,
               params: { path: { expense_id: entityId } },
@@ -205,6 +237,15 @@ export function useRelatedRecordMeta(entityType: string, entityId: string) {
             label: `${formatUsd(item.amount)} · ${item.payeeName}`,
             url: `/money?record=expense&id=${entityId}`,
           };
+        }
+        case "communication": {
+          const item = readRelatedRecord(
+            await api.GET("/api/communications/{communication_id}", {
+              signal,
+              params: { path: { communication_id: entityId } },
+            }),
+          );
+          return { label: item.subject, url: `/conversations?record=communication&id=${entityId}` };
         }
         case "intake_source":
           return {

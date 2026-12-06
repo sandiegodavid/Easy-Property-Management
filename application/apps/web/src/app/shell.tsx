@@ -275,26 +275,104 @@ function useContextOwner(id: string, enabled: boolean) {
 function OwnerDetails() {
   const { scope } = useWorkspace();
   const owner = useOutletContext<ReturnType<typeof useContextOwner>>();
+  const id = owner.data?.id;
+  const roles = owner.data?.activeRoles ?? [];
+  const hasOwnership = roles.includes("client_owner");
+  const blockers = useQuery({
+    queryKey: scope.key("owner-archive-properties", id),
+    enabled: !!id && hasOwnership && scope.canWrite && !owner.data?.archivedAt,
+    queryFn: async ({ signal }) => {
+      const pages = await Promise.all(
+        (["current", "scheduled"] as const).map(async (relationshipScope) =>
+          readResult(
+            await api.GET("/api/operator/owners/{subject_id}/overview", {
+              signal,
+              params: {
+                path: { subject_id: id! },
+                query: { relationshipScope, section: "properties", sectionLimit: 10 },
+              },
+            }),
+          ),
+        ),
+      );
+      const items = pages.flatMap((page) => {
+        const properties = page.sections.properties;
+        return properties?.kind === "properties" ? (properties.items ?? []) : [];
+      });
+      return [...new Map(items.map((item) => [item.id, item])).values()];
+    },
+  });
   if (owner.error)
-    return <p role="alert">Could not load contact details. Reload the page to try again.</p>;
+    return (
+      <p role="alert">
+        Could not load contact details.{" "}
+        <button type="button" onClick={() => void owner.refetch()}>
+          Retry contact details
+        </button>
+      </p>
+    );
   if (!owner.data) return <p role="status">Loading contact details…</p>;
+  const archived = !!owner.data.archivedAt;
   return (
     <div aria-label="Owner contact details">
       <ContactList party={owner.data} allowAdd allowEditName linkContacts />
       {scope.canWrite && (
         <div className="person-tenant-lifecycle">
-          <Link
-            className="button-link"
-            to={`/owners?workflow=${owner.data.archivedAt ? "party.restore" : "party.archive"}&target=${owner.data.id}`}
-            state={{ returnTo: `/owners/${owner.data.id}/overview` }}
-          >
-            {owner.data.archivedAt ? "Restore owner" : "Archive owner"}
-          </Link>
+          {!archived && roles.length > 0 ? (
+            <details>
+              <summary>Why can’t I archive this owner?</summary>
+              <p>
+                Archive applies to the shared person or organization. End any current or scheduled
+                ownership and close active roles first.
+              </p>
+              {hasOwnership && (
+                <>
+                  {blockers.error && (
+                    <button type="button" onClick={() => void blockers.refetch()}>
+                      Retry blocking properties
+                    </button>
+                  )}
+                  <ul>
+                    {blockers.data?.map((item) => (
+                      <li key={item.id}>
+                        <Link to={`/properties/${item.id}/overview`}>{item.displayName}</Link>
+                        {item.status === "archived"
+                          ? " · Restore the property before changing ownership."
+                          : " · Review or change ownership."}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link to={`/owners/${id}/properties?relationshipScope=all`}>
+                    Review all related properties
+                  </Link>
+                </>
+              )}
+              {roles.includes("tenant") && (
+                <p>
+                  <Link to={`/tenants?identity=${id}`}>Review tenant role</Link>
+                </p>
+              )}
+              {roles.includes("provider") && (
+                <p>
+                  <Link to="/providers">Review service provider role</Link>
+                </p>
+              )}
+            </details>
+          ) : (
+            <Link
+              className="button-link"
+              to={`/owners?workflow=${archived ? "party.restore" : "party.archive"}&target=${id}`}
+              state={{ returnTo: `/owners/${id}/overview` }}
+            >
+              {archived ? "Restore owner" : "Archive owner"}
+            </Link>
+          )}
         </div>
       )}
     </div>
   );
 }
+
 function ContextWorkspace({ kind }: { kind: "property" | "owner" }) {
   const { id = "" } = useParams();
   const property = usePropertyRecord(id, kind === "property");

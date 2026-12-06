@@ -172,6 +172,27 @@ class _Transaction:
     def link_context(self, entity_type, entity_id):
         return self.context.link_context(self.connection, entity_type, entity_id)
 
+    def list_card_details(self, items):
+        ids = {item["id"] for item in items}
+        if not ids:
+            return
+        participants = {item_id: [] for item_id in ids}
+        rows = self.connection.execute(
+            select(
+                CommunicationParticipantModel.communication_id,
+                CommunicationParticipantModel.party_display_name_snapshot,
+            )
+            .where(CommunicationParticipantModel.communication_id.in_(ids))
+            .order_by(CommunicationParticipantModel.party_display_name_snapshot)
+        )
+        for item_id, name in rows:
+            if {"partyDisplayName": name} not in participants[item_id]:
+                participants[item_id].append({"partyDisplayName": name})
+        counts = self.context.task_counts(self.connection, ids)
+        for item in items:
+            item["participants"] = participants[item["id"]]
+            item["followUpCount"] = counts.get(item["id"], 0)
+
     def list_views(
         self,
         status,
@@ -186,9 +207,15 @@ class _Transaction:
         occurred_on_or_before=None,
         task_status=None,
     ):
-        query = select(CommunicationModel).order_by(
-            CommunicationModel.occurred_at_utc.desc(), CommunicationModel.id.desc()
-        )
+        query = select(
+            CommunicationModel.id,
+            CommunicationModel.subject,
+            CommunicationModel.direction,
+            CommunicationModel.channel,
+            CommunicationModel.status,
+            CommunicationModel.occurred_at_utc,
+            CommunicationModel.occurred_timezone,
+        ).order_by(CommunicationModel.occurred_at_utc.desc(), CommunicationModel.id.desc())
         if status:
             query = query.where(CommunicationModel.status == status)
         if direction:
@@ -267,10 +294,13 @@ class _Transaction:
                     continue
                 output.append(
                     {
-                        **Communication(**dict(row)).to_dict(),
-                        "participants": [item.to_dict() for item in self.participants(row["id"])],
-                        "links": [item.to_dict() for item in self.links(row["id"])],
-                        "followUpTasks": self.task_views(row["id"]),
+                        "id": row["id"],
+                        "subject": row["subject"],
+                        "direction": row["direction"],
+                        "channel": row["channel"],
+                        "status": row["status"],
+                        "occurredAtUtc": row["occurred_at_utc"],
+                        "occurredTimezone": row["occurred_timezone"],
                     }
                 )
                 if len(output) >= limit:

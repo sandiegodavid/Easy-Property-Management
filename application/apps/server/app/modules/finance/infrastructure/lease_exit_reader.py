@@ -5,6 +5,7 @@ from sqlalchemy import and_, case, func, or_, select
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     PrepaidCheckModel,
     RentExpectationModel,
+    RentCoverageExtensionModel,
     SecurityDepositAccountModel,
     SecurityDepositSettlementModel,
 )
@@ -19,23 +20,47 @@ def read_lease_exit(connection, lease_id, term_boundaries):
     responsibility = case(term_boundaries, value=periods.c.lease_term_id)
     beyond_end = and_(active, periods.c.period_ends_on > responsibility)
     ordered = (periods.c.period_starts_on, periods.c.id)
-    by_term = periods.c.lease_term_id
-    # The previous maximum end also handles overlapping base and supplemental periods.
-    spans = (
+    ext = RentCoverageExtensionModel.__table__
+    coverage_periods = (
         select(
-            by_term.label("term_id"),
-            periods.c.period_starts_on.label("starts_on"),
-            periods.c.period_ends_on.label("ends_on"),
+            periods.c.id,
+            periods.c.lease_term_id,
+            periods.c.period_starts_on,
+            periods.c.period_ends_on,
             active.label("active"),
             beyond_end.label("beyond_end"),
-            func.min(periods.c.period_starts_on).over(partition_by=by_term).label("tracked_from"),
-            func.max(case((active, periods.c.period_ends_on)))
-            .over(partition_by=by_term, order_by=ordered, rows=(None, -1))
-            .label("previous_end"),
         )
         .where(*in_scope)
+        .union_all(
+            select(
+                ext.c.id,
+                periods.c.lease_term_id,
+                ext.c.period_starts_on,
+                ext.c.period_ends_on,
+                active.label("active"),
+                case((active, False), else_=False).label("beyond_end"),
+            )
+            .join(periods, ext.c.expectation_id == periods.c.id)
+            .where(*in_scope)
+        )
         .subquery()
     )
+    coverage_order = (coverage_periods.c.period_starts_on, coverage_periods.c.id)
+    coverage_term = coverage_periods.c.lease_term_id
+    # The previous maximum end also handles overlapping base and supplemental periods.
+    spans = select(
+        coverage_term.label("term_id"),
+        coverage_periods.c.period_starts_on.label("starts_on"),
+        coverage_periods.c.period_ends_on.label("ends_on"),
+        coverage_periods.c.active,
+        coverage_periods.c.beyond_end,
+        func.min(coverage_periods.c.period_starts_on)
+        .over(partition_by=coverage_term)
+        .label("tracked_from"),
+        func.max(case((coverage_periods.c.active, coverage_periods.c.period_ends_on)))
+        .over(partition_by=coverage_term, order_by=coverage_order, rows=(None, -1))
+        .label("previous_end"),
+    ).subquery()
     first_gap = func.min(
         case(
             (

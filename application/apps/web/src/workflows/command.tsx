@@ -1,3 +1,4 @@
+import type { components } from "@epm/contracts/generated";
 import {
   ExpenseDuplicateReview,
   expenseDuplicateConflict,
@@ -47,7 +48,7 @@ import { WorkCommandFields, hasWorkCommandFields } from "./work-command-fields";
 import { AppointmentFields } from "./appointment-fields";
 import { PropertyEditFields, SpaceFields } from "./property-edit-fields";
 import { PropertyCreateFields } from "./property-create-fields";
-import { OwnershipFields } from "./ownership-fields";
+import { OwnershipFields, ownershipProposalDiffers } from "./ownership-fields";
 import { ownershipShareProblem } from "../shared/ownership-shares";
 import { SavedCommand } from "./saved-command";
 import { FormFeedback, fieldName, validateForm } from "./form-feedback";
@@ -55,6 +56,8 @@ import { DraftSaveStatus, draftSaveLabel } from "../shared/draft-save-status";
 import { formatDate } from "../shared/presentation";
 
 const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
+  "provider.create": "Use a saved contact or enter a new person or business.",
+  "provider.designate": "Add a Provider role to this shared contact.",
   "maintenance.issue.start": "Use the work journal to record progress after starting the issue.",
   "maintenance.issue.resolve":
     "Finish or cancel scheduled appointments before resolving the issue.",
@@ -107,7 +110,7 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "task.waiting.clear":
     "Clear what you’re waiting for and any scheduled follow-up. The task stays active.",
   "task.waiting.reschedule":
-    "Choose a new time or select Clear follow-up to leave it unscheduled. The task deadline stays the same.",
+    "Choose a new time or select Remove follow-up date to leave it unscheduled. The task deadline stays the same.",
   "owner_concern.create":
     "Choose the property’s current owner. The concern’s time is recorded when you save.",
   "owner_concern.patch": "The original owner, property, and recorded time stay the same.",
@@ -285,6 +288,14 @@ function toPayload(definition: Workflow, body: Record<string, unknown>, child?: 
   if (definition.childKey) payload[definition.childKey] = child;
   return payload;
 }
+function propertyAddressKey(values: Record<string, unknown>) {
+  return JSON.stringify(
+    ["addressLine1", "addressLine2", "city", "region", "postalCode", "countryCode"].map((field) =>
+      scalar(values[field]),
+    ),
+  );
+}
+
 function concernDuplicateKey(values: Record<string, unknown>) {
   return JSON.stringify(
     ["ownerPartyId", "propertyId", "concernType", "spaceId", "leaseId", "tenantPartyId"].map(
@@ -346,6 +357,7 @@ export function CommandLinks({
   keys,
   target,
   child,
+  query,
   title = "Actions",
   labels = {},
   collapsible = true,
@@ -356,6 +368,7 @@ export function CommandLinks({
   keys: string[];
   target?: string;
   child?: string;
+  query?: Record<string, string | undefined>;
   title?: string;
   labels?: Record<string, string>;
   collapsible?: boolean;
@@ -367,6 +380,16 @@ export function CommandLinks({
   const location = useLocation();
   const navigate = useNavigate();
   const navigationState = useSourceNavigationState();
+  const buildUrl = (key: string) => {
+    const base = workflowUrl(key, target, child);
+    if (!query) return base;
+    const extra = new URLSearchParams();
+    for (const [paramKey, paramValue] of Object.entries(query)) {
+      if (paramValue) extra.set(paramKey, paramValue);
+    }
+    const suffix = extra.toString();
+    return suffix ? `${base}${base.includes("?") ? "&" : "?"}${suffix}` : base;
+  };
   if (!scope.canWrite) return <p>Workspace writes are unavailable.</p>;
   if (dropdown)
     return (
@@ -375,7 +398,7 @@ export function CommandLinks({
         <select
           value=""
           onChange={(event) => {
-            const url = workflowUrl(event.target.value, target, child);
+            const url = buildUrl(event.target.value);
             void navigate(url, {
               state: navigationState({ returnTo: location.pathname + location.search }, url),
             });
@@ -399,17 +422,22 @@ export function CommandLinks({
     <nav aria-label={title} className={collapsible ? undefined : "workflow-actions-inline"}>
       {keys.map((key) => {
         const definition = workflows.find((item) => item.formKey === key);
+        const restoreContactFocus = key.startsWith("party.") || key.startsWith("provider.");
         return (
           definition &&
           (asButtons ? (
             <button
               key={key}
               type="button"
-              onClick={() => {
-                void navigate(workflowUrl(key, target, child), {
+              id={restoreContactFocus ? `action-${key}-${child ?? target}` : undefined}
+              data-restore-record-focus={restoreContactFocus ? true : undefined}
+              onClick={(event) => {
+                const url = buildUrl(key);
+                void navigate(url, {
                   state: navigationState(
                     { returnTo: location.pathname + location.search },
-                    workflowUrl(key, target, child),
+                    url,
+                    event.currentTarget,
                   ),
                 });
               }}
@@ -420,7 +448,7 @@ export function CommandLinks({
             <Link
               key={key}
               className={buttonLinks ? "button-link" : undefined}
-              to={workflowUrl(key, target, child)}
+              to={buildUrl(key)}
               state={{ returnTo: location.pathname + location.search }}
             >
               {labels[key] ?? definition.title}
@@ -458,13 +486,15 @@ type CommandHostBaseProps = {
   retainedOpeningDate?: string;
   rentalKind?: string;
   timeZoneSource?: Record<string, unknown>;
+  ownershipTimeline?: components["schemas"]["OwnershipResponse"][];
   sourceId?: string;
   childId?: string;
   revision: number;
   choicesForValues?: (values: Record<string, unknown>) => Choices;
   returnTo?: string;
   onSaved?: () => void;
-  reviewSource?: () => Promise<SourceReview>;
+  onDuplicateParty?: (payload: Record<string, unknown>, ids: string[]) => void;
+  reviewSource?: (values?: Record<string, unknown>) => Promise<SourceReview>;
   checkSource?: (values: Record<string, unknown>) => Promise<void>;
   canSubmit?: (values: Record<string, unknown>) => boolean;
   submitBlockedReason?: (values: Record<string, unknown>) => string | undefined;
@@ -472,12 +502,14 @@ type CommandHostBaseProps = {
     values: Record<string, unknown>,
     locked: boolean,
     onChange: (values: Record<string, unknown>) => void,
+    openRelatedSetup: (to: string, selectsProvider?: boolean) => void,
   ) => ReactNode;
   renderFields?: (
     values: Record<string, unknown>,
     locked: boolean,
     onChange: (values: Record<string, unknown>) => void,
     openExpenseSetup: (kind: "category" | "provider") => void,
+    openRelatedSetup: (to: string, selectsProvider?: boolean) => void,
   ) => ReactNode;
 };
 
@@ -502,6 +534,7 @@ export function CommandLoader({
   propertyTimeZone,
   portfolioLocalDate,
   retainedOpeningDate,
+  ownershipTimeline,
   rentalKind,
   timeZoneSource,
   sourceId,
@@ -514,6 +547,7 @@ export function CommandLoader({
   showParentLink = true,
   embedded = false,
   onSaved,
+  onDuplicateParty,
   reviewSource,
   checkSource,
   renderContext,
@@ -556,6 +590,7 @@ export function CommandLoader({
       propertyTimeZone={propertyTimeZone}
       portfolioLocalDate={portfolioLocalDate}
       retainedOpeningDate={retainedOpeningDate}
+      ownershipTimeline={ownershipTimeline}
       rentalKind={rentalKind}
       timeZoneSource={timeZoneSource}
       sourceId={sourceId}
@@ -569,6 +604,7 @@ export function CommandLoader({
       showParentLink={showParentLink}
       embedded={embedded}
       onSaved={onSaved}
+      onDuplicateParty={onDuplicateParty}
       reviewSource={reviewSource}
       checkSource={checkSource}
       renderContext={renderContext}
@@ -585,6 +621,7 @@ function CommandEditor({
   propertyTimeZone,
   portfolioLocalDate,
   retainedOpeningDate,
+  ownershipTimeline,
   rentalKind,
   timeZoneSource = {},
   sourceId,
@@ -598,6 +635,7 @@ function CommandEditor({
   showParentLink,
   embedded,
   onSaved,
+  onDuplicateParty,
   reviewSource,
   checkSource,
   renderContext,
@@ -636,7 +674,9 @@ function CommandEditor({
         ? "Remove contact details"
         : definition.formKey === "party.patch"
           ? "Edit name and identity"
-          : definition.title;
+          : definition.formKey === "provider.create"
+            ? "Add provider"
+            : definition.title;
   const editSubject = /^Edit (.+)$/i.exec(commandTitle)?.[1];
   const correctionSubject = /^Correct (.+)$/i.exec(commandTitle)?.[1];
   const [id] = useState(() => recovered?.id ?? crypto.randomUUID());
@@ -644,6 +684,8 @@ function CommandEditor({
   const [sourceCheckFailed, setSourceCheckFailed] = useState(false);
   const [feedbackAttempt, setFeedbackAttempt] = useState(0);
   const [review, setReview] = useState<SourceReview>();
+  const [reviewedOwnershipTimeline, setReviewedOwnershipTimeline] =
+    useState<typeof ownershipTimeline>();
   const checkingApproval = useRef(false);
   const settlementApproval = definition.formKey === "finance.deposit_settlement.approve";
   const focusApprovalReview = useCallback(
@@ -656,6 +698,16 @@ function CommandEditor({
   const [intakeFiles, setIntakeFiles] = useState<File[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [addingOwner, setAddingOwner] = useState(false);
+  const [ownershipReviewRequired, setOwnershipReviewRequired] = useState(
+    () =>
+      definition.formKey === "portfolio.ownerships.replace" &&
+      recovered?.status === "active" &&
+      !!ownershipTimeline &&
+      ownershipProposalDiffers(
+        ownershipTimeline,
+        toBody(definition, recovered.payload, undefined, sourceId),
+      ),
+  );
   const evidence =
     definition.formKey === "inspection.evidence.attach" || definition.formKey === "file.upload";
   const [removalConfirmed, setRemovalConfirmed] = useState(false);
@@ -664,6 +716,12 @@ function CommandEditor({
     (definition.formKey.startsWith("finance.") && definition.formKey.endsWith(".delete"));
   const [candidates, setCandidates] = useState<string[]>([]);
   const [receiptCandidates, setReceiptCandidates] = useState<string[]>([]);
+  const creatingProperty = definition.formKey === "portfolio.property.create";
+  const [propertyReview, setPropertyReview] = useState<{
+    key: string;
+    token: string;
+    candidates: Record<string, unknown>[];
+  }>();
   const creatingConcern = definition.formKey === "owner_concern.create";
   const [concernReview, setConcernReview] = useState<
     | {
@@ -729,7 +787,9 @@ function CommandEditor({
     initial: {
       data: recovered
         ? {
-            ...(definition.formKey === "portfolio.property.create" ? { countryCode: "US" } : {}),
+            ...(definition.formKey === "portfolio.property.create"
+              ? { countryCode: "US", duplicateReviewToken: "check" }
+              : {}),
             ...toBody(definition, recovered.payload, undefined, sourceId),
           }
         : { ...initial, [revisionField]: revision },
@@ -738,7 +798,56 @@ function CommandEditor({
     project,
   });
   const values = useWatch({ control: form.control, name: "data" }) ?? {};
+  const choosingMaintenanceProvider = [
+    "maintenance.assignment.create",
+    "maintenance.quote.create",
+  ].includes(definition.formKey);
   const creatingExpense = definition.formKey === "finance.expense.create";
+  const maintenanceProviderSetup = useRef(false);
+  useEffect(() => {
+    if (
+      !choosingMaintenanceProvider ||
+      recovered?.status !== "active" ||
+      state.editAuthority === "required" ||
+      maintenanceProviderSetup.current
+    )
+      return;
+    const params = new URLSearchParams(location.search);
+    const provider = params.get("selectedMaintenanceProvider");
+    if (!provider || params.get("providerSetupRevision") !== String(recovered.revision)) return;
+    maintenanceProviderSetup.current = true;
+    const next = {
+      ...form.getValues("data"),
+      providerPartyId: provider,
+      ...(definition.formKey === "maintenance.assignment.create"
+        ? {
+            quoteId: undefined,
+            selectionReason: undefined,
+            directAssignmentConfirmed: true,
+            avoidOverrideConfirmed: undefined,
+            avoidOverrideReason: undefined,
+          }
+        : {}),
+    };
+    form.setValue("data", next);
+    controller.edit(project({ data: next }));
+    void controller
+      .flush()
+      .catch((failure: unknown) =>
+        setError(
+          failure instanceof Error ? failure.message : "Could not save the selected provider.",
+        ),
+      );
+  }, [
+    choosingMaintenanceProvider,
+    recovered,
+    state.editAuthority,
+    definition.formKey,
+    form,
+    controller,
+    project,
+    location.search,
+  ]);
   const setupSelection = useRef(false);
   useEffect(() => {
     if (
@@ -784,6 +893,8 @@ function CommandEditor({
     navigate,
   ]);
 
+  const pendingPropertyReview =
+    propertyReview?.key === propertyAddressKey(values) ? propertyReview : undefined;
   const displayedExpenseReview =
     creatingExpense && expenseReview?.key === expenseDuplicateKey(values)
       ? expenseReview
@@ -796,6 +907,11 @@ function CommandEditor({
   const currentConcernReview =
     !!displayedConcernReview && displayedConcernReview.reviewToken === values.duplicateReviewToken;
   function changeFields(next: Record<string, unknown>) {
+    if (creatingProperty && propertyAddressKey(values) !== propertyAddressKey(next)) {
+      setPropertyReview(undefined);
+      form.setValue("data", { ...next, duplicateReviewToken: "check" });
+      return;
+    }
     if (creatingConcern && concernDuplicateKey(values) !== concernDuplicateKey(next)) {
       setConcernReview(undefined);
       form.setValue("data", {
@@ -943,6 +1059,18 @@ function CommandEditor({
       const identifiers = record(record(response.error).detail).candidatePartyIds;
       const detail = record(record(response.error).detail);
       if (
+        creatingProperty &&
+        detail.code === "portfolio_duplicate_review" &&
+        typeof detail.reviewToken === "string" &&
+        Array.isArray(detail.candidates)
+      ) {
+        setPropertyReview({
+          key: propertyAddressKey(saved.payload),
+          token: detail.reviewToken,
+          candidates: detail.candidates.map(record),
+        });
+      }
+      if (
         creatingConcern &&
         typeof detail.reviewToken === "string" &&
         Array.isArray(detail.candidates)
@@ -964,13 +1092,43 @@ function CommandEditor({
       }
       const duplicate = creatingExpense ? expenseDuplicateConflict(response.error) : undefined;
       if (duplicate) setExpenseReview({ ...duplicate, key: expenseDuplicateKey(saved.payload) });
-      if (Array.isArray(identifiers))
-        setCandidates(
-          identifiers.filter((item): item is string => typeof item === "string").slice(0, 10),
-        );
+      if (Array.isArray(identifiers)) {
+        const ids = identifiers
+          .filter((item): item is string => typeof item === "string")
+          .slice(0, 10);
+        if (onDuplicateParty) onDuplicateParty(saved.payload, ids);
+        else setCandidates(ids);
+      }
       return response;
     });
   }
+  function openRelatedSetup(to: string, selectsProvider = false) {
+    setRecoveryBusy(true);
+    void action(async () => {
+      await controller.flush();
+      if (
+        controller.getSnapshot().draft === "failed" ||
+        controller.getSnapshot().draft === "conflicted"
+      )
+        throw new Error("Save this unfinished form before opening the related record.");
+      const resume = new URLSearchParams(location.search);
+      resume.set("resume", controller.id);
+      resume.delete("selectedMaintenanceProvider");
+      if (selectsProvider)
+        resume.set(
+          "providerSetupRevision",
+          String(controller.getSnapshot().record?.revision ?? ""),
+        );
+      const returnTo = `${location.pathname}?${resume}`;
+      const url = new URL(to, window.location.origin);
+      if (selectsProvider) url.searchParams.set("maintenanceReturn", returnTo);
+      const previousHandoff = new URLSearchParams(location.search).get("maintenanceReturn");
+      if (previousHandoff && url.searchParams.get("workflow")?.startsWith("provider."))
+        url.searchParams.set("maintenanceReturn", previousHandoff);
+      await navigate(url.pathname + url.search + url.hash, { state: { returnTo } });
+    }).finally(() => setRecoveryBusy(false));
+  }
+
   function openExpenseSetup(kind: "category" | "provider") {
     setRecoveryBusy(true);
     void action(async () => {
@@ -999,7 +1157,7 @@ function CommandEditor({
         ? [scope.key("work-record", "task", deletedTask), scope.key("task-reminders", deletedTask)]
         : [];
       for (const queryKey of deletedTaskReads) {
-        scope.client.removeQueries({ queryKey, exact: true });
+        scope.client.removeQueries({ queryKey });
       }
       await scope.client.invalidateQueries({
         predicate: (query) =>
@@ -1032,7 +1190,7 @@ function CommandEditor({
   async function readCurrent() {
     if (!sourceId) throw new Error("This command has no current source.");
     if (reviewSource) {
-      setReview(await reviewSource());
+      setReview(await reviewSource(values));
       return;
     }
     switch (definition.sourceKind) {
@@ -1052,12 +1210,22 @@ function CommandEditor({
         break;
       }
       case "property": {
+        const changingOwnership = definition.formKey === "portfolio.ownerships.replace";
         const item = readResult(
           await api.GET("/api/properties/{property_id}", {
-            params: { path: { property_id: sourceId } },
+            params: {
+              path: { property_id: sourceId },
+              query: changingOwnership ? { includeOwnershipTimeline: true } : undefined,
+            },
           }),
         );
-        setReview({ revision: item.propertyRevision, value: item });
+        setReview({
+          revision: item.propertyRevision,
+          value: item,
+          accept: changingOwnership
+            ? () => setReviewedOwnershipTimeline(item.ownershipTimeline ?? undefined)
+            : undefined,
+        });
         break;
       }
       case "space": {
@@ -1131,7 +1299,7 @@ function CommandEditor({
           ? "Check latest contact record"
           : definition.formKey === "portfolio.ownerships.replace"
             ? "Check latest property record"
-            : definition.formKey === "task.edit"
+            : definition.formKey.startsWith("task.")
               ? "Review current task"
               : definition.formKey.startsWith("owner_concern.")
                 ? "Review latest concern"
@@ -1161,39 +1329,46 @@ function CommandEditor({
           !scope.canWrite ||
           selecting ||
           addingOwner ||
+          ownershipReviewRequired ||
           (settlementApproval && !!review) ||
           !!submitHint ||
+          (!!pendingPropertyReview &&
+            values.duplicateReviewToken !== pendingPropertyReview.token) ||
           canSubmit?.(values) === false
         }
       >
         {submitLabel ??
-          (definition.formKey === "maintenance.issue.patch"
-            ? "Save issue changes"
-            : definition.formKey === "maintenance.issue.start"
-              ? "Start work"
-              : definition.formKey === "maintenance.issue.resolve"
-                ? "Resolve issue"
-                : definition.formKey === "maintenance.issue.cancel"
-                  ? "Cancel issue"
-                  : definition.formKey === "maintenance.quote.withdraw"
-                    ? "Withdraw quote"
-                    : removingContact
-                      ? "Remove contact details"
-                      : editingContact
-                        ? "Save contact details"
-                        : definition.formKey === "party.patch"
-                          ? "Save name and identity"
-                          : definition.formKey === "portfolio.ownerships.replace"
-                            ? "Save ownership change"
-                            : definition.formKey === "portfolio.availability.change"
-                              ? "Save availability"
-                              : definition.formKey === "portfolio.occupancy.change"
-                                ? "Save occupancy"
-                                : editSubject
-                                  ? `Save ${editSubject.toLowerCase()} changes`
-                                  : correctionSubject
-                                    ? `Save ${correctionSubject.toLowerCase()} correction`
-                                    : commandTitle)}
+          (definition.formKey === "communication.create"
+            ? values.record === true
+              ? "Record conversation"
+              : "Save as draft"
+            : definition.formKey === "maintenance.issue.patch"
+              ? "Save issue changes"
+              : definition.formKey === "maintenance.issue.start"
+                ? "Start work"
+                : definition.formKey === "maintenance.issue.resolve"
+                  ? "Resolve issue"
+                  : definition.formKey === "maintenance.issue.cancel"
+                    ? "Cancel issue"
+                    : definition.formKey === "maintenance.quote.withdraw"
+                      ? "Withdraw quote"
+                      : removingContact
+                        ? "Remove contact details"
+                        : editingContact
+                          ? "Save contact details"
+                          : definition.formKey === "party.patch"
+                            ? "Save name and identity"
+                            : definition.formKey === "portfolio.ownerships.replace"
+                              ? "Save ownership change"
+                              : definition.formKey === "portfolio.availability.change"
+                                ? "Save availability"
+                                : definition.formKey === "portfolio.occupancy.change"
+                                  ? "Save occupancy"
+                                  : editSubject
+                                    ? `Save ${editSubject.toLowerCase()} changes`
+                                    : correctionSubject
+                                      ? `Save ${correctionSubject.toLowerCase()} correction`
+                                      : commandTitle)}
       </button>
       {submitHint && (
         <span id={submitHintId} className="command-submit-hint">
@@ -1380,6 +1555,42 @@ function CommandEditor({
             .join("\n") || undefined
         }
       />
+      {pendingPropertyReview && (
+        <section aria-label="Possible duplicate properties" className="record-panel">
+          <h3>Review properties at this address</h3>
+          <ul>
+            {pendingPropertyReview.candidates.map((candidate) => (
+              <li key={scalar(candidate.id)}>
+                <button
+                  type="button"
+                  disabled={locked || recoveryBusy}
+                  onClick={() => openRelatedSetup(`/properties/${scalar(candidate.id)}/overview`)}
+                >
+                  Open {scalar(candidate.displayName)}
+                </button>
+                {candidate.status === "archived" ? " · Archived" : " · Active"}
+              </li>
+            ))}
+          </ul>
+          <label>
+            <input
+              name="keepSeparateProperty"
+              type="checkbox"
+              checked={values.duplicateReviewToken === pendingPropertyReview.token}
+              disabled={locked}
+              onChange={(event) =>
+                form.setValue("data", {
+                  ...values,
+                  duplicateReviewToken: event.target.checked
+                    ? pendingPropertyReview.token
+                    : "check",
+                })
+              }
+            />{" "}
+            Keep this as a separate property
+          </label>
+        </section>
+      )}
       {candidates.length > 0 && (
         <section aria-label="Possible duplicate identities">
           <h3>Review possible duplicate identities</h3>
@@ -1493,6 +1704,12 @@ function CommandEditor({
         hidden={state.command === "outcome_unknown" && !showSubmitted}
         onSubmit={(event) => {
           event.preventDefault();
+          if (
+            ownershipReviewRequired ||
+            ((choosingMaintenanceProvider || definition.formKey.startsWith("provider.")) &&
+              submitHint)
+          )
+            return;
           if (
             ["portfolio.property.create", "portfolio.ownerships.replace"].includes(
               definition.formKey,
@@ -1761,6 +1978,7 @@ function CommandEditor({
               locked,
               changeFields,
               openExpenseSetup,
+              openRelatedSetup,
             )
           ) : ["maintenance.appointment.create", "maintenance.appointment.update"].includes(
               definition.formKey,
@@ -1846,7 +2064,7 @@ function CommandEditor({
             <PropertyCreateFields
               schema={definition.schema}
               value={values}
-              onChange={(next) => form.setValue("data", next)}
+              onChange={changeFields}
               choices={choicesForValues?.(values) ?? choices}
               disabled={locked}
               onAddingChange={setAddingOwner}
@@ -1854,6 +2072,9 @@ function CommandEditor({
           ) : definition.formKey === "portfolio.ownerships.replace" ? (
             <OwnershipFields
               timeZone={propertyTimeZone}
+              timeline={reviewedOwnershipTimeline ?? ownershipTimeline}
+              reviewRequired={ownershipReviewRequired}
+              onReviewRequired={setOwnershipReviewRequired}
               value={values}
               onChange={(next) => form.setValue("data", next)}
               choices={choices}
@@ -1969,7 +2190,7 @@ function CommandEditor({
             />
           )}
         </fieldset>
-        {renderContext?.(values, locked, (next) => form.setValue("data", next))}
+        {renderContext?.(values, locked, (next) => form.setValue("data", next), openRelatedSetup)}
         {!locked && (
           <div className="command-form-actions" role="group" aria-label="Form actions">
             {saveActions}
@@ -2167,6 +2388,9 @@ function CommandEditor({
                     : {}),
                   ...(definition.formKey === "finance.expense_refund.create"
                     ? { duplicateConfirmed: false }
+                    : {}),
+                  ...(definition.formKey === "provider.category_assignment.restore"
+                    ? { confirmed: false }
                     : {}),
                   ...review.relatedRevisions,
                   ...(review.spaceRevision === undefined

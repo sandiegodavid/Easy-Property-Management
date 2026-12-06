@@ -143,7 +143,7 @@ class OperatorOverviewService:
                 else None
             )
             captured = utc(continuation.as_of) if continuation else instant
-            facts = tx.context_identity(subject)
+            facts = tx.context_identity(subject, as_of=captured)
             if facts is None:
                 raise OperatorNotFound("Context subject was not found.")
             sections = {}
@@ -248,8 +248,21 @@ def _read_section(tx, base, context):
         "nextCursor": cursor,
         **(
             {
-                "pastStartDrafts": page.past_start_drafts,
-                "latestDrafts": page.latest_drafts,
+                "draftCandidates": {
+                    space_id: {
+                        "matchingTotal": candidates.total,
+                        "items": [
+                            {
+                                "id": draft.id,
+                                "contractStartsOn": draft.contract_starts_on,
+                                "contractEndsOn": draft.contract_ends_on,
+                                "createdAt": draft.created_at,
+                            }
+                            for draft in candidates.items
+                        ],
+                    }
+                    for space_id, candidates in page.draft_candidates.items()
+                },
                 "vacancyLeases": page.vacancy_leases,
             }
             if isinstance(page, PropertyLeasePage)
@@ -269,6 +282,7 @@ def _identity(kind, facts):
             **common,
             "partyKind": facts["party_kind"],
             "archived": facts["archived_at"] is not None,
+            "hasActiveProperty": facts["has_active_property"],
         }
     return {
         **common,

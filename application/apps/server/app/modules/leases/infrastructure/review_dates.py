@@ -84,6 +84,16 @@ def lease_review_date(lease, periods):
         .correlate(lease)
         .scalar_subquery()
     )
+    accepted_move_out = (
+        select(func.min(termination.c.expected_move_out_on))
+        .where(
+            termination.c.lease_id == lease.c.id,
+            termination.c.status == "accepted",
+            lease.c.status == "executed",
+        )
+        .correlate(lease)
+        .scalar_subquery()
+    )
     first = func.min(
         func.coalesce(
             case(
@@ -100,11 +110,13 @@ def lease_review_date(lease, periods):
             missing,
         ),
         func.coalesce(termination_due, missing),
+        func.coalesce(accepted_move_out, missing),
     )
     return (
         func.nullif(first, missing),
         case(
             (first == termination_due, "Termination response due"),
+            (first == accepted_move_out, "Review scheduled move-out"),
             (~continuous & (first == notice_due), "Renewal notice due"),
             (~continuous & (first == response_due), "Renewal response due"),
             (

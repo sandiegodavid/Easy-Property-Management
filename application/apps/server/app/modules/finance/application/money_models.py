@@ -71,6 +71,7 @@ class MoneyQuery:
     page_size: int = 50
     cursor: str | None = None
     source_revision: str | None = None
+    owner_id: str | None = None
 
     def __post_init__(self):
         try:
@@ -87,6 +88,8 @@ class MoneyQuery:
                 raise ValueError()
             if len(self.property_ids) > 100:
                 raise MoneyTooLarge("Select at most 100 properties.")
+            if self.owner_id is not None:
+                object.__setattr__(self, "owner_id", str(UUID(self.owner_id)))
             ids = tuple(sorted({str(UUID(value)) for value in self.property_ids}))
             object.__setattr__(self, "property_ids", ids)
             for value in (self.cursor, self.source_revision):

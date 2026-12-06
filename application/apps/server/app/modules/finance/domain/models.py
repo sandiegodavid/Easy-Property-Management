@@ -45,6 +45,18 @@ PAYMENT_METHOD_KINDS = frozenset(
         "other",
     }
 )
+ADJUSTMENT_KINDS = frozenset({"credit", "charge"})
+ADJUSTMENT_CATEGORIES = frozenset(
+    {
+        "concession",
+        "repair_credit",
+        "habitability_credit",
+        "utility_pass_through",
+        "nsf_fee",
+        "other",
+    }
+)
+REVERSAL_KINDS = frozenset({"operator_void", "nsf_returned"})
 SAFE_MASKED_REFERENCE_PATTERN = r"^(?:[A-Za-z][A-Za-z ]{0,59} )?[•*]{2,}(?:[ -]?[0-9]{1,4})?$"
 _SAFE_MASKED_REFERENCE = re.compile(SAFE_MASKED_REFERENCE_PATTERN)
 
@@ -84,6 +96,14 @@ class SynchronizeExpectationsCommand:
     override_reason: str | None = None
     override_confirmed: bool = False
     tracking_starts_on: str | None = None
+    schedule_review_fingerprint: str | None = None
+
+    def request_payload(self):
+        return {
+            key: value
+            for key, value in asdict(self).items()
+            if value is not None or key not in {"tracking_starts_on", "schedule_review_fingerprint"}
+        }
 
     def __post_init__(self):
         object.__setattr__(self, "lease_term_id", _uuid(self.lease_term_id, "Lease term ID"))
@@ -145,6 +165,7 @@ class RecordReceiptCommand:
     notes: str | None = None
     duplicate_confirmed: bool = False
     duplicate_reason: str | None = None
+    allow_unapplied_credit: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "lease_id", _uuid(self.lease_id, "Lease ID"))
@@ -154,16 +175,22 @@ class RecordReceiptCommand:
             raise FinanceError("FIN-001 supports USD receipts only.")
         if type(self.amount_minor) is not int or self.amount_minor <= 0:
             raise FinanceError("Receipt amount must be a positive integer.")
+        if type(self.allow_unapplied_credit) is not bool:
+            raise FinanceValidationError("Allow unapplied credit must be boolean.")
         if (
             not isinstance(self.allocations, tuple)
-            or not self.allocations
+            or (not self.allow_unapplied_credit and not self.allocations)
             or len(self.allocations) > 100
             or any(not isinstance(item, ReceiptAllocationCommand) for item in self.allocations)
         ):
             raise FinanceError("A receipt requires one to 100 valid allocations.")
         if len({item.expectation_id for item in self.allocations}) != len(self.allocations):
             raise FinanceError("A receipt cannot allocate an expectation twice.")
-        if sum(item.amount_minor for item in self.allocations) != self.amount_minor:
+        allocated = sum(item.amount_minor for item in self.allocations)
+        if self.allow_unapplied_credit:
+            if allocated > self.amount_minor:
+                raise FinanceError("Allocations cannot exceed the receipt amount.")
+        elif allocated != self.amount_minor:
             raise FinanceError("Allocations must equal the receipt amount.")
         if self.received_by_party_id is not None:
             object.__setattr__(
@@ -225,6 +252,96 @@ class VoidCommand:
 
 
 @dataclass(frozen=True)
+class ReturnNsfCommand:
+    confirmed: bool
+    returned_on: str
+    reason: str
+
+    def __post_init__(self):
+        if type(self.confirmed) is not bool or not self.confirmed:
+            raise FinanceValidationError("Explicit confirmation is required.")
+        object.__setattr__(self, "returned_on", _date(self.returned_on, "Returned date"))
+        try:
+            reason = _text(self.reason, "Reason", 1000, required=True)
+        except FinanceError as error:
+            raise FinanceValidationError(str(error)) from error
+        object.__setattr__(self, "reason", reason)
+
+
+@dataclass(frozen=True)
+class RentAdjustmentCommand:
+    adjustment_kind: str
+    category: str
+    amount_minor: int
+    effective_on: str
+    reason: str
+    notes: str | None = None
+
+    def __post_init__(self):
+        if self.adjustment_kind not in ADJUSTMENT_KINDS:
+            raise FinanceValidationError("Adjustment kind must be credit or charge.")
+        if self.category not in ADJUSTMENT_CATEGORIES:
+            raise FinanceValidationError("Adjustment category is invalid.")
+        if type(self.amount_minor) is not int or self.amount_minor <= 0:
+            raise FinanceValidationError("Adjustment amount must be a positive integer.")
+        try:
+            effective_on = _date(self.effective_on, "Effective date")
+            reason = _text(self.reason, "Reason", 500, required=True)
+            notes = _text(self.notes, "Notes", 2000)
+        except FinanceError as error:
+            raise FinanceValidationError(str(error)) from error
+        object.__setattr__(self, "effective_on", effective_on)
+        object.__setattr__(self, "reason", reason)
+        object.__setattr__(self, "notes", notes)
+
+
+@dataclass(frozen=True)
+class ApplyCreditCommand:
+    lease_id: str
+    idempotency_key: str
+    applied_on: str
+    allocations: tuple[ReceiptAllocationCommand, ...]
+
+    def __post_init__(self):
+        try:
+            object.__setattr__(self, "lease_id", _uuid(self.lease_id, "Lease ID"))
+            object.__setattr__(
+                self, "idempotency_key", _uuid(self.idempotency_key, "Idempotency key")
+            )
+            object.__setattr__(self, "applied_on", _date(self.applied_on, "Applied date"))
+        except FinanceError as error:
+            raise FinanceValidationError(str(error)) from error
+        if (
+            not isinstance(self.allocations, tuple)
+            or not self.allocations
+            or len(self.allocations) > 100
+            or any(not isinstance(item, ReceiptAllocationCommand) for item in self.allocations)
+        ):
+            raise FinanceValidationError("Applying credit requires one to 100 valid allocations.")
+        if len({item.expectation_id for item in self.allocations}) != len(self.allocations):
+            raise FinanceValidationError("Credit application cannot target an expectation twice.")
+
+
+@dataclass(frozen=True)
+class RentExpectationAdjustment:
+    id: str
+    lease_id: str
+    expectation_id: str
+    adjustment_kind: str
+    category: str
+    amount_minor: int
+    effective_on: str
+    reason: str
+    notes: str | None
+    voided_at: str | None
+    void_reason: str | None
+    created_at: str
+
+    def to_dict(self):
+        return _camel(asdict(self))
+
+
+@dataclass(frozen=True)
 class TimelinessReviewCommand:
     decision: str
     reason: str
@@ -259,8 +376,27 @@ class RentExpectation:
     void_reason: str | None
     created_at: str
 
+    proration_method: str = "actual_days"
+    occurrence_starts_on: str | None = None
+    occurrence_ends_on: str | None = None
+    recurring_charges_minor: int = 0
+    charge_breakdown_json: str | None = None
+
+    @property
+    def is_partial_period(self) -> bool:
+        return bool(
+            self.is_prorated
+            or (
+                self.occurrence_starts_on
+                and (
+                    self.occurrence_starts_on != self.period_starts_on
+                    or self.occurrence_ends_on != self.period_ends_on
+                )
+            )
+        )
+
     def to_dict(self):
-        return _camel(asdict(self))
+        return {**_camel(asdict(self)), "isPartialPeriod": self.is_partial_period}
 
 
 @dataclass(frozen=True)
@@ -282,6 +418,8 @@ class RentReceipt:
     void_reason: str | None
     created_at: str
     payment_batch_id: str | None = None
+    reversal_kind: str | None = None
+    returned_on: str | None = None
 
     def to_dict(self):
         data = _camel(asdict(self))

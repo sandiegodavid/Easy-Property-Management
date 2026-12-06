@@ -229,9 +229,10 @@ class DemoLocationTests(TestCase):
                     patch.object(seed, "money"),
                 ):
                     seed.lease(dict(record, spaceId="space"))
-                self.assertEqual(
-                    write.call_args_list[1].args[1]["occupancyStartsOn"], property_date
-                )
+                lease_request = write.call_args_list[1].args[1]
+                self.assertEqual(lease_request["occupancyStartsOn"], property_date)
+                for field, value in record["leaseTermClauses"].items():
+                    self.assertEqual(lease_request["initialTerm"][field], value)
                 if recovering:
                     correction = write.call_args_list[2]
                     self.assertEqual(correction.kwargs["method"], "patch")
@@ -278,7 +279,10 @@ class DemoLocationTests(TestCase):
         scenarios = [
             row["lateFeeScenario"] for row in self.plan["properties"] if row.get("lateFeeScenario")
         ]
-        self.assertEqual(len(scenarios), EXPECTED["late_fee_policy_versions"])
+        self.assertEqual(
+            sum(1 + bool(item.get("nextPolicy")) for item in scenarios),
+            EXPECTED["late_fee_policy_versions"],
+        )
         self.assertEqual(len(scenarios), EXPECTED["late_fee_assessments"])
         self.assertEqual(
             sum(

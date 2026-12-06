@@ -28,6 +28,7 @@ class SQLiteCommunicationSummaryReader:
             c.c.status,
             c.c.occurred_at_utc,
             c.c.occurred_timezone,
+            _owner_only(scope).label("owner_only"),
             c.c.occurred_at_utc.label("sort_key"),
         ).where(_membership(scope), c.c.status.in_(("recorded", "superseded")))
         return bounded_page(connection, selection, window, descending=True)
@@ -57,4 +58,22 @@ def _membership(scope):
                 )
             ),
         )
-    return linked
+    return or_(linked, _owner_only(scope)) if scope.direct_owner_id else linked
+
+
+def _owner_only(scope):
+    if not scope.direct_owner_id:
+        return literal(False)
+    communication = CommunicationModel.__table__
+    link = CommunicationLinkModel.__table__
+    for_message = link.c.communication_id == communication.c.id
+    return and_(
+        exists(
+            select(1).where(
+                for_message,
+                link.c.entity_type == "party",
+                link.c.entity_id == scope.direct_owner_id,
+            )
+        ),
+        ~exists(select(1).where(for_message, link.c.entity_type != "party")),
+    )

@@ -745,6 +745,24 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
 
   // Check responsive reflow across 1440, 900, and 390px in both light and dark themes
   const terms = page.getByRole("region", { name: "Late-fee terms", exact: true });
+  await expect(page.getByRole("link", { name: "Add task", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Record conversation", exact: true })).toBeVisible();
+  const readOnly = await page.context().newPage();
+  await readOnly.route("**/api/operator/bootstrap", async (route) => {
+    const response = await route.fetch();
+    const readiness = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({ response, json: { ...readiness, canWrite: false } });
+  });
+  await readOnly.goto(`/leases/${f.lease.id}`);
+  await expect(readOnly.getByRole("region", { name: "Late-fee terms", exact: true })).toContainText(
+    "Version 1",
+  );
+  await expect(readOnly.getByRole("button", { name: "Change policy" })).toHaveCount(0);
+  await expect(readOnly.getByRole("link", { name: "Add task", exact: true })).toHaveCount(0);
+  await expect(
+    readOnly.getByRole("link", { name: "Record conversation", exact: true }),
+  ).toHaveCount(0);
+  await readOnly.close();
   await terms.getByRole("button", { name: "Change policy" }).click();
   const changeForm = terms.getByRole("form", { name: "New late-fee policy version" });
   await changeForm.getByText("Additional settings", { exact: true }).click();
@@ -758,9 +776,9 @@ test("late fees void flow, responsive reflow (390/900/1440), light/dark themes, 
       await page.setViewportSize({ width, height: 900 });
       const milestonesBox = (await milestones.boundingBox())!;
       const leaseTermsBox = (await leaseTerms.boundingBox())!;
-      expect(leaseTermsBox.x).toBe(milestonesBox.x);
-      expect(leaseTermsBox.width).toBe(milestonesBox.width);
-      expect(leaseTermsBox.y).toBeGreaterThanOrEqual(milestonesBox.y + milestonesBox.height);
+      expect.soft(leaseTermsBox.x).toBe(milestonesBox.x);
+      expect.soft(leaseTermsBox.width).toBe(milestonesBox.width);
+      expect.soft(leaseTermsBox.y).toBeGreaterThanOrEqual(milestonesBox.y + milestonesBox.height);
       expect(
         await lateFeesSection.evaluate((element) => element.scrollWidth <= element.clientWidth),
       ).toBe(true);

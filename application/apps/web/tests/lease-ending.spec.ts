@@ -4,7 +4,11 @@ import type { components } from "@epm/contracts/generated";
 type Schemas = components["schemas"];
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
 
-async function createExecutedLease(request: APIRequestContext, fixedTerm = true) {
+async function createExecutedLease(
+  request: APIRequestContext,
+  fixedTerm = true,
+  termClauses: Record<string, unknown> = {},
+) {
   const propertyResponse = await request.post("/api/properties", {
     data: {
       displayName: `Lease Ending Property ${crypto.randomUUID().slice(0, 8)}`,
@@ -57,6 +61,7 @@ async function createExecutedLease(request: APIRequestContext, fixedTerm = true)
         paymentFrequency: "monthly",
         paymentDueDay: 1,
         agreedSecurityDepositMinor: 200000,
+        ...termClauses,
       },
       participants: [
         {
@@ -186,6 +191,13 @@ test("accepts a replacement agreement and records rescission in the operator wor
     acceptedOn: f.moveOutOn,
     confirmed: true,
   });
+  await page.goto(`/leases/${f.lease.id}`);
+  const nextAction = page.getByRole("region", { name: "Next action", exact: true });
+  await expect(nextAction).toContainText("Review scheduled move-out");
+  await expect(nextAction.getByRole("link", { name: "Go to termination" })).toHaveAttribute(
+    "href",
+    `/leases/${f.lease.id}#lease-termination-${termCase.id}`,
+  );
   const replacement = await saveCase(`${endpoint}/proposals`, {
     proposedTerminationOn: f.moveOutOn,
     expectedMoveOutOn: f.moveOutOn,
@@ -415,7 +427,7 @@ test("completes open-ended termination using the recorded first vacant day", asy
     page.getByRole("link", { name: "Start move-out inspection", exact: true }),
   ).toBeVisible();
   await expect(
-    handoff.getByRole("link", { name: "Set up deposit account", exact: true }),
+    handoff.getByRole("link", { name: "Record deposit payment", exact: true }),
   ).toBeVisible();
 });
 
@@ -486,9 +498,7 @@ test("ends an executed lease through the UI and updates lease, occupancy, and fo
   await page.goto(`/leases/${f.lease.id}`);
   await expect(workspace).toContainText("Ended");
   await expect(endingSection.getByRole("heading", { name: "Move-out recorded" })).toBeVisible();
-  await expect(
-    endingSection.getByText("No deposit account has been set up for this lease."),
-  ).toBeVisible();
+  await expect(endingSection.getByText("No security deposit payment recorded yet.")).toBeVisible();
   const createdAccount = await request.post(`/api/leases/${f.lease.id}/security-deposit`, {
     data: {
       expectedRevision: 0,
@@ -499,14 +509,14 @@ test("ends an executed lease through the UI and updates lease, occupancy, and fo
   expect(createdAccount.ok(), await createdAccount.text()).toBeTruthy();
   const account = (await createdAccount.json()) as Schemas["DepositMutationResponse"];
   await page.reload();
-  await endingSection.getByRole("link", { name: "View deposit account", exact: true }).click();
+  await endingSection.getByRole("link", { name: "View security deposit", exact: true }).click();
   await expect(page).toHaveURL(`/money?record=deposit&id=${account.id}`);
   await expect(
     page.getByRole("button", { name: "Prepare deposit settlement", exact: true }),
   ).toBeVisible();
   await page.getByRole("link", { name: /Back to .*lease/i }).click();
   await expect(
-    endingSection.getByRole("link", { name: "View deposit account", exact: true }),
+    endingSection.getByRole("link", { name: "View security deposit", exact: true }),
   ).toBeFocused();
   const accountRoute = `**/api/leases/${f.lease.id}/exit-review?*`;
   await page.route(accountRoute, (route) =>
@@ -519,7 +529,7 @@ test("ends an executed lease through the UI and updates lease, occupancy, and fo
   await page.unroute(accountRoute);
   await endingSection.getByRole("button", { name: "Retry Finance review" }).click();
   await expect(
-    endingSection.getByRole("link", { name: "View deposit account", exact: true }),
+    endingSection.getByRole("link", { name: "View security deposit", exact: true }),
   ).toBeVisible();
 
   const prepared = await request.post(`/api/security-deposits/${account.id}/settlements`, {
@@ -560,6 +570,178 @@ test("ends an executed lease through the UI and updates lease, occupancy, and fo
     spaceData.currentOccupancy.occupancyStatus === "vacant" ||
       spaceData.scheduledOccupancy?.occupancyStatus === "vacant",
   ).toBe(true);
+});
+
+test("an early deposit settlement draft stays editable and approvable after lease ending", async ({
+  page,
+  request,
+}) => {
+  const f = await createExecutedLease(request);
+  async function write<T>(path: string, input: Record<string, unknown>) {
+    const response = await request.post(path, {
+      data: { ...input, idempotencyKey: crypto.randomUUID() },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+    return (await response.json()) as T;
+  }
+  const account = await write<Schemas["DepositMutationResponse"]>(
+    `/api/leases/${f.lease.id}/security-deposit`,
+    {
+      leaseTermId: f.lease.terms[0].id,
+      expectedRevision: 0,
+    },
+  );
+  const receipt = await write<
+    Schemas["app__modules__finance__api__deposit_router__ReceiptMutationResponse"]
+  >(`/api/security-deposits/${account.id}/receipts`, {
+    expectedRevision: account.depositAccountRevision,
+    receivedOn: f.startsOn,
+    amount: "400.00",
+    currencyCode: "USD",
+    receivedByKind: "local_operator",
+  });
+  const draft = await write<Schemas["SettlementMutationResponse"]>(
+    `/api/security-deposits/${account.id}/settlements`,
+    {
+      expectedRevision: receipt.depositAccountRevision,
+      settlementDueOn: f.moveOutOn,
+      eligibilityOverrideConfirmed: true,
+      eligibilityOverrideReason: "Prepared ahead of move-out",
+    },
+  );
+  await write(`/api/leases/${f.lease.id}/end`, {
+    actualMoveOutOn: f.moveOutOn,
+    expectedLeaseRevision: f.lease.leaseRevision,
+    expectedRevision: f.lease.revision,
+    confirmed: true,
+  });
+  await page.goto(`/leases/${f.lease.id}`);
+  await expect(
+    page.getByRole("link", { name: "Recorded deposit receipts", exact: true }),
+  ).toHaveAttribute("href", `/money?record=deposit&id=${account.id}`);
+  await expect(page.getByRole("link", { name: "Deposit settlement", exact: true })).toHaveAttribute(
+    "href",
+    `/money?record=settlement&id=${draft.id}`,
+  );
+  await expect(
+    page.getByRole("button", { name: "Correct move-out date", exact: true }),
+  ).toHaveCount(0);
+  await page.goto(`/money?record=settlement&id=${draft.id}`);
+  await page.getByRole("button", { name: "Edit deposit settlement", exact: true }).click();
+  await page.getByLabel("Review notes", { exact: true }).fill("Reviewed after move-out");
+  await submitForm(page);
+  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  await page.goto(`/money?record=settlement&id=${draft.id}`);
+  await page.getByRole("button", { name: "Approve deposit settlement", exact: true }).click();
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
+  await submitForm(page);
+  await expect(
+    page.getByRole("heading", { name: "Settlement approved", exact: true }),
+  ).toBeVisible();
+  const result = await request.get(`/api/security-deposit-settlements/${draft.id}`);
+  expect(await result.json()).toMatchObject({
+    status: "approved",
+    reviewNotes: "Reviewed after move-out",
+    eligibilityOverrideReason: "Prepared ahead of move-out",
+  });
+  await page.goto(`/money?record=settlement&id=${draft.id}`);
+  await page.getByText("Preview deposit statement", { exact: true }).click();
+  const statement = page.getByRole("region", { name: "Deposit statement preview" });
+  await expect(statement).toContainText(f.tenant.displayName);
+  await expect(statement).toContainText("No refunds recorded.");
+  await expect(statement).toContainText(
+    `DS-${draft.id.replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+  );
+});
+
+test("signed lease clauses drive deposit suggestions while operating notes stay separate", async ({
+  page,
+  request,
+}) => {
+  const f = await createExecutedLease(request, true, {
+    prorationMethod: "none",
+    noticeClause: "Tenant gives 30 days’ notice",
+    endOfTermBehavior: "month_to_month",
+    depositReturnWindowDays: 21,
+    depositInterestRateBasisPoints: 250,
+    depositRuleReference: "Lease section 5",
+  });
+  await page.goto(`/leases/${f.lease.id}`);
+  const lease = page.getByRole("region", { name: "Lease workspace" });
+  await expect(
+    lease.getByRole("heading", {
+      name: /^(Dates and occupancy|Lease terms|Proration, notice and deposit rules|Rent and deposit)$/,
+    }),
+  ).toHaveText([
+    "Dates and occupancy",
+    "Lease terms",
+    "Proration, notice and deposit rules",
+    "Rent and deposit",
+  ]);
+  await expect(page.getByRole("region", { name: "Lease terms", exact: true })).toContainText(
+    "No proration",
+  );
+  await expect(page.getByText("Tenant gives 30 days’ notice", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Record operating note", exact: true }).click();
+  await page.getByLabel("Category (required)").selectOption("insurance");
+  await page.getByLabel("Note (required)").fill("Operator reviewed the insurance certificate.");
+  await submitForm(page);
+  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByText("Operating note history", { exact: true }).click();
+  await expect(
+    page.getByText("Operator reviewed the insurance certificate.", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Correct operating note", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Original operating note" })).toContainText(
+    "Operator reviewed the insurance certificate.",
+  );
+  await expect(page.getByLabel("Category (required)")).toHaveValue("insurance");
+  await expect(page.getByLabel("Note (required)")).toHaveValue(
+    "Operator reviewed the insurance certificate.",
+  );
+  await page.getByLabel("Category (required)").selectOption("insurance");
+  await page
+    .getByLabel("Note (required)")
+    .fill("Operator recorded the corrected insurance review.");
+  await page
+    .getByLabel("Correction reason")
+    .fill("The original note described the wrong document.");
+  await submitForm(page);
+  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  await page.goto(`/leases/${f.lease.id}`);
+  await page.getByText("Operating note history", { exact: true }).click();
+  await expect(page.getByText("Superseded", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("Operator recorded the corrected insurance review.", { exact: true }),
+  ).toBeVisible();
+  const accountResponse = await request.post(`/api/leases/${f.lease.id}/security-deposit`, {
+    data: {
+      expectedRevision: 0,
+      leaseTermId: f.lease.terms[0].id,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(accountResponse.ok(), await accountResponse.text()).toBeTruthy();
+  const account = (await accountResponse.json()) as Schemas["DepositMutationResponse"];
+  const leaseResponse = await request.get(`/api/leases/${f.lease.id}`);
+  const signedLease = (await leaseResponse.json()) as Schemas["LeaseResponse"];
+  const end = await request.post(`/api/leases/${signedLease.id}/end`, {
+    data: {
+      actualMoveOutOn: f.moveOutOn,
+      expectedLeaseRevision: signedLease.leaseRevision,
+      expectedRevision: f.lease.revision,
+      confirmed: true,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(end.ok(), await end.text()).toBeTruthy();
+  await page.goto(`/money?workflow=finance.deposit_settlement.create&target=${account.id}`);
+  const expectedDeadline = new Date(Date.parse(`${f.moveOutOn}T12:00:00Z`) + 21 * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  await expect(page.getByLabel("Settlement deadline (required)")).toHaveValue(expectedDeadline);
+  await expect(page.getByLabel("Legal rule reference")).toHaveValue("Lease section 5");
 });
 
 test("rejects ending a lease with a move-out date before occupancy starts", async ({

@@ -29,12 +29,14 @@ export function Dollars({
   onChange,
   disabled,
   retainInvalid = true,
+  required = true,
 }: {
   name: string;
   value: unknown;
   onChange: (value: number | string) => void;
   disabled: boolean;
   retainInvalid?: boolean;
+  required?: boolean;
 }) {
   const display = typeof value === "number" ? formatUsd(cents(value)).slice(4) : scalar(value);
   // Preserve the typing cursor and trailing decimal until blur. External edits
@@ -47,7 +49,7 @@ export function Dollars({
         name={name}
         type="text"
         inputMode="decimal"
-        required
+        required={required}
         maxLength={40}
         disabled={disabled}
         value={editing && editing.value === value ? editing.text : display}
@@ -75,7 +77,9 @@ export function receiptProblem(values: Record<string, unknown>) {
   )
     return "Enter a payment amount greater than zero in USD, with no more than two decimal places.";
   const allocations = Array.isArray(values.allocations) ? values.allocations.map(record) : [];
-  if (!allocations.length) return "Select at least one rent period in Apply payment to rent.";
+  const allowCredit = values.allowUnappliedCredit === true;
+  if (!allocations.length && !allowCredit)
+    return "Select at least one rent period in Apply payment to rent, or keep the payment as tenant credit.";
   if (
     allocations.some(
       (row) =>
@@ -85,8 +89,9 @@ export function receiptProblem(values: Record<string, unknown>) {
     )
   )
     return "Enter an allocation greater than zero for each selected rent period, with no more than two decimal places.";
-  if (receiptBalance(values).remaining !== 0n)
-    return "Check Receipt allocation totals: allocate the full payment before recording it.";
+  const rem = receiptBalance(values).remaining;
+  if (rem === undefined || rem < 0n || (!allowCredit && rem !== 0n))
+    return "Check Receipt allocation totals: allocate the full payment or keep the remainder as tenant credit.";
 }
 
 export function ReceiptFields({
@@ -117,7 +122,7 @@ export function ReceiptFields({
   const matchingDuplicates = duplicates.filter(
     (receipt) =>
       receipt.receivedOn === values.receivedOn &&
-      receipt.amountMinor === values.amountMinor &&
+      receipt.amountMinor === Number(values.amountMinor) &&
       (receipt.receivedByPartyId ?? null) === (values.receivedByPartyId || null),
   );
   function onChange(next: Record<string, unknown>) {
@@ -221,6 +226,72 @@ export function ReceiptFields({
       />
     );
   }
+  const selectedPeriods = open.filter((period) =>
+    allocations.some((row) => row.expectationId === period.id),
+  );
+  const otherOpenPeriods = open.filter(
+    (period) => !allocations.some((row) => row.expectationId === period.id),
+  );
+  const visiblePeriods = selectedPeriods.length > 0 ? selectedPeriods : open;
+  const collapsiblePeriods = selectedPeriods.length > 0 ? otherOpenPeriods : [];
+
+  function renderPeriod(period: (typeof open)[number]) {
+    const row = allocations.find((item) => item.expectationId === period.id);
+    const check = period.prepaidCheck;
+    return (
+      <div className="receipt-period" key={period.id}>
+        <label>
+          <input
+            type="checkbox"
+            checked={!!row}
+            disabled={locked || (!row && allocations.length >= 100)}
+            onChange={(event) => {
+              if (event.target.checked) allocate(period.id, period.outstandingAmountMinor);
+              else {
+                setAutomaticAllocation(false);
+                onChange({
+                  ...values,
+                  allocations: allocations.filter((item) => item.expectationId !== period.id),
+                });
+              }
+            }}
+          />
+          {rentPeriodLabel(period)} — {formatUsd(cents(period.outstandingAmountMinor))} due
+        </label>
+        {row && (
+          <Dollars
+            name={`Allocation (USD) for ${rentPeriodLabel(period)}`}
+            value={row.amountMinor}
+            disabled={locked}
+            onChange={(amount) => allocate(period.id, amount)}
+          />
+        )}
+        {row &&
+          typeof row.amountMinor === "number" &&
+          row.amountMinor < period.outstandingAmountMinor && (
+            <p className="field-hint">
+              {formatUsd(cents(period.outstandingAmountMinor - row.amountMinor))} still due after
+              this payment
+            </p>
+          )}
+        {row && check?.status === "scheduled" && (
+          <p className="receipt-scheduled-check-note">
+            A prepaid check is already scheduled for this period. If this payment came from that
+            check, record the deposit from the check record. If rent was paid another way, you can
+            continue here.{" "}
+            <Link
+              to={`/money?record=check&id=${encodeURIComponent(check.id)}`}
+              target="_blank"
+              rel="noopener"
+            >
+              View prepaid check (opens in a new tab)
+            </Link>
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="tidy-form-sections">
       <section className="tidy-form-section" aria-label="Payment received">
@@ -257,68 +328,69 @@ export function ReceiptFields({
         </div>
         {values.paymentMethodKind === "other" && fields(["otherPaymentMethodNote"])}
       </section>
+      {(matchingDuplicates.length > 0 || values.duplicateConfirmed === true) && (
+        <section
+          className="tidy-form-section receipt-duplicate-callout"
+          aria-label="Duplicate payment review"
+        >
+          <h3>Possible duplicate payment</h3>
+          <p>
+            A rent payment for this date and amount already exists on this lease. Confirm below only
+            if this is a separate payment.
+          </p>
+          {!!matchingDuplicates.length && (
+            <ul className="rent-payment-rows">
+              {matchingDuplicates.map((item) => (
+                <li key={item.id}>
+                  {formatDate(item.receivedOn)} · {formatUsd(cents(item.amountMinor))} ·{" "}
+                  {item.paymentMethodKind.replaceAll("_", " ")}
+                  {item.maskedReference && ` · ${item.maskedReference}`}
+                  <ul>
+                    {item.allocations.map((part) => (
+                      <li key={part.id}>
+                        {rentPeriodLabel({
+                          periodStartsOn: part.expectationPeriodStartsOn,
+                          periodEndsOn: part.expectationPeriodEndsOn,
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link to={`/money?record=receipt&id=${item.id}`} target="_blank" rel="noopener">
+                    View receipt (opens in a new tab)
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="receipt-duplicate-override">
+            <label>
+              <input
+                type="checkbox"
+                checked={values.duplicateConfirmed === true}
+                disabled={locked}
+                onChange={(event) =>
+                  onChange({
+                    ...values,
+                    duplicateConfirmed: event.target.checked,
+                    ...(event.target.checked ? {} : { duplicateReason: undefined }),
+                  })
+                }
+              />{" "}
+              Confirm recording a separate rent payment
+            </label>
+            {values.duplicateConfirmed === true && fields(["duplicateReason"])}
+          </div>
+        </section>
+      )}
       <section className="tidy-form-section" aria-label="Apply payment to rent">
         <h3>Apply payment to rent</h3>
-        <div className="receipt-periods">
-          {open.map((period) => {
-            const row = allocations.find((row) => row.expectationId === period.id);
-            const check = period.prepaidCheck;
-            return (
-              <div className="receipt-period" key={period.id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!row}
-                    disabled={locked || (!row && allocations.length >= 100)}
-                    onChange={(event) => {
-                      if (event.target.checked) allocate(period.id, period.outstandingAmountMinor);
-                      else {
-                        setAutomaticAllocation(false);
-                        onChange({
-                          ...values,
-                          allocations: allocations.filter(
-                            (item) => item.expectationId !== period.id,
-                          ),
-                        });
-                      }
-                    }}
-                  />
-                  {rentPeriodLabel(period)} — {formatUsd(cents(period.outstandingAmountMinor))} due
-                </label>
-                {row && (
-                  <Dollars
-                    name={`Allocation (USD) for ${rentPeriodLabel(period)}`}
-                    value={row.amountMinor}
-                    disabled={locked}
-                    onChange={(amount) => allocate(period.id, amount)}
-                  />
-                )}
-                {row &&
-                  typeof row.amountMinor === "number" &&
-                  row.amountMinor < period.outstandingAmountMinor && (
-                    <p className="field-hint">
-                      {formatUsd(cents(period.outstandingAmountMinor - row.amountMinor))} still due
-                      after this payment
-                    </p>
-                  )}
-                {row && check?.status === "scheduled" && (
-                  <p className="receipt-scheduled-check-note">
-                    A prepaid check is already scheduled for this period. If this payment came from
-                    that check, record the deposit from the check record. If rent was paid another
-                    way, you can continue here.{" "}
-                    <Link
-                      to={`/money?record=check&id=${encodeURIComponent(check.id)}`}
-                      target="_blank"
-                      rel="noopener"
-                    >
-                      View prepaid check (opens in a new tab)
-                    </Link>
-                  </p>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <div className="receipt-periods">{visiblePeriods.map(renderPeriod)}</div>
+        {collapsiblePeriods.length > 0 && (
+          <details className="receipt-additional-details">
+            <summary>Other open rent periods ({collapsiblePeriods.length})</summary>
+            <div className="receipt-periods">{collapsiblePeriods.map(renderPeriod)}</div>
+          </details>
+        )}
         {!open.length && <p>No open rent periods on this page.</p>}
         {remaining !== undefined && remaining > 0n && !next && !pages.hasNextPage && (
           <p className="field-hint">
@@ -394,6 +466,19 @@ export function ReceiptFields({
               Allocate remaining {formatUsd(cents(remaining!))} to {rentPeriodLabel(next)}
             </button>
           )}
+          {remaining !== undefined && remaining > 0n && (
+            <label className="receipt-unapplied-credit-toggle">
+              <input
+                type="checkbox"
+                checked={values.allowUnappliedCredit === true}
+                disabled={locked}
+                onChange={(event) =>
+                  onChange({ ...values, allowUnappliedCredit: event.target.checked })
+                }
+              />{" "}
+              Keep remaining {formatUsd(cents(remaining))} as tenant credit for future rent
+            </label>
+          )}
         </div>
       </section>
       <details className="tidy-form-section receipt-additional-details">
@@ -412,60 +497,6 @@ export function ReceiptFields({
           <div className="receipt-additional-notes">{fields(["notes"])}</div>
         </div>
       </details>
-      {(matchingDuplicates.length > 0 || values.duplicateConfirmed === true) && (
-        <section
-          className="tidy-form-section receipt-duplicate-callout"
-          aria-label="Duplicate payment review"
-        >
-          <h3>Possible duplicate payment</h3>
-          <p>
-            A rent payment for this date and amount already exists on this lease. Confirm below only
-            if this is a separate payment.
-          </p>
-          {!!matchingDuplicates.length && (
-            <ul className="rent-payment-rows">
-              {matchingDuplicates.map((item) => (
-                <li key={item.id}>
-                  {formatDate(item.receivedOn)} · {formatUsd(cents(item.amountMinor))} ·{" "}
-                  {item.paymentMethodKind.replaceAll("_", " ")}
-                  {item.maskedReference && ` · ${item.maskedReference}`}
-                  <ul>
-                    {item.allocations.map((part) => (
-                      <li key={part.id}>
-                        {rentPeriodLabel({
-                          periodStartsOn: part.expectationPeriodStartsOn,
-                          periodEndsOn: part.expectationPeriodEndsOn,
-                        })}
-                      </li>
-                    ))}
-                  </ul>
-                  <Link to={`/money?record=receipt&id=${item.id}`} target="_blank" rel="noopener">
-                    View receipt (opens in a new tab)
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="receipt-duplicate-override">
-            <label>
-              <input
-                type="checkbox"
-                checked={values.duplicateConfirmed === true}
-                disabled={locked}
-                onChange={(event) =>
-                  onChange({
-                    ...values,
-                    duplicateConfirmed: event.target.checked,
-                    ...(event.target.checked ? {} : { duplicateReason: undefined }),
-                  })
-                }
-              />{" "}
-              Confirm recording a separate rent payment
-            </label>
-            {values.duplicateConfirmed === true && fields(["duplicateReason"])}
-          </div>
-        </section>
-      )}
     </div>
   );
 }

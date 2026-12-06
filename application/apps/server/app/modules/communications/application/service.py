@@ -153,8 +153,14 @@ class PatchCommand:
     occurred_timezone: str | None = None
     participants: tuple[ParticipantInput, ...] | None = None
     links: tuple[LinkInput, ...] | None = None
+    direction: str | None = None
+    channel: str | None = None
 
     def __post_init__(self) -> None:
+        if self.direction is not None and self.direction not in DIRECTIONS:
+            raise CommunicationError("Direction is invalid.")
+        if self.channel is not None and self.channel not in CHANNELS:
+            raise CommunicationError("Channel is invalid.")
         if self.subject is not None:
             object.__setattr__(self, "subject", _text(self.subject, "subject", 240))
         if self.body is not None:
@@ -180,6 +186,8 @@ class CommunicationService:
         self, command: CommunicationCommand, idempotency_key: str, expected_revision: int
     ) -> dict[str, object]:
         idempotency_key = _metadata(idempotency_key, expected_revision)
+        if not command.record and command.follow_up is not None:
+            raise CommunicationError("Add a follow-up task when you record this draft.")
         request = _request("created", None, command, expected_revision)
         fingerprint = _digest(request)
         now = _now()
@@ -392,6 +400,8 @@ class CommunicationService:
                 )
             updated = replace(
                 current,
+                direction=command.direction or current.direction,
+                channel=command.channel or current.channel,
                 subject=command.subject if command.subject is not None else current.subject,
                 body=command.body if command.body is not None else current.body,
                 occurred_at_utc=_utc(command.occurred_at_utc)
@@ -418,6 +428,10 @@ class CommunicationService:
                 links, zones = self._refresh_link_snapshots(tx, links, correlation_id)
             else:
                 zones = [item.property_timezone_snapshot for item in links]
+            if command.occurred_timezone is None and command.links is not None:
+                updated = replace(
+                    updated, occurred_timezone=next((zone for zone in zones if zone), "UTC")
+                )
             self._validate_timezone(updated.occurred_timezone, zones)
             tx.replace_communication(updated)
             tx.record_change(
@@ -601,9 +615,72 @@ class CommunicationService:
 
         return self.unit_of_work.write(operation)
 
+    def discard(
+        self, communication_id: str, idempotency_key: str, expected_revision: int
+    ) -> dict[str, object]:
+        _uuid(communication_id, "communicationId")
+        idempotency_key = _metadata(idempotency_key, expected_revision)
+        request = _request("discarded", communication_id, None, expected_revision)
+        fingerprint = _digest(request)
+
+        def operation(tx: CommunicationTransaction) -> dict[str, object]:
+            prior = self._idempotent(tx, idempotency_key, fingerprint)
+            if prior:
+                return json.loads(prior.response_json)
+            current = self._require(tx, communication_id)
+            self._revision(current, expected_revision)
+            if current.status != "draft":
+                raise CommunicationConflictError("Only a conversation draft can be discarded.")
+            if tx.task_views(current.id):
+                raise CommunicationConflictError(
+                    "Remove or reassign the linked tasks before discarding this draft."
+                )
+            updated = replace(
+                current, status="discarded", updated_at=_now(), revision=current.revision + 1
+            )
+            tx.replace_communication(updated)
+            correlation_id = str(uuid4())
+            tx.record_change(
+                entity_type="communication",
+                entity_id=current.id,
+                action="discarded",
+                before=current.to_dict(),
+                after=updated.to_dict(),
+                reason="communication_draft_discarded",
+                correlation_id=correlation_id,
+            )
+            return self._complete(
+                tx,
+                "discarded",
+                current.id,
+                current.id,
+                idempotency_key,
+                request,
+                expected_revision,
+                correlation_id,
+                None,
+            )
+
+        return self.unit_of_work.write(operation)
+
     def get(self, communication_id: str) -> dict[str, object]:
         _uuid(communication_id, "communicationId")
-        return self.unit_of_work.read(lambda tx: self._view(tx, communication_id))
+
+        def read(tx: CommunicationTransaction):
+            view = self._view(tx, communication_id)
+            inherited = []
+            prior_id = view["supersedesCommunicationId"]
+            while isinstance(prior_id, str) and view["status"] == "recorded":
+                prior = self._require(tx, prior_id)
+                inherited.extend(
+                    {**task, "originConversationId": prior.id, "originSubject": prior.subject}
+                    for task in tx.task_views(prior.id)
+                    if task["status"] in {"open", "in_progress"}
+                )
+                prior_id = prior.supersedes_communication_id
+            return {**view, "earlierFollowUpTasks": inherited}
+
+        return self.unit_of_work.read(read)
 
     def receipt(self, operation_id: str) -> dict[str, object]:
         operation_id = _uuid(operation_id, "operationId")
@@ -623,7 +700,14 @@ class CommunicationService:
     def _unchanged(
         self, tx: CommunicationTransaction, current: Communication, command: PatchCommand
     ) -> bool:
-        for name in ("subject", "body", "occurred_at_utc", "occurred_timezone"):
+        for name in (
+            "subject",
+            "body",
+            "occurred_at_utc",
+            "occurred_timezone",
+            "direction",
+            "channel",
+        ):
             value = getattr(command, name)
             if value is not None:
                 if name == "occurred_at_utc":
@@ -702,7 +786,7 @@ class CommunicationService:
         linked_task_status: str | None = None,
     ) -> tuple[list[dict[str, object]], str | None]:
         # The adapter owns bounded filtered queries; validation remains an app rule.
-        if status is not None and status not in {"draft", "recorded", "superseded"}:
+        if status is not None and status not in {"draft", "recorded", "superseded", "discarded"}:
             raise CommunicationError("Status is invalid.")
         if direction is not None and direction not in DIRECTIONS:
             raise CommunicationError("Direction is invalid.")
@@ -730,8 +814,9 @@ class CommunicationService:
         }:
             raise CommunicationError("linkedTaskStatus is invalid.")
         cursor_values = _cursor(cursor) if cursor else None
-        items, scanned_cursor = self.unit_of_work.read(
-            lambda tx: tx.list_views(
+
+        def read(tx: CommunicationTransaction):
+            items, scanned_cursor = tx.list_views(
                 status,
                 direction,
                 channel,
@@ -744,7 +829,10 @@ class CommunicationService:
                 end.isoformat() if end else None,
                 linked_task_status,
             )
-        )
+            tx.list_card_details(items[:limit])
+            return items, scanned_cursor
+
+        items, scanned_cursor = self.unit_of_work.read(read)
         page = items[:limit]
         next_cursor = (
             _encode_cursor(page[-1])

@@ -171,12 +171,26 @@ def _inventory_fingerprint(action, source_id, payload, key):
         if expected != 0:
             raise OperatorError("Property creation requires revision zero.")
         body = asdict(property_command(payload))
+        body.update(
+            (field, value)
+            for field, value in payload.items()
+            if field == "duplicateReviewToken" and value is not None
+        )
     elif action == "add_space":
         body = asdict(initial_space(payload))
     elif action == "replace_ownerships":
         body = {
             "ownerships": [asdict(item) for item in owners(payload["ownerships"])],
             "effectiveOn": payload["effectiveOn"],
+            **(
+                {
+                    "scheduledFrom": payload["scheduledFrom"],
+                    "scheduleAction": payload["scheduleAction"],
+                    "confirmed": payload["confirmed"],
+                }
+                if payload.get("scheduleAction")
+                else {}
+            ),
         }
     elif action.startswith("patch_"):
         body = payload.get("changes")

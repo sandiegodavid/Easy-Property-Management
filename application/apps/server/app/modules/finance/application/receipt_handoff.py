@@ -64,10 +64,11 @@ def record_receipt_in_transaction(
             or expectation.voided_at
         ):
             raise FinanceConflictError("Allocation target is not eligible.")
-        if (
-            tx.allocated_amount(expectation.id) + allocation.amount_minor
-            > expectation.expected_amount_minor
-        ):
+        credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+        net_expected_minor = max(
+            0, expectation.expected_amount_minor + charges_minor - credits_minor
+        )
+        if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected_minor:
             raise FinanceConflictError("Allocation exceeds expected rent.")
     zone = tx.lease_time_zone(command.lease_id)
     if zone is None:
@@ -133,6 +134,7 @@ def record_receipt_in_transaction(
             "receipt_id": receipt.id,
             "expectation_id": allocation.expectation_id,
             "amount_minor": allocation.amount_minor,
+            "applied_on": command.received_on,
             "created_at": created_at,
         }
         tx.insert_allocation(row)
@@ -146,6 +148,7 @@ def record_receipt_in_transaction(
                 "receiptId": receipt.id,
                 "expectationId": allocation.expectation_id,
                 "amountMinor": allocation.amount_minor,
+                "appliedOn": command.received_on,
                 "createdAt": created_at,
             },
             reason=audit_reason,
@@ -155,7 +158,14 @@ def record_receipt_in_transaction(
 
 
 def void_receipt_in_transaction(
-    tx, receipt: RentReceipt, *, now: Callable[[], datetime], reason: str, correlation_id: str
+    tx,
+    receipt: RentReceipt,
+    *,
+    now: Callable[[], datetime],
+    reason: str,
+    correlation_id: str,
+    reversal_kind: str = "operator_void",
+    returned_on: str | None = None,
 ) -> RentReceipt:
     if receipt.voided_at is not None:
         raise FinanceConflictError("Receipt is already voided.")
@@ -164,13 +174,15 @@ def void_receipt_in_transaction(
             **receipt.__dict__,
             "voided_at": now().astimezone(UTC).isoformat(),
             "void_reason": reason,
+            "reversal_kind": reversal_kind,
+            "returned_on": returned_on,
         }
     )
     tx.replace_receipt(updated)
     tx.record_change(
         entity_type="rent_receipt",
         entity_id=updated.id,
-        action="voided",
+        action="returned_nsf" if reversal_kind == "nsf_returned" else "voided",
         before=receipt.to_dict(),
         after=updated.to_dict(),
         reason=None,

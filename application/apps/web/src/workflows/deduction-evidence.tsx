@@ -4,6 +4,7 @@ import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
+import { SourceWorkflowLink } from "../shared/home-navigation";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { Fields, label } from "./fields";
 import { cents, rentPeriodLabel } from "./money-presentation";
@@ -50,22 +51,54 @@ export function deductionsBlockApproval(settlement: Record<string, unknown> | un
 export function DeductionEvidenceStatus({ deduction }: { deduction: Record<string, unknown> }) {
   const issues = deductionEvidenceIssues(deduction);
   if (!issues) return <p>Evidence readiness is unavailable.</p>;
-  if (!issues.length) return <p>Supporting evidence ready</p>;
+  const amounts = (Array.isArray(deduction.sources) ? deduction.sources.map(record) : []).filter(
+    (source) => typeof source.currentAmount === "string",
+  );
   return (
-    <ul>
-      {issues.map((issue, index) => (
-        <li key={`${issue.code}-${index}`}>
-          <strong>
-            {issue.code === "missing"
-              ? "Missing evidence"
-              : issue.code === "source_ineligible"
-                ? "Ineligible evidence"
-                : "Unavailable evidence"}
-          </strong>
-          {issue.label ? ` · ${issue.label}` : ""}. {issue.message}
-        </li>
-      ))}
-    </ul>
+    <>
+      {issues.length === 0 && <p>Supporting evidence ready</p>}
+      {amounts.map((source) => {
+        const href = scalar(source.sourceHref);
+        const reviewed = scalar(source.reviewedAmount);
+        const current = scalar(source.currentAmount);
+        const isRent = source.sourceKind === "rent_expectation";
+        return (
+          <div key={scalar(source.id)}>
+            <p>
+              {href ? (
+                <SourceWorkflowLink to={href}>{scalar(source.sourceSummary)}</SourceWorkflowLink>
+              ) : (
+                scalar(source.sourceSummary)
+              )}
+            </p>
+            <p>
+              Deduction {formatUsd(scalar(deduction.amount))} ·{" "}
+              {isRent ? "Rent still due" : "Current net expense"} {formatUsd(current)}
+              {reviewed && reviewed !== current && ` (was ${formatUsd(reviewed)} when linked)`}
+            </p>
+            {(reviewed && reviewed !== current) || Number(current) < Number(deduction.amount) ? (
+              <p>Review the deduction amount against the current source.</p>
+            ) : null}
+          </div>
+        );
+      })}
+      {issues.length > 0 && (
+        <ul>
+          {issues.map((issue, index) => (
+            <li key={`${issue.code}-${index}`}>
+              <strong>
+                {issue.code === "missing"
+                  ? "Missing evidence"
+                  : issue.code === "source_ineligible"
+                    ? "Ineligible evidence"
+                    : "Unavailable evidence"}
+              </strong>
+              {issue.label ? ` · ${issue.label}` : ""}. {issue.message}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -327,6 +360,9 @@ export function DeductionSourceFields({
             </p>
             {reviewed.outstandingAmount !== null && (
               <p>Outstanding rent: {formatUsd(reviewed.outstandingAmount)}</p>
+            )}
+            {reviewed.netExpenseAmount != null && (
+              <p>Net expense after recorded refunds: {formatUsd(reviewed.netExpenseAmount)}</p>
             )}
             <Fields
               schema={{

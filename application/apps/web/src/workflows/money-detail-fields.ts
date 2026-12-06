@@ -55,12 +55,8 @@ export const moneyDetailFields = {
   ],
   settlement: [
     "status",
-    "settlementDueOn",
     "legalRuleReference",
     "reviewNotes",
-    "deadlineState",
-    "inspectionWarnings",
-    "sourceWarnings",
     "voidReason",
     "voidedAt",
     "createdAt",

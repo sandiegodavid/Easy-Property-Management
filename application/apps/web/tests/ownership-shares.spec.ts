@@ -132,6 +132,8 @@ test("share edits validate totals, survive draft recovery and reconcile one comm
   await page.goto(`${url}&resume=${draft.id}`);
   await expect(you).toHaveValue("50");
   await expect(owner).toHaveValue("50");
+  await expect(page.getByRole("button", { name: "Save ownership change" })).toBeDisabled();
+  await page.getByRole("button", { name: "Keep my edits", exact: true }).click();
   await page.getByRole("button", { name: "Save ownership change", exact: true }).click();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.getByRole("region", { name: "Ownership updated", exact: true })).toContainText(
@@ -171,4 +173,64 @@ test("unknown ownership shares stay explicit rather than inferred", async ({ pag
   const result =
     (await current.json()) as Schema["app__modules__portfolio__api__router__PropertyResponse"];
   expect(result.ownerships.every((item) => item.sharePercent === null)).toBe(true);
+});
+
+test("ownership uses the chosen date and lets operators reschedule or cancel a transfer", async ({
+  page,
+  request,
+}) => {
+  const property = await fixture(request);
+  const ownerId = property.ownerships.find((owner) => owner.ownerKind === "client_owner")?.partyId;
+  expect(ownerId).toBeTruthy();
+  const scheduled = await request.put(`/api/properties/${property.id}/ownerships`, {
+    data: {
+      expectedPropertyRevision: property.propertyRevision,
+      effectiveOn: "2030-02-01",
+      ownerships: [{ ownerKind: "client_owner", partyId: ownerId, sharePercent: 100 }],
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(scheduled.ok(), await scheduled.text()).toBe(true);
+
+  const editor = `/properties?workflow=portfolio.ownerships.replace&target=${property.id}`;
+  await page.goto(editor);
+  const date = page.getByLabel("Effective date", { exact: true });
+  const you = page.getByRole("spinbutton", { name: "Ownership share for You (%)" });
+  const owner = page.getByRole("spinbutton", {
+    name: "Ownership share for Morgan Share Owner (%)",
+  });
+  await expect(you).toHaveValue("60.00");
+  await date.fill("2030-03-01");
+  await expect(you).toHaveCount(0);
+  await expect(owner).toHaveValue("100.00");
+  await owner.fill("90");
+  await date.fill(property.effectiveLocalDate);
+  const save = page.getByRole("button", { name: "Save ownership change" });
+  await expect(owner).toHaveValue("90");
+  await expect(save).toBeDisabled();
+  await page.getByRole("button", { name: "Use owners recorded for this date" }).click();
+  await expect(you).toHaveValue("60.00");
+
+  await page.goto(`/owners/${ownerId}/properties?relationshipScope=scheduled`);
+  await page.getByText("Scheduled ownership changes", { exact: true }).click();
+  await page.getByRole("link", { name: "Reschedule ownership", exact: true }).click();
+  await page.getByLabel("New effective date").fill("2030-02-10");
+  await page.getByLabel("I confirm this scheduled ownership change").check();
+  const updated = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      response.url().endsWith(`/api/properties/${property.id}/ownerships`),
+  );
+  await page.getByRole("button", { name: "Reschedule ownership", exact: true }).click();
+  expect((await updated).ok()).toBe(true);
+  await expect(page.locator(".saved-item, [aria-label='Committed result']")).toBeVisible();
+
+  await page.goto(`${editor}&scheduledFrom=2030-02-10&scheduleAction=cancel`);
+  await page.getByLabel("I confirm this scheduled ownership change").check();
+  await page.getByRole("button", { name: "Cancel scheduled ownership", exact: true }).click();
+  await expect(page.locator(".saved-item, [aria-label='Committed result']")).toBeVisible();
+  const read = await request.get(`/api/properties/${property.id}?includeOwnershipTimeline=true`);
+  const current =
+    (await read.json()) as Schema["app__modules__portfolio__api__router__PropertyResponse"];
+  expect(current.ownershipTimeline?.map((item) => item.endsOn)).toEqual([null, null]);
 });

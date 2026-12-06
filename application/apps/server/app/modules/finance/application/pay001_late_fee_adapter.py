@@ -376,9 +376,9 @@ def apply_provider_payment_outcome_in_transaction(
                     )
                 )
                 continue
-            remaining = max(
-                0, expectation.expected_amount_minor - tx.allocated_amount(expectation.id)
-            )
+            credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+            net_expected = max(0, expectation.expected_amount_minor + charges_minor - credits_minor)
+            remaining = max(0, net_expected - tx.allocated_amount(expectation.id))
             apply_minor = min(target.amount_minor, remaining)
             excess = target.amount_minor - apply_minor
             if apply_minor > 0:

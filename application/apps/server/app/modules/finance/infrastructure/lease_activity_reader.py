@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, select
 
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     PrepaidCheckModel,
@@ -55,30 +55,33 @@ class SQLiteLeaseFinanceActivityReader:
         ).first()
         return deposit_row is not None
 
-    def has_move_out_financial_dependencies(self, connection: Any, lease_id: str) -> bool:
-        return bool(
+    def move_out_financial_dependencies(self, connection: Any, lease_id: str) -> list[str]:
+        account = SecurityDepositAccountModel
+        receipt = SecurityDepositReceiptModel
+        settlement = SecurityDepositSettlementModel
+        checks = {
+            "rent_charges": select(RentExpectationModel.id).where(
+                RentExpectationModel.lease_id == lease_id,
+                RentExpectationModel.voided_at.is_(None),
+            ),
+            "rent_receipts": select(RentReceiptModel.id).where(
+                RentReceiptModel.lease_id == lease_id, RentReceiptModel.voided_at.is_(None)
+            ),
+            "scheduled_checks": select(PrepaidCheckModel.id).where(
+                PrepaidCheckModel.lease_id == lease_id, PrepaidCheckModel.status == "scheduled"
+            ),
+            "deposit_receipts": select(receipt.id)
+            .join(account, receipt.account_id == account.id)
+            .where(account.lease_id == lease_id, receipt.voided_at.is_(None)),
+            "deposit_settlements": select(settlement.id)
+            .join(account, settlement.account_id == account.id)
+            .where(account.lease_id == lease_id, settlement.status != "voided"),
+        }
+        row = (
             connection.execute(
-                select(
-                    or_(
-                        exists(
-                            select(PrepaidCheckModel.id).where(
-                                PrepaidCheckModel.lease_id == lease_id,
-                                PrepaidCheckModel.status == "scheduled",
-                            )
-                        ),
-                        exists(
-                            select(SecurityDepositSettlementModel.id)
-                            .join(
-                                SecurityDepositAccountModel,
-                                SecurityDepositSettlementModel.account_id
-                                == SecurityDepositAccountModel.id,
-                            )
-                            .where(
-                                SecurityDepositAccountModel.lease_id == lease_id,
-                                SecurityDepositSettlementModel.status != "voided",
-                            )
-                        ),
-                    )
-                )
-            ).scalar_one()
+                select(*(exists(query).label(code) for code, query in checks.items()))
+            )
+            .mappings()
+            .one()
         )
+        return [code for code, present in row.items() if present]

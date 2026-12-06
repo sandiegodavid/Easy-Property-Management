@@ -171,7 +171,12 @@ class SQLiteOperatorTransaction:
             return ReadPage(
                 page.total,
                 [
-                    items[CoverageSubject(row["subject_kind"], row["id"]), row["area"]]
+                    {
+                        **items[CoverageSubject(row["subject_kind"], row["id"]), row["area"]],
+                        "subjectName": row.get("subject_name"),
+                        "propertyId": row.get("property_id"),
+                        "propertyName": row.get("property_name"),
+                    }
                     for row in page.items
                 ],
                 page.next_key,
@@ -272,10 +277,10 @@ class SQLiteOperatorTransaction:
             raise OperatorUnavailable("Owner directory source is unavailable.")
         return self.overview.portfolio.owners(self.connection, query, as_of=as_of, after=after)
 
-    def context_identity(self, subject):
+    def context_identity(self, subject, *, as_of):
         if self.overview is None:
             raise OperatorUnavailable("Portfolio context source is unavailable.")
-        return self.overview.portfolio.identity(self.connection, subject)
+        return self.overview.portfolio.identity(self.connection, subject, as_of=as_of)
 
     def context_collection(self, section, subject, window, *, property_links_only=False):
         if self.overview is None:

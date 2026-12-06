@@ -76,6 +76,8 @@ class CommunicationInput(Contract):
 
 
 class PatchInput(Contract):
+    direction: Literal["inbound", "outbound", "internal"] | None = None
+    channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = None
     expectedRevision: int = Field(ge=0, strict=True)
     subject: str | None = Field(default=None, min_length=1, max_length=240)
     body: str | None = Field(default=None, min_length=1, max_length=10_000)
@@ -99,6 +101,11 @@ class RecordInput(Contract):
     expectedRevision: int = Field(ge=0, strict=True)
     idempotencyKey: UUID
     followUp: FollowUpInputModel | None = None
+
+
+class DiscardInput(Contract):
+    expectedRevision: int = Field(ge=1, strict=True)
+    idempotencyKey: UUID
 
 
 class CorrectionInput(Contract):
@@ -152,7 +159,7 @@ class CommunicationResponse(Contract):
     body: str
     occurredAtUtc: datetime
     occurredTimezone: str
-    status: Literal["draft", "recorded", "superseded"]
+    status: Literal["draft", "recorded", "superseded", "discarded"]
     recordedAt: datetime | None = None
     supersedesCommunicationId: UUID | None = None
     supersededByCommunicationId: UUID | None = None
@@ -164,8 +171,33 @@ class CommunicationResponse(Contract):
     followUpTasks: list[FollowUpResponse]
 
 
+class EarlierFollowUpResponse(FollowUpResponse):
+    originConversationId: UUID
+    originSubject: str
+
+
+class CommunicationDetailResponse(CommunicationResponse):
+    earlierFollowUpTasks: list[EarlierFollowUpResponse]
+
+
+class CommunicationListParticipant(Contract):
+    partyDisplayName: str
+
+
+class CommunicationListItem(Contract):
+    id: UUID
+    subject: str
+    direction: str
+    channel: str
+    status: str
+    occurredAtUtc: datetime
+    occurredTimezone: str
+    participants: list[CommunicationListParticipant]
+    followUpCount: int
+
+
 class CommunicationPage(Contract):
-    items: list[CommunicationResponse]
+    items: list[CommunicationListItem]
     nextCursor: str | None = None
 
 
@@ -291,7 +323,9 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="listCommunications",
     )
     def list_communications(
-        status: Literal["draft", "recorded", "superseded"] | None = Query(default=None),
+        status: Literal["draft", "recorded", "superseded", "discarded"] | None = Query(
+            default=None
+        ),
         direction: Literal["inbound", "outbound", "internal"] | None = Query(default=None),
         channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = Query(
             default=None
@@ -347,7 +381,7 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
 
     @router.get(
         "/{communication_id}",
-        response_model=CommunicationResponse,
+        response_model=CommunicationDetailResponse,
         dependencies=[Depends(ready)],
         operation_id="getCommunication",
     )
@@ -388,6 +422,8 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
                     tuple(LinkInput(x.entityType, str(x.entityId)) for x in payload.links)
                     if "links" in payload.model_fields_set and payload.links is not None
                     else None,
+                    direction=payload.direction,
+                    channel=payload.channel,
                 ),
                 str(payload.idempotencyKey),
                 payload.expectedRevision,
@@ -408,6 +444,20 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
                 follow_up(payload.followUp),
                 str(payload.idempotencyKey),
                 payload.expectedRevision,
+            )
+        )
+
+    @router.post(
+        "/{communication_id}/discard",
+        response_model=CommunicationReceiptResponse,
+        responses={409: {"model": CommunicationConflictResponse}},
+        dependencies=[Depends(ready)],
+        operation_id="discardCommunicationDraft",
+    )
+    def discard(communication_id: UUID, payload: DiscardInput):
+        return invoke(
+            lambda: service.discard(
+                str(communication_id), str(payload.idempotencyKey), payload.expectedRevision
             )
         )
 

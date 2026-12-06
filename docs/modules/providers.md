@@ -8,7 +8,7 @@ Providers reuses shared Party identity and owns provider state (`preferred`/avoi
 
 Provider profiles own `officialIds`: zero to ten license, driver's license, passport, state ID, national ID or business-registration records. Each records an issuing country, last four alphanumeric characters, optional issuing state/region and optional expiration date. Any Provider ID may also retain an optional `documentNumber` (bounded to 80 ASCII letters, digits and common separators); its last four alphanumeric characters must agree with `lastFour`. Duplicate masked identities and unknown fields are rejected. This is operator-recorded reference information, not authentication, license/qualification verification or an automatic expiration check.
 
-Incomplete profiles and quotes may be saved. A new Maintenance assignment or reassignment requires at least one recorded ID, checked through the source-owned Provider reader on the same writer connection before assignment writes. The reader exposes only `has_official_id`, not document numbers. Original assignment receipts replay before mutable eligibility checks, including after subsequent ID removal.
+Incomplete profiles and quotes may be saved, and a paid expense can be recorded or linked to an issue with an incomplete profile. A new Maintenance assignment or reassignment requires at least one recorded ID, whether the assignment is direct or based on a quote. The source-owned Provider reader checks `has_official_id` on the same writer connection before assignment writes. Original assignment receipts replay before mutable eligibility checks, including after subsequent ID removal. The operator can add a missing ID and return to the same Maintenance form.
 
 **Manage official IDs** uses the existing Provider profile command, revision and immutable receipt. Omission preserves IDs, `[]` clears them, effective edits advance the revision once, and no-op edits retain it. Full numbers are hidden by default in the form and detail page; **Show ID number** reveals an explicitly stored number for any Provider ID type. Last-four-only records cannot be unmasked. Directory summaries omit full numbers. General activity redacts the complete ID collection; contextual history, receipts, unfinished forms and backups retain it, including earlier numbers after an edit or removal. Tenant IDs remain masked-only; only the bounded field validation/editor/presentation mechanics are shared.
 
@@ -42,7 +42,7 @@ Browser setup/management exists in the current frontend. Legal engagements and s
 
 Provider browser workflows cover profiles, categories/assignments, services/areas, manual work history, references and reputation with revision-safe child operations, explicit source review and original receipts. Providers remains a configurable destination and is reachable within Maintenance. See the [workflow guide](../ui/workflows.md) and [browser validation](../ui/validation.md) for implementation and evidence entry points.
 
-Provider detail labels manual prior work separately from Maintenance-owned issue journals. The directory supports combined name/context, complete service/area label, reference, lifecycle and preferred/avoid filters. Designating a shared identity retains its Party ID and revision; Provider archive/restore preserves that identity and independently retained children.
+Provider Details separates current Maintenance assignments, Maintenance-owned issue journals, and manually recorded prior work. Property-scoped Provider directory results use manual prior work. The directory supports combined name/context, complete service/area label, reference, lifecycle and preferred/avoid filters. Designating a shared identity retains its Party ID and revision. Provider archive and restore preserve that identity, independently retained children, and existing Maintenance assignments.
 
 ## Implementation map
 
@@ -58,6 +58,8 @@ Persistence identities below are read from the current models. Column definition
 | `provider_profiles`, `provider_command_operations`, `provider_category_command_operations`, `provider_categories`, `provider_category_assignments`, `provider_services`, `provider_service_areas`, `provider_work_history`, `provider_references`, `provider_reputation_links` | [sqlalchemy_models.py](../../application/apps/server/app/modules/vendors/infrastructure/sqlalchemy_models.py) |
 
 ## Validation
+
+The [December 6 Provider workflow audit](../ui/provider-workflow-test-results-2026-12-06.md) records the original findings. The [delivery checkpoint](../active/provider-workflow-checkpoint.md) tracks implementation and verification.
 
 VEND-001 and VEND-002 acceptance was completed on October 12, 2026. Their [profile acceptance record](../archive/designs/VEND-001_DESIGN_COMPLETED_2026-10-12.md) and [reputation acceptance record](../archive/designs/VEND-002_DESIGN_COMPLETED_2026-10-12.md) record focused results and check limitations. VEND-CAT-001's [October 13 acceptance](../archive/designs/VEND-CAT-001_DESIGN_COMPLETED_2026-10-13.md) records catalog/assignment/browser completion, 111 focused Provider backend tests, retained seed/audit validation, constant-budget paging and encrypted catalog/assignment/receipt preservation.
 

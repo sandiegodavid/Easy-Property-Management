@@ -47,9 +47,12 @@ class SQLiteMoneySummaryUnitOfWork:
         portfolio: PortfolioLocationRelations,
         leases: LeaseLocationRelation,
         marker: AuditReadMarker,
+        *,
+        owner_scope=None,
     ):
         self.engine = create_sqlite_engine(database)
         self.portfolio, self.leases, self.marker = portfolio, leases, marker
+        self.owner_scope = owner_scope
 
         @event.listens_for(self.engine, "connect")
         def local_dates(dbapi, _):
@@ -64,6 +67,7 @@ class SQLiteMoneySummaryUnitOfWork:
                         self.portfolio,
                         self.leases,
                         self.marker,
+                        owner_scope=self.owner_scope,
                     )
                 )
         except DBAPIError as error:
@@ -74,12 +78,23 @@ class SQLiteMoneySummaryUnitOfWork:
 
 
 class SQLiteMoneyReadTransaction:
-    def __init__(self, connection, portfolio, leases, marker, property_scope=None):
+    def __init__(
+        self, connection, portfolio, leases, marker, property_scope=None, *, owner_scope=None
+    ):
         self.connection, self.marker = connection, marker
         self.properties = portfolio.properties()
         self.spaces = portfolio.spaces()
         self.locations = leases.locations()
         self.property_scope = property_scope
+        self.owner_scope = owner_scope
+
+    def bind_owner_scope(self, owner_id, instant):
+        if self.owner_scope is None:
+            raise MoneyUnavailable("Owner reporting is unavailable.")
+        self.property_scope = self.owner_scope(self.connection, owner_id, instant)
+        # Membership can change at property-local midnight without a write.
+        properties = self.property_scope.c.property_id
+        return tuple(self.connection.scalars(select(properties).order_by(properties)))
 
     def source_marker(self):
         return self.marker.marker(self.connection)

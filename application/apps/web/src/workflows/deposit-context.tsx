@@ -17,7 +17,7 @@ import {
 import { cents, MoneyFacts } from "./money-presentation";
 import { moneyRecordUrl } from "./money-records";
 import { ParentBackLink, SourceWorkflowLink } from "../shared/home-navigation";
-import { CommandLinks, CommandLoader } from "./command";
+import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { leaseStatusLabel } from "../shared/leasing-status";
@@ -58,47 +58,474 @@ function interestPreview(values: Record<string, unknown>) {
   const rounded = (principal * BigInt(rate) * BigInt(days) + denominator / 2n) / denominator;
   return { days, amount: cents(rounded), overflow: rounded > 9_999_999_999n };
 }
-function interestReviewKey(values: Record<string, unknown>) {
-  return JSON.stringify([
-    values.expectedRevision,
-    ...["kind", ...calculatorFields, "amount", "overrideReason"].map((key) => values[key]),
-  ]);
-}
-export function creditReady(values: Record<string, unknown>, confirmed: string | undefined) {
-  if (!calculatorFields.some((field) => values[field] !== undefined && values[field] !== ""))
+export function creditReady(values: Record<string, unknown>) {
+  if (
+    !calculatorFields.some(
+      (field) => values[field] !== undefined && values[field] !== null && values[field] !== "",
+    )
+  )
     return !values.overrideReason;
   const preview = interestPreview(values);
   return (
     values.kind === "interest" &&
     !!preview &&
     !preview.overflow &&
-    confirmed === interestReviewKey(values) &&
+    Boolean(minor(values.amount)) &&
     (minor(values.amount) !== minor(preview.amount)
       ? !!scalar(values.overrideReason, "").trim()
       : !values.overrideReason)
+  );
+}
+function basisPointsToPercentText(value: unknown) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100_000
+    ? String(value / 100)
+    : "";
+}
+function percentTextToBasisPoints(text: string) {
+  const trimmed = text.trim();
+  if (!trimmed || !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return undefined;
+  const basisPoints = Math.round(parsed * 100);
+  return basisPoints >= 1 && basisPoints <= 100_000 ? basisPoints : undefined;
+}
+export function DepositSettlementFields({
+  formKey,
+  account,
+  schema,
+  values,
+  disabled,
+  onChange,
+  fieldHints,
+}: {
+  formKey: string;
+  account: Record<string, unknown>;
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (values: Record<string, unknown>) => void;
+  fieldHints?: Record<string, string>;
+}) {
+  const properties = schema.properties ?? {};
+  const leaseStatus = scalar(account.leaseStatus);
+  const actualMoveOutOn = scalar(account.actualMoveOutOn);
+  const settlementDueOn = scalar(values.settlementDueOn);
+  const needsEarlySettlement =
+    formKey === "finance.deposit_settlement.create" &&
+    (!["ended", "terminated", "void"].includes(leaseStatus) ||
+      (leaseStatus !== "void" && !actualMoveOutOn));
+  const showEarlySettlement =
+    "eligibilityOverrideConfirmed" in properties &&
+    (needsEarlySettlement ||
+      values.eligibilityOverrideConfirmed === true ||
+      Boolean(scalar(values.eligibilityOverrideReason, "").trim()));
+  const needsDeadlineOverride = Boolean(
+    actualMoveOutOn && settlementDueOn && settlementDueOn < actualMoveOutOn,
+  );
+  const showDeadlineOverride =
+    "deadlineOverrideConfirmed" in properties &&
+    (needsDeadlineOverride ||
+      values.deadlineOverrideConfirmed === true ||
+      Boolean(scalar(values.deadlineOverrideReason, "").trim()));
+  const detailProperties = Object.fromEntries(
+    ["settlementDueOn", "legalRuleReference", "reviewNotes"]
+      .filter((key) => key in properties)
+      .map((key) => [key, properties[key]]),
+  );
+  const earlyProperties = Object.fromEntries(
+    [
+      "eligibilityOverrideConfirmed",
+      ...(values.eligibilityOverrideConfirmed === true ||
+      Boolean(scalar(values.eligibilityOverrideReason, "").trim())
+        ? ["eligibilityOverrideReason"]
+        : []),
+    ]
+      .filter((key) => key in properties)
+      .map((key) => [key, properties[key]]),
+  );
+  const deadlineProperties = Object.fromEntries(
+    [
+      "deadlineOverrideConfirmed",
+      ...(values.deadlineOverrideConfirmed === true ||
+      Boolean(scalar(values.deadlineOverrideReason, "").trim())
+        ? ["deadlineOverrideReason"]
+        : []),
+    ]
+      .filter((key) => key in properties)
+      .map((key) => [key, properties[key]]),
+  );
+  const updateSettlement = (next: Record<string, unknown>) => {
+    const updated = { ...next };
+    for (const key of ["settlementDueOn", "legalRuleReference"]) {
+      if (values[key] !== undefined && updated[key] === undefined) updated[key] = null;
+    }
+    if (
+      values.eligibilityOverrideConfirmed === true &&
+      updated.eligibilityOverrideConfirmed === false
+    ) {
+      updated.eligibilityOverrideReason = undefined;
+    }
+    if (values.deadlineOverrideConfirmed === true && updated.deadlineOverrideConfirmed === false) {
+      updated.deadlineOverrideReason = undefined;
+    }
+    onChange(updated);
+  };
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Settlement details">
+        <h4>Settlement details</h4>
+        {actualMoveOutOn && (
+          <p className="field-hint">Move-out recorded for {formatDate(actualMoveOutOn)}.</p>
+        )}
+        {typeof account.suggestedSettlementDueOn === "string" && (
+          <p className="field-hint">
+            Suggested from the lease terms: {formatDate(account.suggestedSettlementDueOn)}
+            {" · "}
+            {String(account.depositReturnWindowDays)} days after the first vacant day.
+            {values.settlementDueOn !== account.suggestedSettlementDueOn && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    updateSettlement({
+                      ...values,
+                      settlementDueOn: account.suggestedSettlementDueOn,
+                    })
+                  }
+                >
+                  Use suggested deadline
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {typeof account.depositRuleReference === "string" && (
+          <p className="field-hint">
+            Lease term reference: {account.depositRuleReference}
+            {values.legalRuleReference !== account.depositRuleReference && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    updateSettlement({
+                      ...values,
+                      legalRuleReference: account.depositRuleReference,
+                    })
+                  }
+                >
+                  Use lease reference
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        <Fields
+          schema={{ ...schema, properties: detailProperties }}
+          value={values}
+          onChange={(next) => updateSettlement(record(next))}
+          disabled={disabled}
+          showChangeControls={false}
+          fieldLabels={{ settlementDueOn: "Settlement deadline" }}
+          fieldHints={{
+            reviewNotes: "Optional internal notes for preparing or reviewing this settlement.",
+            ...fieldHints,
+          }}
+        />
+      </section>
+      {(showEarlySettlement || showDeadlineOverride) && (
+        <section className="tidy-form-section" aria-label="Timing exceptions">
+          <h4>Timing exceptions</h4>
+          {showEarlySettlement && (
+            <>
+              <p className="field-hint">
+                This lease is still active or does not have a recorded move-out date. If the tenant
+                has moved out, record move-out on the lease first — or confirm below to prepare the
+                settlement early.
+              </p>
+              <Fields
+                schema={{ ...schema, properties: earlyProperties }}
+                value={values}
+                onChange={(next) => updateSettlement(record(next))}
+                disabled={disabled}
+                showChangeControls={false}
+                fieldHints={fieldHints}
+              />
+            </>
+          )}
+          {showDeadlineOverride && (
+            <>
+              <p className="field-hint">
+                The settlement deadline is earlier than the recorded move-out date
+                {actualMoveOutOn ? ` (${formatDate(actualMoveOutOn)})` : ""}. Confirm below and
+                explain why.
+              </p>
+              <Fields
+                schema={{ ...schema, properties: deadlineProperties }}
+                value={values}
+                onChange={(next) => updateSettlement(record(next))}
+                disabled={disabled}
+                showChangeControls={false}
+                fieldHints={fieldHints}
+              />
+            </>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+export function DepositCreditFields({
+  schema,
+  values,
+  disabled,
+  onChange,
+  fieldHints,
+  suggestedRate,
+}: {
+  schema: RequestSchema;
+  values: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (values: Record<string, unknown>) => void;
+  fieldHints?: Record<string, string>;
+  suggestedRate?: number;
+}) {
+  const properties = schema.properties ?? {};
+  const isInterest = values.kind === "interest";
+  const preview = isInterest ? interestPreview(values) : undefined;
+  const rateHintId = useId();
+  const [rateDraft, setRateDraft] = useState<{ basisPoints: unknown; text: string } | null>(null);
+  const rateText =
+    rateDraft && rateDraft.basisPoints === values.annualRateBasisPoints
+      ? rateDraft.text
+      : basisPointsToPercentText(values.annualRateBasisPoints);
+  const rateInvalid = rateText.trim() !== "" && percentTextToBasisPoints(rateText) === undefined;
+  const enteredAmountMinor = minor(values.amount);
+  const amountDiffersFromCalculated = Boolean(
+    isInterest &&
+    preview &&
+    !preview.overflow &&
+    enteredAmountMinor !== undefined &&
+    enteredAmountMinor !== minor(preview.amount),
+  );
+  const showOverrideReason =
+    isInterest &&
+    (amountDiffersFromCalculated || Boolean(scalar(values.overrideReason, "").trim()));
+  const detailProperties = Object.fromEntries(
+    (isInterest ? ["kind", "description"] : ["kind", "description", "amount"])
+      .filter((key) => key in properties)
+      .map((key) => [key, properties[key]]),
+  );
+  const amountProperties = Object.fromEntries(
+    ["amount", ...(showOverrideReason ? ["overrideReason"] : [])]
+      .filter((key) => key in properties)
+      .map((key) => [key, properties[key]]),
+  );
+  const principalProperties = Object.fromEntries(
+    ["calculatorPrincipal"].filter((key) => key in properties).map((key) => [key, properties[key]]),
+  );
+  const rangeProperties = Object.fromEntries(
+    ["startsOn", "endsOn"].filter((key) => key in properties).map((key) => [key, properties[key]]),
+  );
+  const hasCalculatorValues =
+    calculatorFields.some(
+      (field) => values[field] !== undefined && values[field] !== null && values[field] !== "",
+    ) || rateText.trim() !== "";
+  const clearCalculator = () => {
+    setRateDraft(null);
+    onChange({
+      ...values,
+      calculatorPrincipal: undefined,
+      annualRateBasisPoints: undefined,
+      startsOn: undefined,
+      endsOn: undefined,
+      overrideReason: undefined,
+    });
+  };
+  const updateCredit = (next: Record<string, unknown>) => {
+    if (next.kind === "other") {
+      setRateDraft(null);
+      onChange({
+        ...next,
+        description:
+          scalar(next.description) === "Security deposit interest" ? "" : next.description,
+        calculatorPrincipal: undefined,
+        annualRateBasisPoints: undefined,
+        startsOn: undefined,
+        endsOn: undefined,
+        overrideReason: undefined,
+      });
+      return;
+    }
+    if (
+      next.kind === "interest" &&
+      values.kind !== "interest" &&
+      !scalar(next.description).trim()
+    ) {
+      onChange({ ...next, description: "Security deposit interest" });
+      return;
+    }
+    if (preview && minor(next.amount) === minor(preview.amount) && next.overrideReason) {
+      onChange({ ...next, overrideReason: undefined });
+      return;
+    }
+    onChange(next);
+  };
+  return (
+    <div className="tidy-form-sections">
+      <section className="tidy-form-section" aria-label="Credit details">
+        <h4>Credit details</h4>
+        <Fields
+          schema={{ ...schema, properties: detailProperties }}
+          value={values}
+          onChange={(next) => updateCredit(record(next))}
+          disabled={disabled}
+          showChangeControls={false}
+          fieldHints={{
+            description: "Give this credit a short name that will make sense on the statement.",
+            ...fieldHints,
+          }}
+        />
+      </section>
+      {isInterest && (
+        <>
+          <section className="tidy-form-section" aria-label="Simple interest calculator">
+            <h4>Simple interest calculator</h4>
+            <p className="field-hint">
+              Uses a 365-day year from the start date up to the day before the end date. If the
+              statutory or bank rate changed during the lease, add one interest credit per date
+              range — or leave these blank to enter actual bank interest directly.
+            </p>
+            {suggestedRate !== undefined && (
+              <p className="field-hint">
+                Annual interest rate in the lease: {suggestedRate / 100}%.
+                {suggestedRate > 0 && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        setRateDraft(null);
+                        onChange({ ...values, annualRateBasisPoints: suggestedRate });
+                      }}
+                    >
+                      Use lease rate
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
+            <Fields
+              schema={{ ...schema, properties: principalProperties }}
+              value={values}
+              onChange={(next) => onChange(record(next))}
+              disabled={disabled}
+              showChangeControls={false}
+              fieldHints={{
+                calculatorPrincipal:
+                  "Deposit balance earning interest, in dollars (for example, 1000.00).",
+              }}
+            />
+            {"annualRateBasisPoints" in properties && (
+              <div className="field-control">
+                <label>
+                  Annual interest rate (%)
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="e.g. 5 or 2.25"
+                    disabled={disabled}
+                    aria-describedby={rateHintId}
+                    aria-invalid={rateInvalid || undefined}
+                    value={rateText}
+                    onChange={(event) => {
+                      const text = event.target.value;
+                      const bp = text.trim() === "" ? undefined : percentTextToBasisPoints(text);
+                      setRateDraft({ basisPoints: bp, text });
+                      onChange({
+                        ...values,
+                        annualRateBasisPoints: bp,
+                      });
+                    }}
+                  />
+                </label>
+                <p className="field-hint" id={rateHintId}>
+                  {rateInvalid
+                    ? "Enter a percentage from 0.01 to 1000 (up to 2 decimal places)."
+                    : "Annual percentage rate (for example, 5 for 5% or 2.25 for 2.25%)."}
+                </p>
+              </div>
+            )}
+            <Fields
+              schema={{ ...schema, properties: rangeProperties }}
+              value={values}
+              onChange={(next) => onChange(record(next))}
+              disabled={disabled}
+              showChangeControls={false}
+              fieldHints={{
+                startsOn: "First day interest accrues (inclusive).",
+                endsOn: "End of the date range (counts up to the day before this date).",
+              }}
+            />
+            {hasCalculatorValues && !disabled && (
+              <div className="lease-detail-actions">
+                <button type="button" onClick={clearCalculator}>
+                  Clear calculator inputs
+                </button>
+              </div>
+            )}
+            <InterestCreditReview values={values} locked={disabled} onChange={onChange} />
+          </section>
+          <section className="tidy-form-section" aria-label="Credit amount">
+            <h4>Credit amount</h4>
+            <Fields
+              schema={{ ...schema, properties: amountProperties }}
+              value={values}
+              onChange={(next) => updateCredit(record(next))}
+              disabled={disabled}
+              showChangeControls={false}
+              fieldHints={{
+                ...fieldHints,
+                amount:
+                  preview && !preview.overflow
+                    ? `Calculated interest is ${formatUsd(preview.amount)}. Use the button above to fill this amount, or enter a different amount with an override reason.`
+                    : (fieldHints?.amount ?? "Enter the amount to add to the refund in dollars."),
+                overrideReason:
+                  "Required when the applied credit differs from the calculated interest.",
+              }}
+            />
+          </section>
+        </>
+      )}
+    </div>
   );
 }
 export function InterestCreditReview({
   values,
   locked,
   onChange,
-  onConfirm,
-  confirmed,
 }: {
   values: Record<string, unknown>;
   locked: boolean;
   onChange: (values: Record<string, unknown>) => void;
-  onConfirm: (key: string) => void;
-  confirmed: string | undefined;
 }) {
+  if (values.kind !== "interest") return null;
   const preview = interestPreview(values);
+  const enteredAmount = minor(values.amount);
+  const matchesCalculated = Boolean(preview && enteredAmount === minor(preview.amount));
+  const differsFromCalculated = Boolean(
+    preview && enteredAmount !== undefined && enteredAmount !== minor(preview.amount),
+  );
   return (
-    <section aria-label="Simple interest review">
-      <h3>Review simple interest</h3>
-      <p>
-        Simple interest uses a 365-day year and counts from the start date up to the day before the
-        end date.
-      </p>
+    <section
+      className="record-detail-panel deposit-credit-review"
+      aria-label="Simple interest review"
+    >
+      <h5>Calculated interest</h5>
       {preview ? (
         <>
           <p>
@@ -113,34 +540,29 @@ export function InterestCreditReview({
             <p role="alert">Calculation exceeds the permitted credit amount.</p>
           ) : (
             <>
-              <button
-                type="button"
-                disabled={locked || preview.amount === "0.00"}
-                onClick={() =>
-                  onChange({ ...values, amount: preview.amount, overrideReason: undefined })
-                }
-              >
-                Use calculated interest
-              </button>
-              {minor(values.amount) !== minor(preview.amount) && (
+              {differsFromCalculated ? (
                 <p role="alert">
-                  Applied credit differs from the calculation. Enter an override reason and confirm
-                  the review.
+                  Credit amount below differs from the calculation. Click Use calculated interest or
+                  enter an override reason below.
+                </p>
+              ) : matchesCalculated ? (
+                <p className="field-hint">Credit amount below matches the calculated interest.</p>
+              ) : (
+                <p className="field-hint">
+                  Click Use calculated interest to fill the Credit amount field below.
                 </p>
               )}
-              <button
-                type="button"
-                disabled={
-                  locked ||
-                  !minor(values.amount) ||
-                  (minor(values.amount) !== minor(preview.amount) &&
-                    !scalar(values.overrideReason, "").trim())
-                }
-                onClick={() => onConfirm(interestReviewKey(values))}
-              >
-                Confirm interest calculation and applied credit
-              </button>
-              {confirmed === interestReviewKey(values) && <p>Interest reviewed.</p>}
+              <div className="lease-detail-actions">
+                <button
+                  type="button"
+                  disabled={locked || preview.amount === "0.00" || matchesCalculated}
+                  onClick={() =>
+                    onChange({ ...values, amount: preview.amount, overrideReason: undefined })
+                  }
+                >
+                  Use calculated interest
+                </button>
+              </div>
             </>
           )}
         </>
@@ -220,6 +642,217 @@ export function depositPaymentProblem(
     return "Explain why the refund went to a different recipient.";
 }
 
+function DepositCompletionContext({
+  settlement,
+  accountId,
+}: {
+  settlement: Record<string, unknown>;
+  accountId: string;
+}) {
+  const { action, remaining, unsettled } = depositSettlementState(settlement);
+  const id = scalar(settlement.id);
+  return (
+    <>
+      {unsettled !== undefined && unsettled > 0n ? (
+        <p>
+          <SourceWorkflowLink to={moneyRecordUrl("settlement", id)}>
+            Review settlement corrections
+          </SourceWorkflowLink>{" "}
+          for the new deposit receipts.
+        </p>
+      ) : action === "finance.deposit_refund.create" && remaining !== undefined ? (
+        <p>
+          {formatUsd(cents(remaining))} still to refund.{" "}
+          <SourceWorkflowLink to={workflowUrl(action, accountId, id)}>
+            Record deposit refund
+          </SourceWorkflowLink>
+        </p>
+      ) : action === "finance.deposit_settlement.complete" ? (
+        <p>
+          {settlement.refundDue === "0.00"
+            ? "Confirm that no refund is due. Completing the settlement closes it without recording a payment."
+            : "The recorded refunds match the approved amount. Confirm to close the settlement."}
+        </p>
+      ) : (
+        <p>
+          <SourceWorkflowLink to={moneyRecordUrl("settlement", id)}>
+            View settlement
+          </SourceWorkflowLink>
+        </p>
+      )}
+    </>
+  );
+}
+
+type CopyField = "copyDeductionIds" | "copyCreditIds" | "copySourceIds" | "copyFileLinkIds";
+
+function ReplacementSettlementItems({
+  prior,
+  account,
+  values,
+  locked,
+  onChange,
+}: {
+  prior: Record<string, unknown>;
+  account: Record<string, unknown>;
+  values: Record<string, unknown>;
+  locked: boolean;
+  onChange: (values: Record<string, unknown>) => void;
+}) {
+  const list = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
+  const selected = (key: CopyField) =>
+    Array.isArray(values[key])
+      ? values[key].filter((id): id is string => typeof id === "string")
+      : [];
+  const warnings = Array.isArray(prior.sourceWarnings) ? prior.sourceWarnings : [];
+  const deductions = list(prior.deductions);
+  const credits = list(prior.credits);
+  const chosenDeductions = selected("copyDeductionIds");
+  const sum = (rows: Record<string, unknown>[], key: CopyField) =>
+    rows
+      .filter((row) => selected(key).includes(scalar(row.id)))
+      .reduce((total, row) => total + (minor(row.amount) ?? 0n), 0n);
+  const received = minor(account.activeReceivedAmount);
+  const oldRefunds = minor(account.activeRefundedAmount);
+  const chosenCredits = sum(credits, "copyCreditIds");
+  const chosenDeductionAmount = sum(deductions, "copyDeductionIds");
+  const difference =
+    received !== undefined && oldRefunds !== undefined
+      ? received + chosenCredits - chosenDeductionAmount - oldRefunds
+      : undefined;
+  const toggle = (
+    key: CopyField,
+    id: string,
+    checked: boolean,
+    deduction?: Record<string, unknown>,
+  ) => {
+    const next = {
+      ...values,
+      [key]: checked ? [...selected(key), id] : selected(key).filter((item) => item !== id),
+    };
+    if (!checked && deduction) {
+      const sources = new Set(list(deduction.sources).map((item) => scalar(item.id)));
+      const files = new Set(list(deduction.evidence).map((item) => scalar(item.linkId)));
+      next.copySourceIds = selected("copySourceIds").filter((item) => !sources.has(item));
+      next.copyFileLinkIds = selected("copyFileLinkIds").filter((item) => !files.has(item));
+    }
+    onChange(next);
+  };
+
+  return (
+    <section className="tidy-form-section" aria-label="Replacement draft preview">
+      <h4>Replacement draft preview</h4>
+      <MoneyFacts
+        value={{
+          received: account.activeReceivedAmount,
+          copiedCredits: cents(chosenCredits),
+          copiedDeductions: cents(chosenDeductionAmount),
+          alreadyRefunded: account.activeRefundedAmount,
+          remaining: difference !== undefined && difference >= 0n ? cents(difference) : undefined,
+        }}
+        fields={["received", "copiedCredits", "copiedDeductions", "alreadyRefunded", "remaining"]}
+        labels={{ received: "Current receipts", remaining: "Proposed remaining refund" }}
+      />
+      {difference !== undefined && difference < 0n && (
+        <p>
+          The selected lines and recorded refunds exceed the current deposit funds. Review the draft
+          before approval.
+        </p>
+      )}
+      {(deductions.length > 0 || credits.length > 0) && (
+        <fieldset disabled={locked}>
+          <legend>Copy items from the original settlement (optional)</legend>
+          <p>Choose what to carry forward. Review the new draft and approve it separately.</p>
+          {deductions.map((deduction) => {
+            const id = scalar(deduction.id);
+            return (
+              <div key={id}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={chosenDeductions.includes(id)}
+                    onChange={(event) =>
+                      toggle("copyDeductionIds", id, event.target.checked, deduction)
+                    }
+                  />
+                  {scalar(deduction.description)} · {formatUsd(scalar(deduction.amount))}
+                </label>
+                {chosenDeductions.includes(id) && (
+                  <ul>
+                    {list(deduction.sources).map((source) => {
+                      const sourceId = scalar(source.id);
+                      const unavailable =
+                        warnings.includes(`missing_source:${sourceId}`) ||
+                        warnings.includes(`historical_source:${sourceId}`);
+                      return (
+                        <li key={sourceId}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              disabled={
+                                unavailable && !selected("copySourceIds").includes(sourceId)
+                              }
+                              checked={selected("copySourceIds").includes(sourceId)}
+                              onChange={(event) =>
+                                toggle("copySourceIds", sourceId, event.target.checked)
+                              }
+                            />
+                            {scalar(source.sourceSummary)}
+                            {unavailable
+                              ? " · Review again in the new draft"
+                              : source.sourceKind === "expense"
+                                ? " · Confirm reuse"
+                                : ""}
+                          </label>
+                        </li>
+                      );
+                    })}
+                    {list(deduction.evidence).map((file) => {
+                      const linkId = scalar(file.linkId);
+                      const unavailable = !!file.archivedAt || file.available !== true;
+                      return (
+                        <li key={linkId}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              disabled={
+                                unavailable && !selected("copyFileLinkIds").includes(linkId)
+                              }
+                              checked={selected("copyFileLinkIds").includes(linkId)}
+                              onChange={(event) =>
+                                toggle("copyFileLinkIds", linkId, event.target.checked)
+                              }
+                            />
+                            {scalar(file.originalName)}
+                            {unavailable ? " · Unavailable for copying" : ""}
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+          {credits.map((credit) => {
+            const id = scalar(credit.id);
+            return (
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked={selected("copyCreditIds").includes(id)}
+                  onChange={(event) => toggle("copyCreditIds", id, event.target.checked)}
+                />
+                {scalar(credit.description)} · {formatUsd(scalar(credit.amount))}
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+    </section>
+  );
+}
+
 export function DepositContext({
   formKey,
   account,
@@ -277,11 +910,6 @@ export function DepositContext({
     },
   });
   const received = minor(account.activeReceivedAmount) ?? 0n;
-  const credits = lines("credits").reduce((sum, item) => sum + (minor(item.amount) ?? 0n), 0n);
-  const deductions = lines("deductions").reduce(
-    (sum, item) => sum + (minor(item.amount) ?? 0n),
-    0n,
-  );
   const payment =
     formKey === "finance.deposit_receipt.create" || formKey === "finance.deposit_refund.create";
   return (
@@ -309,46 +937,25 @@ export function DepositContext({
               "activeReceivedAmount",
               "activeRefundedAmount",
               "varianceAmount",
-              "deadlineState",
-              "unresolvedBalance",
             ]}
+            labels={{
+              agreedAmount: "Agreed deposit",
+              activeReceivedAmount: "Deposit received",
+              activeRefundedAmount: "Already refunded",
+              varianceAmount: "Difference from agreed deposit",
+            }}
           />
           {settlement && (
-            <>
-              <MoneyFacts
-                value={settlement}
-                fields={[
-                  "settlementDueOn",
-                  "legalRuleReference",
-                  "reviewNotes",
-                  "refundDue",
-                  "unsettledReceiptAmount",
-                  "inspectionWarnings",
-                ]}
-              />
-              {settlement.status === "draft" && (
-                <p>
-                  {formatUsd(cents(received))} received + {formatUsd(cents(credits))} credits −
-                  {formatUsd(cents(deductions))} deductions ={" "}
-                  {formatUsd(cents(received + credits - deductions))} refund due.
-                </p>
-              )}
-            </>
+            <MoneyFacts
+              value={settlement}
+              fields={["settlementDueOn", "refundDue"]}
+              labels={{ settlementDueOn: "Settlement deadline", refundDue: "Approved refund" }}
+            />
           )}
         </>
       )}
       {formKey === "finance.deposit_settlement.create" && (
         <section aria-label="Settlement timing">
-          {!!account.actualMoveOutOn && (
-            <p>Move-out recorded for {formatDate(scalar(account.actualMoveOutOn))}.</p>
-          )}
-          {!["ended", "terminated", "void"].includes(scalar(account.leaseStatus)) ||
-          (account.leaseStatus !== "void" && !account.actualMoveOutOn) ? (
-            <p>
-              If the tenant has moved out, record move-out on the lease first. To prepare the
-              settlement early, confirm the timing and give a reason below.
-            </p>
-          ) : null}
           <p>
             After saving the draft, you can review the receipts and add any deductions, credits, and
             evidence.
@@ -377,20 +984,19 @@ export function DepositContext({
               <SourceWorkflowLink to={moneyRecordUrl("settlement", priorId)}>
                 View original settlement
               </SourceWorkflowLink>
-              <p>
-                The replacement reviews current receipts and counts any recorded refunds. Re-enter
-                any deductions, credits and supporting evidence you want to include.
-              </p>
+              <ReplacementSettlementItems
+                prior={prior.data}
+                account={account}
+                values={values}
+                locked={locked}
+                onChange={onChange}
+              />
             </>
           )}
         </section>
       )}
       {formKey === "finance.deposit_settlement.complete" && settlement && (
-        <p>
-          {settlement.refundDue === "0.00"
-            ? "Confirm that no refund is due. Completing the settlement closes it without recording a payment."
-            : "Check that the recorded refunds match the approved amount. Complete the settlement to close it."}
-        </p>
+        <DepositCompletionContext settlement={settlement} accountId={scalar(account.id)} />
       )}
       {formKey === "finance.deposit_settlement.approve" && settlement && (
         <DepositSettlementBalance
@@ -402,7 +1008,11 @@ export function DepositContext({
         lines("deductions")
           .filter(
             (deduction) =>
-              deductionEvidenceIssues(deduction)?.some((issue) => issue.blocking) ?? true,
+              (deductionEvidenceIssues(deduction)?.some((issue) => issue.blocking) ?? true) ||
+              (Array.isArray(deduction.sources) &&
+                deduction.sources.some(
+                  (source) => typeof record(source).currentAmount === "string",
+                )),
           )
           .map((deduction) => (
             <section key={scalar(deduction.id)} aria-label={scalar(deduction.description)}>
@@ -1544,6 +2154,9 @@ function SettlementApprovalBlockers({
   settlement: Record<string, unknown>;
   deductionsHref?: string;
 }) {
+  const { scope } = useWorkspace();
+  const id = scalar(settlement.id);
+  const accountId = scalar(settlement.accountId);
   const blockers = Array.isArray(settlement.approvalBlockers)
     ? settlement.approvalBlockers.map(record)
     : [];
@@ -1571,6 +2184,32 @@ function SettlementApprovalBlockers({
             )}
             {" · "}
             {scalar(blocker.message)}
+            {!blocker.deductionId &&
+              (scalar(blocker.description) === "Settlement timing" ? (
+                scope.canWrite &&
+                id &&
+                accountId && (
+                  <>
+                    {" "}
+                    <SourceWorkflowLink
+                      to={workflowUrl("finance.deposit_settlement.patch", accountId, id)}
+                    >
+                      Review settlement timing
+                    </SourceWorkflowLink>
+                  </>
+                )
+              ) : (
+                <>
+                  {" "}
+                  {deductionsHref ? (
+                    <SourceWorkflowLink to={`${deductionsHref}#settlement-deductions`}>
+                      Review settlement lines
+                    </SourceWorkflowLink>
+                  ) : (
+                    <a href="#settlement-deductions">Review settlement lines</a>
+                  )}
+                </>
+              ))}
           </li>
         ))}
       </ul>
@@ -1596,6 +2235,11 @@ export function DepositSettlementBalance({
   const { refunded, remaining: balance, unsettled } = depositSettlementState(settlement);
   const calculated = isDraft ? draftTotals?.proposed : approved;
   const status = scalar(settlement.status);
+  const inspectionWarnings = Array.isArray(settlement.inspectionWarnings)
+    ? settlement.inspectionWarnings
+    : [];
+  const sourceWarnings = Array.isArray(settlement.sourceWarnings) ? settlement.sourceWarnings : [];
+
   return (
     <section className="record-detail-panel" aria-label="Settlement calculation">
       <h3>{isDraft ? "Proposed refund" : "Settlement amounts"}</h3>
@@ -1623,25 +2267,31 @@ export function DepositSettlementBalance({
           labels={{ refund: isDraft ? "Proposed refund" : "Approved refund" }}
         />
       )}
+      {inspectionWarnings.length > 0 && typeof settlement.leaseId === "string" && (
+        <p>
+          {[
+            inspectionWarnings.includes("missing_pre_move_in_inspection") &&
+              "Move-in inspection not finalized",
+            inspectionWarnings.includes("missing_post_move_out_inspection") &&
+              "Move-out inspection not finalized",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          .{" "}
+          <SourceWorkflowLink to={`/leases/${settlement.leaseId}#condition-reports`}>
+            Review inspections
+          </SourceWorkflowLink>
+        </p>
+      )}
+      {!isDraft && sourceWarnings.length > 0 && (
+        <p>
+          Some linked evidence has changed since it was recorded. Review the affected deduction
+          sources below.
+        </p>
+      )}
       {isDraft && (
         <SettlementApprovalBlockers settlement={settlement} deductionsHref={deductionsHref} />
       )}
-      {isDraft &&
-        lines("deductions").some(
-          (item) =>
-            Array.isArray(item.sources) &&
-            item.sources
-              .map(record)
-              .some(
-                (source) =>
-                  source.sourceKind === "rent_expectation" && source.outstandingAmount === "0.00",
-              ),
-        ) && (
-          <p>
-            A linked rent period has no unpaid balance. Review the deduction amount before
-            approving.
-          </p>
-        )}
       {isDraft && refunded !== undefined && (
         <MoneyFacts
           value={{

@@ -1,3 +1,5 @@
+import type { components } from "@epm/contracts/generated";
+import { formatDate } from "../shared/presentation";
 import { useEffect, useId, useRef, useState } from "react";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
@@ -11,8 +13,61 @@ import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { useLocation } from "react-router-dom";
 import { ownershipShareProblem } from "../shared/ownership-shares";
 
+type OwnershipPeriod = components["schemas"]["OwnershipResponse"];
+
+function ownershipAt(timeline: OwnershipPeriod[], date: string) {
+  const effective = timeline.filter(
+    (period) => period.startsOn <= date && (!period.endsOn || period.endsOn > date),
+  );
+  if (effective.length) return effective;
+  // The service allows the original ownership to be extended earlier.
+  const firstDate = timeline.reduce(
+    (first, period) => (!first || period.startsOn < first ? period.startsOn : first),
+    "",
+  );
+  return timeline.filter((period) => period.startsOn === firstDate);
+}
+
+function ownerInput(period: OwnershipPeriod) {
+  return {
+    ownerKind: period.ownerKind,
+    ...(period.partyId ? { partyId: period.partyId } : {}),
+    sharePercent: period.sharePercent,
+  };
+}
+
+function ownershipKey(owner: Record<string, unknown>) {
+  return scalar(owner.partyId) || scalar(owner.ownerKind);
+}
+
+function sameOwnership(before: ReturnType<typeof ownerInput>[], after: Record<string, unknown>[]) {
+  return (
+    before.length === after.length &&
+    before.every((period) =>
+      after.some(
+        (owner) =>
+          !owner.inlineParty &&
+          ownershipKey(owner) === ownershipKey(period) &&
+          Number(owner.sharePercent ?? 0) === Number(period.sharePercent ?? 0),
+      ),
+    )
+  );
+}
+
+export function ownershipProposalDiffers(
+  timeline: OwnershipPeriod[],
+  values: Record<string, unknown>,
+) {
+  const date = scalar(values.effectiveOn);
+  const owners = Array.isArray(values.ownerships) ? values.ownerships.map(record) : [];
+  return !!date && !sameOwnership(ownershipAt(timeline, date).map(ownerInput), owners);
+}
+
 export function OwnershipFields({
   timeZone,
+  timeline,
+  reviewRequired = false,
+  onReviewRequired,
   value,
   onChange,
   choices,
@@ -21,6 +76,9 @@ export function OwnershipFields({
   mode = "change",
 }: {
   timeZone?: string;
+  timeline?: OwnershipPeriod[];
+  reviewRequired?: boolean;
+  onReviewRequired?: (required: boolean) => void;
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   choices: Choices;
@@ -54,6 +112,31 @@ export function OwnershipFields({
     else searchTimer.current = setTimeout(() => setSearch(next.trim()), 300);
   };
   const owners = Array.isArray(value.ownerships) ? value.ownerships.map(record) : [];
+  const effectiveOn = scalar(value.effectiveOn);
+  const baseline = timeline && effectiveOn ? ownershipAt(timeline, effectiveOn) : [];
+  const proposal = baseline.map(ownerInput);
+  const names = new Map(
+    timeline?.flatMap((period) =>
+      period.partyId && period.party ? [[period.partyId, period.party.displayName] as const] : [],
+    ),
+  );
+  const nameFor = (owner: Record<string, unknown>) =>
+    owner.ownerKind === "local_operator"
+      ? "You"
+      : owner.inlineParty
+        ? scalar(record(owner.inlineParty).displayName, "New owner")
+        : (names.get(scalar(owner.partyId)) ?? "Selected owner");
+  function changeDate(date: string) {
+    if (!timeline || !date) {
+      onChange({ ...value, effectiveOn: date });
+      return;
+    }
+    const next = ownershipAt(timeline, date).map(ownerInput);
+    const edited = !sameOwnership(proposal, owners);
+    const changed = !sameOwnership(proposal, next);
+    onReviewRequired?.(edited && (changed || reviewRequired));
+    onChange({ ...value, effectiveOn: date, ownerships: edited ? owners : next });
+  }
   const known = [...(choices.partyId ?? []), ...selectedChoices];
   const unknownIds = [
     ...new Set(owners.flatMap((owner) => (owner.partyId ? [scalar(owner.partyId)] : []))),
@@ -147,9 +230,65 @@ export function OwnershipFields({
             required
             disabled={disabled}
             value={scalar(value.effectiveOn, "")}
-            onChange={(event) => onChange({ ...value, effectiveOn: event.target.value })}
+            onChange={(event) => changeDate(event.target.value)}
           />
         </div>
+      )}
+      {mode === "change" && !!baseline.length && (
+        <section aria-label="Review ownership change" className="ownership-date-review">
+          <h3>Review ownership change</h3>
+          <p>Ownership already recorded for {formatDate(effectiveOn)}</p>
+          <ul>
+            {baseline.map((period) => {
+              const after = owners.find(
+                (owner) => !owner.inlineParty && ownershipKey(owner) === ownershipKey(period),
+              );
+              const share =
+                period.sharePercent == null ? "Not recorded" : `${Number(period.sharePercent)}%`;
+              const nextShare =
+                after?.sharePercent == null ? "Not recorded" : `${Number(after.sharePercent)}%`;
+              return (
+                <li key={period.id}>
+                  {nameFor(period)} ·{" "}
+                  {after
+                    ? share === nextShare
+                      ? `Retained · ${share}`
+                      : `${share} → ${nextShare}`
+                    : `Removed · ${share}`}
+                </li>
+              );
+            })}
+            {owners
+              .filter(
+                (owner) =>
+                  owner.inlineParty ||
+                  !proposal.some((period) => ownershipKey(period) === ownershipKey(owner)),
+              )
+              .map((owner, index) => (
+                <li key={`${ownershipKey(owner)}-${index}`}>{nameFor(owner)} · Added</li>
+              ))}
+          </ul>
+          {reviewRequired && (
+            <>
+              <p role="status">
+                Review your proposed owners against the owners recorded for this date before saving.
+              </p>
+              <button type="button" disabled={disabled} onClick={() => onReviewRequired?.(false)}>
+                Keep my edits
+              </button>{" "}
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  onChange({ ...value, ownerships: proposal });
+                  onReviewRequired?.(false);
+                }}
+              >
+                Use owners recorded for this date
+              </button>
+            </>
+          )}
+        </section>
       )}
       <fieldset className="ownership-owners">
         <legend>{mode === "change" ? "Owners from this date" : "Owners"}</legend>

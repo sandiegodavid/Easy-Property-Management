@@ -98,6 +98,38 @@ test("lease end shows the last covered day while preserving the stored exclusive
   expect(((await stored.json()) as Schemas["LeaseResponse"]).contractEndsOn).toBe(boundary);
 });
 
+test("property archive names a signed lease and rejects the direct write", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  await execute(request, f);
+  const propertyResponse = await request.get(`/api/properties/${f.property.id}`);
+  expect(propertyResponse.ok()).toBeTruthy();
+  const property = (await propertyResponse.json()) as Schemas["PropertyMutationResponse"];
+  await page.goto(`/properties?workflow=portfolio.property.archive&target=${property.id}`);
+  const ready = page.getByRole("region", { name: "Archive readiness" });
+  await expect(
+    ready.getByRole("link", { name: "Review signed lease", exact: true }),
+  ).toHaveAttribute("href", `/leases/${f.lease.id}`);
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
+  await expect(page.getByRole("button", { name: "Archive property", exact: true })).toBeDisabled();
+  const archive = await request.post(`/api/properties/${property.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedPropertyRevision: property.propertyRevision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(archive.status()).toBe(400);
+  expect(await archive.text()).toContain("Resolve the signed lease");
+  const unchanged = await request.get(`/api/properties/${property.id}`);
+  expect(await unchanged.json()).toMatchObject({
+    status: "active",
+    propertyRevision: property.propertyRevision,
+  });
+});
+
 test("property leases show tenant names with direct identity and lease links", async ({
   page,
   request,
@@ -175,7 +207,7 @@ test("Lease documents resume with original bytes and reconcile one committed upl
   const f = await fixture(request);
   await page.goto(`/leases/${f.lease.id}`);
   const documents = page.getByRole("region", {
-    name: `Lease documents ${f.lease.id}`,
+    name: "Lease documents",
     exact: true,
   });
   await documents.getByRole("link", { name: "Attach lease document", exact: true }).click();
@@ -338,6 +370,14 @@ test("lease details organize names, dates, rent and actions without technical cl
   }
   expect(nameReads).toHaveLength(1);
   expect(new URL(nameReads[0]).searchParams.getAll("ids")).toHaveLength(2);
+  const rentalLink = workspace.getByRole("region", { name: "Lease property" }).getByRole("link", {
+    name: f.property.spaces[0].displayName,
+    exact: true,
+  });
+  await expect(rentalLink).toHaveAttribute(
+    "href",
+    `/properties/${f.property.id}/units#rental-${f.lease.spaceId}`,
+  );
   await expect(workspace).not.toContainText(f.lease.id);
   await expect(workspace.getByText("Lease revision", { exact: true })).toHaveCount(0);
   await expect(workspace.getByText("Not recorded", { exact: true })).toHaveCount(0);
@@ -378,7 +418,9 @@ test("lease details organize names, dates, rent and actions without technical cl
     "href",
     `/money?workflow=finance.rent_expectation.synchronize&target=${f.lease.id}&leaseId=${f.lease.id}&leaseTermId=${f.lease.terms[0].id}`,
   );
-  await expect(workspace.getByRole("link", { name: "Edit lease", exact: true })).toHaveCount(0);
+  await expect(
+    workspace.getByRole("link", { name: "Edit dates & notes", exact: true }),
+  ).toHaveCount(0);
   await expect(
     workspace.getByRole("link", { name: "Record lease end", exact: true }),
   ).toBeVisible();
@@ -512,7 +554,7 @@ test("unavailable documents and Space context keep Lease facts visible without o
     ),
   );
   const documents = page.getByRole("region", {
-    name: `Lease documents ${f.lease.id}`,
+    name: "Lease documents",
     exact: true,
   });
   await expect(documents).toContainText("Content unavailable; opening disabled.");
@@ -680,7 +722,12 @@ for (const resume of [false, true]) {
     }
     await page.goto(`/properties/${f.property.id}/leases`);
     await expect(page.getByText("Record existing signed lease", { exact: true })).toHaveCount(0);
-    await page.getByRole("button", { name: "Start lease draft", exact: true }).click();
+    await expect(page.getByRole("link", { name: "Continue draft", exact: true })).toHaveAttribute(
+      "href",
+      `/leases/${f.lease.id}`,
+    );
+    await page.getByText("Other draft actions", { exact: true }).click();
+    await page.getByRole("button", { name: "Start another draft", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Create lease draft" })).toBeVisible();
     await expect(page.getByLabel("Rental (required)")).toHaveValue(f.lease.spaceId);
     await page.getByLabel("Lease starts on (required)").fill(moveIn);
@@ -691,6 +738,15 @@ for (const resume of [false, true]) {
     const endDate = page.getByLabel("Lease ends on", { exact: true });
     await endDate.fill(resume ? lastDay : moveIn);
     await page.getByLabel("Rent (USD, required)").fill("1,000.00");
+    if (resume) {
+      await page.getByText("Proration, notice and deposit rules", { exact: true }).click();
+      await page
+        .getByRole("combobox", { name: "Proration method", exact: true })
+        .selectOption("thirty_day_month");
+      await page
+        .getByRole("textbox", { name: "Notice clause", exact: true })
+        .fill("Tenant gives 30 days before nonrenewal");
+    }
     await page.getByLabel("Find tenant by name").fill(f.tenant.displayName);
     await page.getByRole("button", { name: new RegExp(f.tenant.displayName) }).click();
     if (!resume) {
@@ -711,6 +767,12 @@ for (const resume of [false, true]) {
         .last()
         .click();
       await expect(page.getByLabel("Lease starts on (required)")).toHaveValue(moveIn);
+      await expect(
+        page.getByRole("combobox", { name: "Proration method", exact: true }),
+      ).toHaveValue("thirty_day_month");
+      await expect(page.getByRole("textbox", { name: "Notice clause", exact: true })).toHaveValue(
+        "Tenant gives 30 days before nonrenewal",
+      );
     }
     await save(page, "Save lease draft");
     await page.getByRole("link", { name: "Review signing requirements" }).click();
@@ -1004,11 +1066,45 @@ test("draft edits resume and execution uses independent Lease and Space revision
   await page.goto(`/leases/${f.lease.id}/inspections`);
   const transactions = page.getByRole("navigation", { name: "Lease transactions", exact: true });
   await expect(
-    transactions.getByRole("link", { name: "Set up deposit account", exact: true }),
-  ).toHaveAttribute("href", `/money?workflow=finance.deposit_account.create&leaseId=${f.lease.id}`);
+    transactions.getByRole("link", { name: "Record deposit payment", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    `/money?workflow=finance.deposit_receipt.create_for_lease&leaseId=${f.lease.id}`,
+  );
   for (const name of ["Scheduled checks", "Late fees", "View property reporting"]) {
     await expect(transactions.getByRole("link", { name, exact: true })).toHaveCount(0);
   }
+});
+
+test("editing draft dates can carry a participant into the same new contract", async ({
+  page,
+  request,
+}) => {
+  const addDays = (date: string, days: number) =>
+    new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+  const end = addDays(new Date().toISOString().slice(0, 10), 60);
+  const f = await fixture(request, false, false, end);
+  const start = addDays(f.today, 7);
+  const lastDay = addDays(end, 6);
+  await page.goto(`/leasing?workflow=lease.patch&target=${f.lease.id}`);
+  await page.getByLabel("Lease starts on", { exact: true }).fill(start);
+  await page.getByLabel("Occupancy starts on", { exact: true }).fill(start);
+  await page.getByLabel("Lease ends on", { exact: true }).fill(lastDay);
+  const dates = page.getByRole("region", { name: "Review participant dates" });
+  await expect(dates.getByText(f.tenant.displayName, { exact: true })).toBeVisible();
+  await dates.getByRole("button", { name: "Move matching dates with lease" }).click();
+  await expect(dates.getByLabel("Participant starts on")).toHaveValue(start);
+  await expect(dates.getByLabel("Last day of participation")).toHaveValue(lastDay);
+  await save(page, "Save draft dates and the participant together");
+  const lease = (await (
+    await request.get(`/api/leases/${f.lease.id}`)
+  ).json()) as Schemas["LeaseResponse"];
+  expect(lease.terms[0]).toMatchObject({ id: f.lease.terms[0].id, effectiveOn: start });
+  expect(lease.participants[0]).toMatchObject({
+    id: f.lease.participants[0].id,
+    startsOn: start,
+    endsOn: addDays(lastDay, 1),
+  });
 });
 
 test("foreign lease children fail closed and incomplete drafts never dispatch", async ({
@@ -1388,6 +1484,12 @@ test("exercised renewal opens a prefilled draft for review", async ({ page, requ
   await page.getByLabel("Decided on (required)").fill(f.today);
   await save(page, "Exercise renewal");
   await page.goto(`/leases/${f.lease.id}`);
+  const nextAction = page.getByRole("region", { name: "Next action", exact: true });
+  await expect(nextAction.getByText("Create renewal draft", { exact: true })).toBeVisible();
+  await expect(nextAction.getByRole("link", { name: "Go to renewal option" })).toHaveAttribute(
+    "href",
+    `/leases/${f.lease.id}#lease-renewal-${option.id}`,
+  );
   await page.getByRole("link", { name: "Create renewal draft", exact: true }).click();
   await expect(page.getByLabel("Rental (required)")).toHaveValue(f.lease.spaceId);
   await expect(page.getByLabel("Lease starts on (required)")).toHaveValue(startsOn);
@@ -1414,6 +1516,9 @@ test("links a renewal draft and executes continuous occupancy without a move-out
   await save(page, "Exercise renewal");
   await page.goto(`/leases/${f.lease.id}`);
   await page.getByRole("link", { name: "Create renewal draft", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Renewal terms" })).toContainText(
+    "Review the suggested clauses from the prior lease term",
+  );
   await save(page, "Save renewal draft");
   const home = `/home/collections/needs_action?propertyId=${f.property.id}`;
   await page.goto(home);
@@ -1476,11 +1581,26 @@ test("draft participants and rent terms retain child membership and explicit rem
   await save(page, "Remove lease participant");
   await page.goto(`/leasing?workflow=lease.term.replace&target=${f.lease.id}`);
   await page.getByLabel("Rent (USD, required)").fill("2,345.67");
+  const clauses = page
+    .locator("details")
+    .filter({ hasText: "Proration, notice and deposit rules" });
+  await clauses.getByText("Proration, notice and deposit rules", { exact: true }).click();
+  await clauses
+    .getByRole("combobox", { name: "Proration method" })
+    .selectOption("thirty_day_month");
+  await page.getByRole("combobox", { name: /payment frequency/i }).selectOption("weekly");
+  await expect(
+    page.getByText("Weekly rent uses actual days instead of the 30-day month rule."),
+  ).toBeVisible();
   await save(page, "Replace draft rent terms");
   const updated = await request.get(`/api/leases/${f.lease.id}`);
   const lease = (await updated.json()) as Schemas["LeaseResponse"];
   expect(lease.participants).toHaveLength(1);
   expect(lease.terms[0].baseRentMinor).toBe(234567);
+  expect(lease.terms[0]).toMatchObject({
+    paymentFrequency: "weekly",
+    prorationMethod: "actual_days",
+  });
   expect(lease.leaseRevision).toBe(5);
 });
 
@@ -1516,7 +1636,7 @@ test("removed participants resume original-result recovery without another remov
     `/leasing?workflow=lease.participant.remove&target=${f.lease.id}&child=${child.id}`,
   );
   await page.getByLabel("I confirm removal of this Lease participant").check();
-  await page.getByRole("button", { name: "Remove lease participant", exact: true }).click();
+  await page.getByRole("button", { name: "Remove participant", exact: true }).click();
   await expect(page.getByText("Submission needs checking", { exact: true })).toBeVisible();
   await page.goto("/settings/recovery");
   await page
@@ -1925,8 +2045,11 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   await expect(
     page
       .getByRole("region", { name: "Move-out and lease ending" })
-      .getByRole("link", { name: "Set up deposit account", exact: true }),
-  ).toHaveAttribute("href", `/money?workflow=finance.deposit_account.create&leaseId=${f.lease.id}`);
+      .getByRole("link", { name: "Record deposit payment", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    `/money?workflow=finance.deposit_receipt.create_for_lease&leaseId=${f.lease.id}`,
+  );
   await page.getByRole("link", { name: "Start move-out inspection", exact: true }).click();
   await expect(page.getByLabel("Report kind (required)")).toHaveValue("post_move_out");
   await page.getByLabel("Walkthrough on (required)").fill(moveOut);

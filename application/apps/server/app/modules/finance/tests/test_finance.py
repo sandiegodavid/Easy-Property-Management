@@ -287,7 +287,7 @@ class FinanceWorkflowTests(unittest.TestCase):
                 today,
                 today + timedelta(days=90),
                 today,
-                TermCommand(100_000, "USD", "monthly", 1, 0),
+                TermCommand(100_000, "USD", "monthly", 1, 0, getattr(self, "term_clauses", {})),
                 (ParticipantCommand(tenant["id"], "primary_tenant"),),
             ),
         )
@@ -1244,7 +1244,11 @@ class FinanceWorkflowTests(unittest.TestCase):
                 approval_fingerprint=reviewed,
             )
         self.assertEqual(stale.exception.code, "deposit_approval_changed")
-        self.assertEqual(self.deposits.settlement(settlement["id"])["status"], "draft")
+        changed = self.deposits.settlement(settlement["id"])
+        self.assertEqual(changed["status"], "draft")
+        changed_source = changed["deductions"][0]["sources"][0]
+        self.assertEqual(changed_source["reviewedAmount"], source["outstandingAmount"])
+        self.assertEqual(changed_source["currentAmount"], "0.00")
         approved = deposit_command(self.deposits, "approve_settlement", settlement["id"], True)
         self.assertEqual(approved["deductions"][0]["sources"][0]["outstandingAmount"], "0.00")
 
@@ -2533,7 +2537,7 @@ class FinanceWorkflowTests(unittest.TestCase):
             ),
             datetime(2026, 6, 1, tzinfo=UTC),
         )[0]
-        supplement = _boundary_extension_piece(original, extended, snapshot.base_rent_minor)
+        supplement = _boundary_extension_piece(original, extended)
         self.assertEqual(
             (original.period_starts_on, original.period_ends_on, original.expected_amount_minor),
             ("2026-06-01", "2026-06-11", 36_667),
@@ -2544,9 +2548,9 @@ class FinanceWorkflowTests(unittest.TestCase):
                 supplement.period_ends_on,
                 supplement.expected_amount_minor,
             ),
-            ("2026-06-12", "2026-06-16", 16_667),
+            ("2026-06-12", "2026-06-16", 16_666),
         )
-        repeated = _boundary_extension_piece(original, extended, snapshot.base_rent_minor)
+        repeated = _boundary_extension_piece(original, extended)
         self.assertEqual(
             (repeated.period_starts_on, repeated.period_ends_on, repeated.due_on),
             (supplement.period_starts_on, supplement.period_ends_on, supplement.due_on),
@@ -2588,14 +2592,15 @@ class FinanceWorkflowTests(unittest.TestCase):
             1,
         )
         denominator = (next_regular_due - regular_due).days
-        self.assertEqual(
-            supplement[0]["expectedAmountMinor"],
-            int(
-                (Decimal(100_000) * Decimal(5) / Decimal(denominator)).quantize(
+
+        def cumulative(days):
+            return int(
+                (Decimal(100_000) * Decimal(days) / Decimal(denominator)).quantize(
                     Decimal("1"), rounding=ROUND_HALF_UP
                 )
-            ),
-        )
+            )
+
+        self.assertEqual(supplement[0]["expectedAmountMinor"], cumulative(16) - cumulative(11))
         self.assertEqual(rent_command(self.finance, "synchronize", self.lease["id"], extended), [])
         second_extension = SynchronizeExpectationsCommand(
             term["id"],
@@ -2610,7 +2615,7 @@ class FinanceWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(len(second_supplement), 1)
         self.assertEqual(
-            second_supplement[0]["expectedAmountMinor"], supplement[0]["expectedAmountMinor"]
+            second_supplement[0]["expectedAmountMinor"], cumulative(21) - cumulative(16)
         )
         self.assertEqual(
             rent_command(self.finance, "synchronize", self.lease["id"], second_extension), []
@@ -2750,3 +2755,651 @@ class FinanceWorkflowTests(unittest.TestCase):
                 {"id": self.lease["id"]},
             )
         self.assertEqual(self.finance.expectation(item["id"])["id"], item["id"])
+
+
+@fast_backup_encryption()
+def test_partial_quotes_and_zero_charge_extension_preserve_coverage():
+    fixture = FinanceWorkflowTests()
+    fixture.term_clauses = {"proration_method": "none"}
+    fixture.setUp()
+    try:
+        term = fixture.lease["terms"][0]
+        starts = date.fromisoformat(term["effectiveOn"])
+        through = (starts + timedelta(days=40)).isoformat()
+        lease_id = fixture.lease["id"]
+        first = SynchronizeExpectationsCommand(
+            term["id"],
+            through,
+            starts.isoformat(),
+            (starts + timedelta(days=14)).isoformat(),
+            "First fifteen days",
+            True,
+        )
+        charge = rent_command(fixture.finance, "synchronize", lease_id, first)[0]
+        assert charge["expectedAmountMinor"] == 100_000
+        assert charge["isPartialPeriod"] and not charge["isProrated"]
+        extend = SynchronizeExpectationsCommand(
+            term["id"],
+            through,
+            None,
+            (starts + timedelta(days=15)).isoformat(),
+            "One more covered day",
+            True,
+        )
+        preview = fixture.finance.preview_schedule(lease_id, extend)
+        assert preview["items"] == []
+        assert len(preview["coverageExtensions"]) == 1
+        extend = replace(extend, schedule_review_fingerprint=preview["scheduleReviewFingerprint"])
+        revision = preview["rentLedgerRevision"]
+        key = str(uuid4())
+        stale = replace(
+            extend, responsibility_ends_on_override=(starts + timedelta(days=16)).isoformat()
+        )
+        with fixture.assertRaisesRegex(FinanceConflictError, "Rent schedule changed"):
+            fixture.finance.synchronize(
+                lease_id, stale, expected_revision=revision, idempotency_key=key
+            )
+        saved = fixture.finance.synchronize(
+            lease_id, extend, expected_revision=revision, idempotency_key=key
+        )
+        assert saved["items"] == []
+        assert (
+            fixture.finance.synchronize(
+                lease_id, extend, expected_revision=revision, idempotency_key=key
+            )
+            == saved
+        )
+        assert (
+            saved["coverageExtensions"][0]["periodStartsOn"]
+            == extend.responsibility_ends_on_override
+        )
+        assert (
+            fixture.finance.rent_coverage(lease_id, term["id"])["coveredThrough"].isoformat()
+            == extend.responsibility_ends_on_override
+        )
+        shorten = replace(
+            first,
+            responsibility_ends_on_override=(starts - timedelta(days=1)).isoformat(),
+        )
+        with fixture.assertRaisesRegex(
+            FinanceConflictError, "Recorded rent extends beyond"
+        ) as rejected:
+            fixture.finance.preview_schedule(lease_id, shorten)
+        blocker = rejected.exception.details["scheduleBlocker"]
+        assert blocker["proposedResponsibilityEndsOn"] == shorten.responsibility_ends_on_override
+        assert blocker["affectedRecordCount"] == 2
+        assert [(row["kind"], row["expectationId"]) for row in blocker["affectedRecords"]] == [
+            ("charge", charge["id"]),
+            ("coverage_extension", charge["id"]),
+        ]
+        with fixture.assertRaisesRegex(FinanceConflictError, "Recorded rent extends beyond"):
+            rent_command(fixture.finance, "synchronize", lease_id, shorten)
+        assert (
+            fixture.finance.rent_coverage(lease_id, term["id"])["coveredThrough"].isoformat()
+            == extend.responsibility_ends_on_override
+        )
+        note = "Insurance certificate reviewed."
+        with TestClient(create_app(fixture.config)) as client:
+            note_url = f"/api/leases/{lease_id}/operating-notes"
+            request = {
+                "category": "insurance",
+                "effectiveOn": starts.isoformat(),
+                "note": note,
+                "expectedLeaseRevision": fixture.lease["leaseRevision"],
+                "idempotencyKey": str(uuid4()),
+            }
+            recorded = client.post(note_url, json=request)
+            assert recorded.is_success, recorded.text
+            assert client.post(note_url, json=request).json() == recorded.json()
+            note_id = client.get(note_url).json()["items"][0]["id"]
+        validate_latest_schema(fixture.workspace.paths.database)
+        backups = BackupService(
+            fixture.workspace,
+            AuditRecorder(SQLiteAuditRepository(fixture.workspace.paths.database)),
+            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        )
+        root = fixture.workspace.paths.root.parent
+        passphrase = "a sufficiently long backup passphrase"
+        archive = backups.create_backup(passphrase, output_path=root / "lease-coverage.epm-backup")
+        destination = root / "restored-coverage"
+        backups.restore(archive.archive_path, passphrase, destination)
+        restored = destination / "database" / "property-management.sqlite"
+        validate_latest_schema(restored)
+        with sqlite3.connect(restored) as connection:
+            assert connection.execute(
+                "SELECT period_ends_on FROM rent_coverage_extensions WHERE id = ?",
+                (saved["coverageExtensions"][0]["id"],),
+            ).fetchone() == (extend.responsibility_ends_on_override,)
+            assert connection.execute(
+                "SELECT proration_method FROM lease_term_versions WHERE id = ?", (term["id"],)
+            ).fetchone() == ("none",)
+            assert connection.execute(
+                "SELECT note FROM lease_operating_notes WHERE id = ?", (note_id,)
+            ).fetchone() == (note,)
+
+    finally:
+        fixture.doCleanups()
+
+
+def test_monthly_proration_methods_use_the_documented_partial_amounts():
+    snapshot = LeaseTermFinanceSnapshot(
+        "term",
+        "lease",
+        "executed",
+        "property",
+        "space",
+        "America/Los_Angeles",
+        "2026-01-01",
+        None,
+        300_000,
+        "USD",
+        "monthly",
+        1,
+        None,
+        None,
+    )
+    command = SynchronizeExpectationsCommand(
+        str(uuid4()), "2026-01-31", "2026-01-01", "2026-01-15", "Partial", True
+    )
+    for method, amount in (
+        ("actual_days", 145_161),
+        ("thirty_day_month", 150_000),
+        ("none", 300_000),
+    ):
+        item = _schedule(
+            replace(snapshot, proration_method=method), command, datetime(2026, 1, 1, tzinfo=UTC)
+        )[0]
+        assert item.expected_amount_minor == amount
+        assert item.is_partial_period
+    thirty = _schedule(
+        replace(snapshot, proration_method="thirty_day_month"),
+        replace(command, responsibility_ends_on_override="2026-01-30"),
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )[0]
+    assert (thirty.proration_numerator_days, thirty.proration_denominator_days) == (30, 30)
+    assert thirty.expected_amount_minor == 300_000
+
+
+def test_lease_scoped_deposit_receipt_auto_creates_account_idempotently_and_rolls_back_on_error():
+    fixture = FinanceWorkflowTests("test_duplicate_receipt_requires_explicit_transactional_review")
+    fixture.setUp()
+    try:
+        lease_id = fixture.lease["id"]
+        agreed_minor = fixture.lease["terms"][0]["agreedSecurityDepositMinor"]
+        amount = f"{(agreed_minor or 100_000) / 100:.2f}"
+        overage = (
+            {"overageConfirmed": True, "overageReason": "Initial deposit recorded."}
+            if agreed_minor == 0
+            else {}
+        )
+        today = date.today().isoformat()
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        with TestClient(create_app(fixture.config)) as client:
+            # 1. Invalid receipt (future date) rolls back account creation completely.
+            bad = client.post(
+                f"/api/leases/{lease_id}/security-deposit/receipts",
+                json={
+                    "receivedOn": tomorrow,
+                    "amount": amount,
+                    "currencyCode": "USD",
+                    "receivedByKind": "local_operator",
+                    **overage,
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert bad.status_code == 422, bad.text
+            assert client.get(f"/api/leases/{lease_id}/security-deposit").status_code == 404
+
+            # 2. Valid lease-scoped deposit receipt atomically creates the account + receipt.
+            key = str(uuid4())
+            payload = {
+                "receivedOn": today,
+                "amount": amount,
+                "currencyCode": "USD",
+                "receivedByKind": "local_operator",
+                **overage,
+                "expectedRevision": 0,
+                "idempotencyKey": key,
+            }
+            created = client.post(f"/api/leases/{lease_id}/security-deposit/receipts", json=payload)
+            assert created.status_code == 201, created.text
+            receipt = created.json()
+            assert receipt["accountId"]
+            assert receipt["amount"] == amount
+
+            account = client.get(f"/api/leases/{lease_id}/security-deposit")
+            assert account.status_code == 200, account.text
+            assert account.json()["id"] == receipt["accountId"]
+            assert account.json()["activeReceivedAmount"] == amount
+
+            # 3. Replaying with the same idempotencyKey returns the exact original receipt.
+            replayed = client.post(
+                f"/api/leases/{lease_id}/security-deposit/receipts", json=payload
+            )
+            assert replayed.status_code == 201, replayed.text
+            assert replayed.json()["id"] == receipt["id"]
+            assert replayed.json()["accountId"] == receipt["accountId"]
+
+        # 4. Command and audit history validation (used by backup/restore) passes.
+        from app.modules.finance.infrastructure.command_validation import validate_finance_commands
+
+        with fixture.finance.unit_of_work.engine.connect() as connection:
+            validate_finance_commands(connection)
+    finally:
+        fixture.doCleanups()
+
+
+def test_fin011_rent_workflow_real_world_gaps_end_to_end():
+    from app.modules.finance.infrastructure.command_validation import validate_finance_commands
+
+    fixture = FinanceWorkflowTests("test_account_reload_includes_the_current_settlement_state")
+    fixture.setUp()
+    try:
+        app = create_app(fixture.config)
+        with TestClient(app) as client:
+            lease_id = fixture.lease["id"]
+            term_id = fixture.lease["terms"][0]["id"]
+            today = date.today()
+            first_of_month = date(today.year, today.month, 1)
+
+            # Synchronize two rent periods ($2,000 each)
+            term_start = date.fromisoformat(fixture.lease["terms"][0]["effectiveOn"])
+            m1 = (
+                date(term_start.year + 1, 1, 1)
+                if term_start.month == 12
+                else date(term_start.year, term_start.month + 1, 1)
+            )
+            m2 = date(m1.year + 1, 1, 1) if m1.month == 12 else date(m1.year, m1.month + 1, 1)
+            rev = client.get(f"/api/leases/{lease_id}/rent-ledger").json()["rentLedgerRevision"]
+            sync = client.post(
+                f"/api/leases/{lease_id}/rent-expectations/synchronize",
+                json={
+                    "leaseTermId": term_id,
+                    "throughOn": (m2 - timedelta(days=1)).isoformat(),
+                    "scheduleAnchorOn": term_start.isoformat(),
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert sync.status_code == 201, sync.text
+            rev = sync.json()["rentLedgerRevision"]
+            items = sync.json()["items"]
+            assert len(items) >= 2
+            exp1, exp2 = items[0], items[1]
+            expected1 = exp1["expectedAmountMinor"]
+
+            # --- Slice 1: Credits & one-off charges ---
+            credit_key = str(uuid4())
+            credit_payload = {
+                "adjustmentKind": "credit",
+                "category": "repair_credit",
+                "amountMinor": 15_000,
+                "effectiveOn": today.isoformat(),
+                "reason": "AC outage 3 days",
+                "notes": "Approved by owner",
+                "expectedRevision": rev,
+                "idempotencyKey": credit_key,
+            }
+            created_credit = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments", json=credit_payload
+            )
+            assert created_credit.status_code == 201, created_credit.text
+            body = created_credit.json()
+            assert body["creditsMinor"] == 15_000
+            assert body["netExpectedAmountMinor"] == expected1 - 15_000
+            assert body["outstandingAmountMinor"] == expected1 - 15_000
+            rev = body["rentLedgerRevision"]
+
+            # Idempotent replay
+            replay_credit = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments", json=credit_payload
+            )
+            assert replay_credit.status_code == 201
+            assert replay_credit.json()["rentLedgerRevision"] == rev
+
+            # Reject credit exceeding remaining balance
+            too_big = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments",
+                json={
+                    "adjustmentKind": "credit",
+                    "category": "concession",
+                    "amountMinor": expected1,
+                    "effectiveOn": today.isoformat(),
+                    "reason": "Too big",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert too_big.status_code == 409
+
+            # Block voiding expectation while active adjustments exist
+            void_exp_blocked = client.post(
+                f"/api/rent-expectations/{exp1['id']}/void",
+                json={
+                    "confirmed": True,
+                    "voidReason": "Try void",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert void_exp_blocked.status_code == 409
+
+            # Add one-off charge and then void it
+            charge_res = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments",
+                json={
+                    "adjustmentKind": "charge",
+                    "category": "nsf_fee",
+                    "amountMinor": 5_000,
+                    "effectiveOn": today.isoformat(),
+                    "reason": "NSF bank fee",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert charge_res.status_code == 201, charge_res.text
+            assert charge_res.json()["chargesMinor"] == 5_000
+            assert charge_res.json()["netExpectedAmountMinor"] == expected1 - 10_000
+            rev = charge_res.json()["rentLedgerRevision"]
+            charge_adj_id = [
+                a["id"] for a in charge_res.json()["adjustments"] if a["adjustmentKind"] == "charge"
+            ][0]
+
+            void_adj = client.post(
+                f"/api/rent-adjustments/{charge_adj_id}/void",
+                json={
+                    "confirmed": True,
+                    "voidReason": "Waived NSF fee",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert void_adj.status_code == 200, void_adj.text
+            assert void_adj.json()["chargesMinor"] == 0
+            assert void_adj.json()["netExpectedAmountMinor"] == expected1 - 15_000
+            rev = void_adj.json()["rentLedgerRevision"]
+
+            # --- Slice 2: Bounced / NSF payment reversal ---
+            net1 = expected1 - 15_000
+            paid_res = client.post(
+                "/api/rent-receipts",
+                json={
+                    "leaseId": lease_id,
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "receivedOn": today.isoformat(),
+                    "amountMinor": net1,
+                    "currencyCode": "USD",
+                    "allocations": [{"expectationId": exp1["id"], "amountMinor": net1}],
+                    "paymentMethodKind": "check",
+                },
+            )
+            assert paid_res.status_code == 201, paid_res.text
+            receipt1_id = paid_res.json()["id"]
+            rev = paid_res.json()["rentLedgerRevision"]
+
+            # Reject returnedOn before receivedOn
+            bad_nsf = client.post(
+                f"/api/rent-receipts/{receipt1_id}/return-nsf",
+                json={
+                    "confirmed": True,
+                    "returnedOn": (today - timedelta(days=1)).isoformat(),
+                    "reason": "Bounced",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert bad_nsf.status_code == 422
+
+            nsf_res = client.post(
+                f"/api/rent-receipts/{receipt1_id}/return-nsf",
+                json={
+                    "confirmed": True,
+                    "returnedOn": today.isoformat(),
+                    "reason": "Insufficient funds — bank return R01",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert nsf_res.status_code == 200, nsf_res.text
+            assert nsf_res.json()["reversalKind"] == "nsf_returned"
+            assert nsf_res.json()["returnedOn"] == today.isoformat()
+            rev = nsf_res.json()["rentLedgerRevision"]
+
+            # Period 1 reopened
+            exp1_after_nsf = client.get(f"/api/rent-expectations/{exp1['id']}").json()
+            assert exp1_after_nsf["settlementStatus"] == "unpaid"
+            assert exp1_after_nsf["outstandingAmountMinor"] == net1
+
+            # --- Slice 3: Overpayment & explicit 1-click credit application ---
+            # Overpayment rejected without allowUnappliedCredit
+            over_rejected = client.post(
+                "/api/rent-receipts",
+                json={
+                    "leaseId": lease_id,
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "receivedOn": today.isoformat(),
+                    "amountMinor": net1 + 15_000,
+                    "currencyCode": "USD",
+                    "allocations": [{"expectationId": exp1["id"], "amountMinor": net1}],
+                    "paymentMethodKind": "bank_transfer",
+                    "allowUnappliedCredit": False,
+                },
+            )
+            assert over_rejected.status_code == 400
+
+            # Overpayment accepted with allowUnappliedCredit=True
+            over_ok = client.post(
+                "/api/rent-receipts",
+                json={
+                    "leaseId": lease_id,
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "receivedOn": today.isoformat(),
+                    "amountMinor": net1 + 15_000,
+                    "currencyCode": "USD",
+                    "allocations": [{"expectationId": exp1["id"], "amountMinor": net1}],
+                    "paymentMethodKind": "bank_transfer",
+                    "allowUnappliedCredit": True,
+                },
+            )
+            assert over_ok.status_code == 201, over_ok.text
+            assert over_ok.json()["unappliedAmountMinor"] == 15_000
+            rev = over_ok.json()["rentLedgerRevision"]
+
+            listed = client.get(f"/api/rent-expectations?leaseId={lease_id}").json()
+            assert listed["unappliedCreditMinor"] == 15_000
+
+            # Apply $150 credit to exp2
+            apply_res = client.post(
+                f"/api/leases/{lease_id}/rent-credits/apply",
+                json={
+                    "appliedOn": today.isoformat(),
+                    "allocations": [{"expectationId": exp2["id"], "amountMinor": 15_000}],
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert apply_res.status_code == 201, apply_res.text
+            assert apply_res.json()["appliedAmountMinor"] == 15_000
+            assert apply_res.json()["remainingUnappliedCreditMinor"] == 0
+            rev = apply_res.json()["rentLedgerRevision"]
+
+            exp2_after_credit = client.get(f"/api/rent-expectations/{exp2['id']}").json()
+            assert exp2_after_credit["receivedAmountMinor"] == 15_000
+            assert (
+                exp2_after_credit["outstandingAmountMinor"] == exp2["expectedAmountMinor"] - 15_000
+            )
+
+            # Applying again with 0 credit fails with 409
+            apply_again = client.post(
+                f"/api/leases/{lease_id}/rent-credits/apply",
+                json={
+                    "appliedOn": today.isoformat(),
+                    "allocations": [{"expectationId": exp2["id"], "amountMinor": 100}],
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert apply_again.status_code == 409
+
+            # --- Slice 4 & 5: Recurring add-on charges + Auto-schedule ---
+            tenant_id = fixture.lease["participants"][0]["tenantPartyId"]
+            prop2 = client.post(
+                "/api/properties",
+                json={
+                    "displayName": "Oak Duplex 4B",
+                    "propertyType": "single_family_home",
+                    "addressLine1": "402 Oak St",
+                    "city": "Portland",
+                    "region": "OR",
+                    "countryCode": "US",
+                    "ownerships": [{"ownerKind": "local_operator"}],
+                    "expectedPropertyRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert prop2.status_code == 201, prop2.text
+            space2_id = prop2.json()["spaces"][0]["id"]
+            lease2_res = client.post(
+                "/api/leases",
+                json={
+                    "expectedLeaseRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                    "spaceId": space2_id,
+                    "leaseKind": "residential",
+                    "contractStartsOn": first_of_month.isoformat(),
+                    "contractEndsOn": None,
+                    "occupancyStartsOn": today.isoformat(),
+                    "initialTerm": {
+                        "baseRentMinor": 200_000,
+                        "currencyCode": "USD",
+                        "paymentFrequency": "monthly",
+                        "paymentDueDay": 1,
+                        "agreedSecurityDepositMinor": 200_000,
+                        "recurringCharges": [
+                            {
+                                "chargeKind": "pet_rent",
+                                "label": "Pet rent (1 dog)",
+                                "amountMinor": 5_000,
+                                "prorate": True,
+                            },
+                            {
+                                "chargeKind": "parking",
+                                "label": "Garage #4",
+                                "amountMinor": 10_000,
+                                "prorate": False,
+                            },
+                        ],
+                    },
+                    "participants": [
+                        {"tenantPartyId": tenant_id, "participantRole": "primary_tenant"}
+                    ],
+                },
+            )
+            assert lease2_res.status_code == 201, lease2_res.text
+            lease2 = lease2_res.json()
+            assert len(lease2["terms"][0]["recurringCharges"]) == 2
+            exec2 = client.post(
+                f"/api/leases/{lease2['id']}/execute",
+                json={
+                    "expectedLeaseRevision": lease2["leaseRevision"],
+                    "expectedRevision": 0,
+                    "confirmed": True,
+                    "idempotencyKey": str(uuid4()),
+                    "executedOn": today.isoformat(),
+                },
+            )
+            assert exec2.status_code == 200, exec2.text
+
+            # Auto-ensure schedule generates rolling periods with itemized recurring charges
+            ensured = client.post(
+                f"/api/leases/{lease2['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            assert ensured.status_code == 200, ensured.text
+            assert ensured.json()["status"] == "synchronized"
+            assert ensured.json()["createdCount"] >= 2
+            first_period = ensured.json()["items"][0]
+            assert first_period["expectedAmountMinor"] == 215_000
+            assert first_period["recurringChargesMinor"] == 15_000
+            assert len(first_period["chargeBreakdown"]) == 3
+
+            # Second ensure is a no-op
+            ensured2 = client.post(
+                f"/api/leases/{lease2['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            assert ensured2.status_code == 200
+            assert ensured2.json()["status"] == "up_to_date"
+            assert ensured2.json()["createdCount"] == 0
+
+            # Historical lease guardrail: lease with occupancyStartsOn < today & 0 periods returns needsTrackingStart
+            prop3 = client.post(
+                "/api/properties",
+                json={
+                    "displayName": "Oak Duplex 5C",
+                    "propertyType": "single_family_home",
+                    "addressLine1": "503 Oak St",
+                    "city": "Portland",
+                    "region": "OR",
+                    "countryCode": "US",
+                    "ownerships": [{"ownerKind": "local_operator"}],
+                    "expectedPropertyRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert prop3.status_code == 201, prop3.text
+            space3_id = prop3.json()["spaces"][0]["id"]
+            past_start = (today - timedelta(days=45)).isoformat()
+            lease3_res = client.post(
+                "/api/leases",
+                json={
+                    "expectedLeaseRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                    "spaceId": space3_id,
+                    "leaseKind": "residential",
+                    "contractStartsOn": past_start,
+                    "contractEndsOn": None,
+                    "occupancyStartsOn": past_start,
+                    "initialTerm": {
+                        "baseRentMinor": 180_000,
+                        "currencyCode": "USD",
+                        "paymentFrequency": "monthly",
+                        "paymentDueDay": 1,
+                        "agreedSecurityDepositMinor": 180_000,
+                    },
+                    "participants": [
+                        {"tenantPartyId": tenant_id, "participantRole": "primary_tenant"}
+                    ],
+                },
+            )
+            assert lease3_res.status_code == 201, lease3_res.text
+            lease3 = lease3_res.json()
+            exec3 = client.post(
+                f"/api/leases/{lease3['id']}/execute",
+                json={
+                    "expectedLeaseRevision": lease3["leaseRevision"],
+                    "expectedRevision": 0,
+                    "confirmed": True,
+                    "idempotencyKey": str(uuid4()),
+                    "executedOn": past_start,
+                },
+            )
+            assert exec3.status_code == 200, exec3.text
+            ensured_hist = client.post(
+                f"/api/leases/{lease3['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            assert ensured_hist.status_code == 200
+            assert ensured_hist.json()["status"] == "needs_tracking_start"
+            assert ensured_hist.json()["needsTrackingStart"] is True
+            assert ensured_hist.json()["createdCount"] == 0
+
+        # Validate full command & audit history (backup/restore invariant)
+        with fixture.finance.unit_of_work.engine.connect() as connection:
+            validate_finance_commands(connection)
+    finally:
+        fixture.doCleanups()

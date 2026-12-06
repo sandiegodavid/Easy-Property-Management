@@ -429,6 +429,7 @@ class CombinedRentAllocationResponse(Contract):
     receiptId: UUID
     expectationId: UUID
     amountMinor: StrictInt = Field(ge=1)
+    appliedOn: date | None = None
     createdAt: AwareDatetime
 
 
@@ -453,6 +454,8 @@ class CombinedRentReceiptResponse(Contract):
     notes: str | None
     voidedAt: AwareDatetime | None
     voidReason: str | None
+    reversalKind: Literal["operator_void", "nsf_returned"] | None = None
+    returnedOn: date | None = None
     createdAt: AwareDatetime
     allocations: list[CombinedRentAllocationResponse]
 

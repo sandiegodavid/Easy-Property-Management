@@ -96,6 +96,8 @@ TARGETS = {
 
 def item_view(section, row):
     result = {_camel(key): row[key] for key in FIELDS[section]}
+    if section == "communications" and row.get("owner_only"):
+        result["ownerOnly"] = True
     if section == "concerns":
         result["nextFollowUp"] = row.get("next_follow_up")
     if section == "properties":

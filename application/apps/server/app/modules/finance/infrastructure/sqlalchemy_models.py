@@ -27,7 +27,24 @@ class RentExpectationModel(LocalBase):
     voided_at: Mapped[str | None] = mapped_column(String)
     void_reason: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
+    proration_method: Mapped[str] = mapped_column(
+        String, nullable=False, server_default="actual_days"
+    )
+    occurrence_starts_on: Mapped[str | None] = mapped_column(String)
+    occurrence_ends_on: Mapped[str | None] = mapped_column(String)
+    recurring_charges_minor: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    charge_breakdown_json: Mapped[str | None] = mapped_column(String)
     __table_args__ = (
+        CheckConstraint("proration_method IN ('actual_days', 'thirty_day_month', 'none')"),
+        CheckConstraint("proration_method != 'thirty_day_month' OR payment_frequency = 'monthly'"),
+        CheckConstraint(
+            "(occurrence_starts_on IS NULL AND occurrence_ends_on IS NULL) OR (occurrence_starts_on IS NOT NULL AND occurrence_ends_on IS NOT NULL AND occurrence_starts_on <= period_starts_on AND occurrence_ends_on >= period_ends_on)"
+        ),
+        CheckConstraint(
+            "typeof(recurring_charges_minor) = 'integer' AND recurring_charges_minor >= 0"
+        ),
         CheckConstraint("typeof(expected_amount_minor) = 'integer' AND expected_amount_minor > 0"),
         CheckConstraint("currency_code = 'USD'"),
         CheckConstraint("payment_frequency IN ('monthly', 'weekly')"),
@@ -36,13 +53,27 @@ class RentExpectationModel(LocalBase):
         ),
         CheckConstraint("is_prorated IN (0, 1)"),
         CheckConstraint(
-            "(is_prorated = 0 AND proration_numerator_days IS NULL AND proration_denominator_days IS NULL) OR (is_prorated = 1 AND proration_numerator_days IS NOT NULL AND proration_denominator_days IS NOT NULL AND typeof(proration_numerator_days) = 'integer' AND typeof(proration_denominator_days) = 'integer' AND proration_numerator_days > 0 AND proration_denominator_days > proration_numerator_days)"
+            "(is_prorated = 0 AND proration_numerator_days IS NULL AND proration_denominator_days IS NULL) OR (is_prorated = 1 AND proration_numerator_days IS NOT NULL AND proration_denominator_days IS NOT NULL AND typeof(proration_numerator_days) = 'integer' AND typeof(proration_denominator_days) = 'integer' AND proration_numerator_days > 0 AND (proration_denominator_days > proration_numerator_days OR (proration_method = 'thirty_day_month' AND proration_denominator_days = 30 AND proration_numerator_days = 30)))"
         ),
         CheckConstraint(
             "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) > 0)"
         ),
         Index("rent_expectations_term_due", "lease_term_id", "due_on", unique=True),
         Index("rent_expectations_lease_due", "lease_id", "due_on"),
+    )
+
+
+class RentCoverageExtensionModel(LocalBase):
+    __tablename__ = "rent_coverage_extensions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    expectation_id: Mapped[str] = mapped_column(ForeignKey("rent_expectations.id"), nullable=False)
+    period_starts_on: Mapped[str] = mapped_column(String, nullable=False)
+    period_ends_on: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    __table_args__ = (
+        CheckConstraint("period_ends_on >= period_starts_on"),
+        Index("rent_coverage_extension_start", "expectation_id", "period_starts_on", unique=True),
     )
 
 
@@ -57,6 +88,42 @@ class RentExpectationTimelinessReviewModel(LocalBase):
         CheckConstraint("decision IN ('mark_missed', 'clear_missed')"),
         CheckConstraint("length(trim(reason)) > 0"),
         Index("rent_expectation_reviews_order", "expectation_id", "created_at", "id"),
+    )
+
+
+class RentExpectationAdjustmentModel(LocalBase):
+    __tablename__ = "rent_expectation_adjustments"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    lease_id: Mapped[str] = mapped_column(ForeignKey("leases.id"), nullable=False)
+    expectation_id: Mapped[str] = mapped_column(ForeignKey("rent_expectations.id"), nullable=False)
+    adjustment_kind: Mapped[str] = mapped_column(String, nullable=False)
+    category: Mapped[str] = mapped_column(String, nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_on: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str] = mapped_column(String, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String)
+    voided_at: Mapped[str | None] = mapped_column(String)
+    void_reason: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    __table_args__ = (
+        CheckConstraint("adjustment_kind IN ('credit', 'charge')"),
+        CheckConstraint(
+            "category IN ('concession', 'repair_credit', 'habitability_credit', 'utility_pass_through', 'nsf_fee', 'other')"
+        ),
+        CheckConstraint("typeof(amount_minor) = 'integer' AND amount_minor > 0"),
+        CheckConstraint("length(trim(reason)) BETWEEN 1 AND 500"),
+        CheckConstraint("notes IS NULL OR length(trim(notes)) BETWEEN 1 AND 2000"),
+        CheckConstraint(
+            "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) > 0)"
+        ),
+        Index(
+            "rent_expectation_adjustments_expectation",
+            "expectation_id",
+            "effective_on",
+            "created_at",
+            "id",
+        ),
+        Index("rent_expectation_adjustments_lease", "lease_id", "effective_on"),
     )
 
 
@@ -80,6 +147,8 @@ class RentReceiptModel(LocalBase):
     notes: Mapped[str | None] = mapped_column(String)
     voided_at: Mapped[str | None] = mapped_column(String)
     void_reason: Mapped[str | None] = mapped_column(String)
+    reversal_kind: Mapped[str | None] = mapped_column(String)
+    returned_on: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("typeof(amount_minor) = 'integer' AND amount_minor > 0"),
@@ -97,7 +166,7 @@ class RentReceiptModel(LocalBase):
             "(payment_method_kind = 'other' AND other_payment_method_note IS NOT NULL AND length(trim(other_payment_method_note)) BETWEEN 1 AND 200) OR (payment_method_kind != 'other' AND other_payment_method_note IS NULL)"
         ),
         CheckConstraint(
-            "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) > 0)"
+            "(voided_at IS NULL AND void_reason IS NULL AND reversal_kind IS NULL AND returned_on IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) > 0 AND (reversal_kind IS NULL OR reversal_kind IN ('operator_void', 'nsf_returned')) AND (reversal_kind != 'nsf_returned' OR (returned_on IS NOT NULL AND returned_on >= received_on)))"
         ),
         CheckConstraint(f"payment_batch_id IS NULL OR ({_uuid_check('payment_batch_id')})"),
         Index("rent_receipts_lease_received", "lease_id", "received_on"),
@@ -111,6 +180,7 @@ class RentReceiptAllocationModel(LocalBase):
     receipt_id: Mapped[str] = mapped_column(ForeignKey("rent_receipts.id"), nullable=False)
     expectation_id: Mapped[str] = mapped_column(ForeignKey("rent_expectations.id"), nullable=False)
     amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    applied_on: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("typeof(amount_minor) = 'integer' AND amount_minor > 0"),

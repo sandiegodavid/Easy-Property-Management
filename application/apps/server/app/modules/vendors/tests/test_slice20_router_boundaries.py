@@ -34,10 +34,15 @@ def routers():
 
 def test_every_route_has_unique_explicit_operation_id_and_uuid_paths(routers):
     app = FastAPI()
-    routes = [route for router in routers for route in router.routes]
     for router in routers:
         app.include_router(router)
-    operation_ids = [route.operation_id for route in routes]
+    operations = [
+        operation
+        for path in app.openapi()["paths"].values()
+        for method, operation in path.items()
+        if method in {"get", "post", "patch", "put", "delete"}
+    ]
+    operation_ids = [operation["operationId"] for operation in operations]
     assert {
         "get_provider_operation",
         "get_provider_operation_by_key",
@@ -46,14 +51,10 @@ def test_every_route_has_unique_explicit_operation_id_and_uuid_paths(routers):
     } <= set(operation_ids)
     assert all(operation_ids)
     assert len(set(operation_ids)) == len(operation_ids)
-    schema = app.openapi()
-    for route in routes:
-        for method in route.methods:
-            operation = schema["paths"][route.path][method.lower()]
-            assert operation["operationId"] == route.operation_id
-            for parameter in operation.get("parameters", []):
-                if parameter["in"] == "path":
-                    assert parameter["schema"]["format"] == "uuid"
+    for operation in operations:
+        for parameter in operation.get("parameters", []):
+            if parameter["in"] == "path":
+                assert parameter["schema"]["format"] == "uuid"
 
 
 @pytest.mark.parametrize(

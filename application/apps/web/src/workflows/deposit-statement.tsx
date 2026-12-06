@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "../app/workspace-gate";
+import { partyNames } from "../shared/party-names";
 import { record, scalar } from "@epm/contracts/workflows";
 import { formatDate } from "../shared/presentation";
 import { formatScheduledTime } from "../shared/home-time";
@@ -10,6 +13,23 @@ import { cents, MoneyFacts } from "./money-presentation";
 
 export function DepositStatement({ settlement }: { settlement: Record<string, unknown> }) {
   const [selected, setSelected] = useState<string[]>([]);
+  const [open, setOpen] = useState(false);
+  const { scope } = useWorkspace();
+  const ids = Array.isArray(settlement.leasePartyIds)
+    ? settlement.leasePartyIds.filter((id): id is string => typeof id === "string")
+    : [];
+  const names = useQuery({
+    queryKey: scope.key("deposit-statement-parties", ids.join(",")),
+    enabled: open && ids.length > 0,
+    queryFn: ({ signal }) => partyNames(ids, signal),
+  });
+  const parties = ids
+    .map((id) => names.data?.get(id))
+    .filter(Boolean)
+    .join(", ");
+  const refunds = (Array.isArray(settlement.refunds) ? settlement.refunds.map(record) : []).filter(
+    (item) => !item.voidedAt,
+  );
   const lines = (key: string) =>
     Array.isArray(settlement[key]) ? settlement[key].map(record) : [];
   const draft = settlement.status === "draft";
@@ -49,7 +69,10 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
   const zone = scalar(settlement.propertyTimeZone) || undefined;
   const outsideApproval = lines("receiptsOutsideApproval");
   return (
-    <details className="record-detail-panel">
+    <details
+      className="record-detail-panel"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary>Preview deposit statement</summary>
       {evidence.length > 0 && (
         <fieldset>
@@ -81,6 +104,16 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
           {settlement.replacedBySettlementId ? " · Superseded by a replacement" : ""}
         </p>
         <dl className="ui-facts">
+          <div>
+            <dt>Settlement reference</dt>
+            <dd>DS-{scalar(settlement.id).replaceAll("-", "").slice(0, 12).toUpperCase()}</dd>
+          </div>
+          <div>
+            <dt>Lease parties</dt>
+            <dd>
+              {parties || (ids.length && names.isPending ? "Loading names…" : "Names unavailable")}
+            </dd>
+          </div>
           <div>
             <dt>Lease dates</dt>
             <dd>
@@ -198,29 +231,28 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             />
           )}
           <h5>Recorded refunds across this account</h5>
-          {lines("refunds")
-            .filter((item) => !item.voidedAt)
-            .map((refund) => (
-              <div key={scalar(refund.id)}>
-                <MoneyFacts
-                  value={refund}
-                  fields={["paidOn", "amount", "recipientName"]}
-                  labels={{ recipientName: "Refunded to" }}
-                />
-                {refund.authorizedBySettlementId === settlement.id ? (
-                  <p>Authorized by this settlement</p>
-                ) : (
-                  <p>
-                    Authorized by{" "}
-                    <Link
-                      to={`/money?record=settlement&id=${scalar(refund.authorizedBySettlementId)}`}
-                    >
-                      another settlement
-                    </Link>
-                  </p>
-                )}
-              </div>
-            ))}
+          {refunds.length === 0 && <p>No refunds recorded.</p>}
+          {refunds.map((refund) => (
+            <div key={scalar(refund.id)}>
+              <MoneyFacts
+                value={refund}
+                fields={["paidOn", "amount", "recipientName"]}
+                labels={{ recipientName: "Refunded to" }}
+              />
+              {refund.authorizedBySettlementId === settlement.id ? (
+                <p>Authorized by this settlement</p>
+              ) : (
+                <p>
+                  Authorized by{" "}
+                  <Link
+                    to={`/money?record=settlement&id=${scalar(refund.authorizedBySettlementId)}`}
+                  >
+                    another settlement
+                  </Link>
+                </p>
+              )}
+            </div>
+          ))}
           {outsideApproval.length > 0 && (
             <section aria-label="Receipts outside this approval">
               <h4>Receipts outside this approval</h4>
@@ -241,7 +273,11 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
           )}
         </section>
       </section>
-      <button type="button" onClick={() => window.print()}>
+      <button
+        type="button"
+        disabled={ids.length > 0 && names.isPending}
+        onClick={() => window.print()}
+      >
         Print deposit statement
       </button>
     </details>

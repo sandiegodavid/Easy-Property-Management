@@ -16,7 +16,7 @@ Supported contexts include Property/Space, Lease, maintenance issue, owner conce
 
 ## API and privacy
 
-`/api/communications` supplies draft/record/correction/detail/list routes and `/operations/{id}` recovers original results. Context reads are bounded and owner-aware. Global activity/search discloses only approved metadata; recorded body and contextual notes remain within the owning ledger detail and redacted audit policies.
+`/api/communications` supplies draft/record/discard/correction/detail/list routes and `/operations/{id}` recovers original results. Context reads are bounded and owner-aware. Global activity/search discloses only approved metadata; recorded body and contextual notes remain within the owning ledger detail and redacted audit policies.
 
 For original source snapshots use [Intake](intake.md). For reminder/waiting semantics use [Tasks](tasks.md).
 
@@ -24,9 +24,9 @@ For original source snapshots use [Intake](intake.md). For reminder/waiting sema
 
 Manual conversation browser records expose recorded/corrected history and optional Task follow-up with source context. Retained evidence is reached separately under Conversations; recording an interaction does not send a message or approve an issue proposal. See the [workflow guide](../ui/workflows.md) and [browser validation](../ui/validation.md) for implementation and evidence entry points.
 
-The command review explicitly distinguishes drafts from recorded history and outbound records from sending. Active participant search returns at most 25 shared identities; no Tenant role is required. Each selected participant can use an active contact belonging to that identity, or omit the contact snapshot. Body/contact/correction privacy cues remain contextual. Typed source links are explicitly selected and server-validated; saved links display their preserved Property time zone and current owning-source context, including Intake replacement state.
+Recording can create a follow-up Task in the same transaction. Saving a draft creates only the draft. Operators can discard a draft with no linked Tasks. A discarded draft is terminal, and its receipt and snapshots remain intact. Active participant search returns at most 25 shared identities; no Tenant role is required. Each selected participant can use an active contact belonging to that identity, or omit the contact snapshot. Body/contact/correction privacy cues remain contextual. Typed source links are explicitly selected and server-validated; saved links display their preserved Property time zone and current owning-source context, including Intake replacement state.
 
-The timeline supports status, direction, channel, participant, Property/Space/Lease, typed-link, stored-local-date range and follow-up Task-status filters. Cursor selection remains server-owned and bounded; no per-row detail reads were added. Detail displays occurrence in the retained IANA zone, participant/contact snapshots, follow-up deadlines and correction lineage. Recorded entries are never silently edited, and a correction does not replace the original entry's Tasks. Lost command responses reconcile their original operation without recording another interaction or follow-up.
+The directory defaults to current recorded conversations and exposes Drafts, Correction history and Discarded drafts. It offers named participant, channel, direction, follow-up status and recorded date filters. The browser uses one property or linked-record scope at a time. The list response contains participant names and Task counts without message bodies or contact snapshots. Cursor selection remains server-owned and bounded; no per-row detail reads were added. Detail displays occurrence in the retained IANA zone, participant/contact snapshots, follow-up deadlines and correction lineage. Recorded entries are never silently edited, and a correction does not replace the original entry's Tasks. Lost command responses reconcile their original operation without recording another interaction or follow-up.
 
 ## Implementation map
 
@@ -48,3 +48,14 @@ COM-001 acceptance completed on October 13, 2026. The [completed acceptance reco
 - [test_communications.py](../../application/apps/server/app/modules/communications/tests/test_communications.py).
 
 Use the [shared validation matrix](../platform/persistence.md#validation-matrix) when changing this boundary. Core browser acceptance is recorded in [browser validation](../ui/validation.md); later capability acceptance remains in [active work](../active/README.md).
+
+### Draft discard lifecycle
+
+The Operator business baseline gives `communications.status` the additional value
+`discarded`. A discarded row has no recorded timestamp, correction reason or
+correction lineage. Discard increments the revision, writes a lifecycle audit
+event and appends a `discarded` action to `communication_operations`. The action
+uses the same target and result record, requires the current revision, and has
+an applied receipt. The operation constraints, indexes and foreign keys otherwise
+retain their existing structure. Current-schema validation checks the receipt,
+revision and correlated audit snapshot.

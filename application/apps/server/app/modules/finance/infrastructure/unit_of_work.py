@@ -16,6 +16,7 @@ from app.modules.finance.application.late_fee_ports import (
 from app.modules.finance.application.ports import (
     FinanceTransaction,
     LeaseTermFinanceSnapshot,
+    LeaseTermRecurringChargeSnapshot,
     PartyFinanceOperations,
 )
 from app.modules.finance.domain.late_fee_calculator import (
@@ -29,7 +30,12 @@ from app.modules.finance.domain.late_fee_models import (
     LateFeeReceipt,
     LateFeeWaiver,
 )
-from app.modules.finance.domain.models import PrepaidCheck, RentExpectation, RentReceipt
+from app.modules.finance.domain.models import (
+    PrepaidCheck,
+    RentExpectation,
+    RentExpectationAdjustment,
+    RentReceipt,
+)
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
 from app.modules.finance.infrastructure.lease_exit_reader import read_lease_exit
@@ -43,7 +49,9 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeWaiverModel,
     PrepaidCheckModel,
     PrepaidCheckOperationModel,
+    RentExpectationAdjustmentModel,
     RentExpectationModel,
+    RentCoverageExtensionModel,
     RentExpectationTimelinessReviewModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
@@ -242,6 +250,11 @@ class _Tx:
         if portfolio_context is None:
             return None
         term = context["term"]
+        raw_charges = (
+            self.lease_operations.term_recurring_charges(self.connection, term["id"])
+            if current_only and hasattr(self.lease_operations, "term_recurring_charges")
+            else term.get("recurring_charges", ())
+        )
         return LeaseTermFinanceSnapshot(
             term["id"],
             lease["id"],
@@ -262,6 +275,46 @@ class _Tx:
             property_name=portfolio_context.get("property_name"),
             rental_name=portfolio_context.get("rental_name"),
             rental_kind=portfolio_context.get("rental_kind"),
+            proration_method=term["proration_method"],
+            occupancy_starts_on=lease.get("occupancy_starts_on"),
+            recurring_charges=tuple(
+                LeaseTermRecurringChargeSnapshot(
+                    id=item["id"],
+                    charge_kind=item["charge_kind"],
+                    label=item["label"],
+                    amount_minor=int(item["amount_minor"]),
+                    prorate=bool(item["prorate"]),
+                    sort_order=int(item.get("sort_order", 0)),
+                )
+                for item in raw_charges
+            ),
+        )
+
+    def lease_active_term_snapshot(self, lease_id):
+        from app.modules.leases.infrastructure.sqlalchemy_models import LeaseTermModel
+
+        row = (
+            self.connection.execute(
+                select(LeaseTermModel.id)
+                .where(LeaseTermModel.lease_id == lease_id)
+                .order_by(LeaseTermModel.effective_on.desc(), LeaseTermModel.id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return None
+        return self.lease_term_snapshot(lease_id, row["id"])
+
+    def lease_has_any_expectations(self, lease_id):
+        return (
+            self.connection.execute(
+                select(RentExpectationModel.id)
+                .where(RentExpectationModel.lease_id == lease_id)
+                .limit(1)
+            ).first()
+            is not None
         )
 
     def expectation(self, record_id):
@@ -289,6 +342,27 @@ class _Tx:
 
     def lease_exit_facts(self, lease_id, term_boundaries):
         return read_lease_exit(self.connection, lease_id, term_boundaries)
+
+    def rent_coverage_extensions(self, term_id):
+        ext = RentCoverageExtensionModel.__table__
+        expectation = RentExpectationModel.__table__
+        rows = self.connection.execute(
+            select(
+                ext,
+                expectation.c.occurrence_starts_on,
+                expectation.c.occurrence_ends_on,
+                expectation.c.lease_id,
+                expectation.c.lease_term_id,
+                expectation.c.voided_at,
+            )
+            .join(expectation, ext.c.expectation_id == expectation.c.id)
+            .where(expectation.c.lease_term_id == term_id)
+            .order_by(ext.c.period_starts_on)
+        ).mappings()
+        return [dict(row) for row in rows]
+
+    def insert_rent_coverage_extension(self, item):
+        self.connection.execute(RentCoverageExtensionModel.__table__.insert().values(**item))
 
     def expectations_for_term(self, term_id):
         return self.expectations(lease_term_id=term_id)
@@ -679,6 +753,7 @@ class _Tx:
                 RentReceiptAllocationModel.receipt_id.label("receipt_id"),
                 RentReceiptAllocationModel.expectation_id.label("expectation_id"),
                 RentReceiptAllocationModel.amount_minor.label("amount_minor"),
+                RentReceiptAllocationModel.applied_on.label("applied_on"),
                 RentReceiptAllocationModel.created_at.label("created_at"),
                 RentExpectationModel.due_on.label("expectation_due_on"),
                 RentExpectationModel.period_starts_on.label("expectation_period_starts_on"),
@@ -705,6 +780,7 @@ class _Tx:
                     "receiptId": value["receipt_id"],
                     "expectationId": value["expectation_id"],
                     "amountMinor": value["amount_minor"],
+                    "appliedOn": value["applied_on"],
                     "createdAt": value["created_at"],
                     "expectationDueOn": value["expectation_due_on"],
                     "expectationPeriodStartsOn": value["expectation_period_starts_on"],
@@ -722,9 +798,20 @@ class _Tx:
                 text("""
             SELECT e.id AS expectationId, e.period_starts_on AS periodStartsOn,
                    e.period_ends_on AS periodEndsOn,
-                   e.expected_amount_minor - COALESCE(SUM(
-                       CASE WHEN r.voided_at IS NULL THEN a.amount_minor ELSE 0 END
-                   ), 0) AS outstandingAmountMinor
+                   MAX(
+                       0,
+                       MAX(
+                           0,
+                           e.expected_amount_minor
+                           + COALESCE((
+                               SELECT SUM(CASE WHEN adj.adjustment_kind = 'charge' THEN adj.amount_minor ELSE -adj.amount_minor END)
+                               FROM rent_expectation_adjustments adj
+                               WHERE adj.expectation_id = e.id AND adj.voided_at IS NULL
+                           ), 0)
+                       ) - COALESCE(SUM(
+                           CASE WHEN r.voided_at IS NULL THEN a.amount_minor ELSE 0 END
+                       ), 0)
+                   ) AS outstandingAmountMinor
             FROM rent_expectations e
             LEFT JOIN rent_receipt_allocations a ON a.expectation_id = e.id
             LEFT JOIN rent_receipts r ON r.id = a.receipt_id
@@ -740,7 +827,13 @@ class _Tx:
 
     def expectation_projection(self, expectation_ids):
         projection = {
-            record_id: {"summaries": [], "timeline": [], "reviews": [], "activity": []}
+            record_id: {
+                "summaries": [],
+                "timeline": [],
+                "reviews": [],
+                "activity": [],
+                "adjustments": [],
+            }
             for record_id in expectation_ids
         }
         if not projection:
@@ -813,7 +906,54 @@ class _Tx:
         for row in self.connection.execute(checks).mappings():
             check = dict(row)
             projection[check.pop("expectation_id")]["prepaid_check"] = check
+        adjustments = (
+            RentExpectationAdjustmentModel.__table__.select()
+            .where(RentExpectationAdjustmentModel.expectation_id.in_(projection))
+            .order_by(
+                RentExpectationAdjustmentModel.effective_on,
+                RentExpectationAdjustmentModel.created_at,
+                RentExpectationAdjustmentModel.id,
+            )
+        )
+        for row in self.connection.execute(adjustments).mappings():
+            item = RentExpectationAdjustment(**dict(row))
+            projection[item.expectation_id]["adjustments"].append(item)
         return projection
+
+    def schedule_blocker_record_facts(self, expectation_ids):
+        facts = {item: {"receivedAmountMinor": 0, "prepaidCheck": None} for item in expectation_ids}
+        if not facts:
+            return facts
+        amounts = (
+            select(
+                RentReceiptAllocationModel.expectation_id,
+                func.sum(RentReceiptAllocationModel.amount_minor),
+            )
+            .select_from(RentReceiptAllocationModel.__table__.join(RentReceiptModel.__table__))
+            .where(
+                RentReceiptAllocationModel.expectation_id.in_(facts),
+                RentReceiptModel.voided_at.is_(None),
+            )
+            .group_by(RentReceiptAllocationModel.expectation_id)
+        )
+        for expectation_id, amount in self.connection.execute(amounts):
+            facts[expectation_id]["receivedAmountMinor"] = int(amount)
+        checks = select(
+            PrepaidCheckModel.expectation_id,
+            PrepaidCheckModel.id,
+            PrepaidCheckModel.status,
+            PrepaidCheckModel.check_dated_on,
+        ).where(
+            PrepaidCheckModel.expectation_id.in_(facts),
+            PrepaidCheckModel.status != "replaced",
+        )
+        for expectation_id, check_id, status, check_date in self.connection.execute(checks):
+            facts[expectation_id]["prepaidCheck"] = {
+                "id": check_id,
+                "status": status,
+                "checkDatedOn": check_date,
+            }
+        return facts
 
     def allocated_amount(self, expectation_id):
         statement = (
@@ -888,6 +1028,119 @@ class _Tx:
         self.connection.execute(
             RentExpectationTimelinessReviewModel.__table__.insert().values(**item)
         )
+
+    def adjustment(self, adjustment_id):
+        row = (
+            self.connection.execute(
+                RentExpectationAdjustmentModel.__table__.select().where(
+                    RentExpectationAdjustmentModel.id == adjustment_id
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return RentExpectationAdjustment(**dict(row)) if row else None
+
+    def insert_adjustment(self, item):
+        self.connection.execute(
+            RentExpectationAdjustmentModel.__table__.insert().values(**item.__dict__)
+        )
+
+    def replace_adjustment(self, item):
+        self.connection.execute(
+            RentExpectationAdjustmentModel.__table__.update()
+            .where(RentExpectationAdjustmentModel.id == item.id)
+            .values(**item.__dict__)
+        )
+
+    def active_adjustment_totals(self, expectation_id):
+        row = (
+            self.connection.execute(
+                select(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    RentExpectationAdjustmentModel.adjustment_kind == "credit",
+                                    RentExpectationAdjustmentModel.amount_minor,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ).label("credits_minor"),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    RentExpectationAdjustmentModel.adjustment_kind == "charge",
+                                    RentExpectationAdjustmentModel.amount_minor,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ).label("charges_minor"),
+                ).where(
+                    RentExpectationAdjustmentModel.expectation_id == expectation_id,
+                    RentExpectationAdjustmentModel.voided_at.is_(None),
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return int(row["credits_minor"]), int(row["charges_minor"])
+
+    def expectation_has_active_adjustments(self, expectation_id):
+        return (
+            self.connection.execute(
+                select(RentExpectationAdjustmentModel.id)
+                .where(
+                    RentExpectationAdjustmentModel.expectation_id == expectation_id,
+                    RentExpectationAdjustmentModel.voided_at.is_(None),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
+    def unapplied_credit_receipts(self, lease_id):
+        alloc_subq = (
+            select(
+                RentReceiptAllocationModel.receipt_id.label("receipt_id"),
+                func.coalesce(func.sum(RentReceiptAllocationModel.amount_minor), 0).label(
+                    "allocated_minor"
+                ),
+            )
+            .group_by(RentReceiptAllocationModel.receipt_id)
+            .subquery()
+        )
+        statement = (
+            select(
+                RentReceiptModel.__table__,
+                (
+                    RentReceiptModel.amount_minor - func.coalesce(alloc_subq.c.allocated_minor, 0)
+                ).label("unapplied_minor"),
+            )
+            .outerjoin(alloc_subq, alloc_subq.c.receipt_id == RentReceiptModel.id)
+            .where(
+                RentReceiptModel.lease_id == lease_id,
+                RentReceiptModel.voided_at.is_(None),
+                RentReceiptModel.amount_minor > func.coalesce(alloc_subq.c.allocated_minor, 0),
+            )
+            .order_by(
+                RentReceiptModel.received_on, RentReceiptModel.created_at, RentReceiptModel.id
+            )
+        )
+        results = []
+        for row in self.connection.execute(statement).mappings():
+            data = dict(row)
+            unapplied = int(data.pop("unapplied_minor"))
+            results.append((RentReceipt(**data), unapplied))
+        return results
+
+    def lease_unapplied_credit_minor(self, lease_id):
+        return sum(unapplied for _, unapplied in self.unapplied_credit_receipts(lease_id))
 
     def prepaid_check(self, check_id):
         row = (
@@ -1247,6 +1500,33 @@ class _Tx:
         grouped: dict[str, list[tuple[str, int]]] = {}
         for expectation_id, received_on, total_minor in rows:
             grouped.setdefault(expectation_id, []).append((received_on, int(total_minor)))
+        adj_rows = self.connection.execute(
+            select(
+                RentExpectationAdjustmentModel.expectation_id,
+                RentExpectationAdjustmentModel.effective_on,
+                func.sum(
+                    case(
+                        (
+                            RentExpectationAdjustmentModel.adjustment_kind == "credit",
+                            RentExpectationAdjustmentModel.amount_minor,
+                        ),
+                        else_=-RentExpectationAdjustmentModel.amount_minor,
+                    )
+                ).label("net_credit_minor"),
+            )
+            .where(
+                RentExpectationAdjustmentModel.expectation_id.in_(ids),
+                RentExpectationAdjustmentModel.voided_at.is_(None),
+                RentExpectationAdjustmentModel.effective_on <= through_on,
+            )
+            .group_by(
+                RentExpectationAdjustmentModel.expectation_id,
+                RentExpectationAdjustmentModel.effective_on,
+            )
+        ).all()
+        for expectation_id, effective_on, net_credit_minor in adj_rows:
+            if net_credit_minor:
+                grouped.setdefault(expectation_id, []).append((effective_on, int(net_credit_minor)))
         return grouped
 
     def active_late_fee_assessments_for_expectations(self, expectation_ids):

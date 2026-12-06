@@ -15,7 +15,7 @@ not executable resources and must not be used as fallbacks.
 
 | Resource set / configuration | Revision namespace | Delivery / connection owner |
 | --- | --- | --- |
-| Existing `sqlite-migrations/`, `application/alembic.ini` | Existing business revision | Domain-owned business runner, including [lease late-fee tables, checks and restore validation](../modules/late-fees.md#persistence-and-commands) |
+| Existing `sqlite-migrations/`, `application/alembic.ini` | Existing business revision | Domain-owned business runner, including [lease late-fee tables](../modules/late-fees.md#persistence-and-commands), [FIN-011 rent adjustments & recurring charges](../active/RENT_WORKFLOW_REAL_WORLD_GAPS_DESIGN.md), and [Conversation draft discard checks](../modules/communications.md#draft-discard-lifecycle) |
 | [admin-migrations/alembic.ini](../../application/database/admin-migrations/alembic.ini) | `admin_` | H02 complete Pilot 0 structural baseline/FK closure and protected deployment metadata; H03/H04 own identity/provisioning population/behavior, H05 protection observations |
 | [admin-recovery-migrations/alembic.ini](../../application/database/admin-recovery-migrations/alembic.ini) | `admin_recovery_` | H05 Admin recovery service, independent of main Admin startup |
 | [host-inventory-migrations/alembic.ini](../../application/database/host-inventory-migrations/alembic.ini) | `host_inventory_` | H02 restricted host agent only |
@@ -220,3 +220,5 @@ binding, encryption key reference, recovery points or operations. Triggers enfor
 immutability, retention, monotonic generations/revisions, terminal operation/restore
 locks and append-only audit; `schema_validation.py` enforces constant-query cross-table
 consistency and duplicate-key-free JSON validation.
+
+The [Lease terms extension](overview.md#lease-terms-extension-in-the-operator-business-store) uses the existing Operator business baseline for clause columns, append-only operating notes, expectation occurrence facts and coverage extensions. Qualify this release on fresh Operator stores and same-baseline encrypted restore.

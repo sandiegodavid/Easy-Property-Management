@@ -189,7 +189,7 @@ test("record tabs keep the parent and unsafe or stale state falls back to the ow
   await page.getByRole("link", { name: f.property.displayName, exact: true }).click();
   await page
     .getByRole("navigation", { name: "property sections", exact: true })
-    .getByRole("link", { name: "Property setup", exact: true })
+    .getByRole("link", { name: "Occupancy & availability", exact: true })
     .click();
   await expect(page.locator(".parent-back-link")).toHaveAttribute("href", directory);
   await page.reload();
@@ -198,7 +198,7 @@ test("record tabs keep the parent and unsafe or stale state falls back to the ow
     "https://example.com/",
     "//example.com/",
     "javascript:alert(1)",
-    `/properties/${f.property.id}/setup`,
+    `/properties/${f.property.id}/leases`,
   ]) {
     await page.evaluate((value) => {
       history.replaceState(

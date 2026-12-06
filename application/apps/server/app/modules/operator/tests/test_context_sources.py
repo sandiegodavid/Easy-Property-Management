@@ -365,7 +365,7 @@ def test_lease_tenant_previews_are_bounded_and_batched(populated):
 
     def count(*args):
         statement = args[2]
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append(statement)
 
     event.listen(engine, "before_cursor_execute", count)
@@ -404,7 +404,9 @@ def test_lease_tenant_previews_are_bounded_and_batched(populated):
                 property_id=fixture.property_id,
             )
             assert all(row["id"] != second_id for row in current.items)
-            assert current.past_start_drafts == {original["space_id"]: second_id}
+            candidates = current.draft_candidates[original["space_id"]]
+            assert candidates.items[0].id == second_id
+            assert candidates.total >= 1
             assert len(statements) <= LEASE_SUMMARY_STATEMENT_BUDGET + 1
     finally:
         event.remove(engine, "before_cursor_execute", count)
@@ -480,7 +482,7 @@ def test_populated_context_uses_one_connection_and_indexed_bounded_selections(po
         connections.append(connection)
 
     def executed(_conn, _cursor, statement, parameters, *_args):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
             statements.append((statement, parameters))
 
     event.listen(Engine, "engine_connect", connected)

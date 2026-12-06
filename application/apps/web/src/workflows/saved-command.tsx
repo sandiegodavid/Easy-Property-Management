@@ -1,3 +1,4 @@
+import { formatScheduledTime } from "../shared/home-time";
 import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
@@ -14,6 +15,43 @@ import { readResult } from "./reads";
 import { expenseRefundReportUrl } from "./expense-form-values";
 import { SavedRentReceipt } from "./saved-rent-receipt";
 import { availabilityText } from "../shared/leasing-status";
+import { partyNames } from "../shared/party-names";
+
+const PARTY_ID_SNAPSHOT_KEYS: Record<string, string[]> = {
+  tenantPartyId: ["tenantDisplayNameSnapshot", "tenantName"],
+  payerPartyId: ["payerName", "payerDisplayNameSnapshot"],
+  paidByPartyId: ["paidByName"],
+  receivedByPartyId: ["receivedByName"],
+  receivedFromPartyId: ["receivedFromName"],
+  recipientPartyId: ["recipientName"],
+  ownerPartyId: ["ownerDisplayNameSnapshot", "ownerName", "party"],
+  providerPartyId: ["providerDisplayNameSnapshot", "provider"],
+};
+
+function collectResolvablePartyIds(value: unknown): string[] {
+  const ids = new Set<string>();
+  const walk = (node: unknown, depth: number) => {
+    if (depth > 4 || node === null || node === undefined || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    const obj = record(node);
+    for (const [idKey, snapshotKeys] of Object.entries(PARTY_ID_SNAPSHOT_KEYS)) {
+      const id = scalar(obj[idKey]);
+      if (id && !snapshotKeys.some((snap) => Boolean(obj[snap]))) {
+        ids.add(id);
+      }
+    }
+    for (const child of Object.values(obj)) {
+      if (child !== null && typeof child === "object") {
+        walk(child, depth + 1);
+      }
+    }
+  };
+  walk(value, 0);
+  return [...ids].sort();
+}
 
 export function useSaveCompletion() {
   const location = useLocation();
@@ -223,7 +261,7 @@ function destination(
             : "deposit";
   return {
     to: `/money?record=${kind}&id=${scalar(item.expenseId ?? item.accountId, kind === "deposit" ? (source ?? id) : id)}`,
-    label: `Back to ${kind === "report" ? "owner rent report" : kind === "category" ? "expense category" : kind === "check" ? "prepaid check" : kind === "receipt" ? "rent receipt" : kind === "deposit" ? "deposit account" : "expense"}`,
+    label: `Back to ${kind === "report" ? "owner rent report" : kind === "category" ? "expense category" : kind === "check" ? "prepaid check" : kind === "receipt" ? "rent receipt" : kind === "deposit" ? "security deposit" : "expense"}`,
   };
 }
 
@@ -422,6 +460,20 @@ function SavedLeaseMoneyActions({
       return response.response.status === 404 ? null : readResult(response);
     },
   });
+  const lateFeePolicies = useQuery({
+    queryKey: scope.key("lease-late-fee-policies", leaseId),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/leases/{lease_id}/late-fee-policies", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+        }),
+      ),
+  });
+  const hasLateFeePolicy = Boolean(
+    lateFeePolicies.data?.items.some((item) => item.status !== "voided"),
+  );
   return (
     <div className="lease-detail-actions">
       {rent.isPending && <p role="status">Checking the rent schedule…</p>}
@@ -444,21 +496,26 @@ function SavedLeaseMoneyActions({
       ) : null}
       {hasDeposit && deposit.isError && (
         <button type="button" onClick={() => void deposit.refetch()}>
-          Retry deposit account
+          Retry security deposit
         </button>
       )}
       {deposit.data ? (
         <Link className="button-link" to={`/money?record=deposit&id=${deposit.data.id}`}>
-          View deposit account
+          View security deposit
         </Link>
       ) : hasDeposit && deposit.data === null && scope.canWrite ? (
         <Link
           className="button-link"
-          to={`/money?workflow=finance.deposit_account.create&leaseId=${leaseId}`}
+          to={`/money?workflow=finance.deposit_receipt.create_for_lease&leaseId=${leaseId}`}
         >
-          Set up deposit account
+          Record deposit payment
         </Link>
       ) : null}
+      {lateFeePolicies.isSuccess && !hasLateFeePolicy && scope.canWrite && (
+        <Link className="button-link" to={`/leases/${leaseId}?setupLateFees=1#late-fee-policy`}>
+          Set up late-fee policy
+        </Link>
+      )}
     </div>
   );
 }
@@ -484,6 +541,10 @@ export function SavedCommand({
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
   const expenseDraft = params.get("expenseDraft");
+  const maintenanceReturn = params.get("maintenanceReturn");
+  const maintenanceTarget = maintenanceReturn?.startsWith("/maintenance?")
+    ? new URL(maintenanceReturn, window.location.origin)
+    : undefined;
 
   const operation = recovery.receipt!.receiptId;
   const result = useQuery({
@@ -493,7 +554,33 @@ export function SavedCommand({
     retry: false,
     staleTime: Infinity,
   });
+  const savedProvider = record(result.data);
+  const savedProviderId = scalar(
+    record(savedProvider.party).id ??
+      savedProvider.partyId ??
+      record(savedProvider.profile).partyId ??
+      sourceId,
+  );
+  if (
+    maintenanceTarget &&
+    savedProviderId &&
+    ["provider.create", "provider.designate", "provider.restore"].includes(definition.formKey)
+  )
+    maintenanceTarget.searchParams.set("selectedMaintenanceProvider", savedProviderId);
+  const resolvablePartyIds = collectResolvablePartyIds(result.data);
+  const resolvedPartyNames = useQuery({
+    queryKey: scope.key("saved-command-party-names", resolvablePartyIds.join(",")),
+    enabled: resolvablePartyIds.length > 0,
+    retry: false,
+    queryFn: ({ signal }) => partyNames(resolvablePartyIds, signal),
+  });
   const form = definition.formKey;
+  const savedConversation = form.startsWith("communication.") ? record(result.data) : undefined;
+  const conversationId = scalar(savedConversation?.id);
+  const conversationDraft = savedConversation?.status === "draft";
+  const conversationTasks = Array.isArray(savedConversation?.followUpTasks)
+    ? savedConversation.followUpTasks.map(record)
+    : [];
   const savedRental = record(result.data);
   const savedRentalId = scalar(savedRental.id);
   const recordedAvailability = record(savedRental.availability);
@@ -591,6 +678,7 @@ export function SavedCommand({
     "finance.deposit_receipt.create": recovery.payload.replacesReceiptId
       ? "Replacement deposit recorded"
       : "Deposit received",
+    "finance.deposit_receipt.create_for_lease": "Deposit received",
     "finance.deposit_receipt.void": "Deposit receipt voided",
     "finance.deposit_refund.create": recovery.payload.replacesRefundId
       ? "Replacement refund recorded"
@@ -599,6 +687,7 @@ export function SavedCommand({
   };
   const settlementTitles: Partial<Record<Workflow["formKey"], string>> = {
     "finance.deposit_settlement.create": "Settlement draft prepared",
+    "finance.deposit_settlement.create_for_lease": "Settlement draft prepared",
     "finance.deposit_settlement.approve": "Settlement approved",
     "finance.deposit_settlement.complete": "Settlement completed",
   };
@@ -671,41 +760,51 @@ export function SavedCommand({
                       : `${name} ${edited ? "updated" : "saved"}`))
       }
       value={
-        availabilitySaved || rentReceipt || scheduleZone?.pending || scheduleZone?.error
+        savedConversation ||
+        availabilitySaved ||
+        rentReceipt ||
+        scheduleZone?.pending ||
+        scheduleZone?.error
           ? undefined
           : result.data
       }
       displayTimeZone={scheduleZone?.timeZone}
+      partyNames={resolvedPartyNames.data}
       embedded={embedded}
       destination={
-        availabilitySaved && rentalPath
-          ? { to: rentalPath, label: "View rental" }
-          : (definition.formKey === "lease.execute" ||
-                definition.formKey === "lease.early_move_out") &&
-              sourceId
-            ? { to: `/leases/${sourceId}`, label: "View lease" }
-            : terminationTitle && sourceId
-              ? {
-                  to: `/leases/${sourceId}${moveOutConfirmation ? "#move-out" : "#lease-termination"}`,
-                  label: moveOutConfirmation ? "Review move-out" : "Back to termination requests",
-                }
-              : concernAttachment
+        conversationId
+          ? {
+              to: `/conversations?record=communication&id=${conversationId}`,
+              label: conversationDraft ? "View conversation draft" : "View conversation",
+            }
+          : availabilitySaved && rentalPath
+            ? { to: rentalPath, label: "View rental" }
+            : (definition.formKey === "lease.execute" ||
+                  definition.formKey === "lease.early_move_out") &&
+                sourceId
+              ? { to: `/leases/${sourceId}`, label: "View lease" }
+              : terminationTitle && sourceId
                 ? {
-                    to: `/maintenance?record=concern&id=${scalar(recovery.payload.entityId)}`,
-                    label: "Back to owner concern",
+                    to: `/leases/${sourceId}${moveOutConfirmation ? "#move-out" : "#lease-termination"}`,
+                    label: moveOutConfirmation ? "Review move-out" : "Back to termination requests",
                   }
-                : rentReceipt
-                  ? { to: `/money?tab=rent&leaseId=${sourceId}`, label: "Back to rent" }
-                  : scheduledCheck
-                    ? scheduledCheckId
-                      ? {
-                          to: `/money?record=check&id=${encodeURIComponent(scheduledCheckId)}`,
-                          label: prepaidCheckReplacement
-                            ? "View replacement check"
-                            : "View prepaid check",
-                        }
-                      : undefined
-                    : destination(definition.formKey, result.data, target, sourceId, back)
+                : concernAttachment
+                  ? {
+                      to: `/maintenance?record=concern&id=${scalar(recovery.payload.entityId)}`,
+                      label: "Back to owner concern",
+                    }
+                  : rentReceipt
+                    ? { to: `/money?tab=rent&leaseId=${sourceId}`, label: "Back to rent" }
+                    : scheduledCheck
+                      ? scheduledCheckId
+                        ? {
+                            to: `/money?record=check&id=${encodeURIComponent(scheduledCheckId)}`,
+                            label: prepaidCheckReplacement
+                              ? "View replacement check"
+                              : "View prepaid check",
+                          }
+                        : undefined
+                      : destination(definition.formKey, result.data, target, sourceId, back)
       }
     >
       {availabilitySaved &&
@@ -850,6 +949,16 @@ export function SavedCommand({
           </button>
         </div>
       )}
+      {maintenanceTarget && savedProviderId && result.data !== undefined && (
+        <p>
+          <ItemReturnLink
+            className="button-link"
+            to={maintenanceTarget.pathname + maintenanceTarget.search}
+          >
+            Return to maintenance form
+          </ItemReturnLink>
+        </p>
+      )}
       {expenseSetupPick?.[1] && expenseDraft && /^[0-9a-f-]{36}$/.test(expenseDraft) && (
         <p>
           <Link
@@ -920,9 +1029,16 @@ export function SavedCommand({
         </div>
       )}
       {draftId && (
-        <Link className="button-link" to={`/leases/${draftId}`}>
-          Review signing requirements
-        </Link>
+        <div className="lease-detail-actions">
+          <Link className="button-link" to={`/leases/${draftId}`}>
+            Review signing requirements
+          </Link>
+          {scope.canWrite && (
+            <Link className="button-link" to={`/leases/${draftId}?setupLateFees=1#late-fee-policy`}>
+              Set up late-fee policy
+            </Link>
+          )}
+        </div>
       )}
       {result.data !== undefined && definition.formKey === "lease.execute" && (
         <SavedLeaseMoneyActions
@@ -1020,18 +1136,33 @@ export function SavedCommand({
           </Link>
         </div>
       )}
-      {result.data !== undefined &&
-        (definition.formKey === "communication.create" ||
-          definition.formKey === "communication.draft.record") && (
-          <div className="lease-detail-actions">
-            <Link
-              className="button-link"
-              to={`/tasks?workflow=task.create&relatedEntityType=communication&relatedEntityId=${scalar(record(result.data).id, sourceId ?? target)}`}
-            >
-              Add follow-up task
-            </Link>
-          </div>
-        )}
+      {conversationId && (
+        <div className="saved-item-details">
+          <p>
+            <strong>{scalar(savedConversation?.subject)}</strong>
+          </p>
+          {conversationDraft ? (
+            <p>
+              Record this draft when the notes are ready. You can add a follow-up task at that
+              point.
+            </p>
+          ) : (
+            <p>
+              Recorded{" "}
+              {formatScheduledTime(
+                scalar(savedConversation?.occurredAtUtc),
+                scalar(savedConversation?.occurredTimezone),
+              )}
+            </p>
+          )}
+          {conversationTasks.map((task) => (
+            <p key={scalar(task.id)}>
+              Follow-up task:{" "}
+              <Link to={`/tasks?record=task&id=${scalar(task.id)}`}>{scalar(task.title)}</Link>
+            </p>
+          ))}
+        </div>
+      )}
       {result.data !== undefined && definition.formKey === "task.create" && (
         <div className="lease-detail-actions">
           <Link

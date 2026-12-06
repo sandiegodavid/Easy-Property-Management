@@ -1281,6 +1281,40 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             )
         self.workspace.open()
 
+    def test_current_provider_assignment_filter_checks_the_same_engagement(self) -> None:
+        issue = self.issue()
+        original, successor = self.provider(), self.provider()
+        assignment = self.service.create_assignment(
+            issue["id"],
+            AssignmentCreate(
+                original, selection_reason="First visit", direct_assignment_confirmed=True
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.service.create_assignment(
+            issue["id"],
+            AssignmentCreate(
+                successor,
+                selection_reason="Replacement visit",
+                direct_assignment_confirmed=True,
+                replaces_assignment_id=assignment["id"],
+                replacement_confirmed=True,
+                end_reason="Original assignment ended",
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+
+        def filtered(provider, current=None):
+            return self.service.list_issues(
+                provider_party_id=provider, has_current_assignment=current
+            )["items"]
+
+        self.assertEqual(filtered(original, True), [])
+        self.assertEqual([item["id"] for item in filtered(original)], [issue["id"]])
+        self.assertEqual([item["id"] for item in filtered(successor, True)], [issue["id"]])
+
     def test_quote_schedule_dates_are_paired_and_persisted(self) -> None:
         issue = self.issue()
         provider = self.provider()
@@ -2067,20 +2101,32 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             comparison = client.get(f"/api/maintenance-issues/{issue['id']}/quote-comparison")
             self.assertEqual(comparison.status_code, 200)
             self.assertNotIn("files", comparison.json()["quotes"][0])
-            self.assertEqual(
-                client.post(
-                    f"/api/maintenance-quotes/{quote.json()['id']}/withdraw",
-                    json={
-                        "confirmed": True,
-                        "reason": "Corrected quote.",
-                        "expectedRevision": assignment.json()["revision"],
-                        "idempotencyKey": str(uuid4()),
-                    },
-                ).status_code,
-                200,
+            withdraw_path = f"/api/maintenance-quotes/{quote.json()['id']}/withdraw"
+            withdrawal = {
+                "confirmed": True,
+                "reason": "Corrected quote.",
+                "expectedRevision": assignment.json()["revision"],
+                "idempotencyKey": str(uuid4()),
+            }
+            blocked = client.post(withdraw_path, json=withdrawal)
+            self.assertEqual(blocked.status_code, 409, blocked.text)
+            self.assertEqual(blocked.json()["detail"]["code"], "quote_assigned")
+            ended = client.post(
+                f"/api/maintenance-assignments/{assignment.json()['id']}/end",
+                json={
+                    **withdrawal,
+                    "reason": "Replacement required.",
+                    "idempotencyKey": str(uuid4()),
+                },
             )
+            self.assertEqual(ended.status_code, 200, ended.text)
+            withdrawn = client.post(
+                withdraw_path,
+                json={**withdrawal, "expectedRevision": ended.json()["revision"]},
+            )
+            self.assertEqual(withdrawn.status_code, 200, withdrawn.text)
             replacement = {
-                "expectedRevision": assignment.json()["revision"] + 1,
+                "expectedRevision": withdrawn.json()["revision"],
                 "providerPartyId": provider,
                 "label": "Replacement",
                 "scopeSummary": "Repair with corrected parts.",

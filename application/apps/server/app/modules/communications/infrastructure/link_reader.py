@@ -46,6 +46,7 @@ class SQLiteCommunicationLinkReader:
             .where(
                 CommunicationLinkModel.entity_type == entity_type,
                 CommunicationLinkModel.entity_id.in_(entity_ids),
+                CommunicationModel.status != "discarded",
             )
             .subquery()
         )

@@ -75,6 +75,10 @@ class SettlementInput(CommandInput):
     deadlineOverrideConfirmed: StrictBool = False
     deadlineOverrideReason: str | None = Field(None, max_length=1000)
     replacesSettlementId: UUID | None = None
+    copyDeductionIds: list[UUID] = Field(default_factory=list, max_length=100)
+    copyCreditIds: list[UUID] = Field(default_factory=list, max_length=100)
+    copySourceIds: list[UUID] = Field(default_factory=list, max_length=100)
+    copyFileLinkIds: list[UUID] = Field(default_factory=list, max_length=100)
 
 
 class SettlementPatchInput(CommandInput):
@@ -140,6 +144,14 @@ class SettlementApprovalInput(ConfirmInput):
     approvalFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
+class LeaseReceiptInput(ReceiptInput):
+    leaseTermId: UUID | None = None
+
+
+class LeaseSettlementInput(SettlementInput):
+    leaseTermId: UUID | None = None
+
+
 class VoidInput(CommandInput):
     confirmed: StrictBool
     reason: str = Field(min_length=1, max_length=1000)
@@ -174,6 +186,10 @@ class DepositResponse(Contract):
     settlementHistory: list[DepositSettlementHistoryItem] = Field(default_factory=list)
     deadlineState: Literal["due", "due_today", "overdue", "complete"] | None = None
     actualMoveOutOn: date | None = None
+    depositReturnWindowDays: StrictInt | None = None
+    depositInterestRateBasisPoints: StrictInt | None = None
+    depositRuleReference: str | None = None
+    suggestedSettlementDueOn: date | None = None
     leaseStatus: Literal["draft", "executed", "ended", "terminated", "void"] | None = None
     unresolvedBalance: bool
     createdAt: AwareDatetime
@@ -283,6 +299,8 @@ class DeductionSourceRecord(Contract):
 
 class DeductionSourceResponse(DeductionSourceRecord):
     sourceHref: str | None = None
+    reviewedAmount: str | None = None
+    currentAmount: str | None = None
 
 
 class DeductionSourcePreviewResponse(Contract):
@@ -293,6 +311,7 @@ class DeductionSourcePreviewResponse(Contract):
     sourceSummary: str
     active: bool
     outstandingAmount: str | None
+    netExpenseAmount: str | None = None
 
 
 class DeductionLineResponse(Contract):
@@ -409,6 +428,7 @@ class SettlementRecord(Contract):
 class SettlementResponse(SettlementRecord):
     deductions: list[DeductionResponse]
     leaseId: UUID
+    leasePartyIds: list[UUID] = Field(default_factory=list)
     propertyName: str
     rentalName: str
     actualMoveOutOn: date | None
@@ -624,6 +644,72 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         return invoke(lambda: service.source_preview(str(account_id), sourceKind, str(sourceId)))
 
     @router.post(
+        "/api/leases/{lease_id}/security-deposit/receipts",
+        response_model=ReceiptMutationResponse,
+        status_code=201,
+        operation_id="recordLeaseSecurityDepositReceipt",
+    )
+    def lease_receipt(lease_id: UUID, data: LeaseReceiptInput):
+        ready(True)
+        return invoke(
+            lambda: service.record_receipt_for_lease(
+                str(lease_id),
+                DepositReceiptCommand(
+                    str(data.idempotencyKey),
+                    data.receivedOn.isoformat(),
+                    data.amount,
+                    data.currencyCode,
+                    data.receivedByKind,
+                    str(data.receivedFromPartyId) if data.receivedFromPartyId else None,
+                    str(data.receivedByPartyId) if data.receivedByPartyId else None,
+                    data.reference,
+                    data.notes,
+                    str(data.replacesReceiptId) if data.replacesReceiptId else None,
+                    data.duplicateConfirmed,
+                    data.historicalEntryConfirmed,
+                    data.historicalEntryReason,
+                    data.overageConfirmed,
+                    data.overageReason,
+                    data.historicalPartyConfirmed,
+                    data.historicalPartyReason,
+                ),
+                lease_term_id=str(data.leaseTermId) if data.leaseTermId else None,
+                expected_revision=data.expectedRevision,
+            )
+        )
+
+    @router.post(
+        "/api/leases/{lease_id}/security-deposit/settlements",
+        response_model=SettlementMutationResult,
+        status_code=201,
+        operation_id="createLeaseSecurityDepositSettlement",
+    )
+    def lease_settlement(lease_id: UUID, data: LeaseSettlementInput):
+        ready(True)
+        return invoke(
+            lambda: service.create_settlement_for_lease(
+                str(lease_id),
+                SettlementCreateCommand(
+                    data.settlementDueOn.isoformat(),
+                    data.legalRuleReference,
+                    data.reviewNotes,
+                    data.eligibilityOverrideConfirmed,
+                    data.eligibilityOverrideReason,
+                    data.deadlineOverrideConfirmed,
+                    data.deadlineOverrideReason,
+                    str(data.replacesSettlementId) if data.replacesSettlementId else None,
+                    copy_deduction_ids=tuple(map(str, data.copyDeductionIds)),
+                    copy_credit_ids=tuple(map(str, data.copyCreditIds)),
+                    copy_source_ids=tuple(map(str, data.copySourceIds)),
+                    copy_file_link_ids=tuple(map(str, data.copyFileLinkIds)),
+                ),
+                lease_term_id=str(data.leaseTermId) if data.leaseTermId else None,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
         "/api/security-deposits/{account_id}/receipts",
         response_model=ReceiptMutationResponse,
         status_code=201,
@@ -693,6 +779,10 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
                     data.deadlineOverrideConfirmed,
                     data.deadlineOverrideReason,
                     str(data.replacesSettlementId) if data.replacesSettlementId else None,
+                    copy_deduction_ids=tuple(map(str, data.copyDeductionIds)),
+                    copy_credit_ids=tuple(map(str, data.copyCreditIds)),
+                    copy_source_ids=tuple(map(str, data.copySourceIds)),
+                    copy_file_link_ids=tuple(map(str, data.copyFileLinkIds)),
                 ),
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),

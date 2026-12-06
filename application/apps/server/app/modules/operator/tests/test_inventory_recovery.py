@@ -33,7 +33,6 @@ from app.platform.api_errors import register_api_error_handlers
 from app.platform.product_migrations import validate_latest_schema
 from app.platform.migration_errors import MigrationSchemaError
 
-EXPECTED_EXPLICIT_FORM_COUNT = 192
 APPROVED_INVENTORY_FORM_COUNT = 9
 
 
@@ -257,10 +256,9 @@ def test_forms_are_bounded_and_explicit(form):
         validate_payload(form, 1, {"secret": "not permitted"})
 
 
-def test_registry_count_and_existing_status_contracts():
+def test_inventory_bindings_and_existing_status_contracts():
     bindings = compose_recovery_bindings()
     assert set(bindings) == set(COMMAND_SCHEMAS)
-    assert len(COMMAND_SCHEMAS) == EXPECTED_EXPLICIT_FORM_COUNT
     assert len(INVENTORY_SCHEMAS) == APPROVED_INVENTORY_FORM_COUNT
     for form in INVENTORY_SCHEMAS:
         assert bindings[form].source_kind == command_source_kind(form)

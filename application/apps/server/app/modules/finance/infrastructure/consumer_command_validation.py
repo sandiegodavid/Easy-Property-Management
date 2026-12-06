@@ -168,7 +168,27 @@ def _deposit(receipt, response, events):
     if len(primary) != int(receipt["effective"]):
         raise ValueError("Deposit command has contradictory primary events.")
     allowed = {"approve_settlement": "snapshotted", "delete_deduction": "deleted"}.get(action)
-    if any(
+    if action == "create_settlement" and "leaseId" in response:
+        expected = {
+            (f"security_deposit_{kind}", row["id"])
+            for field, kind in (("deductions", "deduction"), ("credits", "credit"))
+            for row in response[field]
+            if row["settlementId"] == response["id"]
+        }
+        expected.update(
+            ("security_deposit_deduction_source", source["id"])
+            for deduction in response["deductions"]
+            for source in deduction["sources"]
+            if source["deductionId"] == deduction["id"]
+        )
+        actual = {(event["entity_type"], event["entity_id"]) for event in children}
+        if (
+            actual != expected
+            or len(children) != len(expected)
+            or any(event["action"] != "created" for event in children)
+        ):
+            raise ValueError("Copied settlement items differ from the original result.")
+    elif any(
         event["entity_type"] != "security_deposit_deduction_source" or event["action"] != allowed
         for event in children
     ):

@@ -17,6 +17,8 @@ EXPECTED = {
     "spaces": 15,
     "provider_profiles": 20,
     "leases": 9,
+    "lease_term_recurring_charges": 2,
+    "rent_expectation_adjustments": 1,
     "tenant_profiles": 12,
     "lease_participants": 12,
     "expenses": 40,
@@ -31,7 +33,7 @@ EXPECTED = {
     "security_deposit_settlements": 4,
     "prepaid_checks": 6,
     "owner_rent_reports": 3,
-    "late_fee_policy_versions": 4,
+    "late_fee_policy_versions": 5,
     "late_fee_assessments": 4,
     "late_fee_waivers": 2,
     "late_fee_receipts": 2,
@@ -107,6 +109,10 @@ def database_checks(database, owners):
             "GROUP BY a.id HAVING COALESCE(sum(r.amount_minor),0) != a.agreed_amount_minor"
         ).fetchall()
         require(not funded, "A deposit is not fully funded")
+        nsf_count = connection.execute(
+            "SELECT count(*) FROM rent_receipts WHERE reversal_kind = 'nsf_returned'"
+        ).fetchone()[0]
+        require(nsf_count == 1, f"Expected 1 NSF returned receipt, found {nsf_count}")
     return counts
 
 
@@ -185,6 +191,7 @@ def location_checks(client, catalog):
 def api_checks(client, catalog):
     vacant = 0
     leasing_statuses = Counter()
+    proration_methods = Counter()
     for row in catalog["properties"]:
         property_record = read(client, f"/api/properties/{row['id']}")
         expected_owners = {
@@ -223,45 +230,7 @@ def api_checks(client, catalog):
             require(space["currentOccupancy"]["occupancyStatus"] == "occupied", "Occupancy")
         if not row.get("leaseId"):
             continue
-        lease = read(client, f"/api/leases/{row['leaseId']}")
-        require(lease["status"] == "executed", f"Unexecuted demo Lease: {row['key']}")
-        if row.get("leaseEndsOn"):
-            require(lease["contractEndsOn"] == row["leaseEndsOn"], "Lease end date mismatch")
-            require(lease["terms"][0]["endsOn"] == row["leaseEndsOn"], "Term end date mismatch")
-            require(
-                all(item["endsOn"] == row["leaseEndsOn"] for item in lease["participants"]),
-                "Participant end date mismatch",
-            )
-        participants = lease["participants"]
-        require(
-            {item["tenantPartyId"] for item in participants} == set(row["tenantIds"]),
-            f"Tenant membership mismatch: {row['key']}",
-        )
-        require(len(participants) == len(row["tenants"]), f"Tenant count mismatch: {row['key']}")
-        expected_roles = {
-            party_id: "business_signatory"
-            if row["type"] == "office"
-            else "primary_tenant"
-            if index == 0
-            else "co_tenant"
-            for index, party_id in enumerate(row["tenantIds"])
-        }
-        require(
-            all(
-                item["participantRole"] == expected_roles[item["tenantPartyId"]]
-                for item in participants
-            ),
-            f"Tenant role mismatch: {row['key']}",
-        )
-        for party_id, name in zip(row["tenantIds"], row["tenants"], strict=True):
-            tenant = read(client, f"/api/tenants/{party_id}")
-            require(
-                tenant["displayName"] == name
-                and len(tenant["profile"]["officialIds"])
-                == (2 if row["key"] == "op-home" and party_id == row["tenantIds"][0] else 1),
-                f"Tenant name or masked official ID mismatch: {row['key']}",
-            )
-        require(lease["terms"][0]["agreedSecurityDepositMinor"] > 0, "Missing agreed deposit")
+        proration_methods[lease_checks(client, row)] += 1
     suites = next(row for row in catalog["properties"] if row["key"] == "op-office-suites")
     require(len(suites["spaceIds"]) == OFFICE_SUITE_COUNT, "Harbor Offices must have two spaces")
     for space_id in suites["spaceIds"][1:]:
@@ -290,11 +259,62 @@ def api_checks(client, catalog):
     return {
         "vacancies": vacant,
         "leasingStatuses": dict(leasing_statuses),
+        "leaseProrationMethods": dict(proration_methods),
         "lateUnpaidRent": money_filters["rent:timeliness=late"],
         "prepaidRent": True,
         "lateFees": late_fee_checks(client, catalog),
         "moneyFilters": money_filters,
     }
+
+
+def lease_checks(client, row):
+    lease = read(client, f"/api/leases/{row['leaseId']}")
+    require(lease["status"] == "executed", f"Unexecuted demo Lease: {row['key']}")
+    term = lease["terms"][0]
+    clauses = {"prorationMethod": "actual_days", **row.get("leaseTermClauses", {})}
+    for field, value in clauses.items():
+        require(
+            term.get(field) == value,
+            f"Signed lease clause mismatch for {row['key']}: {field}",
+        )
+    if row.get("leaseEndsOn"):
+        require(lease["contractEndsOn"] == row["leaseEndsOn"], "Lease end date mismatch")
+        require(term["endsOn"] == row["leaseEndsOn"], "Term end date mismatch")
+        require(
+            all(item["endsOn"] == row["leaseEndsOn"] for item in lease["participants"]),
+            "Participant end date mismatch",
+        )
+    participants = lease["participants"]
+    require(
+        {item["tenantPartyId"] for item in participants} == set(row["tenantIds"]),
+        f"Tenant membership mismatch: {row['key']}",
+    )
+    require(len(participants) == len(row["tenants"]), f"Tenant count mismatch: {row['key']}")
+    expected_roles = {
+        party_id: "business_signatory"
+        if row["type"] == "office"
+        else "primary_tenant"
+        if index == 0
+        else "co_tenant"
+        for index, party_id in enumerate(row["tenantIds"])
+    }
+    require(
+        all(
+            item["participantRole"] == expected_roles[item["tenantPartyId"]]
+            for item in participants
+        ),
+        f"Tenant role mismatch: {row['key']}",
+    )
+    for party_id, name in zip(row["tenantIds"], row["tenants"], strict=True):
+        tenant = read(client, f"/api/tenants/{party_id}")
+        require(
+            tenant["displayName"] == name
+            and len(tenant["profile"]["officialIds"])
+            == (2 if row["key"] == "op-home" and party_id == row["tenantIds"][0] else 1),
+            f"Tenant name or masked official ID mismatch: {row['key']}",
+        )
+    require(term["agreedSecurityDepositMinor"] > 0, "Missing agreed deposit")
+    return term["prorationMethod"]
 
 
 def birch_rent_timing_check(client, catalog):
@@ -422,19 +442,42 @@ def money_filter_checks(client):
     return counts
 
 
+def late_fee_policy_checks(client, catalog):
+    as_of = date.fromisoformat(catalog["asOf"])
+    next_month = (as_of.replace(day=28) + timedelta(days=4)).replace(day=1)
+    formulas = Counter()
+    for row in catalog["properties"]:
+        if not (scenario := row.get("lateFeeScenario")):
+            continue
+        policies = read(client, f"/api/leases/{row['leaseId']}/late-fee-policies")["items"]
+        versions = {policy["versionNumber"]: policy for policy in policies}
+        expected = [scenario["policy"]]
+        if next_policy := scenario.get("nextPolicy"):
+            expected.append(next_policy)
+        require(
+            set(versions) == set(range(1, len(expected) + 1)),
+            f"Late-fee policy versions mismatch: {row['key']}",
+        )
+        for version, settings in enumerate(expected, 1):
+            policy = versions[version]
+            require(
+                all(policy.get(field) == value for field, value in settings.items()),
+                f"Late-fee policy settings mismatch: {row['key']} version {version}",
+            )
+            formulas[policy["formulaKind"]] += 1
+        if next_policy:
+            require(
+                versions[2]["effectiveOn"] == next_month.isoformat()
+                and versions[2]["supersedesPolicyVersionId"] == versions[1]["id"],
+                f"Late-fee policy handoff mismatch: {row['key']}",
+            )
+    return dict(formulas)
+
+
 def late_fee_checks(client, catalog):
+    formulas = late_fee_policy_checks(client, catalog)
     birch = next(row for row in catalog["properties"] if row["key"] == "o1-late")
     o2_office = next(row for row in catalog["properties"] if row["key"] == "o2-office")
-    birch_policies = read(client, f"/api/leases/{birch['leaseId']}/late-fee-policies")["items"]
-    o2_policies = read(client, f"/api/leases/{o2_office['leaseId']}/late-fee-policies")["items"]
-    require(
-        len(birch_policies) == 1 and birch_policies[0]["formulaKind"] == "fixed_plus_daily_flat",
-        "Expected one initial + daily late-fee policy on Birch Townhome",
-    )
-    require(
-        len(o2_policies) == 1 and o2_policies[0]["formulaKind"] == "percentage_once",
-        "Expected one percentage late-fee policy on Owner 2 Office",
-    )
     assessments = read(client, "/api/late-fee-assessments")["items"]
     require(
         len(assessments) >= EXPECTED["late_fee_assessments"],
@@ -464,6 +507,7 @@ def late_fee_checks(client, catalog):
     )
     return {
         "policies": EXPECTED["late_fee_policy_versions"],
+        "formulas": formulas,
         "assessments": len(assessments),
         "paid": sum(1 for item in assessments if item["settlementStatus"] == "paid"),
         "unpaid": sum(1 for item in assessments if item["settlementStatus"] == "unpaid"),

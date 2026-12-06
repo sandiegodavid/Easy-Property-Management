@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from app.modules.portfolio.application.ports import (
     PortfolioConflictError,
     PortfolioTransaction,
     PropertyArchiveGuard,
+    RentalArchiveGuard,
     RentalLabel,
 )
 from app.modules.portfolio.application.source_timeline import (
@@ -83,7 +85,13 @@ class SQLitePortfolioRoleSummaryReader:
             rows = connection.execute(
                 select(PropertyOwnershipModel.ends_on, PropertyModel.time_zone)
                 .join(PropertyModel, PropertyModel.id == PropertyOwnershipModel.property_id)
-                .where(PropertyOwnershipModel.party_id == party_id)
+                .where(
+                    PropertyOwnershipModel.party_id == party_id,
+                    or_(
+                        PropertyOwnershipModel.ends_on.is_(None),
+                        PropertyOwnershipModel.ends_on > PropertyOwnershipModel.starts_on,
+                    ),
+                )
             ).all()
         has_open = any(
             ends_on is None or ends_on > _zone_today(time_zone) for ends_on, time_zone in rows
@@ -118,11 +126,14 @@ class SQLitePortfolioUnitOfWork:
         party_role_guards: tuple[PartyRoleActivityGuard, ...] = (),
         property_archive_guards: tuple[PropertyArchiveGuard, ...] = (),
         party_operations: PartyTransactionOperations | None = None,
+        *,
+        rental_archive_guard: RentalArchiveGuard | None = None,
     ) -> None:
         self.engine = create_sqlite_engine(database)
         self.recorder = recorder
         self.party_role_guards = party_role_guards
         self.property_archive_guards = property_archive_guards
+        self.rental_archive_guard = rental_archive_guard
         self.party_operations = party_operations
 
     def write(self, operation: Callable[[PortfolioTransaction], Result]) -> Result:
@@ -135,6 +146,7 @@ class SQLitePortfolioUnitOfWork:
                         self.party_role_guards,
                         self.property_archive_guards,
                         self.party_operations,
+                        rental_archive_guard=self.rental_archive_guard,
                     )
                 )
         except OperationalError as error:
@@ -155,6 +167,7 @@ class SQLitePortfolioUnitOfWork:
                         self.party_role_guards,
                         self.property_archive_guards,
                         self.party_operations,
+                        rental_archive_guard=self.rental_archive_guard,
                     )
                 )
 
@@ -433,11 +446,14 @@ class _SQLitePortfolioTransaction:
         role_guards: tuple[PartyRoleActivityGuard, ...],
         property_archive_guards: tuple[PropertyArchiveGuard, ...] = (),
         party_operations: PartyTransactionOperations | None = None,
+        *,
+        rental_archive_guard: RentalArchiveGuard | None = None,
     ) -> None:
         self.connection = connection
         self.recorder = recorder
         self.role_guards = role_guards
         self.property_archive_guards = property_archive_guards
+        self.rental_archive_guard = rental_archive_guard
         self.party_operations = party_operations
 
     def get_property(self, property_id: str) -> Property | None:
@@ -800,7 +816,13 @@ class _SQLitePortfolioTransaction:
                         PropertyOwnershipModel.party_id == party_id,
                         (
                             PropertyOwnershipModel.ends_on.is_(None)
-                            | (PropertyOwnershipModel.ends_on > today)
+                            | (
+                                (PropertyOwnershipModel.ends_on > today)
+                                & (
+                                    PropertyOwnershipModel.ends_on
+                                    > PropertyOwnershipModel.starts_on
+                                )
+                            )
                         ),
                     )
                 )
@@ -824,7 +846,7 @@ class _SQLitePortfolioTransaction:
         for row in rows:
             data = dict(row)
             tz = data.pop("_property_time_zone")
-            if data["ends_on"] is None or data["ends_on"] > _zone_today(tz):
+            if data["ends_on"] is None or data["ends_on"] > max(data["starts_on"], _zone_today(tz)):
                 result.append(PropertyOwnership(**data))
         return result
 
@@ -857,6 +879,19 @@ class _SQLitePortfolioTransaction:
         if self.party_operations is None:
             raise RuntimeError("PartyTransactionOperations is required to update parties.")
         self.party_operations.replace_party(self.connection, party)
+
+    def signed_leases(self, space_ids: list[str]) -> dict[str, list[str]]:
+        if self.rental_archive_guard is None or not space_ids:
+            return {}
+        return self.rental_archive_guard.signed_leases(self.connection, space_ids)
+
+    def properties_at_address(self, property: Property) -> list[Property]:
+        table = PropertyModel.__table__
+        rows = self.connection.execute(
+            select(table).where(table.c.country_code == property.country_code).order_by(table.c.id)
+        ).mappings()
+        key = _property_address_key(property)
+        return [item for row in rows if _property_address_key(item := Property(**row)) == key]
 
     def insert_property(self, property: Property) -> None:
         self.connection.execute(PropertyModel.__table__.insert().values(**property.__dict__))
@@ -973,4 +1008,18 @@ def _period(row: SpaceOccupancyPeriodModel) -> SpaceOccupancyPeriod:
 def _availability(row: SpaceAvailabilityModel) -> SpaceAvailability:
     return SpaceAvailability(
         **{name: getattr(row, name) for name in SpaceAvailability.__dataclass_fields__}
+    )
+
+
+def _property_address_key(property: Property) -> tuple[str, ...]:
+    return tuple(
+        " ".join(unicodedata.normalize("NFKC", value or "").casefold().split())
+        for value in (
+            property.address_line_1,
+            property.address_line_2,
+            property.city,
+            property.region,
+            property.postal_code,
+            property.country_code,
+        )
     )

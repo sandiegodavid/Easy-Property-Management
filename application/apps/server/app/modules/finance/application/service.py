@@ -18,6 +18,8 @@ from app.modules.finance.application.commands import (
     FinanceScope,
     apply_finance_command,
     canonical_uuid,
+    canonical_json,
+    fingerprint,
     validate_command_concurrency,
 )
 
@@ -27,15 +29,80 @@ from app.modules.finance.application.receipt_handoff import (
     void_receipt_in_transaction,
 )
 from app.modules.finance.domain.models import (
+    ApplyCreditCommand,
     FinanceConflictError,
     FinanceError,
     FinanceNotFoundError,
+    FinanceValidationError,
     RecordReceiptCommand,
+    RentAdjustmentCommand,
     RentExpectation,
+    RentExpectationAdjustment,
+    ReturnNsfCommand,
     SynchronizeExpectationsCommand,
     TimelinessReviewCommand,
     VoidCommand,
 )
+
+
+SCHEDULE_BLOCKER_RECORD_LIMIT = 10
+
+
+class _ScheduleBlocker(FinanceConflictError):
+    def __init__(
+        self, code, message, *, snapshot, command, affected=(), proposed=None, stored_anchor=None
+    ):
+        super().__init__(message, code=code)
+        self.snapshot = snapshot
+        self.command = command
+        self.affected = affected
+        self.proposed = proposed
+        self.stored_anchor = stored_anchor
+
+    def project(self, tx):
+        affected = sorted(
+            self.affected,
+            key=lambda row: (row["periodStartsOn"], row["periodEndsOn"], row["expectationId"]),
+        )
+        visible = affected[:SCHEDULE_BLOCKER_RECORD_LIMIT]
+        facts = tx.schedule_blocker_record_facts([row["expectationId"] for row in visible])
+        approved = _rent_boundary(self.snapshot)
+        proposed = _rent_boundary(self.snapshot, self.command.responsibility_ends_on_override)
+        return {
+            "approvedResponsibilityEndsOn": approved.isoformat() if approved else None,
+            "proposedResponsibilityEndsOn": proposed.isoformat() if proposed else None,
+            "confirmedScheduleAnchorOn": self.stored_anchor,
+            "proposedPeriod": self.proposed,
+            "affectedRecords": [{**row, **facts[row["expectationId"]]} for row in visible],
+            "affectedRecordCount": len(affected),
+        }
+
+
+def _affected_charge(item):
+    return {
+        "kind": "charge",
+        "expectationId": item.id,
+        "periodStartsOn": item.period_starts_on,
+        "periodEndsOn": item.period_ends_on,
+        "lifecycleStatus": "voided" if item.voided_at else "active",
+    }
+
+
+def _affected_coverage(item):
+    return {
+        "kind": "coverage_extension",
+        "expectationId": item["expectation_id"],
+        "periodStartsOn": item["period_starts_on"],
+        "periodEndsOn": item["period_ends_on"],
+        "lifecycleStatus": "voided" if item["voided_at"] else "active",
+    }
+
+
+def _proposed_period(item, *, starts_on=None):
+    return {
+        "periodStartsOn": starts_on or item.period_starts_on,
+        "periodEndsOn": item.period_ends_on,
+    }
 
 
 class FinanceService:
@@ -65,17 +132,24 @@ class FinanceService:
                 tx.expectations_for_term(term_id), key=lambda item: item.period_starts_on
             )
             active = [item for item in periods if item.voided_at is None]
+            extensions = [
+                row for row in tx.rent_coverage_extensions(term_id) if not row["voided_at"]
+            ]
+            spans = sorted(
+                [(item.period_starts_on, item.period_ends_on) for item in active]
+                + [(row["period_starts_on"], row["period_ends_on"]) for row in extensions]
+            )
             boundary = _rent_boundary(term)
             first = date.fromisoformat(
                 periods[0].period_starts_on if periods else term.effective_on
             )
             through = None
             next_day = first
-            for item in active:
-                start = date.fromisoformat(item.period_starts_on)
+            for starts_on, ends_on in spans:
+                start = date.fromisoformat(starts_on)
                 if start > next_day:
                     break
-                through = max(through or first, date.fromisoformat(item.period_ends_on))
+                through = max(through or first, date.fromisoformat(ends_on))
                 next_day = through + timedelta(days=1)
             if term.actual_move_out_on and through is not None and boundary is not None:
                 through = min(through, boundary)
@@ -168,7 +242,13 @@ class FinanceService:
         instant = self.now()
 
         def read(tx):
-            snapshot, effective, rows, existing = _schedule_changes(tx, lease_id, command, instant)
+            try:
+                snapshot, effective, rows, existing, coverage = _schedule_changes(
+                    tx, lease_id, command, instant
+                )
+            except _ScheduleBlocker as error:
+                error.details["scheduleBlocker"] = error.project(tx)
+                raise
             retained = [row for row in existing if row.period_ends_on <= command.through_on]
             if len(rows) + len(retained) > 240:
                 raise FinanceError(
@@ -187,6 +267,11 @@ class FinanceService:
                 "baseRentMinor": snapshot.base_rent_minor,
                 "paymentFrequency": snapshot.payment_frequency,
                 "scheduleAnchorOn": effective.schedule_anchor_on,
+                "prorationMethod": snapshot.proration_method,
+                "scheduleReviewFingerprint": _schedule_review(
+                    snapshot, effective, rows, existing, coverage
+                ),
+                "coverageExtensions": [_coverage_view(item) for item in coverage],
                 "items": [_preview_period(row) for row in rows],
                 "existingItems": [_preview_period(row) for row in retained],
             }
@@ -205,7 +290,22 @@ class FinanceService:
         correlation = str(uuid4())
 
         def operation(tx):
-            _, _, new, _ = _schedule_changes(tx, lease_id, command, instant)
+            try:
+                snapshot, effective, new, existing, coverage = _schedule_changes(
+                    tx, lease_id, command, instant
+                )
+            except _ScheduleBlocker as error:
+                if error.code == "rent_schedule_single_day":
+                    raise FinanceError(str(error)) from error
+                raise
+            if (
+                command.schedule_review_fingerprint
+                and command.schedule_review_fingerprint
+                != _schedule_review(snapshot, effective, new, existing, coverage)
+            ):
+                raise FinanceConflictError(
+                    "Rent schedule changed. Preview it again before synchronizing."
+                )
             for item in new:
                 tx.insert_expectation(item)
                 tx.record_change(
@@ -217,14 +317,29 @@ class FinanceService:
                     reason="Rent expectation synchronized.",
                     correlation_id=correlation,
                 )
+            for item in coverage:
+                tx.insert_rent_coverage_extension(item)
+                tx.record_change(
+                    entity_type="rent_coverage_extension",
+                    entity_id=item["id"],
+                    action="created",
+                    before=None,
+                    after=_coverage_view(item),
+                    reason="Rent coverage extended without a new charge.",
+                    correlation_id=correlation,
+                )
             return FinanceCommandOutcome(
-                {"items": [self._expectation_view(tx, item, instant=instant) for item in new]},
-                bool(new),
+                {
+                    "items": [self._expectation_view(tx, item, instant=instant) for item in new],
+                    **(
+                        {"coverageExtensions": [_coverage_view(item) for item in coverage]}
+                        if coverage
+                        else {}
+                    ),
+                },
+                bool(new or coverage),
             )
 
-        request = asdict(command)
-        if request["tracking_starts_on"] is None:
-            del request["tracking_starts_on"]
         return self._command_write(
             operation,
             FinanceCommandIdentity(
@@ -233,7 +348,7 @@ class FinanceService:
                 lease_id,
                 expected_revision,
                 idempotency_key,
-                request,
+                command.request_payload(),
             ),
             instant=instant,
             correlation=correlation,
@@ -351,6 +466,9 @@ class FinanceService:
             return {
                 "items": page,
                 "asOf": instant.isoformat(),
+                "unappliedCreditMinor": tx.lease_unapplied_credit_minor(lease_id)
+                if lease_id is not None
+                else 0,
                 "nextCursor": encode_date_cursor(
                     "expectation", newest_first, page[-1]["dueOn"], page[-1]["id"]
                 )
@@ -559,6 +677,11 @@ class FinanceService:
                     "Cannot void a rent expectation while active late-fee assessments exist.",
                     code="expectation_has_active_late_fees",
                 )
+            if tx.expectation_has_active_adjustments(old.id):
+                raise FinanceConflictError(
+                    "Cannot void a rent expectation while active credits or adjustments exist.",
+                    code="expectation_has_active_adjustments",
+                )
             new = replace(old, voided_at=_stamp(instant), void_reason=command.reason)
             tx.replace_expectation(new)
             tx.record_change(
@@ -645,6 +768,474 @@ class FinanceService:
             instant=instant,
             correlation=correlation,
         )
+
+    def create_adjustment(
+        self,
+        expectation_id,
+        command: RentAdjustmentCommand,
+        *,
+        expected_revision,
+        idempotency_key,
+    ):
+        instant = self.now()
+        correlation = str(uuid4())
+
+        def operation(tx):
+            old = tx.expectation(expectation_id)
+            if not old:
+                raise FinanceNotFoundError("Rent expectation was not found.")
+            if old.voided_at:
+                raise FinanceConflictError("Voided expectations cannot receive adjustments.")
+            credits_minor, charges_minor = tx.active_adjustment_totals(old.id)
+            allocated = tx.allocated_amount(old.id)
+            if command.adjustment_kind == "credit":
+                max_credit = old.expected_amount_minor + charges_minor - credits_minor - allocated
+                if command.amount_minor > max_credit:
+                    raise FinanceConflictError(
+                        "Credit cannot exceed the unallocated balance on this rent period.",
+                        code="adjustment_exceeds_unallocated_balance",
+                    )
+            item = RentExpectationAdjustment(
+                id=str(uuid4()),
+                lease_id=old.lease_id,
+                expectation_id=old.id,
+                adjustment_kind=command.adjustment_kind,
+                category=command.category,
+                amount_minor=command.amount_minor,
+                effective_on=command.effective_on,
+                reason=command.reason,
+                notes=command.notes,
+                voided_at=None,
+                void_reason=None,
+                created_at=_stamp(instant),
+            )
+            tx.insert_adjustment(item)
+            tx.record_change(
+                entity_type="rent_expectation_adjustment",
+                entity_id=item.id,
+                action="created",
+                before=None,
+                after=item.to_dict(),
+                reason=command.reason,
+                correlation_id=correlation,
+            )
+            return FinanceCommandOutcome(self._expectation_view(tx, old, instant=instant), True)
+
+        return self._record_command_write(
+            operation,
+            action="create_adjustment",
+            kind="expectation",
+            record_id=expectation_id,
+            command=command,
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            instant=instant,
+            correlation=correlation,
+        )
+
+    def void_adjustment(
+        self, adjustment_id, command: VoidCommand, *, expected_revision, idempotency_key
+    ):
+        instant = self.now()
+        correlation = str(uuid4())
+
+        def operation(tx):
+            old = tx.adjustment(adjustment_id)
+            if not old:
+                raise FinanceNotFoundError("Rent adjustment was not found.")
+            if old.voided_at:
+                raise FinanceConflictError("Rent adjustment is already voided.")
+            expectation = tx.expectation(old.expectation_id)
+            if not expectation:
+                raise FinanceNotFoundError("Rent expectation was not found.")
+            if old.adjustment_kind == "charge":
+                credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+                allocated = tx.allocated_amount(expectation.id)
+                new_net = (
+                    expectation.expected_amount_minor
+                    + (charges_minor - old.amount_minor)
+                    - credits_minor
+                )
+                if new_net < allocated:
+                    raise FinanceConflictError(
+                        "Cannot void a charge that is already covered by allocated payments.",
+                        code="adjustment_covered_by_payments",
+                    )
+            new = replace(old, voided_at=_stamp(instant), void_reason=command.reason)
+            tx.replace_adjustment(new)
+            tx.record_change(
+                entity_type="rent_expectation_adjustment",
+                entity_id=new.id,
+                action="voided",
+                before=old.to_dict(),
+                after=new.to_dict(),
+                reason=command.reason,
+                correlation_id=correlation,
+            )
+            return FinanceCommandOutcome(
+                self._expectation_view(tx, expectation, instant=instant), True
+            )
+
+        return self._record_command_write(
+            operation,
+            action="void_adjustment",
+            kind="adjustment",
+            record_id=adjustment_id,
+            command=command,
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            instant=instant,
+            correlation=correlation,
+        )
+
+    def return_receipt_nsf(
+        self, receipt_id, command: ReturnNsfCommand, *, expected_revision, idempotency_key
+    ):
+        instant = self.now()
+        correlation = str(uuid4())
+
+        def operation(tx):
+            old = tx.receipt(receipt_id)
+            if not old:
+                raise FinanceNotFoundError("Rent receipt was not found.")
+            if old.voided_at:
+                raise FinanceConflictError("Rent receipt is already voided or returned.")
+            check = tx.prepaid_check_by_receipt(old.id)
+            if check is not None and check.status == "deposited":
+                raise FinanceConflictError(
+                    "A deposited prepaid-check receipt must be returned through FIN-007."
+                )
+            if command.returned_on < old.received_on:
+                raise FinanceValidationError(
+                    "Returned date cannot be earlier than the payment received date."
+                )
+            zone = tx.lease_time_zone(old.lease_id)
+            if zone is None:
+                raise FinanceConflictError("Receipt lease property is unavailable.")
+            if date.fromisoformat(command.returned_on) > instant.astimezone(ZoneInfo(zone)).date():
+                raise FinanceValidationError("Returned date cannot be in the future.")
+            new = void_receipt_in_transaction(
+                tx,
+                old,
+                now=lambda: instant,
+                reason=command.reason,
+                correlation_id=correlation,
+                reversal_kind="nsf_returned",
+                returned_on=command.returned_on,
+            )
+            return FinanceCommandOutcome(
+                self._receipt_view(new, tx.receipt_projection([new.id])[new.id]), True
+            )
+
+        return self._record_command_write(
+            operation,
+            action="return_nsf",
+            kind="receipt",
+            record_id=receipt_id,
+            command=command,
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            instant=instant,
+            correlation=correlation,
+        )
+
+    def apply_rent_credit(self, command: ApplyCreditCommand, *, expected_revision):
+        instant = self.now()
+        correlation = str(uuid4())
+
+        def operation(tx):
+            zone = tx.lease_time_zone(command.lease_id)
+            if zone is None:
+                raise FinanceNotFoundError("Lease was not found.")
+            if date.fromisoformat(command.applied_on) > instant.astimezone(ZoneInfo(zone)).date():
+                raise FinanceValidationError("Applied date cannot be in the future.")
+            sources = [
+                [receipt, unapplied]
+                for receipt, unapplied in tx.unapplied_credit_receipts(command.lease_id)
+            ]
+            total_available = sum(unapplied for _, unapplied in sources)
+            total_needed = sum(item.amount_minor for item in command.allocations)
+            if total_needed > total_available:
+                raise FinanceConflictError(
+                    "Requested credit application exceeds available unapplied tenant credit.",
+                    code="insufficient_unapplied_credit",
+                )
+            for allocation in command.allocations:
+                expectation = tx.expectation(allocation.expectation_id)
+                if expectation is None:
+                    raise FinanceNotFoundError("Allocated expectation was not found.")
+                if (
+                    expectation.lease_id != command.lease_id
+                    or expectation.currency_code != "USD"
+                    or expectation.voided_at
+                ):
+                    raise FinanceConflictError("Allocation target is not eligible.")
+                credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+                net_expected = max(
+                    0, expectation.expected_amount_minor + charges_minor - credits_minor
+                )
+                if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected:
+                    raise FinanceConflictError("Allocation exceeds expected rent.")
+
+            created_at = _stamp(instant)
+            created_allocations = []
+            existing_pairs = set()
+            for source_receipt, _ in sources:
+                for alloc in tx.receipt_allocations(source_receipt.id):
+                    existing_pairs.add((source_receipt.id, alloc["expectation_id"]))
+
+            for target in command.allocations:
+                remaining_for_target = target.amount_minor
+                for source in sources:
+                    if remaining_for_target <= 0:
+                        break
+                    source_receipt, available = source
+                    if (
+                        available <= 0
+                        or (source_receipt.id, target.expectation_id) in existing_pairs
+                    ):
+                        continue
+                    take = min(available, remaining_for_target)
+                    row = {
+                        "id": str(uuid4()),
+                        "receipt_id": source_receipt.id,
+                        "expectation_id": target.expectation_id,
+                        "amount_minor": take,
+                        "applied_on": command.applied_on,
+                        "created_at": created_at,
+                    }
+                    tx.insert_allocation(row)
+                    tx.record_change(
+                        entity_type="rent_receipt_allocation",
+                        entity_id=row["id"],
+                        action="created",
+                        before=None,
+                        after={
+                            "id": row["id"],
+                            "receiptId": source_receipt.id,
+                            "expectationId": target.expectation_id,
+                            "amountMinor": take,
+                            "appliedOn": command.applied_on,
+                            "createdAt": created_at,
+                        },
+                        reason="Unapplied tenant credit applied to open rent.",
+                        correlation_id=correlation,
+                    )
+                    created_allocations.append(
+                        {
+                            "id": row["id"],
+                            "receiptId": source_receipt.id,
+                            "expectationId": target.expectation_id,
+                            "amountMinor": take,
+                            "appliedOn": command.applied_on,
+                            "createdAt": created_at,
+                        }
+                    )
+                    existing_pairs.add((source_receipt.id, target.expectation_id))
+                    source[1] -= take
+                    remaining_for_target -= take
+                if remaining_for_target > 0:
+                    raise FinanceConflictError(
+                        "Available unapplied credit belongs to a receipt already allocated to this rent period.",
+                        code="credit_receipt_already_allocated",
+                    )
+
+            remaining_total = sum(unapplied for _, unapplied in sources)
+            return FinanceCommandOutcome(
+                {
+                    "leaseId": command.lease_id,
+                    "appliedAmountMinor": total_needed,
+                    "appliedOn": command.applied_on,
+                    "allocations": created_allocations,
+                    "remainingUnappliedCreditMinor": remaining_total,
+                },
+                True,
+            )
+
+        payload = asdict(command)
+        payload["allocations"] = sorted(
+            payload["allocations"], key=lambda item: (item["expectation_id"], item["amount_minor"])
+        )
+        return self._command_write(
+            operation,
+            FinanceCommandIdentity(
+                FinanceScope("rent_ledger", command.lease_id),
+                "apply_credit",
+                command.lease_id,
+                expected_revision,
+                command.idempotency_key,
+                payload,
+            ),
+            instant=instant,
+            correlation=correlation,
+        )
+
+    def ensure_rent_schedule(self, lease_id, *, idempotency_key):
+        canonical_uuid(idempotency_key)
+        instant = self.now()
+        correlation = str(uuid4())
+
+        def write(tx):
+            snapshot = tx.lease_active_term_snapshot(lease_id)
+            if snapshot is None or snapshot.lease_status != "executed":
+                return {
+                    "leaseId": lease_id,
+                    "status": "not_eligible",
+                    "needsTrackingStart": False,
+                    "createdCount": 0,
+                    "items": [],
+                    "rentLedgerRevision": tx.commands.command_revision(
+                        FinanceScope("rent_ledger", lease_id)
+                    ),
+                }
+            today = instant.astimezone(ZoneInfo(snapshot.time_zone)).date()
+            has_any = tx.lease_has_any_expectations(lease_id)
+            if (
+                not has_any
+                and snapshot.occupancy_starts_on
+                and date.fromisoformat(snapshot.occupancy_starts_on) < today
+            ):
+                return {
+                    "leaseId": lease_id,
+                    "status": "needs_tracking_start",
+                    "needsTrackingStart": True,
+                    "createdCount": 0,
+                    "items": [],
+                    "rentLedgerRevision": tx.commands.command_revision(
+                        FinanceScope("rent_ledger", lease_id)
+                    ),
+                }
+            if snapshot.ends_on:
+                term_end = date.fromisoformat(snapshot.ends_on) - timedelta(days=1)
+                cap_month = date(today.year, today.month, 1)
+                for _ in range(24):
+                    cap_month = _add_month(cap_month)
+                cap_end = cap_month - timedelta(days=1)
+                through = min(term_end, cap_end)
+            else:
+                month_cursor = date(today.year, today.month, 1)
+                for _ in range(3):
+                    month_cursor = _add_month(month_cursor)
+                through = month_cursor - timedelta(days=1)
+            boundary = _rent_boundary(snapshot)
+            if boundary is not None:
+                through = min(through, date.fromisoformat(boundary))
+            effective_start = date.fromisoformat(snapshot.effective_on)
+            if through < effective_start:
+                return {
+                    "leaseId": lease_id,
+                    "status": "up_to_date",
+                    "needsTrackingStart": False,
+                    "createdCount": 0,
+                    "items": [],
+                    "rentLedgerRevision": tx.commands.command_revision(
+                        FinanceScope("rent_ledger", lease_id)
+                    ),
+                }
+            default_anchor = None
+            if not has_any:
+                if snapshot.payment_frequency == "monthly" and snapshot.payment_due_day:
+                    candidate = date(
+                        effective_start.year,
+                        effective_start.month,
+                        min(
+                            snapshot.payment_due_day,
+                            _month_days(effective_start.year, effective_start.month),
+                        ),
+                    )
+                    if candidate < effective_start:
+                        candidate = _next(candidate, "monthly", snapshot.payment_due_day)
+                    default_anchor = candidate.isoformat()
+                else:
+                    default_anchor = effective_start.isoformat()
+            command = SynchronizeExpectationsCommand(
+                lease_term_id=snapshot.id,
+                through_on=through.isoformat(),
+                schedule_anchor_on=default_anchor,
+            )
+            try:
+                _, _, new_rows, _, new_coverage = _schedule_changes(tx, lease_id, command, instant)
+            except FinanceError, FinanceConflictError:
+                return {
+                    "leaseId": lease_id,
+                    "status": "blocked",
+                    "needsTrackingStart": False,
+                    "createdCount": 0,
+                    "items": [],
+                    "rentLedgerRevision": tx.commands.command_revision(
+                        FinanceScope("rent_ledger", lease_id)
+                    ),
+                }
+            if not new_rows and not new_coverage:
+                return {
+                    "leaseId": lease_id,
+                    "status": "up_to_date",
+                    "needsTrackingStart": False,
+                    "createdCount": 0,
+                    "items": [],
+                    "rentLedgerRevision": tx.commands.command_revision(
+                        FinanceScope("rent_ledger", lease_id)
+                    ),
+                }
+            scope = FinanceScope("rent_ledger", lease_id)
+            expected_revision = tx.commands.command_revision(scope)
+
+            def do_sync(_context):
+                created = []
+                for row in new_rows:
+                    tx.insert_expectation(row)
+                    tx.record_change(
+                        entity_type="rent_expectation",
+                        entity_id=row.id,
+                        action="created",
+                        before=None,
+                        after=row.to_dict(),
+                        reason="Rent schedule automatically synchronized.",
+                        correlation_id=correlation,
+                    )
+                    created.append(self._expectation_view(tx, row, instant=instant))
+                created_coverage = []
+                for item in new_coverage:
+                    tx.insert_rent_coverage_extension(item)
+                    tx.record_change(
+                        entity_type="rent_coverage_extension",
+                        entity_id=item["id"],
+                        action="created",
+                        before=None,
+                        after=_coverage_view(item),
+                        reason="Rent coverage extended.",
+                        correlation_id=correlation,
+                    )
+                    created_coverage.append(_coverage_view(item))
+                return FinanceCommandOutcome(
+                    {"items": created, "coverageExtensions": created_coverage},
+                    bool(created or created_coverage),
+                )
+
+            sync_result = apply_finance_command(
+                tx.commands,
+                FinanceCommandIdentity(
+                    scope,
+                    "synchronize_expectations",
+                    lease_id,
+                    expected_revision,
+                    idempotency_key,
+                    command.request_payload(),
+                ),
+                do_sync,
+                instant=instant,
+                correlation_id=correlation,
+            )
+            return {
+                "leaseId": lease_id,
+                "status": "synchronized",
+                "needsTrackingStart": False,
+                "createdCount": len(sync_result["items"]),
+                "items": sync_result["items"],
+                "rentLedgerRevision": sync_result["rentLedgerRevision"],
+            }
+
+        return self.unit_of_work.write(write)
 
     def rent_ledger_revision(self, lease_id):
         scope = FinanceScope("rent_ledger", lease_id)
@@ -744,6 +1335,16 @@ class FinanceService:
             "rentalName": context.rental_name,
             "rentalKind": context.rental_kind,
         }
+        adjustments = projection.get("adjustments", [])
+        active_adjustments = [adj for adj in adjustments if adj.voided_at is None]
+        credits_minor = sum(
+            adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "credit"
+        )
+        charges_minor = sum(
+            adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "charge"
+        )
+        net_expected = max(0, item.expected_amount_minor + charges_minor - credits_minor)
+        charge_breakdown = loads(item.charge_breakdown_json) if item.charge_breakdown_json else []
         if item.voided_at:
             return {
                 **item.to_dict(),
@@ -755,23 +1356,37 @@ class FinanceService:
                 "timelinessReviews": [_camel(row) for row in projection["reviews"]],
                 "allocationCount": len(summaries),
                 "allocationSummaries": summaries,
+                "creditsMinor": credits_minor,
+                "chargesMinor": charges_minor,
+                "netExpectedAmountMinor": net_expected,
+                "adjustments": [adj.to_dict() for adj in adjustments],
+                "chargeBreakdown": charge_breakdown,
                 "receivedAmountMinor": 0,
                 "outstandingAmountMinor": 0,
             }
         timeline = projection["timeline"]
         received = sum(row["amount_minor"] for row in timeline)
-        outstanding = item.expected_amount_minor - received
+        outstanding = max(0, net_expected - received)
         settlement = "paid" if not outstanding else "partial" if received else "unpaid"
         today = (instant or self.now()).astimezone(ZoneInfo(context.time_zone)).date()
         due = date.fromisoformat(item.due_on)
         if settlement == "paid":
             paid = 0
             settled_on = due
-            for allocation in timeline:
-                paid += allocation["amount_minor"]
-                if paid >= item.expected_amount_minor:
-                    settled_on = date.fromisoformat(allocation["received_on"])
-                    break
+            if net_expected > 0:
+                for allocation in timeline:
+                    paid += allocation["amount_minor"]
+                    if paid >= net_expected:
+                        settled_on = date.fromisoformat(allocation["received_on"])
+                        break
+            else:
+                credit_dates = [
+                    adj.effective_on
+                    for adj in active_adjustments
+                    if adj.adjustment_kind == "credit"
+                ]
+                if credit_dates:
+                    settled_on = date.fromisoformat(max(credit_dates))
             timeliness = "paid_on_time" if settled_on <= due else "paid_late"
         elif today < due:
             timeliness = "upcoming"
@@ -792,6 +1407,11 @@ class FinanceService:
             "lifecycleStatus": "active",
             "settlementStatus": settlement,
             "timelinessStatus": timeliness,
+            "creditsMinor": credits_minor,
+            "chargesMinor": charges_minor,
+            "netExpectedAmountMinor": net_expected,
+            "adjustments": [adj.to_dict() for adj in adjustments],
+            "chargeBreakdown": charge_breakdown,
             "receivedAmountMinor": received,
             "outstandingAmountMinor": outstanding,
             "daysOverdue": max(0, (today - due).days) if outstanding > 0 else 0,
@@ -805,7 +1425,13 @@ class FinanceService:
         }
 
     def _receipt_view(self, item, allocations):
-        return {**item.to_dict(), "allocations": allocations}
+        allocated_total = sum(row["amountMinor"] for row in allocations)
+        unapplied_minor = 0 if item.voided_at else max(0, item.amount_minor - allocated_total)
+        return {
+            **item.to_dict(),
+            "allocations": allocations,
+            "unappliedAmountMinor": unapplied_minor,
+        }
 
     def _local_date(self, tx, item, *, instant=None):
         zone = tx.lease_time_zone(item.lease_id)
@@ -822,18 +1448,63 @@ def _schedule_changes(tx, lease_id, command, instant):
     if snapshot.currency_code != "USD":
         raise FinanceError("FIN-001 supports USD terms only.")
     existing = tx.expectations_for_term(snapshot.id)
+
+    def blocker(code, message, *, affected=(), proposed=None, stored_anchor=None):
+        return _ScheduleBlocker(
+            code,
+            message,
+            snapshot=snapshot,
+            command=command,
+            affected=affected,
+            proposed=proposed,
+            stored_anchor=stored_anchor,
+        )
+
     if existing:
         stored_anchor = existing[0].schedule_anchor_on
         if command.schedule_anchor_on is not None and command.schedule_anchor_on != stored_anchor:
-            raise FinanceConflictError(
-                "A term's confirmed schedule anchor cannot change after expectations exist."
+            raise blocker(
+                "rent_schedule_anchor_changed",
+                "Use the confirmed billing cycle start or clear the new date to use the existing one.",
+                affected=[_affected_charge(item) for item in existing],
+                stored_anchor=stored_anchor,
             )
         effective = replace(command, schedule_anchor_on=stored_anchor)
     elif command.schedule_anchor_on is None:
         raise FinanceError("A schedule anchor is required for the first synchronization.")
     else:
         effective = command
-    rows = _schedule(snapshot, effective, instant)
+    extensions = tx.rent_coverage_extensions(snapshot.id)
+
+    def overlapping(start, end):
+        return [
+            row
+            for row in (
+                [_affected_charge(item) for item in existing]
+                + [_affected_coverage(item) for item in extensions]
+            )
+            if row["periodStartsOn"] <= end and row["periodEndsOn"] >= start
+        ]
+
+    boundary = _rent_boundary(snapshot, effective.responsibility_ends_on_override)
+    if boundary is not None:
+        affected = [
+            row
+            for row in overlapping(boundary.isoformat(), effective.through_on)
+            if row["lifecycleStatus"] == "active" and row["periodEndsOn"] > boundary.isoformat()
+        ]
+        if affected:
+            raise blocker(
+                "rent_schedule_boundary_conflict",
+                "Recorded rent extends beyond the proposed rent end date. Review the affected charges, payments and checks before synchronizing.",
+                affected=affected,
+            )
+    try:
+        rows = _schedule(snapshot, effective, instant)
+    except _ScheduleBlocker as error:
+        start, end = error.proposed["periodStartsOn"], error.proposed["periodEndsOn"]
+        error.affected = overlapping(start, end)
+        raise
     if effective.tracking_starts_on is not None:
         if not any(row.period_starts_on == effective.tracking_starts_on for row in rows):
             raise FinanceError(
@@ -843,33 +1514,141 @@ def _schedule_changes(tx, lease_id, command, instant):
     elif existing:
         first_tracked_on = min(row.period_starts_on for row in existing)
         rows = [row for row in rows if row.period_starts_on >= first_tracked_on]
-    existing_intervals = {
-        (item.period_starts_on, item.period_ends_on, item.due_on) for item in existing
-    }
     new = []
+    coverage = []
     for row in rows:
-        prior = _initial_piece_for_interval(existing, row)
-        if prior is None:
+        same = [
+            item
+            for item in existing
+            if (item.occurrence_starts_on, item.occurrence_ends_on)
+            == (row.occurrence_starts_on, row.occurrence_ends_on)
+            or item.occurrence_starts_on is None
+            and item.period_starts_on == row.period_starts_on
+        ]
+        if not same:
+            affected = overlapping(row.period_starts_on, row.period_ends_on)
+            if any(item["kind"] == "charge" for item in affected):
+                raise blocker(
+                    "rent_schedule_overlap",
+                    "Review the recorded rent that overlaps the proposed billing period.",
+                    affected=affected,
+                    proposed=_proposed_period(row),
+                )
             new.append(row)
-        elif _immutable_expectation(prior) != _immutable_expectation(row):
-            if not _historical_boundary_snapshot(prior):
-                raise FinanceConflictError(
-                    "Stored expectation conflicts with the requested immutable schedule."
+            continue
+        retained = [
+            item
+            for item in extensions
+            if (item["occurrence_starts_on"], item["occurrence_ends_on"])
+            == (row.occurrence_starts_on, row.occurrence_ends_on)
+        ]
+        prior = min(same, key=lambda item: item.period_starts_on)
+        if (
+            _immutable_expectation(prior) == _immutable_expectation(row)
+            and len(same) == 1
+            and not retained
+        ):
+            continue
+        pieces = sorted(
+            [(item.period_starts_on, item.period_ends_on) for item in same]
+            + [(item["period_starts_on"], item["period_ends_on"]) for item in retained]
+        )
+        next_day = date.fromisoformat(row.period_starts_on)
+
+        def period_blocker(code, message, *, starts_on=None):
+            return blocker(
+                code,
+                message,
+                affected=[_affected_charge(item) for item in same]
+                + [_affected_coverage(item) for item in retained],
+                proposed=_proposed_period(row, starts_on=starts_on),
+            )
+
+        if any(item.voided_at for item in same) or any(item["voided_at"] for item in retained):
+            raise period_blocker(
+                "rent_schedule_voided_charge",
+                "Review voided charges before extending this billing period.",
+            )
+        for start, end in pieces:
+            if date.fromisoformat(start) != next_day or end > row.period_ends_on:
+                raise period_blocker(
+                    "rent_schedule_coverage_conflict",
+                    "Review the recorded charges and coverage before changing this billing period.",
                 )
-            furthest = _furthest_contiguous_piece(existing, row)
-            if furthest is not None and row.period_ends_on > furthest.period_ends_on:
-                supplement = _boundary_extension_piece(furthest, row, snapshot.base_rent_minor)
-                identity = (
-                    supplement.period_starts_on,
-                    supplement.period_ends_on,
-                    supplement.due_on,
+            next_day = date.fromisoformat(end) + timedelta(days=1)
+        amount = row.expected_amount_minor - sum(item.expected_amount_minor for item in same)
+        if next_day.isoformat() > row.period_ends_on:
+            if amount:
+                raise period_blocker(
+                    "rent_schedule_amount_conflict",
+                    "Recorded charges differ from the proposed billing period. Review the affected rent before synchronizing.",
                 )
-                if identity not in existing_intervals:
-                    new.append(supplement)
-    _reconcile_proration(new, snapshot.base_rent_minor, existing)
-    if len(new) > 240:
-        raise FinanceError("Synchronization may create at most 240 expectations.")
-    return snapshot, effective, new, existing
+            continue
+        if amount < 0:
+            raise period_blocker(
+                "rent_schedule_amount_conflict",
+                "Recorded charges exceed the proposed rent. Review the affected rent before synchronizing.",
+            )
+        if amount == 0:
+            coverage.append(
+                {
+                    "id": str(uuid4()),
+                    "expectation_id": max(same, key=lambda item: item.period_ends_on).id,
+                    "period_starts_on": next_day.isoformat(),
+                    "period_ends_on": row.period_ends_on,
+                    "created_at": _stamp(instant),
+                }
+            )
+            continue
+        if next_day.isoformat() == row.period_ends_on:
+            raise period_blocker(
+                "rent_schedule_single_day",
+                "This extension would create a one-day charge. Review the recorded rent and the end date before synchronizing.",
+                starts_on=next_day.isoformat(),
+            )
+        new.append(
+            _boundary_extension_piece(
+                prior,
+                row,
+                starts_on=next_day,
+                already_posted=row.expected_amount_minor - amount,
+            )
+        )
+    if len(new) + len(coverage) > 240:
+        raise FinanceError(
+            "Synchronization may create at most 240 rent periods and coverage extensions."
+        )
+    return snapshot, effective, new, existing, coverage
+
+
+def _coverage_view(item):
+    return {
+        key: item[field]
+        for key, field in (
+            ("id", "id"),
+            ("expectationId", "expectation_id"),
+            ("periodStartsOn", "period_starts_on"),
+            ("periodEndsOn", "period_ends_on"),
+            ("createdAt", "created_at"),
+        )
+    }
+
+
+def _schedule_review(snapshot, command, rows, existing, coverage):
+    return fingerprint(
+        canonical_json(
+            {
+                "term": asdict(snapshot),
+                "throughOn": command.through_on,
+                "items": [_preview_period(row) for row in rows],
+                "retained": [_preview_period(row) for row in existing],
+                "coverage": [
+                    (row["expectation_id"], row["period_starts_on"], row["period_ends_on"])
+                    for row in coverage
+                ],
+            }
+        )
+    )
 
 
 def _preview_period(row):
@@ -883,6 +1662,10 @@ def _preview_period(row):
             "dueOn",
             "expectedAmountMinor",
             "isProrated",
+            "isPartialPeriod",
+            "prorationMethod",
+            "occurrenceStartsOn",
+            "occurrenceEndsOn",
             "prorationNumeratorDays",
             "prorationDenominatorDays",
             "responsibilityBoundaryOn",
@@ -968,7 +1751,8 @@ def _schedule(s, c, now):
                     True,
                     now,
                     boundary_text,
-                    first - _previous(first, s.payment_frequency),
+                    _previous(first, s.payment_frequency, s.payment_due_day),
+                    first - timedelta(days=1),
                 )
             )
     for index, due in enumerate(regular):
@@ -986,21 +1770,34 @@ def _schedule(s, c, now):
             continue
         prorated = actual_end < full_end
         rows.append(
-            _expectation(s, due, actual_end, due, c, prorated, now, boundary_text, next_due - due)
+            _expectation(s, due, actual_end, due, c, prorated, now, boundary_text, due, full_end)
         )
     for row in rows:
         if (
             date.fromisoformat(row.period_ends_on) - date.fromisoformat(row.period_starts_on)
         ).days < 1:
-            raise FinanceError("A rent period must cover at least two calendar dates.")
-    _reconcile_proration(rows, s.base_rent_minor, ())
+            raise _ScheduleBlocker(
+                "rent_schedule_single_day",
+                "Rent charges must cover at least two calendar dates. Check the billing cycle start and the rent end date.",
+                snapshot=s,
+                command=c,
+                proposed=_proposed_period(row),
+            )
+        if row.expected_amount_minor <= 0:
+            raise FinanceError(
+                "This partial rent amount rounds to zero. Review the rent before synchronizing."
+            )
     return rows
 
 
-def _expectation(s, start, end, due, c, prorated, now, boundary, notional):
+def _expectation(s, start, end, due, c, prorated, now, boundary, occurrence_start, occurrence_end):
     days = (end - start).days + 1
-    denom = notional.days
-    amount = (
+    denom = (occurrence_end - occurrence_start).days + 1
+    if s.proration_method == "thirty_day_month":
+        denom = 30
+        days = min(days, 30)
+    prorated = prorated and s.proration_method != "none"
+    base_billed = (
         s.base_rent_minor
         if not prorated
         else int(
@@ -1009,6 +1806,41 @@ def _expectation(s, start, end, due, c, prorated, now, boundary, notional):
             )
         )
     )
+    recurring_total = 0
+    charge_breakdown_json = None
+    if getattr(s, "recurring_charges", ()):
+        breakdown = [
+            {
+                "chargeKind": "base_rent",
+                "label": "Base rent",
+                "fullAmountMinor": s.base_rent_minor,
+                "billedAmountMinor": base_billed,
+                "prorated": prorated,
+            }
+        ]
+        for rc in s.recurring_charges:
+            rc_prorated = prorated and rc.prorate
+            rc_billed = (
+                rc.amount_minor
+                if not rc_prorated
+                else int(
+                    (Decimal(rc.amount_minor) * Decimal(days) / Decimal(denom)).quantize(
+                        Decimal("1"), rounding=ROUND_HALF_UP
+                    )
+                )
+            )
+            recurring_total += rc_billed
+            breakdown.append(
+                {
+                    "chargeKind": rc.charge_kind,
+                    "label": rc.label,
+                    "fullAmountMinor": rc.amount_minor,
+                    "billedAmountMinor": rc_billed,
+                    "prorated": rc_prorated,
+                }
+            )
+        charge_breakdown_json = canonical_json(breakdown)
+    amount = base_billed + recurring_total
     return RentExpectation(
         str(uuid4()),
         s.lease_id,
@@ -1028,70 +1860,37 @@ def _expectation(s, start, end, due, c, prorated, now, boundary, notional):
         None,
         None,
         now,
+        s.proration_method,
+        occurrence_start.isoformat(),
+        occurrence_end.isoformat(),
+        recurring_total,
+        charge_breakdown_json,
     )
 
 
-def _boundary_extension_piece(prior, scheduled, full_recurring_amount):
-    start = date.fromisoformat(prior.period_ends_on) + timedelta(days=1)
+def _boundary_extension_piece(prior, scheduled, *, starts_on=None, already_posted=None):
+    start = starts_on or date.fromisoformat(prior.period_ends_on) + timedelta(days=1)
     end = date.fromisoformat(scheduled.period_ends_on)
     denominator = (
-        scheduled.proration_denominator_days
-        or (
-            date.fromisoformat(scheduled.period_ends_on)
-            - date.fromisoformat(scheduled.period_starts_on)
-        ).days
-        + 1
-    )
+        date.fromisoformat(scheduled.occurrence_ends_on)
+        - date.fromisoformat(scheduled.occurrence_starts_on)
+    ).days + 1
+    if scheduled.proration_method == "thirty_day_month":
+        denominator = 30
     days = (end - start).days + 1
-    amount = int(
-        (Decimal(full_recurring_amount) * Decimal(days) / Decimal(denominator)).quantize(
-            Decimal("1"), rounding=ROUND_HALF_UP
-        )
+    amount = scheduled.expected_amount_minor - (
+        prior.expected_amount_minor if already_posted is None else already_posted
     )
     return replace(
         scheduled,
         id=str(uuid4()),
         period_starts_on=start.isoformat(),
-        period_ends_on=end.isoformat(),
         due_on=start.isoformat(),
-        is_prorated=True,
-        proration_numerator_days=days,
-        proration_denominator_days=denominator,
         expected_amount_minor=amount,
+        is_prorated=True,
+        proration_numerator_days=min(days, denominator),
+        proration_denominator_days=denominator,
     )
-
-
-def _reconcile_proration(rows, full_amount, historical):
-    # Only adjacent pieces that cover the same notional interval reconcile. The
-    # denominator alone is not identity: unrelated months often share it.
-    all_pieces = [*historical, *rows]
-    for later in rows:
-        if not later.is_prorated:
-            continue
-        preceding = []
-        cursor = date.fromisoformat(later.period_starts_on)
-        while True:
-            candidates = [
-                item
-                for item in all_pieces
-                if item is not later
-                and item.is_prorated
-                and item.proration_denominator_days == later.proration_denominator_days
-                and date.fromisoformat(item.period_ends_on) + timedelta(days=1) == cursor
-            ]
-            if not candidates:
-                break
-            previous = max(candidates, key=lambda item: item.period_starts_on)
-            preceding.append(previous)
-            cursor = date.fromisoformat(previous.period_starts_on)
-        if (
-            preceding
-            and sum(item.proration_numerator_days for item in preceding)
-            + later.proration_numerator_days
-            == later.proration_denominator_days
-        ):
-            corrected = full_amount - sum(item.expected_amount_minor for item in preceding)
-            rows[rows.index(later)] = replace(later, expected_amount_minor=corrected)
 
 
 def _month_days(y, m):
@@ -1118,11 +1917,11 @@ def _next(d, freq, due_day=None):
     )
 
 
-def _previous(d, freq):
+def _previous(d, freq, due_day=None):
     if freq != "monthly":
         return d - timedelta(days=7)
     year, month = (d.year - 1, 12) if d.month == 1 else (d.year, d.month - 1)
-    return date(year, month, min(d.day, _month_days(year, month)))
+    return date(year, month, min(due_day or d.day, _month_days(year, month)))
 
 
 def _stamp(value):
@@ -1196,56 +1995,6 @@ def _immutable_expectation(item):
         item.proration_numerator_days,
         item.proration_denominator_days,
     )
-
-
-def _historical_boundary_snapshot(item):
-    return item.responsibility_boundary_on is not None and item.is_prorated
-
-
-def _initial_piece_for_interval(existing, scheduled):
-    start = scheduled.period_starts_on
-    candidates = [
-        item
-        for item in existing
-        if item.period_starts_on == start
-        and item.lease_term_id == scheduled.lease_term_id
-        and item.payment_frequency == scheduled.payment_frequency
-        and item.schedule_anchor_on == scheduled.schedule_anchor_on
-    ]
-    return max(candidates, key=lambda item: item.period_ends_on, default=None)
-
-
-def _furthest_contiguous_piece(existing, scheduled):
-    """Return the last persisted piece covering this recurring occurrence.
-
-    Boundary extensions retain the original shortened expectation and append
-    suffixes.  Walk those contiguous suffixes so a later extension starts only
-    after the already covered date, never from the original row again.
-    """
-    start = date.fromisoformat(scheduled.period_starts_on)
-    end = date.fromisoformat(scheduled.period_ends_on)
-    pieces = sorted(
-        (
-            item
-            for item in existing
-            if item.lease_term_id == scheduled.lease_term_id
-            and item.payment_frequency == scheduled.payment_frequency
-            and item.schedule_anchor_on == scheduled.schedule_anchor_on
-            and start <= date.fromisoformat(item.period_starts_on) <= end
-        ),
-        key=lambda item: (item.period_starts_on, item.period_ends_on),
-    )
-    furthest = None
-    covered_through = start - timedelta(days=1)
-    for item in pieces:
-        item_start = date.fromisoformat(item.period_starts_on)
-        item_end = date.fromisoformat(item.period_ends_on)
-        if item_start > covered_through + timedelta(days=1):
-            break
-        if item_end > covered_through:
-            covered_through = item_end
-            furthest = item
-    return furthest
 
 
 def _cursor_key(cursor, kind, newest_first):

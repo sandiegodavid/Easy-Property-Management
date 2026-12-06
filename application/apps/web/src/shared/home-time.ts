@@ -19,6 +19,12 @@ export function formatScheduledTime(instant: string, timeZone?: string | null) {
   return formatTime(instant, timeZone);
 }
 
+export function formatTaskDeadline(instant: string, timeZone?: string, allDay?: boolean) {
+  return allDay
+    ? new Intl.DateTimeFormat(undefined, { dateStyle: "long", timeZone }).format(new Date(instant))
+    : formatScheduledTime(instant, timeZone);
+}
+
 export function formatRecordInstant(
   instant: string,
   field: string,
@@ -38,7 +44,9 @@ export function formatRecordInstant(
       : zoneField[field]
         ? record[zoneField[field]] || displayTimeZone
         : undefined;
-  return formatTime(instant, typeof zone === "string" ? zone : undefined);
+  const timeZone = typeof zone === "string" ? zone : undefined;
+  if (field === "dueAtUtc") return formatTaskDeadline(instant, timeZone, record.isAllDay === true);
+  return formatTime(instant, timeZone);
 }
 
 type TemporalFact = {

@@ -17,6 +17,12 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.leases.api.clauses import (
+    DraftParticipantDates,
+    SignedLeaseClauses,
+    SignedTermClauses,
+)
+from app.modules.leases.domain.clauses import POLICY_NAMES, TERM_NAMES, provided_clauses
 from app.platform.api_errors import domain_problem, workspace_unavailable
 
 from app.modules.leases.application.commands import LeaseCommandAction
@@ -25,10 +31,12 @@ from app.modules.leases.application.ports import LeaseConflictError
 from app.modules.leases.application.service import (
     LeaseCreateCommand,
     LeaseError,
+    OperatingNoteCommand,
     LeaseNotFoundError,
     LeasePatchCommand,
     LeaseService,
     ParticipantCommand,
+    RecurringChargeCommand,
     RenewalCommand,
     RenewalPatchCommand,
     TermCommand,
@@ -47,12 +55,20 @@ class LeaseCommandRequest(Contract):
     idempotencyKey: str = Field(min_length=1, max_length=200)
 
 
-class TermRequest(Contract):
+class RecurringChargeRequest(Contract):
+    chargeKind: Literal["pet_rent", "parking", "storage", "utility", "other"]
+    label: str = Field(min_length=1, max_length=100)
+    amountMinor: StrictInt = Field(gt=0)
+    prorate: StrictBool = True
+
+
+class TermRequest(SignedTermClauses, Contract):
     baseRentMinor: StrictInt = Field(gt=0)
     currencyCode: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     paymentFrequency: Literal["monthly", "weekly"]
     paymentDueDay: StrictInt | None = Field(None, ge=1, le=31)
     agreedSecurityDepositMinor: StrictInt = Field(ge=0)
+    recurringCharges: list[RecurringChargeRequest] = Field(default_factory=list, max_length=20)
 
 
 class ParticipantRequest(Contract):
@@ -71,7 +87,7 @@ class ParticipantMutationRequest(ParticipantRequest, LeaseCommandRequest):
     pass
 
 
-class LeaseCreateRequest(LeaseCommandRequest):
+class LeaseCreateRequest(SignedLeaseClauses, LeaseCommandRequest):
     expectedLeaseRevision: StrictInt = Field(ge=0, le=0)
     spaceId: UUID
     leaseKind: Literal["residential", "commercial"]
@@ -85,11 +101,41 @@ class LeaseCreateRequest(LeaseCommandRequest):
     renewalOptionId: UUID | None = None
 
 
-class LeasePatchRequest(LeaseCommandRequest):
+class OperatingNoteRequest(LeaseCommandRequest):
+    category: Literal["permission", "insurance", "utilities", "other"]
+    effectiveOn: date
+    note: str = Field(min_length=1, max_length=2000)
+    sourceReference: str | None = Field(None, max_length=500)
+    supersedesId: UUID | None = None
+    correctionReason: str | None = Field(None, max_length=1000)
+
+
+class OperatingNoteResponse(Contract):
+    id: UUID
+    leaseId: UUID
+    category: Literal["permission", "insurance", "utilities", "other"]
+    effectiveOn: date
+    note: str
+    sourceReference: str | None
+    actorKind: str
+    actorReference: str | None
+    recordedAt: AwareDatetime
+    supersedesId: UUID | None
+    correctionReason: str | None
+    superseded: bool
+
+
+class OperatingNotesPage(Contract):
+    items: list[OperatingNoteResponse]
+    nextBefore: UUID | None
+
+
+class LeasePatchRequest(SignedLeaseClauses, LeaseCommandRequest):
     contractStartsOn: date | None = None
     contractEndsOn: date | None = None
     occupancyStartsOn: date | None = None
     notes: str | None = Field(None, max_length=4000)
+    participantDates: list[DraftParticipantDates] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def require_change(self):
@@ -249,7 +295,18 @@ class RenewalDecisionRequest(LeaseCommandRequest):
         return self
 
 
-class LeaseTermResponse(Contract):
+class RecurringChargeResponse(Contract):
+    id: UUID
+    leaseTermId: UUID
+    chargeKind: Literal["pet_rent", "parking", "storage", "utility", "other"]
+    label: str
+    amountMinor: int
+    prorate: bool
+    sortOrder: int
+    createdAt: AwareDatetime
+
+
+class LeaseTermResponse(SignedTermClauses, Contract):
     id: UUID
     leaseId: UUID
     effectiveOn: date
@@ -260,6 +317,7 @@ class LeaseTermResponse(Contract):
     paymentDueDay: int | None
     agreedSecurityDepositMinor: int
     createdAt: AwareDatetime
+    recurringCharges: list[RecurringChargeResponse] = Field(default_factory=list)
 
 
 class LeaseParticipantResponse(Contract):
@@ -306,7 +364,7 @@ class InspectionAttentionResponse(Contract):
     postMoveOut: str
 
 
-class LeaseResponse(Contract):
+class LeaseResponse(SignedLeaseClauses, Contract):
     id: UUID
     spaceId: UUID
     leaseKind: Literal["residential", "commercial"]
@@ -392,6 +450,12 @@ class LeaseActionReadiness(Contract):
     signingIssues: list[LeaseSigningIssue]
     correctionBlocker: str | None
     voidBlocker: str | None
+    correctionBlockerSources: list[
+        Literal["occupancy", "move_out", "rent", "deposit", "inspections", "termination"]
+    ] = Field(default_factory=list)
+    voidBlockerSources: list[
+        Literal["occupancy", "move_out", "rent", "deposit", "inspections", "termination"]
+    ] = Field(default_factory=list)
     existingBlocker: str | None
     existingOccupancy: ExistingLeaseOccupancy | None
     existingRecordedAt: AwareDatetime | None
@@ -403,6 +467,15 @@ class LeaseActionReadiness(Contract):
     canRecordEarlyMoveOut: bool = False
     moveOutBlocker: str | None = None
     moveOutCorrectionBlocker: str | None = None
+    moveOutFinancialDependencies: list[
+        Literal[
+            "rent_charges",
+            "rent_receipts",
+            "scheduled_checks",
+            "deposit_receipts",
+            "deposit_settlements",
+        ]
+    ] = Field(default_factory=list)
     renewalDecisionNotes: dict[str, str | None] = Field(default_factory=dict)
     voidedSuccessors: list[LeaseSuccessor] = Field(default_factory=list)
 
@@ -579,6 +652,53 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
         ready()
         return invoke(lambda: service.action_readiness(str(lease_id)))
 
+    @leases.get(
+        "/{lease_id}/operating-notes",
+        response_model=OperatingNotesPage,
+        operation_id="leaseOperatingNotes",
+    )
+    def operating_notes(
+        lease_id: UUID, before: UUID | None = None, limit: int = Query(20, ge=1, le=50)
+    ):
+        ready()
+        return invoke(
+            lambda: service.operating_notes(
+                str(lease_id), before=str(before) if before else None, limit=limit
+            )
+        )
+
+    @leases.post(
+        "/{lease_id}/operating-notes",
+        response_model=LeaseMutationResponse,
+        operation_id="leaseRecordOperatingNote",
+    )
+    def record_operating_note(lease_id: UUID, data: OperatingNoteRequest):
+        ready(True)
+        return invoke(
+            lambda: service.record_operating_note(
+                str(lease_id),
+                OperatingNoteCommand(
+                    data.category,
+                    data.effectiveOn,
+                    data.note,
+                    data.sourceReference,
+                    str(data.supersedesId) if data.supersedesId else None,
+                    data.correctionReason,
+                ),
+                expected_revision=data.expectedLeaseRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @leases.get(
+        "/{lease_id}/operating-notes/{note_id}",
+        response_model=OperatingNoteResponse,
+        operation_id="leaseOperatingNote",
+    )
+    def operating_note(lease_id: UUID, note_id: UUID):
+        ready()
+        return invoke(lambda: service.operating_note(str(lease_id), str(note_id)))
+
     @leases.patch("/{lease_id}", response_model=LeaseMutationResponse, operation_id="leasePatch")
     def patch(lease_id: UUID, data: LeasePatchRequest):
         ready(True)
@@ -595,6 +715,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             occupancy_starts_on=data.occupancyStartsOn,
             notes=data.notes,
             supplied_fields=supplied,
+            policy_changes=provided_clauses(data.model_dump(exclude_unset=True), POLICY_NAMES),
+            participant_dates=tuple(row.model_dump(mode="json") for row in data.participantDates),
         )
         return invoke(
             lambda: service.patch(
@@ -988,6 +1110,16 @@ def _term_command(data: TermRequest) -> TermCommand:
         data.paymentFrequency,
         data.paymentDueDay,
         data.agreedSecurityDepositMinor,
+        provided_clauses(data.model_dump(exclude_unset=True), TERM_NAMES),
+        tuple(
+            RecurringChargeCommand(
+                charge_kind=item.chargeKind,
+                label=item.label,
+                amount_minor=item.amountMinor,
+                prorate=item.prorate,
+            )
+            for item in data.recurringCharges
+        ),
     )
 
 
@@ -1009,4 +1141,5 @@ def _create_command(data: LeaseCreateRequest) -> LeaseCreateCommand:
         data.notes,
         str(data.predecessorLeaseId) if data.predecessorLeaseId else None,
         str(data.renewalOptionId) if data.renewalOptionId else None,
+        provided_clauses(data.model_dump(exclude_unset=True), POLICY_NAMES),
     )

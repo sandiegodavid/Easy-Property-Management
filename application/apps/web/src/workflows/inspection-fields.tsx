@@ -5,6 +5,7 @@ import { fieldSchema, record, scalar, type RequestSchema } from "@epm/contracts/
 import { useWorkspace } from "../app/workspace-gate";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { partyNames } from "../shared/party-names";
+import { participantRoleLabel, sortLeaseParticipants } from "../shared/lease-participants";
 import { formatDate } from "../shared/presentation";
 import { Fields, type Choices } from "./fields";
 import { InspectionPhoto } from "./inspection-evidence";
@@ -61,12 +62,13 @@ export function InspectionLeaseBanner({ leaseId }: { leaseId: string }) {
 
   if (!context.data) return null;
   const { lease, space, property, names } = context.data;
-  const primaryRoles = new Set(["primary_tenant", "business_signatory"]);
-  const primary = lease.participants.filter((p) => primaryRoles.has(p.participantRole));
-  const shown = primary.length ? primary : lease.participants;
-  const tenantNames = shown
-    .map((p) => names.get(p.tenantPartyId))
-    .filter((name): name is string => Boolean(name));
+  const orderedParticipants = sortLeaseParticipants(lease.participants, names);
+  const participantSummaries = orderedParticipants
+    .map((p) => {
+      const name = names.get(p.tenantPartyId);
+      return name ? `${name} (${participantRoleLabel(p.participantRole)})` : null;
+    })
+    .filter((entry): entry is string => Boolean(entry));
   const lastDay = leaseLastCoveredOn(lease.contractEndsOn);
   const termText = lastDay
     ? `${formatDate(lease.contractStartsOn)} – ${formatDate(lastDay)}`
@@ -82,8 +84,12 @@ export function InspectionLeaseBanner({ leaseId }: { leaseId: string }) {
           </dd>
         </div>
         <div>
-          <dt>{tenantNames.length > 1 ? "Tenants" : "Tenant"}</dt>
-          <dd>{tenantNames.length > 0 ? tenantNames.join(", ") : "No tenant recorded"}</dd>
+          <dt>{orderedParticipants.length > 1 ? "Participants" : "Tenant"}</dt>
+          <dd>
+            {participantSummaries.length > 0
+              ? participantSummaries.join(", ")
+              : "No tenant recorded"}
+          </dd>
         </div>
         <div>
           <dt>Lease term</dt>

@@ -14,7 +14,7 @@ from app.modules.portfolio.application.directory_ports import (
 from app.modules.portfolio.application.service import PortfolioError
 from app.platform.context_reads import ReadPage, ReadWindow
 
-RELATIONSHIP_SCOPES = {"current", "former", "all"}
+RELATIONSHIP_SCOPES = {"current", "former", "scheduled", "all"}
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ class OwnerContextReader(Protocol):
         after: tuple[str, str] | None,
     ) -> ReadPage: ...
     def identity(
-        self, connection: Any, subject: PortfolioSubject
+        self, connection: Any, subject: PortfolioSubject, *, as_of: datetime
     ) -> Mapping[str, object] | None: ...
     def property_scope(
         self, connection: Any, subject: PortfolioSubject, *, as_of: datetime

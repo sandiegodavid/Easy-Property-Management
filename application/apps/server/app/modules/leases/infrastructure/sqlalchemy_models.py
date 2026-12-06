@@ -1,6 +1,6 @@
 """SQLAlchemy metadata owned by LEASE-001."""
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.platform.sqlalchemy_models import LocalBase
@@ -24,7 +24,44 @@ class LeaseModel(LocalBase):
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     lease_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
+    utilities: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'{}'"))
+    max_occupants: Mapped[int | None] = mapped_column(Integer)
+    pet_policy: Mapped[str | None] = mapped_column(String)
+    smoking_policy: Mapped[str | None] = mapped_column(String)
+    subletting_policy: Mapped[str | None] = mapped_column(String)
+    short_stay_policy: Mapped[str | None] = mapped_column(String)
+    renters_insurance_required: Mapped[bool | None] = mapped_column(Boolean)
+    renters_insurance_min_liability_minor: Mapped[int | None] = mapped_column(Integer)
+    early_termination_terms: Mapped[str | None] = mapped_column(String)
+    policy_notes: Mapped[str | None] = mapped_column(String)
+
     __table_args__ = (
+        CheckConstraint("json_valid(utilities) AND json_type(utilities) = 'object'"),
+        CheckConstraint(
+            "max_occupants IS NULL OR (typeof(max_occupants) = 'integer' AND max_occupants BETWEEN 1 AND 100)"
+        ),
+        CheckConstraint(
+            "pet_policy IS NULL OR (lease_kind = 'residential' AND pet_policy IN ('not_allowed', 'allowed', 'allowed_with_approval'))"
+        ),
+        CheckConstraint(
+            "smoking_policy IS NULL OR smoking_policy IN ('not_allowed', 'outdoor_only', 'allowed')"
+        ),
+        CheckConstraint(
+            "subletting_policy IS NULL OR subletting_policy IN ('not_allowed', 'with_written_consent', 'allowed')"
+        ),
+        CheckConstraint(
+            "short_stay_policy IS NULL OR short_stay_policy IN ('not_allowed', 'with_written_consent', 'allowed')"
+        ),
+        CheckConstraint(
+            "renters_insurance_required IS NULL OR (lease_kind = 'residential' AND renters_insurance_required IN (0, 1))"
+        ),
+        CheckConstraint(
+            "renters_insurance_min_liability_minor IS NULL OR (renters_insurance_required IS 1 AND typeof(renters_insurance_min_liability_minor) = 'integer' AND renters_insurance_min_liability_minor BETWEEN 1 AND 9999999999)"
+        ),
+        CheckConstraint(
+            "early_termination_terms IS NULL OR length(trim(early_termination_terms)) BETWEEN 1 AND 1000"
+        ),
+        CheckConstraint("policy_notes IS NULL OR length(trim(policy_notes)) BETWEEN 1 AND 2000"),
         CheckConstraint("typeof(lease_revision) = 'integer' AND lease_revision >= 1"),
         CheckConstraint("lease_kind IN ('residential', 'commercial')"),
         CheckConstraint("status IN ('draft', 'executed', 'ended', 'terminated', 'void')"),
@@ -99,7 +136,31 @@ class LeaseTermModel(LocalBase):
     agreed_security_deposit_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
 
+    proration_method: Mapped[str] = mapped_column(
+        String, nullable=False, server_default=text("'actual_days'")
+    )
+    notice_clause: Mapped[str | None] = mapped_column(String)
+    end_of_term_behavior: Mapped[str | None] = mapped_column(String)
+    deposit_return_window_days: Mapped[int | None] = mapped_column(Integer)
+    deposit_interest_rate_basis_points: Mapped[int | None] = mapped_column(Integer)
+    deposit_rule_reference: Mapped[str | None] = mapped_column(String)
+
     __table_args__ = (
+        CheckConstraint("proration_method IN ('actual_days', 'thirty_day_month', 'none')"),
+        CheckConstraint("proration_method != 'thirty_day_month' OR payment_frequency = 'monthly'"),
+        CheckConstraint("notice_clause IS NULL OR length(trim(notice_clause)) BETWEEN 1 AND 1000"),
+        CheckConstraint(
+            "end_of_term_behavior IS NULL OR (ends_on IS NOT NULL AND end_of_term_behavior IN ('month_to_month', 'fixed_end', 'renewal_required'))"
+        ),
+        CheckConstraint(
+            "deposit_return_window_days IS NULL OR (typeof(deposit_return_window_days) = 'integer' AND deposit_return_window_days BETWEEN 0 AND 365)"
+        ),
+        CheckConstraint(
+            "deposit_interest_rate_basis_points IS NULL OR (typeof(deposit_interest_rate_basis_points) = 'integer' AND deposit_interest_rate_basis_points BETWEEN 0 AND 100000)"
+        ),
+        CheckConstraint(
+            "deposit_rule_reference IS NULL OR length(trim(deposit_rule_reference)) BETWEEN 1 AND 500"
+        ),
         CheckConstraint("ends_on IS NULL OR ends_on > effective_on"),
         CheckConstraint("typeof(base_rent_minor) = 'integer' AND base_rent_minor > 0"),
         CheckConstraint("length(currency_code) = 3 AND currency_code GLOB '[A-Z][A-Z][A-Z]'"),
@@ -110,6 +171,61 @@ class LeaseTermModel(LocalBase):
         CheckConstraint("agreed_security_deposit_minor >= 0"),
         Index("lease_terms_lease_dates", "lease_id", "effective_on", "ends_on"),
     )
+
+
+class LeaseTermRecurringChargeModel(LocalBase):
+    __tablename__ = "lease_term_recurring_charges"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    lease_term_id: Mapped[str] = mapped_column(ForeignKey("lease_term_versions.id"), nullable=False)
+    charge_kind: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    prorate: Mapped[bool] = mapped_column(Integer, nullable=False, server_default="1")
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    __table_args__ = (
+        CheckConstraint("charge_kind IN ('pet_rent', 'parking', 'storage', 'utility', 'other')"),
+        CheckConstraint("length(trim(label)) BETWEEN 1 AND 100"),
+        CheckConstraint("typeof(amount_minor) = 'integer' AND amount_minor > 0"),
+        CheckConstraint("prorate IN (0, 1)"),
+        CheckConstraint("typeof(sort_order) = 'integer' AND sort_order >= 0"),
+        Index("lease_term_recurring_charges_term", "lease_term_id", "sort_order", "id"),
+    )
+
+
+class LeaseOperatingNoteModel(LocalBase):
+    __tablename__ = "lease_operating_notes"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    lease_id: Mapped[str] = mapped_column(ForeignKey("leases.id"), nullable=False)
+    category: Mapped[str] = mapped_column(String, nullable=False)
+    effective_on: Mapped[str] = mapped_column(String, nullable=False)
+    note: Mapped[str] = mapped_column(String, nullable=False)
+    source_reference: Mapped[str | None] = mapped_column(String)
+    actor_kind: Mapped[str] = mapped_column(String, nullable=False)
+    actor_reference: Mapped[str | None] = mapped_column(String)
+    recorded_at: Mapped[str] = mapped_column(String, nullable=False)
+    supersedes_id: Mapped[str | None] = mapped_column(ForeignKey("lease_operating_notes.id"))
+    correction_reason: Mapped[str | None] = mapped_column(String)
+    __table_args__ = (
+        CheckConstraint("category IN ('permission', 'insurance', 'utilities', 'other')"),
+        CheckConstraint("length(trim(note)) BETWEEN 1 AND 2000"),
+        CheckConstraint(
+            "source_reference IS NULL OR length(trim(source_reference)) BETWEEN 1 AND 500"
+        ),
+        CheckConstraint(
+            "(supersedes_id IS NULL AND correction_reason IS NULL) OR (supersedes_id IS NOT NULL AND correction_reason IS NOT NULL AND length(trim(correction_reason)) BETWEEN 1 AND 1000)"
+        ),
+        Index("lease_operating_notes_history", "lease_id", "recorded_at", "id"),
+        Index("lease_operating_notes_superseded", "supersedes_id", unique=True),
+    )
+
+
+LEASE_NOTE_TRIGGERS = tuple(
+    f"CREATE TRIGGER lease_operating_notes_no_{action} BEFORE {action.upper()} ON lease_operating_notes BEGIN SELECT RAISE(ABORT, 'Lease operating notes are append-only'); END"
+    for action in ("update", "delete")
+)
 
 
 class LeaseParticipantModel(LocalBase):

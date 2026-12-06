@@ -10,10 +10,12 @@ export function MoneyPropertySelect({
   value,
   onSelect,
   searchable = false,
+  loadAll = false,
 }: {
   value: string;
   onSelect?: (value: string) => void;
   searchable?: boolean;
+  loadAll?: boolean;
 }) {
   const { scope } = useWorkspace();
   const [search, setSearch] = useState("");
@@ -23,21 +25,28 @@ export function MoneyPropertySelect({
     const timer = setTimeout(() => setQuery(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search, searchable]);
-  const properties = useQuery({
-    queryKey: scope.key("money-filter-properties", query),
+  const properties = useInfiniteQuery({
+    queryKey: scope.key("money-filter-properties", query, loadAll),
     staleTime: 30_000,
-    queryFn: async ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) =>
       readResult(
         await api.GET("/api/operator/properties", {
           signal,
-          params: { query: { status: "all", limit: 100, q: query } },
+          params: { query: { status: "all", limit: 100, q: query, cursor: pageParam } },
         }),
       ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
-  const items = [...(properties.data?.items ?? [])].sort((a, b) =>
+  const { fetchNextPage, hasNextPage, isError, isFetching } = properties;
+  useEffect(() => {
+    if (loadAll && hasNextPage && !isError && !isFetching) void fetchNextPage();
+  }, [loadAll, hasNextPage, isError, isFetching, fetchNextPage]);
+  const items = (properties.data?.pages.flatMap((page) => page.items) ?? []).sort((a, b) =>
     comparePropertyNames(a.displayName, b.displayName),
   );
-  const needsName = searchable && Boolean(value) && !items.some((item) => item.id === value);
+  const needsName =
+    (searchable || loadAll) && Boolean(value) && !items.some((item) => item.id === value);
   const selected = useQuery({
     queryKey: scope.key("portfolio-record", value),
     enabled: needsName,
@@ -54,7 +63,7 @@ export function MoneyPropertySelect({
       Property
       <select
         name="propertyId"
-        aria-busy={searchable && properties.isFetching}
+        aria-busy={(searchable || loadAll) && isFetching}
         {...(onSelect
           ? {
               value,
@@ -78,35 +87,46 @@ export function MoneyPropertySelect({
       </select>
     </label>
   );
-  if (!searchable) return select;
+  if (!searchable && !(loadAll && isError)) return select;
   return (
     <div>
-      <label>
-        Find a property
-        <input
-          type="search"
-          maxLength={240}
-          value={search}
-          onChange={(event) => {
-            event.stopPropagation();
-            setSearch(event.target.value);
-          }}
-        />
-      </label>
+      {searchable && (
+        <label>
+          Find a property
+          <input
+            type="search"
+            maxLength={240}
+            value={search}
+            onChange={(event) => {
+              event.stopPropagation();
+              setSearch(event.target.value);
+            }}
+          />
+        </label>
+      )}
       {select}
-      <p role="status">
-        {properties.isFetching
-          ? "Loading properties…"
-          : properties.data?.nextCursor
-            ? "Showing up to 100 properties. Search by name to narrow the list."
-            : properties.isSuccess && !items.length
-              ? "No properties match your search."
-              : ""}
-      </p>
-      {properties.isError && (
+      {searchable && (
+        <p role="status">
+          {properties.isFetching
+            ? "Loading properties…"
+            : hasNextPage
+              ? "Showing up to 100 properties. Search by name to narrow the list."
+              : properties.isSuccess && !items.length
+                ? "No properties match your search."
+                : ""}
+        </p>
+      )}
+      {isError && (
         <p role="alert">
-          Property choices are unavailable.{" "}
-          <button type="button" onClick={() => void properties.refetch()}>
+          {properties.isFetchNextPageError
+            ? "Some property choices could not be loaded."
+            : "Property choices are unavailable."}{" "}
+          <button
+            type="button"
+            onClick={() =>
+              void (properties.isFetchNextPageError ? fetchNextPage() : properties.refetch())
+            }
+          >
             Retry loading properties
           </button>
         </p>

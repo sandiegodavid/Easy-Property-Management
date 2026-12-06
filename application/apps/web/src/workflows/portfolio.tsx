@@ -14,14 +14,11 @@ import { useSaveCompletion } from "./saved-command";
 import { useEffect, useState } from "react";
 import { PortfolioStatusSummary, statusLabel } from "./portfolio-status";
 import { propertyUnitsLabel, rentableUnitLabel } from "../shared/property-labels";
-import {
-  availabilityText,
-  hasCurrentLeaseOccupancy,
-  leaseStatusLabel,
-} from "../shared/leasing-status";
+import { availabilityText, leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
 import { useWorkflowRecovery } from "./use-workflow-recovery";
 import { usePropertyRecord } from "../shared/use-property-record";
+import { PropertyLeaseDrafts, type RentalDrafts } from "../shared/property-lease-drafts";
 import { History, readResult } from "./reads";
 
 const editableAvailability = ["available_now", "available_on", "not_available"];
@@ -71,14 +68,11 @@ export function PortfolioRecord({ id }: { id: string; view?: "setup" | "spaces" 
     });
     return () => cancelAnimationFrame(frame);
   }, [hash, loaded]);
-  const canManageLeases =
-    scope.canWrite &&
-    result.data?.status === "active" &&
-    result.data.spaces.some((space) => space.status === "active");
+  const hasActiveRentals = result.data?.spaces.some((space) => space.status === "active");
   const leaseDrafts = useQuery({
     queryKey: scope.key("property-rental-lease-drafts", id),
     enabled:
-      canManageLeases ||
+      !!hasActiveRentals ||
       !!result.data?.spaces.some((space) => space.currentOccupancy.sourceKind === "lease"),
     queryFn: async ({ signal }) => {
       const data = readResult(
@@ -95,8 +89,17 @@ export function PortfolioRecord({ id }: { id: string; view?: "setup" | "spaces" 
     },
   });
   if (result.isPending) return <p role="status">Loading property units…</p>;
-  if (result.error) return <p role="alert">{result.error.message}</p>;
+  if (result.error && !result.data)
+    return (
+      <p role="alert">
+        Property and rental details could not load.{" "}
+        <button type="button" onClick={() => void result.refetch()}>
+          Retry
+        </button>
+      </p>
+    );
   const item = result.data;
+  if (!item) return null;
   const summary = item.statusSummary;
   const unitLabel = propertyUnitsLabel(item.inventoryLayout);
   const isOfficeSuites = item.inventoryLayout === "office_suites";
@@ -137,7 +140,7 @@ export function PortfolioRecord({ id }: { id: string; view?: "setup" | "spaces" 
           ))}
         </dl>
       )}
-      {canManageLeases && leaseDrafts.isError && (
+      {leaseDrafts.isError && (
         <p role="status">
           Lease actions are unavailable.{" "}
           <button type="button" onClick={() => void leaseDrafts.refetch()}>
@@ -152,11 +155,9 @@ export function PortfolioRecord({ id }: { id: string; view?: "setup" | "spaces" 
             space={space}
             propertyId={id}
             isOfficeSuites={isOfficeSuites}
-            draftId={
-              (space.currentOccupancy.occupancyStatus === "vacant"
-                ? leaseDrafts.data?.latestDrafts?.[space.id]
-                : undefined) ?? leaseDrafts.data?.pastStartDrafts?.[space.id]
-            }
+            drafts={leaseDrafts.data?.draftCandidates?.[space.id]}
+            canManageLeases={item.status === "active"}
+            draftLookupReady={!!leaseDrafts.data?.draftCandidates && !leaseDrafts.isError}
             vacancyLeaseStatus={
               leaseDrafts.data?.vacancyLeases?.[space.currentOccupancy.sourceId ?? ""]
             }
@@ -171,13 +172,17 @@ function SpaceRecord({
   space,
   propertyId,
   isOfficeSuites = false,
-  draftId,
+  drafts,
+  canManageLeases,
+  draftLookupReady,
   vacancyLeaseStatus,
 }: {
   space: Space;
   propertyId: string;
   isOfficeSuites?: boolean;
-  draftId?: string;
+  drafts?: RentalDrafts;
+  canManageLeases: boolean;
+  draftLookupReady: boolean;
   vacancyLeaseStatus?: string;
 }) {
   const { scope } = useWorkspace();
@@ -198,7 +203,6 @@ function SpaceRecord({
   const leasingNeedsReview = space.attentionReasons.some(
     (reason) => reason.code === "availability_unknown",
   );
-  const canContinueDraft = draftId && !hasCurrentLeaseOccupancy(space.currentOccupancy);
   const readyForLeasing =
     space.status === "active" &&
     space.currentOccupancy.occupancyStatus === "vacant" &&
@@ -463,18 +467,17 @@ function SpaceRecord({
         </div>
       </dl>
       {space.notes && <p className="property-space-note">{space.notes}</p>}
-      {scope.canWrite && space.status === "active" && canContinueDraft && (
+      {space.status === "active" && drafts && (
         <div className="property-space-callout-action">
-          <Link
-            className="button-link"
-            to={`/leases/${draftId}`}
-            state={{ returnTo: location.pathname + location.search }}
-          >
-            Continue draft
-          </Link>
+          <PropertyLeaseDrafts
+            drafts={drafts}
+            canWrite={scope.canWrite && canManageLeases}
+            propertyId={propertyId}
+            unitId={space.id}
+          />
         </div>
       )}
-      {scope.canWrite && readyForLeasing && !draftId && (
+      {draftLookupReady && scope.canWrite && canManageLeases && readyForLeasing && !drafts && (
         <Link to={`/properties/${propertyId}/leases`}>Go to Leases to start a draft</Link>
       )}
       <details>
@@ -605,11 +608,21 @@ export function PortfolioCommand() {
       const property = readResult(
         await api.GET("/api/properties/{property_id}", {
           signal,
-          params: { path: { property_id: target! } },
+          params: {
+            path: { property_id: target! },
+            query: {
+              includeOwnershipTimeline:
+                definition?.formKey === "portfolio.ownerships.replace" || undefined,
+              includeArchiveReadiness:
+                [
+                  "portfolio.property.archive",
+                  "portfolio.property.restore",
+                  "portfolio.space.archive",
+                ].includes(definition?.formKey ?? "") || undefined,
+            },
+          },
         }),
       );
-      if (child && !property.spaces.some((item) => item.id === child))
-        throw new Error("This rental does not belong to the selected property.");
       const rental = property.spaces.find((item) => item.id === child);
       return {
         revision: property.propertyRevision,
@@ -659,16 +672,68 @@ export function PortfolioCommand() {
   if (recovery.error) return <p role="alert">{recovery.error.message}</p>;
   if (definition.sourceKind && !target)
     return <p role="alert">Open a property or rental to use this action.</p>;
-  if (target && source.isPending) return <p role="status">Loading property details…</p>;
-  if (source.error) return <p role="alert">{source.error.message}</p>;
+  const resolvingSavedResult =
+    completed ||
+    recovery.data?.status === "outcome_unknown" ||
+    recovery.data?.status === "reconciled";
+  if (target && source.isPending && !resolvingSavedResult)
+    return <p role="status">Loading property details…</p>;
+  if (source.error && !source.data && !resolvingSavedResult)
+    return (
+      <p role="alert">
+        The information for this property action could not load.{" "}
+        <button type="button" onClick={() => void source.refetch()}>
+          Retry
+        </button>
+      </p>
+    );
+  if (
+    child &&
+    source.data?.property &&
+    ["portfolio.space.patch", "portfolio.space.archive", "portfolio.space.restore"].includes(
+      definition.formKey,
+    ) &&
+    !source.data.property.spaces.some((item) => item.id === child) &&
+    !resolvingSavedResult
+  ) {
+    return <p role="alert">This rental does not belong to the selected property.</p>;
+  }
   const initial: Record<string, unknown> =
     definition.formKey === "portfolio.property.create"
       ? {
           countryCode: "US",
+          duplicateReviewToken: "check",
           propertyType: "single_family_home",
           ownerships: [{ ownerKind: "local_operator" }],
         }
       : { ...source.data?.initial };
+  const timeline = source.data?.property?.ownershipTimeline;
+  const scheduledFrom =
+    params.get("scheduledFrom") ??
+    (typeof recovery.data?.payload.scheduledFrom === "string"
+      ? recovery.data.payload.scheduledFrom
+      : null);
+  const scheduleAction = params.get("scheduleAction") ?? recovery.data?.payload.scheduleAction;
+  const editingSchedule =
+    definition.formKey === "portfolio.ownerships.replace" &&
+    (scheduleAction === "cancel" || scheduleAction === "reschedule") &&
+    !!scheduledFrom;
+  const scheduledOwners = editingSchedule
+    ? (timeline ?? []).filter((period) => period.startsOn === scheduledFrom)
+    : [];
+  if (editingSchedule && !resume) {
+    Object.assign(initial, {
+      effectiveOn: scheduledFrom,
+      scheduledFrom,
+      scheduleAction,
+      confirmed: false,
+      ownerships: scheduledOwners.map((period) => ({
+        ownerKind: period.ownerKind,
+        ...(period.partyId ? { partyId: period.partyId } : {}),
+        sharePercent: period.sharePercent,
+      })),
+    });
+  }
   const space = source.data?.space;
   const changingLeasing = definition.formKey === "portfolio.availability.change";
   const savedAvailability = space?.availability;
@@ -784,6 +849,17 @@ export function PortfolioCommand() {
   const changingOwners = definition.formKey === "portfolio.ownerships.replace";
   const selectedUnit =
     source.data?.space ?? source.data?.property?.spaces.find((item) => item.id === child);
+  const archiveReadiness = source.data?.property?.archiveReadiness;
+  const activeArchiveRentals =
+    archiveReadiness?.rentals.filter((rental) => rental.status === "active") ?? [];
+  const archiveRentals = archivingRental
+    ? activeArchiveRentals.filter((rental) => rental.id === child)
+    : activeArchiveRentals;
+  const archiveBlocked =
+    !archiveReadiness ||
+    (archivingRental && activeArchiveRentals.length <= 1) ||
+    (archivingProperty && archiveReadiness.blockers.length > 0) ||
+    archiveRentals.some((rental) => rental.blockers.length > 0);
   const unit = selectedUnit ? rentableUnitLabel(selectedUnit.spaceKind) : "suite";
   const unitCommandTitles: Record<string, string> = {
     "portfolio.space.create": "Add suite",
@@ -905,13 +981,22 @@ export function PortfolioCommand() {
               </ParentBackLink>
               <section className="property-edit-context" aria-label="Selected property">
                 <h2>{source.data.property.displayName}</h2>
+                {editingProperty && (
+                  <details>
+                    <summary>Incorrect property type or rental layout?</summary>
+                    <p>
+                      The type and layout are set when you create the property. If you just created
+                      the wrong setup, archive it and create a property with the correct layout.
+                      Keep historical properties for their existing records.
+                    </p>
+                  </details>
+                )}
                 {archivingProperty && (
                   <div className="space-archive-notice">
                     <p>
                       Archiving hides this property from active views while preserving all leases,
                       rent, expense, and maintenance history.
                     </p>
-                    <p>End active leases and clear scheduled occupancy changes before archiving.</p>
                   </div>
                 )}
                 {restoringProperty && (
@@ -920,6 +1005,12 @@ export function PortfolioCommand() {
                       Restoring returns this property to active views with its existing history
                       intact.
                     </p>
+                    {archiveReadiness?.rentals.map((rental) => (
+                      <p key={rental.id}>
+                        <strong>{rental.displayName}</strong>{" "}
+                        {rental.restoresWithProperty ? "will be restored." : "will stay archived."}
+                      </p>
+                    ))}
                   </div>
                 )}
               </section>
@@ -965,6 +1056,55 @@ export function PortfolioCommand() {
                 </section>
               </>
             )}
+          {(archivingProperty || archivingRental) && source.data?.property && (
+            <section className="space-archive-notice" aria-label="Archive readiness">
+              <h3>
+                {archiveBlocked ? "Resolve before archiving" : "Rentals affected by archiving"}
+              </h3>
+              {archivingRental && activeArchiveRentals.length <= 1 && (
+                <p>
+                  This is the last active suite.{" "}
+                  <Link to={workflowUrl("portfolio.property.archive", source.data.property.id)}>
+                    Review property archive
+                  </Link>
+                </p>
+              )}
+              {archivingProperty &&
+                archiveReadiness?.blockers.map((blocker) => (
+                  <p key={blocker}>
+                    {blocker}{" "}
+                    <Link to={`/maintenance?tab=concerns&propertyId=${source.data.property?.id}`}>
+                      Review owner concerns
+                    </Link>
+                  </p>
+                ))}
+              <ul>
+                {archiveRentals.map((rental) => (
+                  <li key={rental.id}>
+                    <Link to={`/properties/${source.data?.property?.id}/units#rental-${rental.id}`}>
+                      {rental.displayName}
+                    </Link>
+                    {rental.blockers.length > 0 && (
+                      <ul>
+                        {rental.blockers.map((blocker) => (
+                          <li key={blocker}>{blocker}</li>
+                        ))}
+                        {rental.signedLeaseIds.map((id, index) => (
+                          <li key={id}>
+                            <Link to={`/leases/${id}`}>
+                              {rental.signedLeaseIds.length === 1
+                                ? "Review signed lease"
+                                : `Review signed lease ${index + 1}`}
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {(statusCommand || otherOccupancyCommand) && source.data?.space && (
             <>
               <ParentBackLink to={`/properties/${source.data.space.propertyId}/units`}>
@@ -1058,8 +1198,76 @@ export function PortfolioCommand() {
       )}
       <CommandLoader
         onSaved={onSaved}
-        definition={formDefinition}
+        definition={
+          editingSchedule
+            ? {
+                ...formDefinition,
+                title:
+                  scheduleAction === "cancel"
+                    ? "Cancel scheduled ownership"
+                    : "Reschedule ownership",
+              }
+            : formDefinition
+        }
+        renderFields={
+          editingSchedule
+            ? (values, locked, onChange) => (
+                <>
+                  <p>Scheduled for {formatDate(scheduledFrom)}.</p>
+                  <ul>
+                    {scheduledOwners.map((owner) => (
+                      <li key={owner.id}>
+                        {owner.ownerKind === "local_operator" ? "You" : owner.party?.displayName}
+                        {owner.sharePercent
+                          ? ` · ${Number(owner.sharePercent)}%`
+                          : " · Share not recorded"}
+                      </li>
+                    ))}
+                  </ul>
+                  {scheduleAction === "reschedule" ? (
+                    <label>
+                      New effective date
+                      <input
+                        type="date"
+                        required
+                        value={typeof values.effectiveOn === "string" ? values.effectiveOn : ""}
+                        disabled={locked}
+                        onChange={(event) =>
+                          onChange({ ...values, effectiveOn: event.target.value })
+                        }
+                      />
+                    </label>
+                  ) : (
+                    <p>The preceding ownership stays in place until the next scheduled change.</p>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={locked}
+                      checked={values.confirmed === true}
+                      onChange={(event) => onChange({ ...values, confirmed: event.target.checked })}
+                    />
+                    I confirm this scheduled ownership change
+                  </label>
+                </>
+              )
+            : undefined
+        }
+        canSubmit={
+          editingSchedule
+            ? (values) =>
+                scheduledOwners.length > 0 &&
+                values.confirmed === true &&
+                (scheduleAction === "cancel" ||
+                  (typeof values.effectiveOn === "string" &&
+                    values.effectiveOn > (source.data?.property?.effectiveLocalDate ?? "") &&
+                    values.effectiveOn !== scheduledFrom))
+            : archivingProperty || archivingRental
+              ? () => !archiveBlocked
+              : undefined
+        }
         retainedOpeningDate={retainedOpeningDate}
+        ownershipTimeline={source.data?.property?.ownershipTimeline ?? undefined}
         renderContext={
           changingLeasing && space
             ? (values) => {
@@ -1095,9 +1303,13 @@ export function PortfolioCommand() {
         portfolioLocalDate={statusCommand ? space?.effectiveLocalDate : undefined}
         rentalKind={unit}
         submitLabel={
-          definition.formKey === "portfolio.occupancy.reschedule"
-            ? "Save scheduled occupancy"
-            : undefined
+          editingSchedule
+            ? scheduleAction === "cancel"
+              ? "Cancel scheduled ownership"
+              : "Reschedule ownership"
+            : definition.formKey === "portfolio.occupancy.reschedule"
+              ? "Save scheduled occupancy"
+              : undefined
         }
         sourceId={target}
         childId={child}

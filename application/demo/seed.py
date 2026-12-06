@@ -321,6 +321,14 @@ class Seeder:
             # Align the first regular rent period with its due day, including
             # when the property has already entered the next calendar day.
             lease_start = date.fromisoformat(property_today)
+        lease_label = f"{record['key']}-lease"
+        clauses = record.get("leaseTermClauses", {})
+        recurring_charges = record.get("recurringCharges", [])
+        if previous := self.journal.get(lease_label):
+            original_term = previous["request"]["initialTerm"]
+            # A resumed workspace keeps the clauses from the original request.
+            clauses = {key: original_term[key] for key in clauses if key in original_term}
+            recurring_charges = original_term.get("recurringCharges", [])
         draft = self.write(
             "/api/leases",
             {
@@ -339,6 +347,8 @@ class Seeder:
                     "paymentDueDay": (
                         date.fromisoformat(property_today).day if record.get("dueToday") else 1
                     ),
+                    **({"recurringCharges": recurring_charges} if recurring_charges else {}),
+                    **clauses,
                 },
                 "participants": [
                     {
@@ -363,11 +373,12 @@ class Seeder:
                     )
                 ),
             },
-            label=f"{record['key']}-lease",
+            label=lease_label,
         )
         self.execute_lease(draft["id"], record, space_path)
         record.update(
             leaseId=draft["id"],
+            leaseTermClauses=clauses,
             tenantId=tenants[0]["id"],
             tenantIds=[tenant["id"] for tenant in tenants],
             termId=draft["terms"][0]["id"],
@@ -443,12 +454,54 @@ class Seeder:
         ]
         if record.get("lateFeeScenario"):
             self.late_fees(record, prior)
+        if credit := record.get("currentMonthCredit"):
+            if current:
+                ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+                self.write(
+                    f"/api/rent-expectations/{current[0]['id']}/adjustments",
+                    {
+                        "expectedRevision": ledger["rentLedgerRevision"],
+                        "adjustmentKind": "credit",
+                        "category": credit["category"],
+                        "amountMinor": credit["amountMinor"],
+                        "effectiveOn": self.today.isoformat(),
+                        "reason": credit["reason"],
+                        "notes": "Synthetic rent credit adjustment.",
+                    },
+                    label=f"{record['key']}-current-credit",
+                )
+        if record.get("nsfReturnedCheck") and current:
+            nsf_receipt = self.rent_receipt(
+                record,
+                current,
+                "nsf-check",
+                paymentMethodKind="check",
+                paymentMethodLabel="Demo business check",
+                maskedReference="Check •••• 7731",
+            )
+            ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
+            self.write(
+                f"/api/rent-receipts/{nsf_receipt['id']}/return-nsf",
+                {
+                    "expectedRevision": ledger["rentLedgerRevision"],
+                    "confirmed": True,
+                    "returnedOn": self.today.isoformat(),
+                    "reason": "Insufficient funds — bank return R01",
+                },
+                label=f"{record['key']}-nsf-return",
+            )
         if (
             not record.get("late")
             and not record.get("dueToday")
             and not record.get("ownerReportedCurrentRent")
         ):
-            self.rent_receipt(record, current, "rent")
+            extra_credit = record.get("unappliedCreditMinor", 0)
+            self.rent_receipt(
+                record,
+                current,
+                "rent",
+                **({"extraCreditMinor": extra_credit} if extra_credit else {}),
+            )
         if record.get("prepaid"):
             future = [row for row in expectations if row["dueOn"] >= self.next_month.isoformat()]
             self.rent_receipt(record, future, "prepaid")
@@ -480,36 +533,27 @@ class Seeder:
             label=f"{record['key']}-deposit-receipt",
         )
 
-    def late_fees(self, record, prior_expectations):
-        scenario = record["lateFeeScenario"]
-        policy = scenario["policy"]
-        ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
-        self.write(
-            f"/api/leases/{record['leaseId']}/late-fee-policies",
+    def create_late_fee_policy(self, record, policy, effective_on, *, supersedes=None):
+        lease_id = record["leaseId"]
+        ledger = self.get(f"/api/leases/{lease_id}/rent-ledger")
+        return self.write(
+            f"/api/leases/{lease_id}/late-fee-policies",
             {
                 "expectedRevision": ledger["rentLedgerRevision"],
-                "effectiveOn": self.prev_month.isoformat(),
-                "endsOn": None,
-                "leaseTermId": None,
-                "ruleBasis": policy["ruleBasis"],
-                "gracePeriodDays": policy["gracePeriodDays"],
-                "calculationBasis": policy["calculationBasis"],
-                "formulaKind": policy["formulaKind"],
-                "flatAmountMinor": policy.get("flatAmountMinor"),
-                "percentageBps": policy.get("percentageBps"),
-                "dailyAmountMinor": policy.get("dailyAmountMinor"),
-                "maxAccrualDays": policy.get("maxAccrualDays"),
-                "perPeriodCapMinor": policy.get("perPeriodCapMinor"),
-                "perPeriodMinMinor": policy.get("perPeriodMinMinor"),
+                "effectiveOn": effective_on.isoformat(),
                 "minimumUnpaidThresholdMinor": 0,
                 "roundingMode": "half_up",
                 "appliesToProratedPeriods": False,
-                "supersedesPolicyVersionId": None,
-                "notes": policy.get("notes"),
+                "supersedesPolicyVersionId": supersedes,
                 "operatorConfirmed": True,
+                **policy,
             },
-            label=f"{record['key']}-late-fee-policy",
+            label=f"{record['key']}-late-fee-policy" + ("-next" if supersedes else ""),
         )
+
+    def late_fees(self, record, prior_expectations):
+        scenario = record["lateFeeScenario"]
+        policy = self.create_late_fee_policy(record, scenario["policy"], self.prev_month)
         prior_expectation = prior_expectations[0]
         assess_after_days = scenario.get("assessAfterDays", 7)
         assess_on = self.prev_month + timedelta(days=assess_after_days)
@@ -645,7 +689,16 @@ class Seeder:
                 received_on=(self.prev_month + timedelta(days=10)).isoformat(),
             )
 
-    def rent_receipt(self, record, expectations, suffix, *, received_on=None, amount_minor=None):
+        if next_policy := scenario.get("nextPolicy"):
+            self.create_late_fee_policy(
+                record, next_policy, self.next_month, supersedes=policy["id"]
+            )
+
+    def rent_receipt(
+        self, record, expectations, suffix, *, received_on=None, amount_minor=None, **overrides
+    ):
+        opts = dict(overrides)
+        extra_credit_minor = int(opts.pop("extraCreditMinor", 0))
         ledger = self.get(f"/api/leases/{record['leaseId']}/rent-ledger")
         allocations = (
             [{"expectationId": expectations[0]["id"], "amountMinor": amount_minor}]
@@ -655,7 +708,7 @@ class Seeder:
                 for row in expectations
             ]
         )
-        total_minor = sum(item["amountMinor"] for item in allocations)
+        total_minor = sum(item["amountMinor"] for item in allocations) + extra_credit_minor
         return self.write(
             "/api/rent-receipts",
             {
@@ -672,6 +725,8 @@ class Seeder:
                     if suffix == "prepaid"
                     else None
                 ),
+                **({"allowUnappliedCredit": True} if extra_credit_minor > 0 else {}),
+                **opts,
                 "allocations": allocations,
                 "notes": "Next month's rent paid early."
                 if suffix == "prepaid"
@@ -679,6 +734,10 @@ class Seeder:
                 if suffix == "partial-next"
                 else "Synthetic late prior-month rent payment."
                 if suffix == "prior-rent"
+                else "Synthetic check returned unpaid (NSF)."
+                if suffix == "nsf-check"
+                else "Synthetic rent payment with USD 100.00 tenant overpayment credit."
+                if extra_credit_minor > 0
                 else "Synthetic rent payment.",
             },
             label=f"{record['key']}-{suffix}",

@@ -97,10 +97,9 @@ test("progressive property creation opens the new property overview", async ({ p
   expect(created.spaces).toHaveLength(1);
   await expect(page).toHaveURL(`/properties/${created.id}/overview`);
   await expect(page.getByRole("region", { name: "Unfinished form", exact: true })).toHaveCount(0);
-  await page.getByRole("link", { name: "Property setup", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Property information", exact: true }),
-  ).toContainText("single family home");
+  ).toContainText(/single.family home/i);
 });
 
 test("manual occupancy uses the independent Space revision and rejects foreign children", async ({
@@ -273,21 +272,24 @@ test("identity contacts and Tenant preferences use their displayed source revisi
     ).toEqual([]);
   }
   const archive = page.getByRole("button", { name: "Archive tenant", exact: true });
-  expect((await archive.boundingBox())!.y).toBeGreaterThan(
-    (await preferences.boundingBox())!.y + (await preferences.boundingBox())!.height,
-  );
+  await expect(archive).toBeVisible();
+  await expect(
+    preferences.getByRole("button", { name: "Archive tenant", exact: true }),
+  ).toHaveCount(0);
   await preferences.getByRole("button", { name: "Edit tenant preferences", exact: true }).click();
   await expect(page).toHaveURL(
     new RegExp(`/tenants\\?workflow=tenant.profile.patch&target=${identity.id}`),
   );
   await expect(
-    page.getByText("Name and contact changes are saved separately from tenant preferences.", {
-      exact: false,
-    }),
+    page.getByRole("heading", { name: "Tenant preferences", exact: true }),
   ).toBeVisible();
   await expect(page.getByText(/Party revision|owning role|separate Tenant revision/)).toHaveCount(
     0,
   );
+  await page.getByRole("button", { name: "Add official ID", exact: true }).click();
+  await page.getByRole("combobox", { name: /^ID type/ }).selectOption({ label: "Passport" });
+  await page.getByRole("textbox", { name: /^Last four letters or digits/ }).fill("T123");
+  await page.getByRole("textbox", { name: /^Issuing country/ }).fill("US");
   await page.getByLabel("Do not contact", { exact: true }).check();
   await saved(page, "Edit tenant preferences");
   const tenant = await request.get(`/api/tenants/${identity.id}`);
@@ -338,7 +340,7 @@ test("shared contacts allow multiple values per type, switch primary and retain 
     await expect(
       page.getByRole("link", { name: `← Back to ${identity.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/parties?identity=${identity.id}`);
-    await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+    await page.getByLabel("I confirm this action", { exact: true }).check();
     await page.getByRole("button", { name: "Remove contact details", exact: true }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     await page.goto(addUrl);
@@ -347,7 +349,7 @@ test("shared contacts allow multiple values per type, switch primary and retain 
       page.getByRole("heading", { name: "Edit contact details", exact: true }),
     ).toBeVisible();
     await expect(page.getByLabel("Make primary for this contact type")).toBeChecked();
-    await page.getByRole("button", { name: "Save contact details", exact: true }).click();
+    await page.getByRole("button", { name: "Make primary", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Contact details updated", exact: true }),
     ).toBeVisible();
@@ -374,7 +376,7 @@ test("shared contacts allow multiple values per type, switch primary and retain 
     await expect(
       page.getByRole("button", { name: "Add resolve contact references entry" }),
     ).toBeVisible();
-    await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+    await page.getByLabel("I confirm this action", { exact: true }).check();
     await page.getByRole("button", { name: "Remove contact details", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Archive contact — complete", exact: true }),
@@ -393,7 +395,7 @@ test("shared contacts allow multiple values per type, switch primary and retain 
     ).toBeVisible();
     // The final active contact of a type can be removed even though it is primary.
     await second.getByRole("button", { name: "Remove", exact: true }).click();
-    await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+    await page.getByLabel("I confirm this action", { exact: true }).check();
     await page.getByRole("button", { name: "Remove contact details", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Archive contact — complete", exact: true }),
@@ -446,7 +448,7 @@ test("shared contact primary edits recover interrupted results and preserve stal
     expect(response.ok()).toBe(true);
     await route.abort("failed");
   });
-  await page.getByRole("button", { name: "Save contact details", exact: true }).click();
+  await page.getByRole("button", { name: "Make primary", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   expect(writes).toBe(0);
   await expect(page.getByLabel("Label", { exact: true })).toHaveValue("Retained primary edit");
@@ -458,7 +460,7 @@ test("shared contact primary edits recover interrupted results and preserve stal
   await page
     .getByRole("button", { name: "Keep my edits with this reviewed revision", exact: true })
     .click();
-  await page.getByRole("button", { name: "Save contact details", exact: true }).click();
+  await page.getByRole("button", { name: "Make primary", exact: true }).click();
   await expect(page.getByRole("button", { name: "Check submission", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(
@@ -520,9 +522,7 @@ test("provider directory presents services and preferences without identity or c
   });
   await page.goto(`/providers?q=${encodeURIComponent(term)}`);
   const directory = page.getByRole("region", { name: "Providers", exact: true });
-  await expect(
-    directory.getByRole("button", { name: "Create provider", exact: true }),
-  ).toBeVisible();
+  await expect(directory.getByRole("button", { name: "Add provider", exact: true })).toBeVisible();
   await expect(directory.getByText("2 providers on this page", { exact: true })).toBeVisible();
   const card = directory.getByRole("link", { name: created.party.displayName, exact: true });
   await expect(card).not.toContainText("View provider");
@@ -619,9 +619,7 @@ test("new Provider identity is created through the saved form and remains separa
   const name = `New Provider ${crypto.randomUUID()}`;
   await page.goto("/providers?workflow=provider.create");
   await page.getByLabel("Display name (required)", { exact: true }).fill(name);
-  await page
-    .getByRole("combobox", { name: "Selection status", exact: true })
-    .selectOption("preferred");
+  await page.getByRole("combobox", { name: "Preference", exact: true }).selectOption("preferred");
   await saved(page, "Create provider");
   const response = await request.get("/api/providers", { params: { search: name } });
   expect(response.ok(), await response.text()).toBe(true);
@@ -633,6 +631,7 @@ test("new Provider identity is created through the saved form and remains separa
   await page.goto(`/providers/${item.party.id}/details`);
   const history = page.getByRole("region", { name: "Work history", exact: true });
   await expect(history.getByRole("heading", { level: 4 })).toHaveText([
+    "Current Maintenance assignments",
     "Maintenance jobs",
     "Other work",
   ]);
@@ -731,12 +730,11 @@ test("existing shared identity becomes a Provider without duplicating identity a
   });
   expect(invalid.status()).toBe(400);
   await page.goto(`/providers?workflow=provider.profile.patch&target=${identity.id}`);
-  await page.getByRole("combobox", { name: "Selection status", exact: true }).selectOption("avoid");
-  await page.getByLabel("Clear selection reason", { exact: true }).uncheck();
-  await page.getByLabel("Selection reason", { exact: true }).fill("Operator recorded concern");
+  await page.getByRole("combobox", { name: "Preference", exact: true }).selectOption("avoid");
+  await page.getByLabel("Preference reason", { exact: true }).fill("Operator recorded concern");
   await saved(page, "Edit provider profile");
   await page.goto(`/providers?workflow=provider.archive&target=${identity.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await saved(page, "Archive provider");
   const retained = (await (
     await request.get(`/api/parties/${identity.id}`)
@@ -902,7 +900,7 @@ test("provider profile and service history commit through their registered OPS f
   const current = (await response.json()) as Schema["ProviderResponse"];
   const service = current.services[0];
   await page.goto(`/providers?workflow=provider.service.archive&target=${id}&child=${service.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await saved(page, "Archive service");
   await page.goto(`/providers/${id}/details`);
   await expect(page.getByText("Electrical repair", { exact: true })).toHaveCount(0);
@@ -1014,7 +1012,7 @@ test("archived Tenant profiles remain reachable for explicit restoration", async
   await page.goto(`/tenants?workflow=tenant.designate&target=${identity.id}`);
   await saved(page, "Use identity as tenant");
   await page.goto(`/tenants?workflow=tenant.archive&target=${identity.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await saved(page, "Archive tenant");
   await page.goto(`/tenants?identity=${identity.id}`);
   await expect(page.locator(".person-detail-heading .record-title-line .record-pill")).toHaveText([
@@ -1048,8 +1046,16 @@ test("an interrupted committed response reconciles without duplicating the Provi
   });
   await page.goto(`/providers?workflow=provider.service.add&target=${id}`);
   await page.getByLabel("Display name (required)").fill("One retained service");
+  const attempt = page.waitForResponse((response) =>
+    /\/api\/operator\/recovery\/[^/]+\/attempt$/.test(new URL(response.url()).pathname),
+  );
   await page.getByRole("button", { name: "Add service", exact: true }).click();
+  const draftId = new URL((await attempt).url()).pathname.split("/").at(-2)!;
   await expect(page.getByRole("button", { name: "Check submission" })).toBeVisible();
+  await page.route(`**/api/providers/${id}?*`, (route) =>
+    route.fulfill({ status: 503, json: { detail: "Provider details unavailable" } }),
+  );
+  await page.goto(`/providers?workflow=provider.service.add&target=${id}&resume=${draftId}`);
   await page.getByRole("button", { name: "Check submission" }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   expect(writes).toBe(1);
@@ -1113,7 +1119,7 @@ test("category assignment and archive preserve effective counts and contextual r
     (await rows.json()) as Schema["app__modules__vendors__api__router__CategoryResponse"][];
   const category = categories.find((item) => item.displayName === "Slice50 specialist")!;
   await page.goto(`/providers?workflow=provider.category_assignment.assign&target=${id}`);
-  await page.getByLabel("Category id (required)").selectOption(category.id);
+  await page.getByLabel("Category (required)").selectOption(category.id);
   await saved(page, "Assign category");
   await page.goto("/providers");
   await page.getByRole("link", { name: "Manage provider categories", exact: true }).click();
@@ -1125,7 +1131,7 @@ test("category assignment and archive preserve effective counts and contextual r
   await expect(providerCount).toBeVisible();
   await expect(providerCount).toHaveAttribute("href", `/providers?categoryId=${category.id}`);
   await page.goto(`/providers?workflow=provider.category.archive&target=${category.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await page.getByLabel("Reason (required)").fill("Replaced by a more precise category");
   await saved(page, "Archive provider category");
   const completion = page.locator(".saved-item");
@@ -1208,7 +1214,7 @@ test("manual reputation sources retain safe external pointers and contextual lif
   await page.goto(`/providers/${id}/details`);
   const section = page.getByRole("region", { name: "Reputation links", exact: true });
   const external = section.getByRole("link", {
-    name: "Review google externally (new tab)",
+    name: "Open google (new tab)",
     exact: true,
   });
   await expect(external).toHaveAttribute("href", google.url);
@@ -1227,11 +1233,11 @@ test("manual reputation sources retain safe external pointers and contextual lif
   await page.goto(
     `/providers?workflow=provider.reputation_link.archive&target=${id}&child=${google.id}`,
   );
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await saved(page, "Archive reputation link");
   await page.goto(`/providers/${id}/details`);
   await expect(
-    section.getByRole("link", { name: "Review google externally (new tab)", exact: true }),
+    section.getByRole("link", { name: "Open google (new tab)", exact: true }),
   ).toHaveCount(0);
   await page.getByLabel("Show archived records", { exact: true }).check();
   const historyRow = section

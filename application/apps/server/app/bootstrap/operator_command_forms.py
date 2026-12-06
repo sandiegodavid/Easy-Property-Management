@@ -339,6 +339,7 @@ def require_complete_form(form_key, payload):
             "initialTerm",
             "participants",
         ),
+        "lease.operating_note.record": ("category", "effectiveOn", "note"),
         "lease.term.replace": (
             "baseRentMinor",
             "currencyCode",
@@ -632,6 +633,7 @@ def compose_command_forms(tasks, communications, issues, portfolio):
             {
                 "lease.patch": "patch",
                 "lease.term.replace": "replace_initial_term",
+                "lease.operating_note.record": "record_operating_note",
                 "lease.participant.add": "add_participant",
                 "lease.participant.update": "update_participant",
                 "lease.participant.remove": "remove_participant",

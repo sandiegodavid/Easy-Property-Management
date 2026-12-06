@@ -5,6 +5,7 @@ from app.modules.leases.application.commands import LeaseCommandIdentity, finger
 from app.modules.leases.application.service import (
     LeaseCreateCommand,
     LeasePatchCommand,
+    OperatingNoteCommand,
     ParticipantCommand,
     RenewalCommand,
     RenewalPatchCommand,
@@ -12,7 +13,9 @@ from app.modules.leases.application.service import (
     TerminationCaseCommand,
     TerminationProposalCommand,
     normalize_renewal_decision_notes,
+    lease_patch_payload,
 )
+from app.modules.leases.domain.clauses import POLICY_NAMES, TERM_NAMES, provided_clauses
 from app.modules.operator.domain.models import OperatorError
 from app.modules.leases.domain.models import termination_end_reason
 
@@ -37,6 +40,20 @@ def _request(action, source_id, payload):
     builders = {
         "create": lambda: _create(payload),
         "patch": lambda: _patch(source_id, payload),
+        "record_operating_note": lambda: (
+            "lease",
+            source_id,
+            asdict(
+                OperatingNoteCommand(
+                    payload["category"],
+                    payload["effectiveOn"],
+                    payload["note"],
+                    payload.get("sourceReference"),
+                    payload.get("supersedesId"),
+                    payload.get("correctionReason"),
+                )
+            ),
+        ),
         "replace_initial_term": lambda: ("lease", source_id, asdict(_term(payload))),
         "add_participant": lambda: _participant(action, source_id, payload),
         "update_participant": lambda: _participant(action, source_id, payload),
@@ -80,6 +97,7 @@ def _create(payload):
         payload.get("notes"),
         payload.get("predecessorLeaseId"),
         payload.get("renewalOptionId"),
+        provided_clauses(payload, POLICY_NAMES),
     )
     return "space", command.space_id, command.request_payload()
 
@@ -91,6 +109,7 @@ def _term(payload):
         payload["paymentFrequency"],
         payload.get("paymentDueDay"),
         payload["agreedSecurityDepositMinor"],
+        provided_clauses(payload, TERM_NAMES),
     )
 
 
@@ -115,9 +134,14 @@ def _patch(source_id, payload):
     )
     supplied = frozenset(mapping[name] for name in names if name in payload)
     command = LeasePatchCommand(
-        **{field: payload.get(name) for name, field in mapping.items()}, supplied_fields=supplied
+        **{field: payload.get(name) for name, field in mapping.items()},
+        supplied_fields=supplied,
+        policy_changes=provided_clauses(payload, POLICY_NAMES),
+        participant_dates=tuple(
+            {**row, "endsOn": row.get("endsOn")} for row in payload.get("participantDates") or ()
+        ),
     )
-    return "lease", source_id, _provided_fields(command)
+    return "lease", source_id, lease_patch_payload(command)
 
 
 def _participant(action, source_id, payload):

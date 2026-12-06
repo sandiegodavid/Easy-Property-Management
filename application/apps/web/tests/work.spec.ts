@@ -10,29 +10,27 @@ test("Task summary reminders use browser time and expanded follow-ups use their 
 }) => {
   const original = await task(request);
   const instant = "2026-10-21T14:30:00Z";
-  await page.route("**/api/tasks/summary?*", async (route) => {
-    const response = await route.fetch();
-    const summary =
-      (await response.json()) as Schemas["app__modules__tasks__api__router__TaskSummaryResponse"];
-    await route.fulfill({
-      response,
+  await page.route("**/api/tasks/due-reminders", (route) =>
+    route.fulfill({
       json: {
-        ...summary,
-        dueRemindersTotal: 1,
-        dueReminders: [
+        asOf: instant,
+        matchingTotal: 1,
+        nextCursor: null,
+        items: [
           {
             id: "00000000-0000-4000-8000-000000000099",
             taskId: original.id,
             taskTitle: original.title,
             remindAtUtc: instant,
+            reminderTimeZone: null,
             status: "pending",
           },
         ],
       },
-    });
-  });
+    }),
+  );
   await page.goto("/tasks");
-  const reminder = page.locator(".due-reminder-card");
+  const reminder = page.getByRole("region", { name: "Due reminders", exact: true });
   const local = await page.evaluate((at) => {
     const formatter = new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium",
@@ -43,13 +41,7 @@ test("Task summary reminders use browser time and expanded follow-ups use their 
   await expect(reminder.locator("time")).toHaveText(local);
   await expect(reminder.locator("time")).toHaveAttribute("datetime", instant);
   await expect(reminder).not.toContainText(instant);
-  const deadlines = page.getByRole("region", { name: "Task deadlines and reminders", exact: true });
-  await deadlines
-    .getByRole("button", { name: new RegExp(original.title) })
-    .first()
-    .click();
-  await expect(deadlines.getByText(/^Task deadline:/)).not.toContainText(original.dueAtUtc!);
-  await expect(deadlines.getByText(/^Task deadline:/)).toContainText("America/Los_Angeles");
+  await expect(reminder.getByRole("link")).toHaveAttribute("href", /#task-reminder-/);
   await page.route("**/api/tasks/follow-ups?*", (route) =>
     route.fulfill({
       json: {
@@ -101,11 +93,15 @@ test("Task summary panels distinguish undated and all-day deadlines without bool
     });
     await page.goto(`/tasks?record=task&id=${created.id}`);
     const panel = page.getByRole("region", { name: "Task details", exact: true });
-    await expect(panel.locator(".record-pill")).toHaveText(["Open", "Normal priority"]);
+    await expect(
+      page
+        .getByRole("region", { name: "Work record", exact: true })
+        .locator(".issue-detail-heading .record-pill"),
+    ).toHaveText(["Open", "Normal"]);
     await expect(panel.locator("dt")).toHaveCount(0);
     await expect(panel.getByText("Yes", { exact: true })).toHaveCount(0);
     if (allDay) {
-      await expect(panel).toContainText("All-day task");
+      await expect(panel).toContainText("All-day");
       const expected = await page.evaluate(() =>
         new Intl.DateTimeFormat(undefined, {
           dateStyle: "long",
@@ -115,7 +111,7 @@ test("Task summary panels distinguish undated and all-day deadlines without bool
       await expect(panel.locator(".task-deadline strong")).toHaveText(expected);
     } else {
       await expect(panel.locator(".task-deadline strong")).toHaveText("No due date");
-      await expect(panel).not.toContainText("All-day task");
+      await expect(panel).not.toContainText("All-day");
     }
     for (const theme of ["light", "dark"])
       for (const width of [1280, 390]) {
@@ -157,6 +153,9 @@ const workCardCases = [
       channel: "in_person",
       direction: "inbound",
       occurredAtUtc: workCardTimestamp,
+      occurredTimezone: "UTC",
+      participants: [],
+      followUpCount: 0,
     },
     title: "Service appointment confirmed",
     labels: ["Recorded", "In person", "Inbound"],
@@ -189,9 +188,11 @@ for (const entry of workCardCases) {
       }),
     );
     await page.goto(entry.path);
-    const card = page
-      .locator(".work-directory-card")
-      .filter({ has: page.getByRole("link", { name: entry.title, exact: true }) });
+    const title = page.getByRole("link", { name: entry.title, exact: true });
+    const card =
+      entry.directory === "Conversation"
+        ? title
+        : page.locator(".work-directory-card").filter({ has: title });
     await expect(card).toBeVisible();
     for (const text of entry.labels) await expect(card).toContainText(text);
     await expect(card).not.toContainText(workCardTimestamp);
@@ -210,10 +211,8 @@ for (const entry of workCardCases) {
       expect(overflow, `Directory layout at ${entry.path} (${theme})`).toEqual([]);
     }
     if (entry.path === "/tasks") {
-      await card.getByText("Task details and completion", { exact: true }).click();
-      await expect(
-        card.getByRole("checkbox", { name: "Complete Task: Arrange boiler service" }),
-      ).toBeVisible();
+      await card.getByRole("button", { name: "Complete", exact: true }).click();
+      await expect(page).toHaveURL(/workflow=task.complete/);
     }
   });
 }
@@ -579,12 +578,8 @@ test("issue appointments and provider quotes are readable, comparable and retain
     appointments.getByRole("heading", { name: "Cancelled visit", exact: true }),
   ).toBeVisible();
   await expect(appointments).toContainText("Use the side entrance");
-  await expect(appointments.getByRole("button", { name: "Reschedule", exact: true })).toHaveCount(
-    1,
-  );
-  await expect(
-    appointments.getByRole("button", { name: "Record outcome", exact: true }),
-  ).toHaveCount(1);
+  await expect(appointments.getByRole("link", { name: "Reschedule", exact: true })).toHaveCount(1);
+  await expect(appointments.getByRole("link", { name: "Complete", exact: true })).toHaveCount(1);
   const comparison = page.getByRole("region", { name: "Quote comparison", exact: true });
   const table = comparison.getByRole("table");
   await expect(table.getByRole("row")).toHaveCount(3);
@@ -622,7 +617,7 @@ test("issue appointments and provider quotes are readable, comparable and retain
     }
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await appointments.getByRole("button", { name: "Reschedule", exact: true }).click();
+  await appointments.getByRole("link", { name: "Reschedule", exact: true }).click();
   await expect(page).toHaveURL(/workflow=maintenance.appointment.update/);
 });
 
@@ -885,15 +880,13 @@ test("Task creation uses original recovery identity and saved forms survive relo
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await page
-    .getByLabel("Title (required)", { exact: true })
-    .fill(`Browser task ${crypto.randomUUID()}`);
+  await page.getByLabel("Title", { exact: true }).fill(`Browser task ${crypto.randomUUID()}`);
   const recovery = (await (await saved).json()) as Schemas["RecoveryResponse"];
   await expect(
     page.getByRole("group", { name: "Form actions", exact: true }).getByRole("status"),
   ).toContainText("Unfinished form saved");
   await page.goto(`/tasks?workflow=task.create&resume=${recovery.id}`);
-  await expect(page.getByLabel("Title (required)", { exact: true })).not.toHaveValue("");
+  await expect(page.getByLabel("Title", { exact: true })).not.toHaveValue("");
   await save(page, "Create task");
   const currentLink = page.getByRole("link", {
     name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
@@ -914,11 +907,10 @@ test("Waiting preserves deadline and urgency; clearing is not completion", async
 }) => {
   const original = await task(request);
   await openAction(page, "task.waiting.set", original.id);
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  await page.getByLabel("Waiting for label").fill("Plumber reply");
-  await page.getByLabel("Follow up timezone", { exact: true }).selectOption("America/Los_Angeles");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  await page.getByLabel(/Who or what/).fill("Plumber reply");
   await page
-    .getByLabel("Follow up at", { exact: true })
+    .getByLabel(/^Follow-up time(?: \(optional\))?$/)
     .fill(
       zonedWallTime(new Date(Date.now() + 3600000).toISOString(), "America/Los_Angeles").slice(
         0,
@@ -934,12 +926,14 @@ test("Waiting preserves deadline and urgency; clearing is not completion", async
   await expect(page.getByText("Plumber reply", { exact: true })).toBeVisible();
   const taskDetails = page.getByRole("region", { name: "Task details", exact: true });
   await expect(taskDetails).not.toContainText("Revision");
-  await expect(taskDetails).toContainText("Urgent");
+  await expect(
+    page.locator(".issue-detail-heading .record-pill").filter({ hasText: "Urgent" }),
+  ).toBeVisible();
   await expect(
     page.getByRole("region", { name: "Waiting and follow-up", exact: true }),
   ).not.toContainText(waiting.followUpAt!);
   await openAction(page, "task.waiting.clear", original.id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Clear waiting context");
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
     "open",
@@ -961,11 +955,10 @@ test("Waiting replacement and date removal retain deadline, reminder and unsched
     },
   );
   await openAction(page, "task.waiting.set", original.id);
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  await page.getByLabel("Waiting for label").fill("Contractor response");
-  await page.getByLabel("Follow up timezone", { exact: true }).selectOption("America/Los_Angeles");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  await page.getByLabel(/Who or what/).fill("Contractor response");
   await page
-    .getByLabel("Follow up at", { exact: true })
+    .getByLabel(/^Follow-up time(?: \(optional\))?$/)
     .fill(
       zonedWallTime(new Date(Date.now() + 3600000).toISOString(), "America/Los_Angeles").slice(
         0,
@@ -975,12 +968,10 @@ test("Waiting replacement and date removal retain deadline, reminder and unsched
   await save(page, "Set waiting context");
   await page.goto(`/tasks?record=task&id=${original.id}`);
   await page.getByRole("button", { name: "Update waiting", exact: true }).click();
-  await page.getByLabel("Waiting for label").fill("Replacement contractor response");
+  await page.getByLabel(/Who or what/).fill("Replacement contractor response");
   await save(page, "Set waiting context");
   await openAction(page, "task.waiting.reschedule", original.id);
-  await page.getByRole("checkbox", { name: "Clear follow up at", exact: true }).check();
-  await page.getByRole("checkbox", { name: "Clear follow up timezone", exact: true }).check();
-  await page.getByRole("checkbox", { name: "Clear follow up", exact: true }).check();
+  await page.getByRole("button", { name: "Remove follow-up date", exact: true }).click();
   await save(page, "Reschedule follow-up");
   const current = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`);
   expect(current.waitingForLabel).toBe("Replacement contractor response");
@@ -994,13 +985,13 @@ test("Waiting replacement and date removal retain deadline, reminder and unsched
   );
   await page.goto(`/tasks?record=task&id=${original.id}`);
   const reminderList = page.getByRole("region", { name: "Task reminders", exact: true });
-  await expect(reminderList).toContainText("Pending");
+  await expect(reminderList).toContainText("Scheduled");
   await expect(reminderList.locator(".task-reminder-card .child-record-heading h4")).toContainText(
     "Reminder",
   );
   await expect(reminderList).not.toContainText(reminders[0].remindAtUtc);
   await expect(
-    reminderList.getByRole("button", { name: "Acknowledge reminder", exact: true }),
+    reminderList.getByRole("button", { name: "Acknowledge", exact: true }),
   ).toBeVisible();
   expect(reminders.find((item) => item.id === reminder.reminder!.id)?.status).toBe("pending");
   await page.goto("/tasks?followUps=true&state=unscheduled");
@@ -1018,15 +1009,12 @@ test("Waiting reschedule lost response recovers one overdue follow-up without re
 }) => {
   const original = await task(request);
   await openAction(page, "task.waiting.set", original.id);
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  await page.getByLabel("Waiting for label").fill("Supplier reply");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  await page.getByLabel(/Who or what/).fill("Supplier reply");
   await save(page, "Set waiting context");
   await openAction(page, "task.waiting.reschedule", original.id);
-  await page.getByRole("checkbox", { name: "Clear follow up at", exact: true }).uncheck();
-  await page.getByRole("checkbox", { name: "Clear follow up timezone", exact: true }).uncheck();
-  await page.getByLabel("Follow up timezone", { exact: true }).selectOption("America/Los_Angeles");
   await page
-    .getByLabel("Follow up at", { exact: true })
+    .getByLabel(/^Follow-up time(?: \(optional\))?$/)
     .fill(
       zonedWallTime(new Date(Date.now() - 3600000).toISOString(), "America/Los_Angeles").slice(
         0,
@@ -1099,7 +1087,7 @@ test("Task priority and due filters combine with context and preserve cursor pag
         links.map((link) => new URL((link as HTMLAnchorElement).href).searchParams.get("id")!),
       ),
   );
-  await directory.getByRole("button", { name: "Next work page" }).click();
+  await directory.getByRole("button", { name: "Next tasks" }).click();
   await expect(directory.getByRole("link", { name: /^Filtered task / })).toHaveCount(1);
   expect(new URL(page.url()).searchParams.get("priority")).toBe("high");
   const last = new URL(
@@ -1126,31 +1114,30 @@ test("Task priority and due filters combine with context and preserve cursor pag
   }
 });
 
-test("Task quick add preserves optional input and explicitly clears a deadline", async ({
+test("Task create preserves optional input and explicitly clears a deadline", async ({
   page,
   request,
 }) => {
   await page.goto("/tasks");
-  await page.getByText("Quick add task", { exact: true }).click();
+  await page.getByRole("button", { name: "Create task", exact: true }).click();
   const quick = page.getByRole("region", { name: "Create task", exact: true });
-  await expect(quick.getByLabel("Notes", { exact: true })).not.toBeVisible();
-  await quick.getByLabel("Title (required)", { exact: true }).fill("Compact task");
-  await quick.getByLabel("No due date", { exact: true }).uncheck();
-  await quick.getByText("Optional Task details", { exact: true }).click();
+  await quick.getByLabel("Title", { exact: true }).fill("Compact task");
+  await quick.getByText("Exact time & time zone", { exact: true }).click();
   await quick.getByLabel("Due at", { exact: true }).fill("2027-05-01T10:00");
   await quick.getByLabel("Due time zone", { exact: true }).selectOption("America/Los_Angeles");
-  await quick.getByLabel("Notes", { exact: true }).fill("Keep optional input");
+  await quick.getByLabel("Notes (optional)", { exact: true }).fill("Keep optional input");
   await quick.getByRole("combobox", { name: "Priority", exact: true }).selectOption("high");
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" && response.url().includes("/api/operator/recovery/"),
   );
-  await quick.getByLabel("No due date", { exact: true }).check();
+  await quick.getByRole("button", { name: "Clear", exact: true }).click();
   const recovery = (await (await saved).json()) as Schemas["RecoveryResponse"];
   await page.goto(`/tasks?workflow=task.create&resume=${recovery.id}`);
-  await expect(page.getByLabel("No due date", { exact: true })).toBeChecked();
-  await page.getByText("Optional Task details", { exact: true }).click();
-  await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("Keep optional input");
+  await expect(page.getByLabel("Due date (optional)", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Notes (optional)", { exact: true })).toHaveValue(
+    "Keep optional input",
+  );
   await save(page, "Create task");
   const id = new URL(
     (await page
@@ -1166,8 +1153,7 @@ test("Task quick add preserves optional input and explicitly clears a deadline",
   expect(created.priority).toBe("high");
   expect(created.notes).toBe("Keep optional input");
   await page.goto("/tasks?workflow=task.create");
-  await page.getByLabel("Title (required)", { exact: true }).fill("Scheduled compact task");
-  await page.getByLabel("No due date", { exact: true }).uncheck();
+  await page.getByLabel("Title", { exact: true }).fill("Scheduled compact task");
   const deadline = await page.evaluate(() => {
     const date = new Date();
     date.setDate(date.getDate() + 1);
@@ -1178,7 +1164,7 @@ test("Task quick add preserves optional input and explicitly clears a deadline",
       zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
   });
-  await page.getByLabel("Due date", { exact: true }).fill(deadline.date);
+  await page.getByLabel("Due date (optional)", { exact: true }).fill(deadline.date);
   await save(page, "Create task");
   const scheduledId = new URL(
     (await page
@@ -1204,14 +1190,13 @@ test("Task row completion requires confirmation and terminal history shows the r
     .getByRole("region", { name: "Work directory" })
     .getByRole("article")
     .filter({ has: page.getByRole("link", { name: original.title, exact: true }) });
-  await card.getByText("Task details and completion", { exact: true }).click();
-  await card.getByLabel(`Complete Task: ${original.title}`, { exact: true }).click();
+  await card.getByRole("button", { name: "Complete", exact: true }).click();
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
     "open",
   );
   await page.getByRole("button", { name: "Complete task", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await page.getByLabel("Outcome note", { exact: true }).fill("Confirmed response received");
   await save(page, "Complete task");
   const completed = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`);
@@ -1229,10 +1214,13 @@ test("Task row completion requires confirmation and terminal history shows the r
     }, completed.completedAtUtc!),
   );
   await expect(history.getByRole("checkbox")).toHaveCount(0);
-  await history.getByRole("link", { name: original.title }).click();
-  await expect(page.getByRole("region", { name: "Task outcome history" })).toContainText(
-    "Confirmed response received",
-  );
+  await history.getByRole("link", { name: original.title, exact: true }).click();
+  await expect(page).toHaveURL(`/tasks?record=task&id=${original.id}`);
+  await expect(
+    page
+      .getByRole("region", { name: "Work record", exact: true })
+      .getByRole("region", { name: "Task outcome history", exact: true }),
+  ).toContainText("Confirmed response received");
   const cancelled = await task(request);
   await post(request, `/api/tasks/${cancelled.id}/cancel`, {
     expectedRevision: cancelled.revision,
@@ -1262,7 +1250,6 @@ test("Reminder acknowledgement and Task completion are separate and recoverable"
 }) => {
   const original = await task(request);
   await openAction(page, "task.reminder.add", original.id);
-  await page.getByLabel("Reminder time zone", { exact: true }).selectOption("UTC");
   await page
     .getByLabel("Remind at (required)", { exact: true })
     .fill(new Date(Date.now() + 3600000).toISOString().slice(0, 16));
@@ -1272,13 +1259,13 @@ test("Reminder acknowledgement and Task completion are separate and recoverable"
     `/api/tasks/${original.id}/reminders`,
   );
   await openAction(page, "task.reminder.acknowledge", original.id, reminders[0].id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await save(page, "Acknowledge reminder");
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
     "open",
   );
   await openAction(page, "task.complete", original.id);
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await page.getByLabel("Outcome note", { exact: true }).fill("Reply received");
   await save(page, "Complete task");
   expect((await get<Schemas["TaskResponse"]>(request, `/api/tasks/${original.id}`)).status).toBe(
@@ -1388,59 +1375,36 @@ test("Party owner reporter correction preserves originating communication and re
   await expect(
     page.getByLabel("Reported at (include time-zone offset) (required)", { exact: true }),
   ).toHaveCount(0);
-  const reporter = page.getByRole("group", { name: "Reporter", exact: true });
-  await reporter
-    .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
-    .selectOption("owner");
-  await reporter
-    .getByRole("combobox", { name: /^(Subject kind|Reported by) \(required\)$/ })
-    .selectOption("party");
-  await page.getByLabel("Find reporter by name").fill(owner.displayName);
-  await page.getByRole("button", { name: "Search reporter identities", exact: true }).click();
-  await page
-    .getByRole("button", { name: `Use ${owner.displayName} as reporter`, exact: true })
-    .click();
+  await page.getByRole("combobox", { name: "Reported by (required)" }).selectOption("owner");
+  await page.getByRole("combobox", { name: "Owner (required)" }).selectOption(ownerId);
   await save(page, "Report maintenance issue");
   await page
     .getByRole("link", {
-      name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
+      name: /^(View conversation draft|View conversation|Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
     })
     .click();
   const issueId = new URL(page.url()).searchParams.get("id")!;
   await expect(page.locator(".issue-detail-facts")).toContainText(owner.displayName);
   await page.getByRole("link", { name: "Record linked conversation", exact: true }).click();
-  await expect(page.getByLabel("Person or business (required)")).toHaveValue(ownerId);
-  await expect(
-    page.getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ }),
-  ).toHaveValue("reporter");
+  await expect(page.getByRole("combobox", { name: "Role", exact: true })).toHaveValue("reporter");
   await page.getByLabel("Subject (required)").fill("Owner's original report");
-  await page.getByLabel("Body (required)").fill("Owner contacted operator about leak");
+  await page.getByLabel("Message / notes (required)").fill("Owner contacted operator about leak");
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel(/Conversation time zone/)).toHaveCount(0);
-  await page.getByLabel("Record", { exact: true }).check();
-  await save(page, "Create conversation");
+  await save(page, "Record conversation");
   await page.goto(`/maintenance?record=issue&id=${issueId}`);
   const linkedConversation = page
     .getByRole("region", { name: "Linked conversations", exact: true })
     .getByRole("link", { name: "Owner's original report", exact: true });
   await expect(linkedConversation.locator("..").locator(".record-pill")).toHaveText("Recorded");
-  await openAction(page, "maintenance.reporter.correct", issueId);
-  const correction = page.getByRole("group", { name: "Reporter", exact: true });
-  await expect(
-    correction.getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ }),
-  ).toHaveValue("owner");
-  await correction
-    .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
-    .selectOption("staff");
-  await expect(
-    correction.getByRole("combobox", { name: /^(Subject kind|Reported by) \(required\)$/ }),
-  ).toHaveValue("local_operator");
-  await expect(correction.getByText("Historical selection reason", { exact: true })).toHaveCount(0);
+  await openAction(page, "maintenance.issue.patch", issueId);
+  const reporterType = page.getByRole("combobox", { name: "Reported by (required)" });
+  await expect(reporterType).toHaveValue("owner");
+  await reporterType.selectOption("staff");
   await page
-    .getByLabel("Reason (required)")
+    .getByRole("textbox", { name: "Reporter correction reason", exact: true })
     .fill("Operator staff observed the issue; retain owner conversation");
-  await page.getByLabel("I confirm this lifecycle change").check();
-  await save(page, "Correct issue reporter");
+  await save(page, "Save issue changes");
   const current = await get<Schemas["IssueResponse"]>(
     request,
     `/api/maintenance-issues/${issueId}`,
@@ -1455,7 +1419,7 @@ test("Party owner reporter correction preserves originating communication and re
     request,
     `/api/communications?entityType=maintenance_issue&entityId=${issueId}`,
   );
-  const communication = await get<Schemas["CommunicationResponse"]>(
+  const communication = await get<Schemas["CommunicationDetailResponse"]>(
     request,
     `/api/communications/${communications.items[0].id}`,
   );
@@ -1464,7 +1428,7 @@ test("Party owner reporter correction preserves originating communication and re
   await page.getByText("More filters", { exact: true }).click();
   await page.getByRole("combobox", { name: "Reporter role", exact: true }).selectOption("staff");
   await page
-    .getByRole("combobox", { name: "Reporter subject", exact: true })
+    .getByRole("combobox", { name: "Reported by", exact: true })
     .selectOption("local_operator");
   await expect(page.getByRole("link", { name: /Owner attribution workflow/ })).toBeVisible();
   await page.getByRole("combobox", { name: "Reporter role", exact: true }).selectOption("owner");
@@ -1838,13 +1802,9 @@ test("appointment rescheduling and follow-up filtering preserve independent issu
     .selectOption("plumbing");
   await page.getByRole("combobox", { name: "Issue priority", exact: true }).selectOption("urgent");
   await page.getByText("More filters", { exact: true }).click();
-  await page
-    .getByRole("combobox", { name: "Active follow-up Task", exact: true })
-    .selectOption("true");
+  await page.getByRole("combobox", { name: "Has active task", exact: true }).selectOption("true");
   await expect(page.getByRole("link", { name: new RegExp(f.issue.summary) }).first()).toBeVisible();
-  await page
-    .getByRole("combobox", { name: "Active follow-up Task", exact: true })
-    .selectOption("false");
+  await page.getByRole("combobox", { name: "Has active task", exact: true }).selectOption("false");
   await expect(page.getByRole("link", { name: new RegExp(f.issue.summary) })).toHaveCount(0);
   expect(
     (await get<Schemas["IssueResponse"]>(request, `/api/maintenance-issues/${f.issue.id}`)).status,
@@ -1896,9 +1856,7 @@ test("Reported partial work and operator verification remain distinct from resol
     .selectOption(assignment.id);
   await page.getByLabel("Entry kind (required)").selectOption("work_completed");
   await page.getByLabel("Source kind (required)").selectOption("provider_report");
-  await page
-    .getByLabel("Occurred at utc (required)")
-    .fill(new Date(Date.now() - 1000).toISOString());
+  await expect(page.getByLabel("When it happened (required)", { exact: true })).not.toHaveValue("");
   await page.getByLabel("Summary (required)").fill("Seal replaced; pipe still leaks");
   await page
     .getByRole("combobox", { name: "Outcome status", exact: true })
@@ -1928,6 +1886,10 @@ test("Reported partial work and operator verification remain distinct from resol
   await expect(page.getByRole("region", { name: "Maintenance jobs", exact: true })).toContainText(
     "Seal replaced; pipe still leaks",
   );
+  const reviewIssue = page.getByRole("link", { name: /Review owning issue/ });
+  await reviewIssue.press("Enter");
+  await page.getByRole("link", { name: /Back to provider/i }).click();
+  await expect(reviewIssue).toBeFocused();
   expect(
     (await get<Schemas["ProviderResponse"]>(request, `/api/providers/${provider.party.id}`))
       .workHistory,
@@ -1995,7 +1957,7 @@ test("Journal correction retains evidence and reconciles a lost completion respo
   await page
     .getByLabel("Reason (required)")
     .fill("Keep original evidence only in contextual history");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByLabel("I confirm this action").check();
   await page.getByRole("button", { name: "Archive evidence link", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
@@ -2120,24 +2082,30 @@ test("Conversation draft, optional follow-up and correction retain separate orig
     `/conversations?workflow=communication.create&entityType=maintenance_issue&entityId=${f.issue.id}`,
   );
   await page.getByLabel("Subject (required)").fill("Owner called about leak");
-  await page.getByLabel("Body (required)").fill("Asked about repair timing");
+  await page.getByLabel("Message / notes (required)").fill("Asked about repair timing");
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel(/Conversation time zone/)).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Time zone", exact: true })).toHaveCount(0);
   await expect(page.getByRole("group", { name: "Time zone", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Add participants entry" }).click();
-  await page.getByLabel("Person or business (required)").fill(ownerId);
-  await page
-    .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
-    .selectOption("reporter");
-  await save(page, "Create conversation");
+  const participant = await get<Schemas["app__modules__parties__api__router__PartyResponse"]>(
+    request,
+    `/api/parties/${ownerId}`,
+  );
+  await page.getByLabel("Add existing participant").fill(participant.displayName);
+  await page.getByRole("button", { name: `+ ${participant.displayName}`, exact: true }).click();
+  await page.getByRole("radio", { name: "Save as draft" }).check();
+  await expect(page.getByRole("checkbox", { name: "Create a follow-up task" })).toHaveCount(0);
+  await save(page, "Save as draft");
   const href = (await page
     .getByRole("link", {
-      name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
+      name: /^(View conversation draft|View conversation|Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
     })
     .getAttribute("href"))!;
   const id = new URL(href, "http://local").searchParams.get("id")!;
-  const draft = await get<Schemas["CommunicationResponse"]>(request, `/api/communications/${id}`);
+  const draft = await get<Schemas["CommunicationDetailResponse"]>(
+    request,
+    `/api/communications/${id}`,
+  );
   expect(draft.status).toBe("draft");
   expect(draft.occurredAtUtc).toBe(draft.createdAt);
   expect(draft.occurredTimezone).toBe(f.property.timeZone);
@@ -2164,17 +2132,22 @@ test("Conversation draft, optional follow-up and correction retain separate orig
       true,
     );
   }
-  await page.getByRole("button", { name: "Edit conversation draft", exact: true }).click();
+  await page.getByRole("button", { name: "Edit draft", exact: true }).click();
   await expect(
     page.getByText(/Choices are bounded|Record an interaction, never send it/),
   ).toHaveCount(0);
   await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
-  await expect(page.getByLabel("Find participant by name")).toBeVisible();
+  await expect(page.getByLabel("Add existing participant")).toBeVisible();
   await expect(page.getByLabel("Occurred at utc", { exact: true })).toHaveCount(0);
   await page
-    .getByRole("textbox", { name: "Body", exact: true })
+    .getByRole("textbox", { name: "Message / notes (required)", exact: true })
     .fill("Draft clarified repair timing");
+  await page.getByLabel("Channel (required)").selectOption("email");
   await save(page, "Edit conversation draft");
+  expect(
+    (await get<Schemas["CommunicationDetailResponse"]>(request, `/api/communications/${id}`))
+      .channel,
+  ).toBe("email");
   await page.goto(href);
   await page.getByRole("button", { name: "Record conversation", exact: true }).click();
   await expect(page.getByText(/Choices are bounded|server validation decides/)).toHaveCount(0);
@@ -2182,7 +2155,7 @@ test("Conversation draft, optional follow-up and correction retain separate orig
   await page.getByRole("button", { name: "Add follow up", exact: true }).click();
   await page.getByLabel("Title (required)").fill("Call plumber");
   await save(page, "Record conversation");
-  const recorded = await get<Schemas["CommunicationResponse"]>(
+  const recorded = await get<Schemas["CommunicationDetailResponse"]>(
     request,
     `/api/communications/${id}`,
   );
@@ -2191,29 +2164,39 @@ test("Conversation draft, optional follow-up and correction retain separate orig
   await expect(detail.getByRole("region", { name: "Follow-up tasks", exact: true })).toContainText(
     "Call plumber",
   );
-  await page.getByRole("button", { name: "Correct recorded conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Correct record", exact: true }).click();
   await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
   await expect(page.getByText(/The original conversation and its follow-up tasks/)).toBeVisible();
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await page.getByLabel("Subject (required)").fill("Owner asked for tomorrow");
   await page.getByLabel("Correction reason (required)").fill("Correct timing");
   await save(page, "Correct recorded conversation");
-  const prior = await get<Schemas["CommunicationResponse"]>(request, `/api/communications/${id}`);
+  const prior = await get<Schemas["CommunicationDetailResponse"]>(
+    request,
+    `/api/communications/${id}`,
+  );
   expect(prior.status).toBe("superseded");
   expect(prior.occurredAtUtc).toBe(draft.occurredAtUtc);
-  const replacement = await get<Schemas["CommunicationResponse"]>(
+  const replacement = await get<Schemas["CommunicationDetailResponse"]>(
     request,
     `/api/communications/${prior.supersededByCommunicationId}`,
   );
   expect(replacement.occurredAtUtc).toBe(draft.occurredAtUtc);
   expect(replacement.occurredTimezone).toBe(draft.occurredTimezone);
+  const corrected = await get<Schemas["CommunicationDetailResponse"]>(
+    request,
+    `/api/communications/${replacement.id}`,
+  );
+  expect(corrected.earlierFollowUpTasks.map((task) => task.originConversationId)).toEqual([id]);
+  await page.goto(`/conversations?record=communication&id=${replacement.id}`);
+  await expect(
+    page.getByRole("region", { name: "Follow-up tasks from earlier versions" }),
+  ).toContainText("Call plumber");
   expect(prior.followUpTasks).toHaveLength(1);
   expect(prior.body).toBe("Draft clarified repair timing");
   await page.goto(`/conversations?record=communication&id=${id}`);
-  await expect(page.getByRole("link", { name: "Conversation history" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Correct recorded conversation", exact: true }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "View corrected conversation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Correct record", exact: true })).toHaveCount(0);
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
   await expect(page.getByRole("link", { name: "All linked conversations" })).toBeVisible();
 });
@@ -2245,26 +2228,27 @@ test("manual outbound contact selection and local-date timeline filters preserve
   await expect(page.getByLabel("Existing identity ID")).toHaveCount(0);
   await page.getByLabel("Channel (required)").selectOption("email");
   await page.getByLabel("Subject (required)").fill("Already emailed owner");
-  await page.getByLabel("Body (required)").fill("Manual history only; no delivery requested");
+  await page
+    .getByLabel("Message / notes (required)")
+    .fill("Manual history only; no delivery requested");
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel(/Conversation time zone/)).toHaveCount(0);
-  await page.getByLabel("Find participant by name").fill(owner.displayName);
-  await page.getByRole("button", { name: "Search participants", exact: true }).click();
+  await page.getByLabel("Add existing participant").fill(owner.displayName);
+  await page.getByRole("button", { name: `+ ${owner.displayName}`, exact: true }).click();
   await page
-    .getByRole("button", { name: `Add ${owner.displayName} participant`, exact: true })
-    .click();
-  await page
-    .getByRole("combobox", { name: "Contact for participant 1", exact: true })
+    .getByRole("combobox", { name: "Contact method", exact: true })
     .selectOption(contact.id);
-  await page.getByLabel("Record", { exact: true }).check();
-  await save(page, "Create conversation");
+  await save(page, "Record conversation");
   const href = (await page
     .getByRole("link", {
-      name: /^(Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
+      name: /^(View conversation draft|View conversation|Open current work record|Back to (task|maintenance issue|conversation|owner concern))$/,
     })
     .getAttribute("href"))!;
   const id = new URL(href, "http://local").searchParams.get("id")!;
-  const stored = await get<Schemas["CommunicationResponse"]>(request, `/api/communications/${id}`);
+  const stored = await get<Schemas["CommunicationDetailResponse"]>(
+    request,
+    `/api/communications/${id}`,
+  );
   expect(stored.participants[0].contactDisplayValue).toBe("owner@example.test");
   expect(stored.links[0].propertyTimezoneSnapshot).toBe("America/Los_Angeles");
   await page.goto(href);
@@ -2291,10 +2275,13 @@ test("manual outbound contact selection and local-date timeline filters preserve
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(stored.occurredAtUtc));
-  await page.getByLabel("Recorded from (stored local date)").fill(localDate);
-  await page.getByLabel("Recorded to (stored local date)").fill(localDate);
+  await page.getByText("More filters", { exact: true }).click();
+  await page.getByLabel("Recorded from").fill(localDate);
+  await page.getByLabel("Recorded to").fill(localDate);
   await expect(page.getByRole("link", { name: /Already emailed owner/ })).toBeVisible();
-  await expect(page.locator(".work-directory-facts dt", { hasText: /^Recorded$/ })).toBeVisible();
+  await expect(
+    page.locator(".conversation-card .maintenance-issue-reported").filter({ hasText: /America/ }),
+  ).toBeVisible();
   await page.getByRole("combobox", { name: "Direction", exact: true }).selectOption("inbound");
   await expect(page.getByRole("link", { name: /Already emailed owner/ })).toHaveCount(0);
 });
@@ -2309,17 +2296,17 @@ test("lost manual recording response recovers one communication and one follow-u
     `/conversations?workflow=communication.create&entityType=maintenance_issue&entityId=${f.issue.id}`,
   );
   await page.getByLabel("Subject (required)").fill("Manual follow-up receipt");
-  await page.getByLabel("Body (required)").fill("Operator spoke with owner");
+  await page.getByLabel("Message / notes (required)").fill("Operator spoke with owner");
   await expect(page.getByLabel("Occurred at utc (required)", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel(/Conversation time zone/)).toHaveCount(0);
-  await page.getByRole("button", { name: "Add participants entry" }).click();
-  await page.getByLabel("Person or business (required)").fill(ownerId);
-  await page
-    .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
-    .selectOption("reporter");
-  await page.getByLabel("Record", { exact: true }).check();
-  await page.getByRole("button", { name: "Add follow up", exact: true }).click();
-  await page.getByLabel("Title (required)").fill("Call owner tomorrow");
+  const participant = await get<Schemas["app__modules__parties__api__router__PartyResponse"]>(
+    request,
+    `/api/parties/${ownerId}`,
+  );
+  await page.getByLabel("Add existing participant").fill(participant.displayName);
+  await page.getByRole("button", { name: `+ ${participant.displayName}`, exact: true }).click();
+  await page.getByRole("checkbox", { name: "Create a follow-up task" }).check();
+  await page.getByLabel("Follow-up task title (required)").fill("Call owner tomorrow");
   let calls = 0;
   let original: Schemas["CommunicationReceiptResponse"] | undefined;
   await page.route("**/api/communications", async (route) => {
@@ -2328,7 +2315,7 @@ test("lost manual recording response recovers one communication and one follow-u
     original = (await (await route.fetch()).json()) as Schemas["CommunicationReceiptResponse"];
     await route.abort("failed");
   });
-  await page.getByRole("button", { name: "Create conversation", exact: true }).click();
+  await page.getByRole("button", { name: "Record conversation", exact: true }).click();
   await page.getByRole("button", { name: "Check submission", exact: true }).click();
   await expect(page.getByRole("region", { name: "Conversation saved", exact: true })).toBeVisible();
   expect(calls).toBe(1);
@@ -2736,20 +2723,18 @@ test("Work directory failures remain unavailable while Task summary can succeed"
     }),
   );
   const loadedSummary = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/api/tasks/summary",
+    (response) => new URL(response.url()).pathname === "/api/tasks/due-reminders",
   );
   await page.goto("/tasks");
   const response = await loadedSummary;
   expect(response.ok(), await response.text()).toBe(true);
-  const summary =
-    (await response.json()) as Schemas["app__modules__tasks__api__router__TaskSummaryResponse"];
+  const summary = (await response.json()) as Schemas["TaskReminderPage"];
   await expect(page.getByRole("alert")).toContainText("Directory busy");
   await expect(
     page
-      .getByRole("region", { name: "Task deadlines and reminders", exact: true })
-      .getByRole("heading", { name: `Due reminders · ${summary.dueRemindersTotal}`, exact: true }),
+      .getByRole("region", { name: "Due reminders", exact: true })
+      .getByRole("heading", { name: `Due reminders (${summary.matchingTotal})`, exact: true }),
   ).toBeVisible();
-  await expect(page.locator(".page-as-of time")).toHaveAttribute("datetime", summary.asOf);
   await expect(
     page.getByText("No matching recorded items on this page.", { exact: false }),
   ).not.toBeVisible();
@@ -2957,7 +2942,7 @@ test("avoided Provider direct assignment and lost-response reassignment preserve
   );
   expect(assigned.assignments[0].providerSelectionStatusSnapshot).toBe("avoid");
   await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
-  await page.getByRole("link", { name: "Review reassignment", exact: true }).click();
+  await page.getByRole("button", { name: "Reassign provider", exact: true }).click();
   await page.getByLabel("Provider (required)").selectOption(alternate.party.id);
   await expect(page.getByLabel("Assign this provider anyway", { exact: true })).toHaveCount(0);
   await page
@@ -3102,8 +3087,8 @@ test("Owner concerns queue combines active, waiting, search and closed views", a
     },
   );
   await openAction(page, "task.waiting.set", followUp.followUpTask!.id);
-  await page.getByLabel("Waiting for kind").selectOption("organization");
-  await page.getByLabel("Waiting for label").fill("Painter");
+  await page.getByLabel("Waiting for type").selectOption("organization");
+  await page.getByLabel(/Who or what/).fill("Painter");
   await save(page, "Set waiting context");
   const taskHref = `/tasks?record=task&id=${followUp.followUpTask!.id}`;
   await page.goto(`/home/collections/waiting?propertyId=${property.id}`);
@@ -3506,7 +3491,7 @@ test("Task start, cancellation, reopening and deletion require explicit independ
     await openAction(page, `task.${action}`, original.id);
     await expect(page.locator(".selected-command-context")).toHaveText(original.title);
     await expect(page.getByText(/Choices are bounded|Review the displayed record/)).toHaveCount(0);
-    if (action !== "start") await page.getByLabel("I confirm this lifecycle change").check();
+    if (action !== "start") await page.getByRole("checkbox", { name: /confirm/i }).check();
     await save(page, `${action[0].toUpperCase()}${action.slice(1)} task`);
   }
   const deleted = await request.get(`/api/tasks/${original.id}`);
@@ -3599,7 +3584,7 @@ test("Task pages preserve contextual membership without gaps or duplicate record
         links.map((link) => new URL((link as HTMLAnchorElement).href).searchParams.get("id")!),
       ),
   );
-  await directory.getByRole("button", { name: "Next work page" }).click();
+  await directory.getByRole("button", { name: "Next tasks" }).click();
   await expect(directory.getByRole("link", { name: /^Context task / })).toHaveCount(1);
   const last = new URL(
     (await directory.getByRole("link", { name: /^Context task / }).getAttribute("href"))!,
@@ -3660,11 +3645,11 @@ test("Narrow Task actions are keyboard accessible without hiding their deadline"
   await expect(deadline).toHaveText(localDeadline);
   await expect(deadline).toBeVisible();
   await expect(details).not.toContainText(value.dueAtUtc!);
-  await page.getByRole("button", { name: "Set waiting context", exact: true }).focus();
+  await page.getByRole("button", { name: "Mark as waiting", exact: true }).focus();
   await expect(deadline).toHaveText(localDeadline);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Set waiting context" })).toBeVisible();
-  await expect(page.getByLabel("Waiting for label")).toBeEnabled();
+  await expect(page.getByLabel(/Who or what/)).toBeEnabled();
 });
 
 test("Task deletion evicts detail and reminder queries before refreshing the directory", async ({
@@ -3884,7 +3869,7 @@ test("Saved owner concern links a recorded conversation and safely retries a los
     page.getByText(`Unlinked conversation: ${conversation.subject}`, { exact: true }),
   ).toBeVisible();
   await expect(page.getByText("Linked in error", { exact: true })).toBeVisible();
-  const retained = await get<Schemas["CommunicationResponse"]>(
+  const retained = await get<Schemas["CommunicationDetailResponse"]>(
     request,
     `/api/communications/${conversation.id}`,
   );
@@ -4133,4 +4118,315 @@ test("Owner concern intake records both lease and tenant context using an execut
     `/api/owner-concerns?propertyId=${property.id}`,
   );
   expect(records.items.map((item) => item.concernType).sort()).toEqual(["lease", "tenant"]);
+});
+
+test("Conversation scope, privacy, and draft discard stay consistent", async ({
+  page,
+  request,
+}) => {
+  const fixture = await home(request);
+  const ownerId = fixture.ownerships[0].partyId!;
+  const concern = await post<Schemas["ConcernMutationResponse"]>(request, "/api/owner-concerns", {
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    propertyId: fixture.id,
+    ownerPartyId: ownerId,
+    concernType: "general_rental",
+    summary: "Check this draft's source",
+    description: "Confirm the source remains readable after discard",
+    priority: "normal",
+  });
+  const draft = await post<Schemas["CommunicationReceiptResponse"]>(
+    request,
+    "/api/communications",
+    {
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+      channel: "phone",
+      direction: "inbound",
+      subject: "Draft callback notes",
+      body: "Private content belongs in detail",
+      participants: [{ partyId: ownerId, role: "sender" }],
+      links: [
+        { entityType: "property", entityId: fixture.id },
+        { entityType: "owner_concern", entityId: concern.id },
+      ],
+    },
+  );
+  const scope = `entityType=property&entityId=${fixture.id}`;
+  const result = await get<Schemas["CommunicationPage"]>(
+    request,
+    `/api/communications?${scope}&status=draft`,
+  );
+  expect(result.items[0]).not.toHaveProperty("body");
+  expect(result.items[0].participants[0]).not.toHaveProperty("contactDisplayValue");
+  await page.goto(`/conversations?${scope}&propertyId=${fixture.id}`);
+  await expect(page.getByRole("region", { name: "Filtered record" })).toBeVisible();
+  await expect(page.getByLabel("Property", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Draft callback notes/ })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("draft");
+  await page.getByRole("link", { name: /Draft callback notes/ }).click();
+  await expect(page.getByText("Private content belongs in detail", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add follow-up task", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Discard draft", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm discard", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Edit draft", exact: true })).toHaveCount(0);
+  const discarded = await get<Schemas["CommunicationDetailResponse"]>(
+    request,
+    `/api/communications/${draft.id}`,
+  );
+  expect(discarded.status).toBe("discarded");
+  const linked = await get<{ recentCommunications: unknown[] }>(
+    request,
+    `/api/owner-concerns/${concern.id}`,
+  );
+  expect(linked.recentCommunications).toEqual([]);
+
+  await page.route("**/api/operator/bootstrap", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...((await response.json()) as Record<string, unknown>), canWrite: false },
+    });
+  });
+  await page.goto(`/conversations?${scope}`);
+  await expect(page.getByRole("region", { name: "Filtered record" })).toContainText(
+    fixture.displayName,
+  );
+  await expect(page.getByRole("link", { name: "Record conversation" })).toHaveCount(0);
+  await page.goto(`/conversations?entityType=property&entityId=${crypto.randomUUID()}`);
+  await expect(page.getByText("Linked record unavailable", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Show all conversations" }).click();
+  await expect(page.getByRole("region", { name: "Filtered record" })).toHaveCount(0);
+});
+
+test("Conversation links an existing Task by name and opens the exact rental", async ({
+  page,
+  request,
+}) => {
+  const property = await home(request);
+  const rental = property.spaces[0];
+  const linkedTask = await task(request);
+  await page.goto(
+    `/conversations?workflow=communication.create&entityType=space&entityId=${rental.id}&participantId=${property.ownerships[0].partyId}`,
+  );
+  await page.getByLabel("Subject (required)").fill("Rental callback");
+  await page.getByLabel("Message / notes (required)").fill("Discussed the existing follow-up");
+  await page
+    .getByRole("combobox", { name: "Add related record", exact: true })
+    .selectOption("tasks");
+  await page.getByRole("combobox", { name: "Task", exact: true }).selectOption({
+    label: linkedTask.title,
+  });
+  await save(page, "Record conversation");
+  await page.getByRole("link", { name: "View conversation", exact: true }).click();
+  const related = page.getByRole("region", { name: "Related records", exact: true });
+  await expect(related.getByRole("link", { name: linkedTask.title, exact: true })).toHaveAttribute(
+    "href",
+    `/tasks?record=task&id=${linkedTask.id}`,
+  );
+  await expect(
+    related.getByRole("link", { name: rental.displayName, exact: true }),
+  ).toHaveAttribute("href", `/properties/${property.id}/units#rental-${rental.id}`);
+});
+
+test("Task cards reconcile a lost Start response without repeating the transition", async ({
+  page,
+  request,
+}) => {
+  const created = await task(request);
+  await page.goto("/tasks");
+  const card = page.locator("article").filter({
+    has: page.getByRole("link", { name: created.title, exact: true }),
+  });
+  await card.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Start task", exact: true })).toBeVisible();
+  let attempts = 0;
+  await page.route(`**/api/tasks/${created.id}/start`, async (route) => {
+    attempts += 1;
+    const result = await route.fetch();
+    expect(result.ok()).toBe(true);
+    await route.abort("failed");
+  });
+  await page.getByRole("button", { name: "Start task", exact: true }).click();
+  await page.getByRole("button", { name: "Check submission" }).click();
+  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  expect(attempts).toBe(1);
+  const current = await get<Schemas["TaskResponse"]>(request, `/api/tasks/${created.id}`);
+  expect(current).toMatchObject({ status: "in_progress", revision: created.revision + 1 });
+});
+
+test("Task due reminder pages return to the exact reminder link and failed reads protect deletion", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+  const created = await post<Schemas["TaskCreationResponse"]>(request, "/api/tasks", {
+    title: "Review property reminders",
+    relatedEntityType: "property",
+    relatedEntityId: f.property.id,
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const now = Date.now();
+  for (let index = 0; index < 11; index += 1) {
+    await post(request, `/api/tasks/${created.id}/reminders`, {
+      expectedRevision: created.revision + index,
+      idempotencyKey: crypto.randomUUID(),
+      remindAtUtc: new Date(now - (11 - index) * 60_000).toISOString(),
+    });
+  }
+
+  await page.goto(`/tasks?entityType=property&entityId=${f.property.id}`);
+  const due = page.getByRole("region", { name: "Due reminders", exact: true });
+  await expect(due.getByRole("link")).toHaveCount(10);
+  await due.getByRole("button", { name: "Next due reminders" }).click();
+  await expect(due.getByRole("link")).toHaveCount(1);
+  const trigger = due.getByRole("link");
+  const href = (await trigger.getAttribute("href"))!;
+  const reminder = page.locator(href.slice(href.indexOf("#")));
+  await trigger.click();
+  await expect(reminder).toBeFocused();
+  await page.getByRole("link", { name: "← Back to Tasks", exact: true }).click();
+  await expect(due.getByText("Page 2", { exact: true })).toBeVisible();
+  await expect(trigger).toBeFocused();
+
+  const endpoint = `**/api/tasks/${created.id}/reminder-page?*`;
+  await page.route(endpoint, (route) => route.fulfill({ status: 503, json: {} }));
+  await page.goto(href);
+  await expect(
+    page.getByText("Delete is unavailable until reminder status can be checked."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await page.unroute(endpoint);
+  await page.getByRole("button", { name: "Retry reminders" }).click();
+  await expect(reminder).toBeVisible();
+  await expect(page.getByText(/Pending or acknowledged reminders prevent deletion/)).toBeVisible();
+});
+
+test("Read-only Task browsing keeps schedules visible and hides write actions", async ({
+  page,
+  request,
+}) => {
+  const created = await task(request);
+  await page.route("**/api/operator/bootstrap", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...((await response.json()) as Record<string, unknown>), canWrite: false },
+    });
+  });
+  await page.goto("/tasks");
+  const card = page.getByRole("article").filter({
+    has: page.getByRole("link", { name: created.title, exact: true }),
+  });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: /^(Start|Complete)$/ })).toHaveCount(0);
+  await card.getByRole("link", { name: created.title, exact: true }).click();
+  await expect(page.getByRole("region", { name: "Task reminders" })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: /^(Complete task|Add reminder|Mark as waiting|Edit|Delete)$/,
+    }),
+  ).toHaveCount(0);
+});
+
+test("Provider ID gates assigning a quote, while recording a quote and payment do not require an ID", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+  const provider = await post<Schemas["ProviderMutationResponse"]>(request, "/api/providers", {
+    party: {
+      partyKind: "organization",
+      displayName: `Provider initially without ID ${crypto.randomUUID()}`,
+    },
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const quote = await post<Schemas["QuoteCommandResponse"]>(
+    request,
+    `/api/maintenance-issues/${f.issue.id}/quotes`,
+    {
+      providerPartyId: provider.party.id,
+      label: "Work quote before ID",
+      scopeSummary: "Investigate water under sink.",
+      amount: "95.00",
+      receivedOn: f.property.effectiveLocalDate,
+      expectedRevision: f.issue.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  const attempted = await request.post(`/api/maintenance-issues/${f.issue.id}/assignments`, {
+    data: {
+      providerPartyId: provider.party.id,
+      quoteId: quote.id,
+      expectedRevision: quote.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(attempted.status()).toBe(409);
+  expect(await attempted.text()).toContain("official ID");
+  const categories = await get<
+    Schemas["app__modules__finance__api__expense_router__CategoryResponse"][]
+  >(request, "/api/expense-categories");
+  const paid = await post<Schemas["ExpenseMutationResponse"]>(request, "/api/expenses", {
+    propertyId: f.property.id,
+    providerPartyId: provider.party.id,
+    categoryId: categories[0].id,
+    paidByKind: "local_operator",
+    paidOn: f.property.effectiveLocalDate,
+    amount: "95.00",
+    currencyCode: "USD",
+    description: "Paid visit before ID",
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await page.goto(`/maintenance?workflow=maintenance.expense.link&target=${f.issue.id}`);
+  await page.getByRole("button", { name: "Link existing expense", exact: true }).click();
+  await page
+    .getByRole("combobox", { name: "Expense (required)", exact: true })
+    .selectOption(paid.id);
+  await save(page, "Link paid expense");
+  await page.goto(`/maintenance?record=issue&id=${f.issue.id}`);
+  await page.getByRole("link", { name: "Assign this quote", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Assign provider", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Add official ID", exact: true }).click();
+  await expect(page).toHaveURL(/provider\.profile\.patch/);
+  await page.getByRole("button", { name: "Add official ID", exact: true }).click();
+  await page.getByRole("combobox", { name: /^ID type/ }).selectOption("license");
+  await page.getByRole("textbox", { name: /^Last four letters/ }).fill("TEST");
+  await page.getByRole("textbox", { name: /^Issuing country/ }).fill("US");
+  await save(page, "Save provider");
+  await page.getByRole("link", { name: "Return to maintenance form", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Quote", exact: true })).toHaveValue(quote.id);
+  await save(page, "Assign provider");
+  await page.goto(`/providers?workflow=provider.archive&target=${provider.party.id}`);
+  const archive = page.getByRole("region", {
+    name: "Current Maintenance assignments",
+    exact: true,
+  });
+  await expect(archive.getByRole("link", { name: f.issue.summary })).toBeVisible();
+  await expect(archive).toContainText("Existing assignments stay in place");
+});
+
+test("Adding a Provider from a Maintenance quote keeps the unfinished quote and selects the new Provider", async ({
+  page,
+  request,
+}) => {
+  const f = await issue(request);
+  await openAction(page, "maintenance.quote.create", f.issue.id);
+  await page.getByLabel("Label (required)").fill("Retained quote");
+  await page.getByLabel("Scope summary (required)").fill("New Provider will inspect the issue");
+  await page.getByRole("button", { name: "New provider", exact: true }).click();
+  await page
+    .getByLabel("Display name (required)", { exact: true })
+    .fill(`New maintenance Provider ${crypto.randomUUID()}`);
+  await save(page, "Add provider");
+  await page.getByRole("link", { name: "Return to maintenance form", exact: true }).click();
+  await expect(page.getByLabel("Label (required)")).toHaveValue("Retained quote");
+  await expect(page.getByLabel("Provider (required)")).not.toHaveValue("");
+  await page.getByLabel("Amount (USD) (required)").fill("40.00");
+  await page.getByLabel("Received on (required)").fill(f.property.effectiveLocalDate);
+  await save(page, "Record provider quote");
 });

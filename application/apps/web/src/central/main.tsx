@@ -61,7 +61,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
     credentials: "same-origin",
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(15000),
     headers: {
       Accept: "application/json",
       ...(body ? { "Content-Type": "application/json" } : {}),

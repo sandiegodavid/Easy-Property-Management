@@ -15,11 +15,11 @@ from pydantic import (
     field_validator,
 )
 
-from app.modules.finance.api.conflicts import FinanceConflictResponse
+from app.modules.finance.api.conflicts import FinanceConflictDetail, FinanceConflictResponse
 
 from app.platform.api_errors import domain_problem, workspace_unavailable
 
-from app.modules.finance.application.service import FinanceService
+from app.modules.finance.application.service import FinanceService, SCHEDULE_BLOCKER_RECORD_LIMIT
 from app.modules.finance.api.expense_router import ExpenseMutationResponse, RefundMutationResponse
 from app.modules.finance.api.late_fee_router import (
     CombinedReceiptMutationResponse,
@@ -40,12 +40,15 @@ from app.modules.finance.api.deposit_router import (
 )
 from app.modules.finance.domain.models import (
     SAFE_MASKED_REFERENCE_PATTERN,
+    ApplyCreditCommand,
     FinanceConflictError,
     FinanceError,
     FinanceNotFoundError,
     FinanceValidationError,
     ReceiptAllocationCommand,
     RecordReceiptCommand,
+    RentAdjustmentCommand,
+    ReturnNsfCommand,
     SynchronizeExpectationsCommand,
     TimelinessReviewCommand,
     VoidCommand,
@@ -109,7 +112,7 @@ class SchedulePreviewInput(Contract):
 
 
 class SynchronizeInput(CommandInput, SchedulePreviewInput):
-    pass
+    scheduleReviewFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 
 class SchedulePreviewItem(Contract):
@@ -119,9 +122,57 @@ class SchedulePreviewItem(Contract):
     dueOn: date
     expectedAmountMinor: StrictInt
     isProrated: StrictBool
+    isPartialPeriod: bool = False
+    prorationMethod: Literal["actual_days", "thirty_day_month", "none"] = "actual_days"
+    occurrenceStartsOn: date | None = None
+    occurrenceEndsOn: date | None = None
     prorationNumeratorDays: StrictInt | None
     prorationDenominatorDays: StrictInt | None
     responsibilityBoundaryOn: date | None
+
+
+class RentCoverageExtensionResponse(Contract):
+    id: UUID
+    expectationId: UUID
+    periodStartsOn: date
+    periodEndsOn: date
+    createdAt: AwareDatetime
+
+
+class ScheduleBlockerPeriod(Contract):
+    periodStartsOn: date
+    periodEndsOn: date
+
+
+class ScheduleBlockerCheck(Contract):
+    id: UUID
+    status: Literal["scheduled", "deposited", "returned", "voided"]
+    checkDatedOn: date
+
+
+class ScheduleBlockerRecord(ScheduleBlockerPeriod):
+    kind: Literal["charge", "coverage_extension"]
+    expectationId: UUID
+    lifecycleStatus: Literal["active", "voided"]
+    receivedAmountMinor: StrictInt = Field(ge=0)
+    prepaidCheck: ScheduleBlockerCheck | None
+
+
+class ScheduleBlocker(Contract):
+    approvedResponsibilityEndsOn: date | None
+    proposedResponsibilityEndsOn: date | None
+    confirmedScheduleAnchorOn: date | None
+    proposedPeriod: ScheduleBlockerPeriod | None
+    affectedRecords: list[ScheduleBlockerRecord] = Field(max_length=SCHEDULE_BLOCKER_RECORD_LIMIT)
+    affectedRecordCount: StrictInt = Field(ge=0)
+
+
+class SchedulePreviewConflictDetail(FinanceConflictDetail):
+    scheduleBlocker: ScheduleBlocker | None = None
+
+
+class SchedulePreviewConflictResponse(Contract):
+    detail: SchedulePreviewConflictDetail
 
 
 class SchedulePreviewResponse(Contract):
@@ -134,6 +185,9 @@ class SchedulePreviewResponse(Contract):
     baseRentMinor: StrictInt
     paymentFrequency: Literal["weekly", "monthly"]
     scheduleAnchorOn: date
+    prorationMethod: Literal["actual_days", "thirty_day_month", "none"]
+    scheduleReviewFingerprint: str
+    coverageExtensions: list[RentCoverageExtensionResponse] = Field(default_factory=list)
     items: list[SchedulePreviewItem]
     existingItems: list[SchedulePreviewItem]
 
@@ -150,7 +204,7 @@ class ReceiptInput(Contract):
     receivedOn: date
     amountMinor: StrictInt = Field(gt=0)
     currencyCode: Literal["USD"]
-    allocations: list[AllocationInput] = Field(min_length=1, max_length=100)
+    allocations: list[AllocationInput] = Field(default_factory=list, max_length=100)
     paymentMethodKind: Literal[
         "automatic_bank_payment", "bank_transfer", "check", "cash", "online_payment", "other"
     ]
@@ -162,6 +216,7 @@ class ReceiptInput(Contract):
     notes: str | None = Field(None, max_length=4000)
     duplicateConfirmed: StrictBool = False
     duplicateReason: str | None = Field(None, max_length=1000)
+    allowUnappliedCredit: StrictBool = False
 
     @field_validator("maskedReference", mode="before")
     @classmethod
@@ -172,6 +227,37 @@ class ReceiptInput(Contract):
 class VoidInput(CommandInput):
     confirmed: StrictBool
     voidReason: str = Field(min_length=1, max_length=1000)
+
+
+class ReturnNsfInput(CommandInput):
+    confirmed: StrictBool
+    returnedOn: date
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class RentAdjustmentInput(CommandInput):
+    adjustmentKind: Literal["credit", "charge"]
+    category: Literal[
+        "concession",
+        "repair_credit",
+        "habitability_credit",
+        "utility_pass_through",
+        "nsf_fee",
+        "other",
+    ]
+    amountMinor: StrictInt = Field(gt=0)
+    effectiveOn: date
+    reason: str = Field(min_length=1, max_length=500)
+    notes: str | None = Field(None, max_length=2000)
+
+
+class ApplyCreditInput(CommandInput):
+    appliedOn: date
+    allocations: list[AllocationInput] = Field(min_length=1, max_length=100)
+
+
+class EnsureScheduleInput(Contract):
+    idempotencyKey: UUID
 
 
 class ReviewInput(CommandInput):
@@ -185,10 +271,41 @@ class AllocationResponse(Contract):
     receiptId: UUID
     expectationId: UUID
     amountMinor: int
+    appliedOn: date | None = None
     createdAt: AwareDatetime
     expectationDueOn: date
     expectationPeriodStartsOn: date
     expectationPeriodEndsOn: date
+
+
+class RentChargeBreakdownItem(Contract):
+    chargeKind: Literal["base_rent", "pet_rent", "parking", "storage", "utility", "other"]
+    label: str
+    fullAmountMinor: int
+    billedAmountMinor: int
+    prorated: bool
+
+
+class RentAdjustmentResponse(Contract):
+    id: UUID
+    leaseId: UUID
+    expectationId: UUID
+    adjustmentKind: Literal["credit", "charge"]
+    category: Literal[
+        "concession",
+        "repair_credit",
+        "habitability_credit",
+        "utility_pass_through",
+        "nsf_fee",
+        "other",
+    ]
+    amountMinor: int
+    effectiveOn: date
+    reason: str
+    notes: str | None
+    voidedAt: AwareDatetime | None
+    voidReason: str | None
+    createdAt: AwareDatetime
 
 
 class ExpectationAllocationSummaryResponse(Contract):
@@ -234,6 +351,10 @@ class ExpectationResponse(Contract):
     paymentFrequency: Literal["monthly", "weekly"]
     scheduleAnchorOn: date
     isProrated: bool
+    isPartialPeriod: bool = False
+    prorationMethod: Literal["actual_days", "thirty_day_month", "none"] = "actual_days"
+    occurrenceStartsOn: date | None = None
+    occurrenceEndsOn: date | None = None
     prorationNumeratorDays: int | None
     prorationDenominatorDays: int | None
     responsibilityBoundaryOn: date | None
@@ -253,6 +374,13 @@ class ExpectationResponse(Contract):
     receivedAmountMinor: int
     outstandingAmountMinor: int
     daysOverdue: int = 0
+    recurringChargesMinor: int = 0
+    chargeBreakdownJson: str | None = None
+    chargeBreakdown: list[RentChargeBreakdownItem] = Field(default_factory=list)
+    creditsMinor: int = 0
+    chargesMinor: int = 0
+    netExpectedAmountMinor: int = 0
+    adjustments: list[RentAdjustmentResponse] = Field(default_factory=list)
     prepaidCheck: RentPrepaidCheckSummary | None = None
 
 
@@ -292,6 +420,9 @@ class ReceiptResponse(Contract):
     notes: str | None
     voidedAt: AwareDatetime | None
     voidReason: str | None
+    reversalKind: Literal["operator_void", "nsf_returned"] | None = None
+    returnedOn: date | None = None
+    unappliedAmountMinor: int = 0
     createdAt: AwareDatetime
     allocations: list[AllocationResponse]
 
@@ -310,6 +441,7 @@ class RentPropertyPageResponse(Contract):
 class ExpectationPageResponse(Contract):
     asOf: AwareDatetime
     items: list[ExpectationResponse]
+    unappliedCreditMinor: int = 0
     nextCursor: str | None
 
 
@@ -338,8 +470,37 @@ class ReceiptMutationResponse(ReceiptResponse):
 
 class SynchronizeResponse(Contract):
     items: list[ExpectationResponse]
+    coverageExtensions: list[RentCoverageExtensionResponse] = Field(default_factory=list)
     rentLedgerRevision: StrictInt = Field(ge=0)
     operationId: UUID
+
+
+class ApplyCreditAllocationResponse(Contract):
+    id: UUID
+    receiptId: UUID
+    expectationId: UUID
+    amountMinor: int
+    appliedOn: date
+    createdAt: AwareDatetime
+
+
+class ApplyCreditMutationResponse(Contract):
+    leaseId: UUID
+    appliedAmountMinor: int
+    appliedOn: date
+    allocations: list[ApplyCreditAllocationResponse]
+    remainingUnappliedCreditMinor: int
+    rentLedgerRevision: StrictInt = Field(ge=0)
+    operationId: UUID
+
+
+class EnsureScheduleResponse(Contract):
+    leaseId: UUID
+    status: Literal["synchronized", "up_to_date", "needs_tracking_start", "not_eligible", "blocked"]
+    needsTrackingStart: StrictBool
+    createdCount: StrictInt = Field(ge=0)
+    items: list[ExpectationResponse] = Field(default_factory=list)
+    rentLedgerRevision: StrictInt = Field(ge=0)
 
 
 class LedgerRevisionResponse(Contract):
@@ -355,8 +516,12 @@ class CommandRecoveryResponse(Contract):
         "synchronize_expectations",
         "record_receipt",
         "void_receipt",
+        "return_nsf",
         "void_expectation",
         "review_timeliness",
+        "create_adjustment",
+        "void_adjustment",
+        "apply_credit",
         "create_prepaid_check",
         "deposit_prepaid_check",
         "return_prepaid_check",
@@ -399,6 +564,7 @@ class CommandRecoveryResponse(Contract):
         SynchronizeResponse
         | ReceiptMutationResponse
         | ExpectationMutationResponse
+        | ApplyCreditMutationResponse
         | ExpenseMutationResponse
         | RefundMutationResponse
         | PrepaidCheckMutationResponse
@@ -478,6 +644,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     @router.post(
         "/api/leases/{lease_id}/rent-expectations/preview",
         response_model=SchedulePreviewResponse,
+        responses={409: {"model": SchedulePreviewConflictResponse}},
         operation_id="previewRentExpectations",
     )
     def preview_schedule(lease_id: UUID, data: SchedulePreviewInput):
@@ -520,6 +687,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                     data.overrideReason,
                     data.overrideConfirmed,
                     data.trackingStartsOn.isoformat() if data.trackingStartsOn else None,
+                    data.scheduleReviewFingerprint,
                 ),
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
@@ -638,8 +806,85 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
                     notes=data.notes,
                     duplicate_confirmed=data.duplicateConfirmed,
                     duplicate_reason=data.duplicateReason,
+                    allow_unapplied_credit=data.allowUnappliedCredit,
                 ),
                 expected_revision=data.expectedRevision,
+            )
+        )
+
+    @router.post(
+        "/api/rent-expectations/{expectation_id}/adjustments",
+        response_model=ExpectationMutationResponse,
+        status_code=status.HTTP_201_CREATED,
+        operation_id="createRentAdjustment",
+    )
+    def create_adjustment(expectation_id: UUID, data: RentAdjustmentInput):
+        ready(True)
+        return invoke(
+            lambda: service.create_adjustment(
+                str(expectation_id),
+                RentAdjustmentCommand(
+                    adjustment_kind=data.adjustmentKind,
+                    category=data.category,
+                    amount_minor=data.amountMinor,
+                    effective_on=data.effectiveOn.isoformat(),
+                    reason=data.reason,
+                    notes=data.notes,
+                ),
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/rent-adjustments/{adjustment_id}/void",
+        response_model=ExpectationMutationResponse,
+        operation_id="voidRentAdjustment",
+    )
+    def void_adjustment(adjustment_id: UUID, data: VoidInput):
+        ready(True)
+        return invoke(
+            lambda: service.void_adjustment(
+                str(adjustment_id),
+                VoidCommand(data.confirmed, data.voidReason),
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/leases/{lease_id}/rent-credits/apply",
+        response_model=ApplyCreditMutationResponse,
+        status_code=status.HTTP_201_CREATED,
+        operation_id="applyRentCredit",
+    )
+    def apply_rent_credit(lease_id: UUID, data: ApplyCreditInput):
+        ready(True)
+        return invoke(
+            lambda: service.apply_rent_credit(
+                ApplyCreditCommand(
+                    lease_id=str(lease_id),
+                    idempotency_key=str(data.idempotencyKey),
+                    applied_on=data.appliedOn.isoformat(),
+                    allocations=tuple(
+                        ReceiptAllocationCommand(str(x.expectationId), x.amountMinor)
+                        for x in data.allocations
+                    ),
+                ),
+                expected_revision=data.expectedRevision,
+            )
+        )
+
+    @router.post(
+        "/api/leases/{lease_id}/rent-expectations/ensure",
+        response_model=EnsureScheduleResponse,
+        operation_id="ensureRentSchedule",
+    )
+    def ensure_rent_schedule(lease_id: UUID, data: EnsureScheduleInput):
+        ready(True)
+        return invoke(
+            lambda: service.ensure_rent_schedule(
+                str(lease_id), idempotency_key=str(data.idempotencyKey)
             )
         )
 
@@ -708,6 +953,26 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             lambda: service.void_receipt(
                 str(receipt_id),
                 VoidCommand(data.confirmed, data.voidReason),
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/rent-receipts/{receipt_id}/return-nsf",
+        response_model=ReceiptMutationResponse,
+        operation_id="returnRentReceiptNsf",
+    )
+    def return_receipt_nsf(receipt_id: UUID, data: ReturnNsfInput):
+        ready(True)
+        return invoke(
+            lambda: service.return_receipt_nsf(
+                str(receipt_id),
+                ReturnNsfCommand(
+                    confirmed=data.confirmed,
+                    returned_on=data.returnedOn.isoformat(),
+                    reason=data.reason,
+                ),
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
             )

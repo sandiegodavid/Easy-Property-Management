@@ -717,8 +717,10 @@ class SQLiteOwnerConcernContext:
     def communication_counts(self, connection, concern_ids):
         rows = connection.execute(
             select(CommunicationLinkModel.entity_id, func.count())
+            .join(CommunicationModel)
             .where(
                 CommunicationLinkModel.entity_type == "owner_concern",
+                CommunicationModel.status != "discarded",
                 CommunicationLinkModel.entity_id.in_(concern_ids),
             )
             .group_by(CommunicationLinkModel.entity_id)
@@ -739,6 +741,7 @@ class SQLiteOwnerConcernContext:
             .join(CommunicationLinkModel)
             .where(
                 CommunicationLinkModel.entity_type == "owner_concern",
+                CommunicationModel.status != "discarded",
                 CommunicationLinkModel.entity_id == concern.id,
             )
             .order_by(CommunicationModel.occurred_at_utc.desc(), CommunicationModel.id.desc())

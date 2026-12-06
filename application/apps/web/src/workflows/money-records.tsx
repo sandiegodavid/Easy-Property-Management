@@ -302,10 +302,7 @@ export function MoneyRecord({
           {kind === "settlement" && <DepositSettlementBalance settlement={item} />}
           <MoneyFacts
             value={item}
-            fields={moneyDetailFields[kind].filter(
-              (field) =>
-                !(kind === "settlement" && item.status === "draft" && field === "sourceWarnings"),
-            )}
+            fields={moneyDetailFields[kind]}
             labels={{
               ownerDisplayNameSnapshot: "Owner",
               currentOwnerState: "Current owner status",
@@ -528,7 +525,13 @@ export function MoneyRecord({
           !(kind === "receipt" && name === "allocations") &&
           !(kind === "expense" && (name === "refunds" || name === "correctionChain")) &&
           Array.isArray(item[name]) && (
-            <section key={name} aria-label={label(name)}>
+            <section
+              key={name}
+              id={
+                kind === "settlement" && name === "deductions" ? "settlement-deductions" : undefined
+              }
+              aria-label={label(name)}
+            >
               <div className="record-title-line">
                 <h3>{label(name)}</h3>
                 {kind === "settlement" &&
@@ -832,7 +835,7 @@ function SettlementActions({
   const { scope } = useWorkspace();
   const id = scalar(settlement.id);
   const { action, remaining, unsettled } = depositSettlementState(settlement);
-  const evidenceBlocked = settlement.status === "draft" && deductionsBlockApproval(settlement);
+  const approvalBlocked = settlement.status === "draft" && deductionsBlockApproval(settlement);
   const voided = settlement.status === "voided";
   const checkReplacement = voided && !settlement.replacedBySettlementId && scope.canWrite;
   const account = useQuery({
@@ -848,8 +851,8 @@ function SettlementActions({
       {settlement.status === "draft" && (
         <>
           <p>
-            {evidenceBlocked
-              ? "Resolve the items under Before approval. Open the affected deduction to update it or add evidence."
+            {approvalBlocked
+              ? "Review the items under Before approval. Edit the settlement to resolve timing or totals, or open the affected deduction to review its evidence."
               : "Add any remaining deductions or credits, then approve when the proposed refund and its supporting records are ready."}
           </p>
           <CommandLinks
@@ -858,7 +861,7 @@ function SettlementActions({
             target={accountId}
             child={id}
             keys={
-              evidenceBlocked
+              approvalBlocked
                 ? ["finance.deposit_settlement.patch"]
                 : ["finance.deposit_settlement.patch", "finance.deposit_settlement.approve"]
             }

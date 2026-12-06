@@ -315,7 +315,11 @@ class PrepaidCheckService:
                     "prepaid_check_inactive_payer",
                 )
             expectation = tx.expectation(item.expectation_id)
-            if expectation is None or expectation.voided_at is not None or expectation.is_prorated:
+            if (
+                expectation is None
+                or expectation.voided_at is not None
+                or expectation.is_partial_period
+            ):
                 raise self._conflict("Prepaid-check expectation is no longer eligible.")
             # A supplied compatible receipt necessarily has one allocation.  Validate it
             # before asking whether the expectation is otherwise open.
@@ -708,7 +712,7 @@ class PrepaidCheckService:
         if (
             expectation.voided_at is not None
             or expectation.currency_code != "USD"
-            or expectation.is_prorated
+            or expectation.is_partial_period
         ):
             raise self._conflict(
                 "A prepaid check requires a current complete USD expectation.",
@@ -855,7 +859,7 @@ class PrepaidCheckService:
                 expectation is None
                 or context is None
                 or expectation.voided_at
-                or expectation.is_prorated
+                or expectation.is_partial_period
             ):
                 action["nextDepositAction"] = "rent_unavailable"
                 continue

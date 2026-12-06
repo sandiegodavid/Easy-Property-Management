@@ -280,10 +280,17 @@ export const workflowDefinitions = [
   ],
   [
     "finance.deposit_receipt.create",
-    "Record deposit receipt",
+    "Record deposit payment",
     "post",
     "/api/security-deposits/{account_id}/receipts",
     "security_deposit_account",
+  ],
+  [
+    "finance.deposit_receipt.create_for_lease",
+    "Record deposit payment",
+    "post",
+    "/api/leases/{lease_id}/security-deposit/receipts",
+    null,
   ],
   [
     "finance.deposit_receipt.void",
@@ -300,6 +307,13 @@ export const workflowDefinitions = [
     "post",
     "/api/security-deposits/{account_id}/settlements",
     "security_deposit_account",
+  ],
+  [
+    "finance.deposit_settlement.create_for_lease",
+    "Prepare deposit settlement",
+    "post",
+    "/api/leases/{lease_id}/security-deposit/settlements",
+    null,
   ],
   [
     "finance.deposit_settlement.patch",
@@ -416,6 +430,13 @@ export const workflowDefinitions = [
   ],
   ["lease.create", "Create lease draft", "post", "/api/leases", null],
   ["lease.patch", "Edit lease draft", "patch", "/api/leases/{lease_id}", "lease"],
+  [
+    "lease.operating_note.record",
+    "Record operating note",
+    "post",
+    "/api/leases/{lease_id}/operating-notes",
+    "lease",
+  ],
   [
     "lease.term.replace",
     "Replace draft rent terms",
@@ -1055,7 +1076,13 @@ export function workflowContracts(openapi) {
             definition.schema.properties.reason = { type: "string", maxLength: 1000 };
             delete definition.schema.properties.outcomeNote;
           }
-          if (definition.formKey === "finance.deposit_account.create") {
+          if (
+            [
+              "finance.deposit_account.create",
+              "finance.deposit_receipt.create_for_lease",
+              "finance.deposit_settlement.create_for_lease",
+            ].includes(definition.formKey)
+          ) {
             definition.schema.properties.leaseId = { type: "string", format: "uuid" };
             definition.schema.required.push("leaseId");
           }
@@ -1120,7 +1147,13 @@ export function workflowDispatch(openapi) {
             : "{ ...request, expectedSourceRevision: expectedRevision, expectedEvidenceRevisionId }";
         return `    case ${JSON.stringify(key)}: { const { expectedRevision, expectedEvidenceRevisionId, ...request } = body; return api.POST(${JSON.stringify(path)}, { ${parameters.length ? `params: { path: { ${parameters.join(", ")} } }, ` : ""}headers, body: ${request} as components["schemas"][${JSON.stringify(schema)}] }); }`;
       }
-      if (key === "finance.deposit_account.create")
+      if (
+        [
+          "finance.deposit_account.create",
+          "finance.deposit_receipt.create_for_lease",
+          "finance.deposit_settlement.create_for_lease",
+        ].includes(key)
+      )
         return `    case ${JSON.stringify(key)}: { const { leaseId, ...request } = body; return api.POST(${JSON.stringify(path)}, { params: { path: { lease_id: String(leaseId) } }, headers, body: request as components["schemas"][${JSON.stringify(schema)}] }); }`;
       return `    case ${JSON.stringify(key)}: return api.${method.toUpperCase()}(${JSON.stringify(path)}, { ${parameters.length ? `params: { path: { ${parameters.join(", ")} } }, ` : ""}headers, body: body as components["schemas"][${JSON.stringify(schema)}] });`;
     })

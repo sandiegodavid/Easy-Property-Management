@@ -130,6 +130,7 @@ def test_former_archived_owner_remains_accessible_with_relationship_intervals(co
     assert page["items"][0]["partyId"] == party.id
     current = overviews.overview("owner", party.id)
     assert current["subject"]["archived"] is True
+    assert current["subject"]["hasActiveProperty"] is False
     assert current["sections"]["properties"]["matchingTotal"] == 0
     historical = overviews.overview("owner", party.id, relationship_scope="all")
     relationship = historical["sections"]["relationships"]["items"][0]
@@ -139,6 +140,20 @@ def test_former_archived_owner_remains_accessible_with_relationship_intervals(co
     assert historical["sections"]["properties"]["matchingTotal"] == 1
     OverviewResponse.model_validate(historical)
     validate_latest_schema(workspace.paths.database)
+
+
+def test_owner_active_property_eligibility_does_not_depend_on_preview(context):
+    _, portfolio, _, _, overviews, _ = context
+    owner, archived = owner_property(portfolio, property_name="A archived home")
+    active = fixtures.property_record(
+        portfolio, "Z active home", [OwnershipInput("client_owner", owner.id)]
+    )
+    inventory_command(portfolio, "archive_property", archived.id, confirmed=True)
+    page = overviews.overview("owner", owner.id, section="properties", limit=1)
+    assert page["sections"]["properties"]["items"][0]["id"] == archived.id
+    assert page["subject"]["hasActiveProperty"] is True
+    inventory_command(portfolio, "archive_property", active.id, confirmed=True)
+    assert overviews.overview("owner", owner.id)["subject"]["hasActiveProperty"] is False
 
 
 def test_owner_property_previews_and_history_keep_periods_scoped(context):

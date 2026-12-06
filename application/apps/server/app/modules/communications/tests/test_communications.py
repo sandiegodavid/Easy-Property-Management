@@ -129,6 +129,27 @@ class CommunicationWorkflowTests(unittest.TestCase):
             record=record,
         )
 
+    def test_discard_only_applies_to_drafts_and_replays_the_receipt(self):
+        draft = self.service.create(self.command(), str(uuid4()), 0)
+        edited = self.service.patch(
+            draft["id"], PatchCommand(direction="outbound", channel="email"), str(uuid4()), 1
+        )
+        self.assertEqual(("outbound", "email"), (edited["direction"], edited["channel"]))
+        key = str(uuid4())
+        receipt = self.service.discard(draft["id"], key, 2)
+        self.assertEqual("discarded", receipt["status"])
+        self.assertEqual(receipt, self.service.discard(draft["id"], key, 2))
+        with self.assertRaises(CommunicationConflictError):
+            self.service.record(draft["id"], None, str(uuid4()), 3)
+        with create_sqlite_engine(self.database).connect() as connection:
+            validate_communication_schema(connection)
+
+    def test_draft_cannot_create_a_follow_up(self):
+        command = replace(self.command(), follow_up=FollowUpInput("Call back"))
+        with self.assertRaisesRegex(CommunicationError, "when you record"):
+            self.service.create(command, str(uuid4()), 0)
+        self.assertEqual([], self.service.list()[0])
+
     def test_draft_record_correction_and_idempotency_are_atomic(self) -> None:
         draft = self.service.create(self.command(), "22222222-2222-4222-8222-222222222222", 0)
         self.assertEqual("draft", draft["status"])

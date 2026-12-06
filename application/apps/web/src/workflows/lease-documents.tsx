@@ -23,7 +23,7 @@ export function LeaseDocuments({
   const { scope } = useWorkspace();
   const title = entityType === "lease" ? "Lease documents" : "Termination documents";
   return (
-    <section aria-label={`${title} ${entityId}`}>
+    <section aria-label={title}>
       <div className="lease-detail-section-heading">
         <h3>{title}</h3>
         {scope.canWrite && (

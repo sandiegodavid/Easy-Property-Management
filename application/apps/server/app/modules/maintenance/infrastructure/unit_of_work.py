@@ -622,14 +622,15 @@ class SQLiteMaintenanceTransaction:
                 )
             )
         if provider_party_id is not None:
-            conditions.append(
-                exists(
-                    select(MaintenanceAssignmentModel.id).where(
-                        MaintenanceAssignmentModel.issue_id == MaintenanceIssueModel.id,
-                        MaintenanceAssignmentModel.provider_party_id == provider_party_id,
-                    )
-                )
+            provider_assignment = select(MaintenanceAssignmentModel.id).where(
+                MaintenanceAssignmentModel.issue_id == MaintenanceIssueModel.id,
+                MaintenanceAssignmentModel.provider_party_id == provider_party_id,
             )
+            if has_current_assignment is True:
+                provider_assignment = provider_assignment.where(
+                    MaintenanceAssignmentModel.ended_at.is_(None)
+                )
+            conditions.append(exists(provider_assignment))
         if has_active_quote is not None:
             quote = exists(
                 select(MaintenanceQuoteModel.id).where(
@@ -638,7 +639,9 @@ class SQLiteMaintenanceTransaction:
                 )
             )
             conditions.append(quote if has_active_quote else ~quote)
-        if has_current_assignment is not None:
+        if has_current_assignment is not None and (
+            provider_party_id is None or not has_current_assignment
+        ):
             assignment = exists(
                 select(MaintenanceAssignmentModel.id).where(
                     MaintenanceAssignmentModel.issue_id == MaintenanceIssueModel.id,

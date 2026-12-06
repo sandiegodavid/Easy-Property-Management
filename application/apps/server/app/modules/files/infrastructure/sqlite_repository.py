@@ -23,6 +23,30 @@ from app.modules.files.infrastructure.sqlalchemy_models import (
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 
+def insert_available_file_link(connection, link: FileLink) -> None:
+    location = connection.execute(
+        select(FileContentLocationModel.storage_state).where(
+            FileContentLocationModel.file_id == link.file_id
+        )
+    ).scalar_one_or_none()
+    if location is None:
+        raise ValueError("File record was not found.")
+    if location != "available":
+        raise ValueError("Only available file content can be associated.")
+    connection.execute(
+        FileLinkModel.__table__.insert().values(
+            id=link.id,
+            file_id=link.file_id,
+            entity_type=link.entity_type,
+            entity_id=link.entity_id,
+            purpose=link.purpose,
+            created_at=link.created_at,
+            archived_at=None,
+            archive_reason=None,
+        )
+    )
+
+
 class SQLiteFileUnitOfWork:
     def __init__(self, database: Path, recorder: AuditRecorder) -> None:
         self.engine = create_sqlite_engine(database)
@@ -214,27 +238,7 @@ class SQLiteFileUnitOfWork:
     ) -> FileLink:
         with immediate_transaction(self.engine) as connection:
             validate_link(connection, link)
-            location = connection.execute(
-                select(FileContentLocationModel.storage_state).where(
-                    FileContentLocationModel.file_id == link.file_id
-                )
-            ).scalar_one_or_none()
-            if location is None:
-                raise ValueError("File record was not found.")
-            if location != "available":
-                raise ValueError("Only available file content can be associated.")
-            connection.execute(
-                FileLinkModel.__table__.insert().values(
-                    id=link.id,
-                    file_id=link.file_id,
-                    entity_type=link.entity_type,
-                    entity_id=link.entity_id,
-                    purpose=link.purpose,
-                    created_at=link.created_at,
-                    archived_at=None,
-                    archive_reason=None,
-                )
-            )
+            insert_available_file_link(connection, link)
             self.recorder.record_change(
                 connection.connection.driver_connection,
                 entity_type=audit_change.entity_type,

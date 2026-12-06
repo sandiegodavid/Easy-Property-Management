@@ -533,9 +533,9 @@ test("missing rent and deposit tracking opens the matching setup form for its le
     },
     {
       area: "deposit",
-      label: "Set up deposit tracking",
-      url: `/money?workflow=finance.deposit_account.create&leaseId=${lease.id}`,
-      heading: "Create deposit account",
+      label: "Record deposit payment",
+      url: `/money?workflow=finance.deposit_receipt.create_for_lease&leaseId=${lease.id}`,
+      heading: "Record deposit payment",
     },
   ]) {
     await page.goto(`/coverage/space/${item.spaces[0].id}/${scenario.area}`);

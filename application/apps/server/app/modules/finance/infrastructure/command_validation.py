@@ -81,7 +81,7 @@ def _history(connection):
             effects.setdefault(key, []).append(event)
     for event in connection.execute(
         text(
-            "SELECT * FROM audit_events WHERE entity_type IN ('rent_expectation', 'rent_receipt', 'rent_receipt_allocation', 'rent_expectation_timeliness_review', 'late_fee_policy_version', 'late_fee_assessment', 'late_fee_waiver', 'late_fee_lease_waiver', 'late_fee_receipt', 'late_fee_receipt_allocation', 'expense', 'expense_refund', 'prepaid_check', 'task', 'task_reminder', 'security_deposit_account', 'security_deposit_receipt', 'security_deposit_settlement', 'security_deposit_deduction', 'security_deposit_credit', 'security_deposit_deduction_source', 'security_deposit_refund')"
+            "SELECT * FROM audit_events WHERE entity_type IN ('rent_expectation', 'rent_expectation_adjustment', 'rent_coverage_extension', 'rent_receipt', 'rent_receipt_allocation', 'rent_expectation_timeliness_review', 'late_fee_policy_version', 'late_fee_assessment', 'late_fee_waiver', 'late_fee_lease_waiver', 'late_fee_receipt', 'late_fee_receipt_allocation', 'expense', 'expense_refund', 'prepaid_check', 'task', 'task_reminder', 'security_deposit_account', 'security_deposit_receipt', 'security_deposit_settlement', 'security_deposit_deduction', 'security_deposit_credit', 'security_deposit_deduction_source', 'security_deposit_refund')"
         )
     ).mappings():
         business.setdefault(event["correlation_id"], []).append(event)
@@ -148,8 +148,12 @@ def _history(connection):
             "synchronize_expectations",
             "record_receipt",
             "void_receipt",
+            "return_nsf",
             "void_expectation",
             "review_timeliness",
+            "create_adjustment",
+            "void_adjustment",
+            "apply_credit",
         }:
             _rent_result(receipt, response, business.get(receipt["correlation_id"], []))
         else:
@@ -220,6 +224,7 @@ def _required_roots(connection):
 
 def _rent_result(receipt, response, events):
     from app.modules.finance.api.router import (
+        ApplyCreditMutationResponse,
         ExpectationMutationResponse,
         ReceiptMutationResponse,
         SynchronizeResponse,
@@ -230,19 +235,25 @@ def _rent_result(receipt, response, events):
         SynchronizeResponse
         if action == "synchronize_expectations"
         else (
-            ReceiptMutationResponse
-            if action in {"record_receipt", "void_receipt"}
-            else ExpectationMutationResponse
+            ApplyCreditMutationResponse
+            if action == "apply_credit"
+            else (
+                ReceiptMutationResponse
+                if action in {"record_receipt", "void_receipt", "return_nsf"}
+                else ExpectationMutationResponse
+            )
         )
     )
     model.model_validate(response)
     if action == "synchronize_expectations":
         items = response["items"]
-        if bool(items) != bool(receipt["effective"]) or any(
+        coverage = response.get("coverageExtensions", [])
+        if bool(items or coverage) != bool(receipt["effective"]) or any(
             item["leaseId"] != receipt["scope_id"] for item in items
         ):
             raise ValueError("Synchronization effect or Lease identity differs.")
         expected = {("rent_expectation", item["id"], "created") for item in items}
+        expected.update(("rent_coverage_extension", item["id"], "created") for item in coverage)
     else:
         if response["leaseId"] != receipt["scope_id"] or not receipt["effective"]:
             raise ValueError("Financial mutation must belong to its Lease and be effective.")
@@ -273,14 +284,34 @@ def _rent_result(receipt, response, events):
                 ("rent_receipt_allocation", item["id"], "created")
                 for item in response["allocations"]
             }
-        elif action in {"void_receipt", "void_expectation"}:
+        elif action in {"void_receipt", "return_nsf", "void_expectation"}:
             if (
                 response["id"] != receipt["target_id"]
                 or response["voidedAt"] != receipt["created_at"]
             ):
                 raise ValueError("Void result differs from the committed command.")
-            entity = "rent_receipt" if action == "void_receipt" else "rent_expectation"
-            expected = {(entity, response["id"], "voided")}
+            entity = (
+                "rent_receipt" if action in {"void_receipt", "return_nsf"} else "rent_expectation"
+            )
+            audit_action = "returned_nsf" if action == "return_nsf" else "voided"
+            expected = {(entity, response["id"], audit_action)}
+        elif action == "apply_credit":
+            expected = {
+                ("rent_receipt_allocation", item["id"], "created")
+                for item in response["allocations"]
+            }
+            if not expected:
+                raise ValueError("Credit application must create at least one allocation.")
+        elif action in {"create_adjustment", "void_adjustment"}:
+            expected = {
+                (event["entity_type"], event["entity_id"], event["action"]) for event in events
+            }
+            want_action = "created" if action == "create_adjustment" else "voided"
+            if len(expected) != 1 or next(iter(expected))[::2] != (
+                "rent_expectation_adjustment",
+                want_action,
+            ):
+                raise ValueError("Rent adjustment history is invalid.")
         else:
             if response["id"] != receipt["target_id"]:
                 raise ValueError("Review target differs from the committed command.")
@@ -311,7 +342,7 @@ def _rent_result(receipt, response, events):
                 raise ValueError("Original financial result differs from its business audit.")
             if event["action"] in {"created", "recorded"} and event["before_snapshot"] is not None:
                 raise ValueError("Creation audit cannot have an existing before-state.")
-            if event["action"] == "voided":
+            if event["action"] in {"voided", "returned_nsf"}:
                 before = loads(event["before_snapshot"])
                 if (
                     before.get("id") != event["entity_id"]
@@ -320,6 +351,26 @@ def _rent_result(receipt, response, events):
                     != loads(receipt["request_json"])["payload"]["reason"]
                 ):
                     raise ValueError("Void business audit transition is invalid.")
+        elif event["entity_type"] == "rent_expectation_adjustment":
+            if after.get("leaseId") != receipt["scope_id"]:
+                raise ValueError("Adjustment audit belongs to another Lease.")
+            if event["action"] == "created" and event["before_snapshot"] is not None:
+                raise ValueError("Adjustment creation audit cannot have a before-state.")
+            if event["action"] == "voided":
+                before = loads(event["before_snapshot"])
+                if (
+                    before.get("id") != event["entity_id"]
+                    or before.get("voidedAt") is not None
+                    or after.get("voidReason")
+                    != loads(receipt["request_json"])["payload"]["reason"]
+                ):
+                    raise ValueError("Adjustment void business audit transition is invalid.")
+        elif event["entity_type"] == "rent_coverage_extension":
+            view = next(
+                item for item in response["coverageExtensions"] if item["id"] == event["entity_id"]
+            )
+            if view != after or event["before_snapshot"] is not None:
+                raise ValueError("Original rent coverage result differs from its audit.")
         elif event["entity_type"] == "rent_receipt_allocation":
             allocation = next(
                 item for item in response["allocations"] if item["id"] == event["entity_id"]

@@ -30,7 +30,7 @@ class SQLiteOwnerContextReader:
             "portfolio_local_day", 2, _local_day, deterministic=True
         )
 
-    def identity(self, connection, subject):
+    def identity(self, connection, subject, *, as_of):
         if subject.kind == "property":
             p = PropertyModel.__table__
             return (
@@ -49,7 +49,18 @@ class SQLiteOwnerContextReader:
                 .first()
             )
         party = self.parties.identities()
-        o = PropertyOwnershipModel.__table__
+        self._prepare(connection)
+        p, o = PropertyModel.__table__, PropertyOwnershipModel.__table__
+        has_active_property = exists(
+            select(1)
+            .select_from(o.join(p, p.c.id == o.c.property_id))
+            .where(
+                o.c.owner_kind == "client_owner",
+                o.c.party_id == party.c.party_id,
+                p.c.status == "active",
+                _period(o, p, "current", as_of),
+            )
+        )
         return (
             connection.execute(
                 select(
@@ -57,6 +68,7 @@ class SQLiteOwnerContextReader:
                     party.c.display_name,
                     party.c.party_kind,
                     party.c.archived_at,
+                    has_active_property.label("has_active_property"),
                 ).where(
                     party.c.party_id == subject.id,
                     exists(
@@ -277,9 +289,14 @@ def _period(ownership, property, scope, instant):
             ownership.c.starts_on <= day,
             or_(ownership.c.ends_on.is_(None), ownership.c.ends_on > day),
         )
+    effective_period = or_(
+        ownership.c.ends_on.is_(None), ownership.c.ends_on > ownership.c.starts_on
+    )
     if scope == "former":
-        return ownership.c.ends_on <= day
-    return literal(True)
+        return and_(effective_period, ownership.c.ends_on <= day)
+    if scope == "scheduled":
+        return and_(effective_period, ownership.c.starts_on > day)
+    return effective_period
 
 
 def _relationship_state(o, p, instant):
@@ -318,6 +335,7 @@ def _ownership_previews(connection, subject, window, property_ids):
             o.c.owner_kind == "client_owner",
             o.c.party_id == subject.id,
             o.c.property_id.in_(property_ids),
+            or_(o.c.ends_on.is_(None), o.c.ends_on > o.c.starts_on),
         )
         .subquery()
     )
@@ -334,6 +352,7 @@ def _ownership_previews(connection, subject, window, property_ids):
     order = {
         "current": ("current",),
         "former": ("former",),
+        "scheduled": ("scheduled",),
         "all": ("current", "scheduled", "former"),
     }[subject.relationship_scope]
     return {

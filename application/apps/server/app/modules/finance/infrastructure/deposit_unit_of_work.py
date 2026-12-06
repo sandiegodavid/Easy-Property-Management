@@ -6,7 +6,12 @@ from dataclasses import asdict
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.modules.files.application.errors import FileError
+from app.modules.files.application.ports import FileLink
+from app.modules.files.infrastructure.sqlite_repository import insert_available_file_link
+from app.modules.finance.application.deposit_file_links import DepositFileLinkValidator
 from app.modules.finance.domain.models import FinanceConflictError
+from app.modules.finance.infrastructure.file_link_facts import SQLiteDepositFileLinkFacts
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
@@ -100,6 +105,19 @@ class _Transaction:
             return None
         return self._lease_context(context, portfolio_context)
 
+    def latest_lease_context(self, lease_id):
+        context = self.leases.latest_term_context(self.connection, lease_id)
+        if context is None:
+            return None
+        lease = context["lease"]
+        portfolio_context = self.portfolio.context_for_space(self.connection, lease["space_id"])
+        if portfolio_context is None:
+            return None
+        return {
+            **self._lease_context(context, portfolio_context),
+            "leaseTermId": context["term"]["id"],
+        }
+
     @staticmethod
     def _lease_context(context, portfolio_context):
         if context is None or portfolio_context is None:
@@ -118,6 +136,9 @@ class _Transaction:
             "leaseStartsOn": lease["contract_starts_on"],
             "leaseEndsOn": lease["contract_ends_on"],
             "agreedSecurityDepositMinor": term["agreed_security_deposit_minor"],
+            "depositReturnWindowDays": term["deposit_return_window_days"],
+            "depositInterestRateBasisPoints": term["deposit_interest_rate_basis_points"],
+            "depositRuleReference": term["deposit_rule_reference"],
         }
 
     def participants(self, lease_id):
@@ -552,6 +573,41 @@ class _Transaction:
                 self.connection, entity_type, [entity_id]
             ).get(entity_id, [])
         ]
+
+    def copy_deduction_file(self, original, *, link_id, deduction_id, stamp, correlation_id):
+        link = FileLink(
+            id=link_id,
+            file_id=original["file_id"],
+            entity_type="security_deposit_deduction",
+            entity_id=deduction_id,
+            purpose=original["purpose"],
+            created_at=stamp,
+        )
+        try:
+            DepositFileLinkValidator(SQLiteDepositFileLinkFacts(), self.files).validate_create(
+                self.connection, link
+            )
+            insert_available_file_link(self.connection, link)
+        except (FileError, ValueError) as error:
+            raise FinanceConflictError(str(error)) from error
+        self.record_change(
+            entity_type="file_link",
+            entity_id=link.id,
+            action="created",
+            before=None,
+            after={
+                "fileId": link.file_id,
+                "entityType": link.entity_type,
+                "entityId": link.entity_id,
+                "purpose": link.purpose,
+                "createdAt": link.created_at,
+                "archivedAt": None,
+                "archiveReason": None,
+            },
+            reason="file_linked",
+            actor_kind="local_operator",
+            correlation_id=correlation_id,
+        )
 
     def inspection_warnings(self, lease_id):
         kinds = self.inspections.finalized_report_kinds(self.connection, lease_id)

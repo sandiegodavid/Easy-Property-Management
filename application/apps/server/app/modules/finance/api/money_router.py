@@ -28,6 +28,7 @@ class PeriodInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fromOn: date
     throughOn: date
+    ownerId: UUID | None = None
     propertyState: Literal["active", "archived", "all"] = "all"
     propertyIds: list[UUID] = Field(default_factory=list, max_length=100)
     sourceRevision: str | None = Field(default=None, max_length=4096, pattern=r"^[0-9a-f]{64}$")
@@ -37,6 +38,7 @@ class PeriodInput(BaseModel):
             from_on=self.fromOn.isoformat(),
             through_on=self.throughOn.isoformat(),
             property_state=self.propertyState,
+            owner_id=str(self.ownerId) if self.ownerId else None,
             property_ids=tuple(map(str, self.propertyIds)),
             source_revision=self.sourceRevision,
         )

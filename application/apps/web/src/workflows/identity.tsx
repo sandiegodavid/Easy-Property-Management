@@ -251,6 +251,7 @@ export function IdentityWorkspace() {
       restoringTenant ||
       designatingTenant;
     const ownerContext = routeLocation.pathname === "/owners";
+    const makingPrimary = editingContact && params.get("setPrimary") === "true";
     const commandDefinition =
       ownerContext && archivingParty
         ? { ...definition, title: "Archive owner" }
@@ -335,7 +336,7 @@ export function IdentityWorkspace() {
               <div className="space-archive-notice">
                 <p>
                   {ownerContext
-                    ? "Restoring returns this owner to active owner directories with their existing ownership and report history intact."
+                    ? "Restoring makes this identity active. Find their prior properties under Former or All ownership."
                     : "Restoring returns this person or organization to active directories with their existing history intact."}
                 </p>
               </div>
@@ -361,6 +362,7 @@ export function IdentityWorkspace() {
         <CommandLoader
           onSaved={onSaved}
           definition={commandDefinition}
+          submitLabel={makingPrimary ? "Make primary" : undefined}
           sourceId={target}
           childId={child}
           revision={revision}

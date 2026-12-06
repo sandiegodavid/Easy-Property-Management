@@ -17,8 +17,8 @@ export function coverageMoneyAction(
   }
   if (causes.includes("deposit_account_missing")) {
     return {
-      label: "Set up deposit tracking",
-      to: `/money?workflow=finance.deposit_account.create&leaseId=${leaseId}`,
+      label: "Record deposit payment",
+      to: `/money?workflow=finance.deposit_receipt.create_for_lease&leaseId=${leaseId}`,
     };
   }
   return { label: "Review deposit records", to: `/money?tab=deposits&leaseId=${leaseId}` };

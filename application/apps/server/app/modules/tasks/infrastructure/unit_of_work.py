@@ -38,9 +38,10 @@ Result = TypeVar("Result")
 class SQLiteTaskUnitOfWork:
     """Keeps SQLite concerns behind a transaction boundary for TaskService."""
 
-    def __init__(self, database, recorder: AuditRecorder) -> None:
+    def __init__(self, database, recorder: AuditRecorder, *, relations=None) -> None:
         self.engine = create_sqlite_engine(database)
         self.recorder = recorder
+        self.relations = relations
 
         @event.listens_for(self.engine, "connect")
         def task_due_bucket(dbapi_connection, _connection_record) -> None:
@@ -98,9 +99,15 @@ class SQLiteTaskUnitOfWork:
         related_entity_id: str | None,
         limit: int,
         cursor: tuple[int, str | None, str, str] | None,
+        history: bool = False,
     ) -> list[Task]:
         with Session(self.engine) as session:
-            no_due = TaskModel.due_at_utc.is_(None)
+            stamp = (
+                func.coalesce(TaskModel.completed_at_utc, TaskModel.cancelled_at_utc)
+                if history
+                else TaskModel.due_at_utc
+            )
+            no_due = stamp.is_(None)
             query = select(TaskModel).where(TaskModel.deleted_at_utc.is_(None))
             query = query.where(TaskModel.status.in_(statuses))
             if priorities is not None:
@@ -122,12 +129,15 @@ class SQLiteTaskUnitOfWork:
                     query = query.where(
                         or_(
                             no_due,
-                            TaskModel.due_at_utc > cursor_due,
-                            and_(TaskModel.due_at_utc == cursor_due, later_same_due),
+                            stamp < cursor_due if history else stamp > cursor_due,
+                            and_(stamp == cursor_due, later_same_due),
                         )
                     )
             query = query.order_by(
-                no_due, TaskModel.due_at_utc, TaskModel.created_at_utc.desc(), TaskModel.id.desc()
+                no_due,
+                stamp.desc() if history else stamp,
+                TaskModel.created_at_utc.desc(),
+                TaskModel.id.desc(),
             ).limit(limit)
             return [_task(row) for row in session.execute(query).scalars()]
 
@@ -143,6 +153,105 @@ class SQLiteTaskUnitOfWork:
             if limit is not None:
                 query = query.limit(limit)
             return [_reminder(row) for row in session.execute(query).scalars()]
+
+    def reminder_queue(
+        self, *, now, limit, after=None, task_id=None, anchor=None, view="all", scope=None
+    ):
+        reminders = TaskReminderModel
+        query = (
+            select(reminders.__table__, TaskModel.title.label("taskTitle"))
+            .join(TaskModel, TaskModel.id == reminders.task_id)
+            .where(TaskModel.deleted_at_utc.is_(None))
+        )
+        if task_id:
+            query = query.where(reminders.task_id == task_id)
+        else:
+            query = query.where(
+                TaskModel.status.in_(("open", "in_progress")),
+                reminders.status == "pending",
+                reminders.remind_at_utc <= now,
+            )
+        if scope:
+            query = query.where(
+                TaskModel.related_entity_type == scope[0],
+                TaskModel.related_entity_id == scope[1],
+            )
+        if view == "pending":
+            query = query.where(reminders.status == "pending")
+        elif view == "history":
+            query = query.where(reminders.status != "pending")
+        if self.relations:
+            locations = self.relations.locations(None)
+            properties = self.relations.portfolio.properties()
+            zone = (
+                select(func.min(properties.c.time_zone))
+                .select_from(
+                    locations.join(properties, properties.c.property_id == locations.c.property_id)
+                )
+                .where(
+                    locations.c.entity_type == TaskModel.related_entity_type,
+                    locations.c.entity_id == TaskModel.related_entity_id,
+                )
+                .having(func.count(func.distinct(properties.c.property_id)) == 1)
+                .correlate(TaskModel.__table__)
+                .scalar_subquery()
+            )
+            query = query.add_columns(zone.label("reminderTimeZone"))
+        with self.engine.connect() as conn, conn.begin():
+            status = None
+            if task_id:
+                status = conn.scalar(
+                    select(TaskModel.status).where(
+                        TaskModel.id == task_id, TaskModel.deleted_at_utc.is_(None)
+                    )
+                )
+                if status is None:
+                    return None
+            total = conn.scalar(select(func.count()).select_from(query.subquery()))
+            if after or anchor:
+                boundary = conn.execute(
+                    select(reminders.remind_at_utc, reminders.id).where(
+                        reminders.id == (after or anchor),
+                        *([reminders.task_id == task_id] if task_id else []),
+                    )
+                ).first()
+                if boundary is None:
+                    return None
+                key = tuple_(reminders.remind_at_utc, reminders.id)
+                query = query.where(key >= tuple(boundary) if anchor else key > tuple(boundary))
+            rows = (
+                conn.execute(query.order_by(reminders.remind_at_utc, reminders.id).limit(limit + 1))
+                .mappings()
+                .all()
+            )
+            blocks_delete = bool(
+                task_id
+                and conn.scalar(
+                    select(
+                        select(reminders.id)
+                        .where(reminders.task_id == task_id, reminders.status != "dismissed")
+                        .exists()
+                    )
+                )
+            )
+        return {
+            "items": [
+                {
+                    **TaskReminder(
+                        **{name: row[name] for name in TaskReminder.__dataclass_fields__}
+                    ).to_dict(),
+                    "taskTitle": row["taskTitle"],
+                    "reminderTimeZone": row.get("reminderTimeZone"),
+                }
+                for row in rows[:limit]
+            ],
+            "matchingTotal": total,
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+            "deleteBlocker": ("active_reminders" if blocks_delete else None)
+            if status == "open"
+            else "status",
+            "asOf": now,
+        }
 
     def summary(self, *, now: datetime, limit: int) -> TaskSummary:
         """Read all dashboard buckets from one SQLite snapshot."""

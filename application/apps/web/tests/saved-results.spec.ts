@@ -328,27 +328,25 @@ test("standalone property creation and editing show saved data before returning 
   expect((await request.get(`/api/properties/${property.id}`)).ok()).toBe(true);
 });
 
-test("embedded Task creation replaces only its editor and retains the directory viewport", async ({
+test("Task creation confirmation shows an all-day date and opens the saved record", async ({
   page,
 }) => {
   await page.goto("/tasks");
-  await page.getByRole("button", { name: "Quick add task", exact: true }).click();
-  const enclosing = page.getByRole("region", { name: "Quick add task", exact: true });
-  await enclosing
-    .getByRole("textbox", { name: "Title (required)", exact: true })
-    .fill("Inline confirmation task");
-  await enclosing
-    .getByRole("group", { name: "Form actions", exact: true })
-    .locator('button[type="submit"]')
-    .click();
-  const result = enclosing.locator(".saved-item");
-  await expect(result).toContainText("Inline confirmation task");
-  await expect(result).toHaveAttribute("data-embedded", "true");
-  await expect(enclosing.locator("form")).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Work directory", exact: true })).toBeVisible();
-  await expect(page).toHaveURL("/tasks");
-  await result.getByRole("link", { name: "View task", exact: true }).click();
-  await expect(page).toHaveURL(/tasks\?record=task&id=/);
+  await page.getByRole("button", { name: "Create task", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Title", exact: true })
+    .fill("Calendar confirmation task");
+  await page.getByLabel("Due date (optional)", { exact: true }).fill("2030-06-01");
+  await submit(page);
+  const result = page.locator(".saved-item");
+  await expect(result).toContainText("Calendar confirmation task");
+  await expect(result.getByText("June 1, 2030", { exact: true })).toBeVisible();
+  await expect(result).not.toContainText("12:00 AM");
+  await result.getByRole("link", { name: "Back to task", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Calendar confirmation task", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".task-deadline strong")).toHaveText("June 1, 2030");
 });
 
 test("interrupted edits do not confirm until recovery and retain the immutable saved result", async ({

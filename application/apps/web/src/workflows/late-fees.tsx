@@ -1088,7 +1088,11 @@ function LeaseLateFeeTerms({
   const otherVersions = versions.filter((policy) => policy.id !== current?.id);
 
   return (
-    <section className="child-record-card lease-late-fee-terms" aria-label="Late-fee terms">
+    <section
+      id="late-fee-policy"
+      className="child-record-card lease-late-fee-terms"
+      aria-label="Late-fee terms"
+    >
       <div className="child-record-heading">
         <h4>Late fees</h4>
         <div className="lease-late-fee-actions">
@@ -1195,10 +1199,13 @@ export function LeaseLateFeesSection({
 }) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
   const [showPolicyForm, setShowPolicyForm] = useState(false);
   const [supersedePolicyId, setSupersedePolicyId] = useState<string | null>(null);
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>();
   const policyButton = useRef<HTMLButtonElement>(null);
+  const scrolledToPolicy = useRef(false);
   const policyFormId = useId();
 
   const policiesQuery = useLeaseLateFeePolicies(leaseId);
@@ -1240,9 +1247,38 @@ export function LeaseLateFeesSection({
     onCreated: invalidateAll,
   });
   const revision = policiesQuery.data?.rentLedgerRevision ?? 0;
+  const autoOpenPolicyForm =
+    params.get("setupLateFees") === "1" &&
+    leaseStatus !== "void" &&
+    policiesQuery.isSuccess &&
+    manageablePolicies.length === 0 &&
+    scope.canWrite;
+  const policyFormOpen = scope.canWrite && (showPolicyForm || autoOpenPolicyForm);
+  const wantsLateFeeAnchor =
+    location.hash === "#late-fee-policy" || params.get("setupLateFees") === "1";
+
+  useEffect(() => {
+    if (!wantsLateFeeAnchor) {
+      scrolledToPolicy.current = false;
+      return;
+    }
+    if (scrolledToPolicy.current || !policiesQuery.isFetched) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById("late-fee-policy");
+      if (!target) return;
+      scrolledToPolicy.current = true;
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [wantsLateFeeAnchor, policiesQuery.isFetched, policyFormOpen]);
 
   const closePolicyForm = () => {
     setShowPolicyForm(false);
+    if (params.has("setupLateFees")) {
+      const next = new URLSearchParams(params);
+      next.delete("setupLateFees");
+      setParams(next, { replace: true, preventScrollReset: true });
+    }
     policyButton.current?.focus();
   };
   const supersedingPolicy = supersedePolicyId
@@ -1257,10 +1293,11 @@ export function LeaseLateFeesSection({
           localDate={localDate}
           policies={policiesQuery}
           action={
+            scope.canWrite &&
             leaseStatus !== "void" &&
             policiesQuery.isSuccess && (
               <>
-                {!showPolicyForm && manageablePolicies.length > 1 && (
+                {!policyFormOpen && manageablePolicies.length > 1 && (
                   <label>
                     Policy version to manage
                     <select
@@ -1279,10 +1316,10 @@ export function LeaseLateFeesSection({
                 <button
                   ref={policyButton}
                   type="button"
-                  aria-expanded={showPolicyForm}
-                  aria-controls={showPolicyForm ? policyFormId : undefined}
+                  aria-expanded={policyFormOpen}
+                  aria-controls={policyFormOpen ? policyFormId : undefined}
                   onClick={() => {
-                    if (showPolicyForm) {
+                    if (policyFormOpen) {
                       closePolicyForm();
                     } else {
                       setSupersedePolicyId(changeTarget?.id ?? null);
@@ -1296,7 +1333,7 @@ export function LeaseLateFeesSection({
             )
           }
         >
-          {showPolicyForm ? (
+          {policyFormOpen ? (
             <div id={policyFormId}>
               <ConfigurePolicyForm
                 key={supersedePolicyId ?? "new"}
@@ -1316,6 +1353,7 @@ export function LeaseLateFeesSection({
               />
             </div>
           ) : (
+            scope.canWrite &&
             leaseStatus !== "void" &&
             selectedPolicy && (
               <details key={selectedPolicy.id}>
@@ -2988,9 +3026,16 @@ export function CombinedReceiptForm({
     .flatMap((page) => page.items)
     .filter((item) => item.remainingBalanceMinor > 0 && item.settlementStatus !== "voided");
 
-  const soleFee =
-    !feePages.hasNextPage && unpaidAssessments.length === 1 ? unpaidAssessments[0] : undefined;
-  const effectiveFeeId = selectedFeeId || soleFee?.id || "";
+  const matchingPeriodFees = selectedExpId
+    ? unpaidAssessments.filter((fee) => fee.rentExpectationId === selectedExpId)
+    : [];
+  const defaultFee =
+    matchingPeriodFees.length === 1
+      ? matchingPeriodFees[0]
+      : !feePages.hasNextPage && unpaidAssessments.length === 1
+        ? unpaidAssessments[0]
+        : undefined;
+  const effectiveFeeId = selectedFeeId || defaultFee?.id || "";
   const effectiveFee = unpaidAssessments.find((x) => x.id === effectiveFeeId);
   const effectiveFeeDollars =
     feeDollars !== "" ? feeDollars : effectiveFee ? cents(effectiveFee.remainingBalanceMinor) : "";
@@ -3184,10 +3229,18 @@ export function CombinedReceiptForm({
               disabled={inputsLocked}
               value={selectedExpId}
               onChange={(e) => {
-                setSelectedExpId(e.target.value);
+                const nextExpId = e.target.value;
+                setSelectedExpId(nextExpId);
                 setReviewedSplit(undefined);
-                const found = openRent.find((x) => x.id === e.target.value);
+                const found = openRent.find((x) => x.id === nextExpId);
                 if (found) setRentDollars(cents(found.outstandingAmountMinor));
+                const nextPeriodFees = nextExpId
+                  ? unpaidAssessments.filter((fee) => fee.rentExpectationId === nextExpId)
+                  : [];
+                if (nextPeriodFees.length === 1 && !additionalFees.length) {
+                  setSelectedFeeId(nextPeriodFees[0].id);
+                  setFeeDollars(cents(nextPeriodFees[0].remainingBalanceMinor));
+                }
                 clearDuplicateState();
               }}
             >
@@ -3665,6 +3718,34 @@ function NightlyLateFeeStatus() {
   );
 }
 
+function lateFeeActionGroup(status: AssessmentListItem["settlementStatus"]) {
+  if (status === "unpaid" || status === "partially_paid") return 0;
+  if (status === "paid" || status === "waived") return 1;
+  return 2;
+}
+
+function sortLateFeeAssessments(items: AssessmentListItem[]) {
+  return [...items].sort((left, right) => {
+    const leftGroup = lateFeeActionGroup(left.settlementStatus);
+    const rightGroup = lateFeeActionGroup(right.settlementStatus);
+    if (leftGroup !== rightGroup) return leftGroup - rightGroup;
+
+    const leftPeriod = left.periodStartsOn ?? "";
+    const rightPeriod = right.periodStartsOn ?? "";
+    if (leftPeriod !== rightPeriod) {
+      // Open fees: oldest overdue first; settled/voided: newest first.
+      return leftGroup === 0
+        ? leftPeriod.localeCompare(rightPeriod)
+        : rightPeriod.localeCompare(leftPeriod);
+    }
+
+    const byAsOf = right.asOfDate.localeCompare(left.asOfDate);
+    if (byAsOf !== 0) return byAsOf;
+
+    return left.id.localeCompare(right.id);
+  });
+}
+
 export function MoneyLateFeesQueue() {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
@@ -3778,9 +3859,9 @@ export function MoneyLateFeesQueue() {
 
   const propertyName = (id: string | undefined) =>
     id ? contexts.data?.propertyNames[id] : undefined;
-  const orderedGroups = [...groups].sort(([left], [right]) =>
-    comparePropertyNames(propertyName(left), propertyName(right)),
-  );
+  const orderedGroups = [...groups]
+    .sort(([left], [right]) => comparePropertyNames(propertyName(left), propertyName(right)))
+    .map(([groupId, items]) => [groupId, sortLateFeeAssessments(items)] as const);
 
   function updateFilter(key: string, value: string | null) {
     setSavedAssessment(null);
@@ -4141,7 +4222,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
     <div className="record-detail-panel" aria-label="Automatic late-fee assessment">
       <div className="child-record-heading">
         <h4>Automatic assessment &amp; lease-level waiver</h4>
-        {waiverQuery.isSuccess && !activeWaiver && mode !== "waive" && (
+        {scope.canWrite && waiverQuery.isSuccess && !activeWaiver && mode !== "waive" && (
           <button
             type="button"
             onClick={() => {
@@ -4154,7 +4235,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             Waive late fees at lease level
           </button>
         )}
-        {waiverQuery.isSuccess && activeWaiver && mode !== "revoke" && (
+        {scope.canWrite && waiverQuery.isSuccess && activeWaiver && mode !== "revoke" && (
           <button
             type="button"
             onClick={() => {
@@ -4194,7 +4275,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
           permanently excluded from automatic assessment and will not be back-charged when resumed.
         </p>
       )}
-      {mode === "waive" && (
+      {scope.canWrite && mode === "waive" && (
         <form
           onSubmit={(e) => void submitCreate(e)}
           aria-label="Waive late fees at lease level"
@@ -4247,7 +4328,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
           </div>
         </form>
       )}
-      {mode === "revoke" && (
+      {scope.canWrite && mode === "revoke" && (
         <form
           onSubmit={(e) => void submitRevoke(e)}
           aria-label="Resume automatic late-fee assessment"

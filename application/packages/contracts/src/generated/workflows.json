@@ -1797,6 +1797,41 @@
           ],
           "title": "Body"
         },
+        "channel": {
+          "anyOf": [
+            {
+              "enum": [
+                "phone",
+                "email",
+                "sms",
+                "in_person",
+                "letter",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Channel"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "inbound",
+                "outbound",
+                "internal"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Direction"
+        },
         "expectedRevision": {
           "minimum": 0,
           "title": "Expectedrevision",
@@ -4773,6 +4808,18 @@
           ],
           "title": "Scheduleanchoron"
         },
+        "scheduleReviewFingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Schedulereviewfingerprint"
+        },
         "throughOn": {
           "format": "date",
           "title": "Throughon",
@@ -4931,9 +4978,13 @@
             "type": "object"
           },
           "maxItems": 100,
-          "minItems": 1,
           "title": "Allocations",
           "type": "array"
+        },
+        "allowUnappliedCredit": {
+          "default": false,
+          "title": "Allowunappliedcredit",
+          "type": "boolean"
         },
         "amountMinor": {
           "exclusiveMinimum": 0,
@@ -5075,7 +5126,6 @@
         "receivedOn",
         "amountMinor",
         "currencyCode",
-        "allocations",
         "paymentMethodKind"
       ],
       "title": "ReceiptInput",
@@ -6126,7 +6176,7 @@
   },
   {
     "formKey": "finance.deposit_receipt.create",
-    "title": "Record deposit receipt",
+    "title": "Record deposit payment",
     "method": "post",
     "path": "/api/security-deposits/{account_id}/receipts",
     "sourceKind": "security_deposit_account",
@@ -6299,6 +6349,197 @@
     }
   },
   {
+    "formKey": "finance.deposit_receipt.create_for_lease",
+    "title": "Record deposit payment",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/security-deposit/receipts",
+    "sourceKind": null,
+    "nesting": null,
+    "childKey": null,
+    "operationId": "recordLeaseSecurityDepositReceipt",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "pattern": "^(?:0|[1-9][0-9]{0,7})\\.[0-9]{2}$",
+          "title": "Amount",
+          "type": "string"
+        },
+        "currencyCode": {
+          "const": "USD",
+          "title": "Currencycode",
+          "type": "string"
+        },
+        "duplicateConfirmed": {
+          "default": false,
+          "title": "Duplicateconfirmed",
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "historicalEntryConfirmed": {
+          "default": false,
+          "title": "Historicalentryconfirmed",
+          "type": "boolean"
+        },
+        "historicalEntryReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Historicalentryreason"
+        },
+        "historicalPartyConfirmed": {
+          "default": false,
+          "title": "Historicalpartyconfirmed",
+          "type": "boolean"
+        },
+        "historicalPartyReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Historicalpartyreason"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "leaseTermId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Leasetermid"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Notes"
+        },
+        "overageConfirmed": {
+          "default": false,
+          "title": "Overageconfirmed",
+          "type": "boolean"
+        },
+        "overageReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Overagereason"
+        },
+        "receivedByKind": {
+          "enum": [
+            "local_operator",
+            "party"
+          ],
+          "title": "Receivedbykind",
+          "type": "string"
+        },
+        "receivedByPartyId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Receivedbypartyid"
+        },
+        "receivedFromPartyId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Receivedfrompartyid"
+        },
+        "receivedOn": {
+          "format": "date",
+          "title": "Receivedon",
+          "type": "string"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reference"
+        },
+        "replacesReceiptId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replacesreceiptid"
+        },
+        "leaseId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "receivedOn",
+        "amount",
+        "currencyCode",
+        "receivedByKind",
+        "leaseId"
+      ],
+      "title": "LeaseReceiptInput",
+      "type": "object"
+    }
+  },
+  {
     "formKey": "finance.deposit_receipt.void",
     "title": "Void deposit receipt",
     "method": "post",
@@ -6353,6 +6594,42 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "copyCreditIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copycreditids",
+          "type": "array"
+        },
+        "copyDeductionIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copydeductionids",
+          "type": "array"
+        },
+        "copyFileLinkIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copyfilelinkids",
+          "type": "array"
+        },
+        "copySourceIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copysourceids",
+          "type": "array"
+        },
         "deadlineOverrideConfirmed": {
           "default": false,
           "title": "Deadlineoverrideconfirmed",
@@ -6445,6 +6722,166 @@
         "settlementDueOn"
       ],
       "title": "SettlementInput",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "finance.deposit_settlement.create_for_lease",
+    "title": "Prepare deposit settlement",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/security-deposit/settlements",
+    "sourceKind": null,
+    "nesting": null,
+    "childKey": null,
+    "operationId": "createLeaseSecurityDepositSettlement",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "copyCreditIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copycreditids",
+          "type": "array"
+        },
+        "copyDeductionIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copydeductionids",
+          "type": "array"
+        },
+        "copyFileLinkIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copyfilelinkids",
+          "type": "array"
+        },
+        "copySourceIds": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Copysourceids",
+          "type": "array"
+        },
+        "deadlineOverrideConfirmed": {
+          "default": false,
+          "title": "Deadlineoverrideconfirmed",
+          "type": "boolean"
+        },
+        "deadlineOverrideReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Deadlineoverridereason"
+        },
+        "eligibilityOverrideConfirmed": {
+          "default": false,
+          "title": "Eligibilityoverrideconfirmed",
+          "type": "boolean"
+        },
+        "eligibilityOverrideReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Eligibilityoverridereason"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "leaseTermId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Leasetermid"
+        },
+        "legalRuleReference": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Legalrulereference"
+        },
+        "replacesSettlementId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replacessettlementid"
+        },
+        "reviewNotes": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reviewnotes"
+        },
+        "settlementDueOn": {
+          "format": "date",
+          "title": "Settlementdueon",
+          "type": "string"
+        },
+        "leaseId": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "settlementDueOn",
+        "leaseId"
+      ],
+      "title": "LeaseSettlementInput",
       "type": "object"
     }
   },
@@ -7856,6 +8293,18 @@
           "title": "Contractstartson",
           "type": "string"
         },
+        "earlyTerminationTerms": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Earlyterminationterms"
+        },
         "expectedLeaseRevision": {
           "maximum": 0,
           "minimum": 0,
@@ -7888,6 +8337,72 @@
               "title": "Currencycode",
               "type": "string"
             },
+            "depositInterestRateBasisPoints": {
+              "anyOf": [
+                {
+                  "maximum": 100000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Depositinterestratebasispoints"
+            },
+            "depositReturnWindowDays": {
+              "anyOf": [
+                {
+                  "maximum": 365,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Depositreturnwindowdays"
+            },
+            "depositRuleReference": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Depositrulereference"
+            },
+            "endOfTermBehavior": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "month_to_month",
+                    "fixed_end",
+                    "renewal_required"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Endoftermbehavior"
+            },
+            "noticeClause": {
+              "anyOf": [
+                {
+                  "maxLength": 1000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Noticeclause"
+            },
             "paymentDueDay": {
               "anyOf": [
                 {
@@ -7908,6 +8423,66 @@
               ],
               "title": "Paymentfrequency",
               "type": "string"
+            },
+            "prorationMethod": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "actual_days",
+                    "thirty_day_month",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prorationmethod"
+            },
+            "recurringCharges": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amountMinor": {
+                    "exclusiveMinimum": 0,
+                    "title": "Amountminor",
+                    "type": "integer"
+                  },
+                  "chargeKind": {
+                    "enum": [
+                      "pet_rent",
+                      "parking",
+                      "storage",
+                      "utility",
+                      "other"
+                    ],
+                    "title": "Chargekind",
+                    "type": "string"
+                  },
+                  "label": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "title": "Label",
+                    "type": "string"
+                  },
+                  "prorate": {
+                    "default": true,
+                    "title": "Prorate",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "chargeKind",
+                  "label",
+                  "amountMinor"
+                ],
+                "title": "RecurringChargeRequest",
+                "type": "object"
+              },
+              "maxItems": 20,
+              "title": "Recurringcharges",
+              "type": "array"
             }
           },
           "required": [
@@ -7926,6 +8501,19 @@
           ],
           "title": "Leasekind",
           "type": "string"
+        },
+        "maxOccupants": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maxoccupants"
         },
         "notes": {
           "anyOf": [
@@ -8011,6 +8599,34 @@
           "title": "Participants",
           "type": "array"
         },
+        "petPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "allowed",
+                "allowed_with_approval"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Petpolicy"
+        },
+        "policyNotes": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Policynotes"
+        },
         "predecessorLeaseId": {
           "anyOf": [
             {
@@ -8035,10 +8651,115 @@
           ],
           "title": "Renewaloptionid"
         },
+        "rentersInsuranceMinLiabilityMinor": {
+          "anyOf": [
+            {
+              "maximum": 9999999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rentersinsuranceminliabilityminor"
+        },
+        "rentersInsuranceRequired": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rentersinsurancerequired"
+        },
+        "shortStayPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "with_written_consent",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Shortstaypolicy"
+        },
+        "smokingPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "outdoor_only",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Smokingpolicy"
+        },
         "spaceId": {
           "format": "uuid",
           "title": "Spaceid",
           "type": "string"
+        },
+        "sublettingPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "with_written_consent",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sublettingpolicy"
+        },
+        "utilities": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "enum": [
+                  "included_in_rent",
+                  "tenant_paid",
+                  "shared_or_other"
+                ],
+                "type": "string"
+              },
+              "propertyNames": {
+                "enum": [
+                  "water",
+                  "sewer",
+                  "trash",
+                  "electricity",
+                  "gas",
+                  "internet",
+                  "cable",
+                  "lawn_care",
+                  "snow_removal",
+                  "hoa_dues"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Utilities"
         }
       },
       "required": [
@@ -8091,6 +8812,18 @@
           ],
           "title": "Contractstartson"
         },
+        "earlyTerminationTerms": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Earlyterminationterms"
+        },
         "expectedLeaseRevision": {
           "minimum": 0,
           "title": "Expectedleaserevision",
@@ -8101,6 +8834,19 @@
           "minLength": 1,
           "title": "Idempotencykey",
           "type": "string"
+        },
+        "maxOccupants": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Maxoccupants"
         },
         "notes": {
           "anyOf": [
@@ -8125,6 +8871,177 @@
             }
           ],
           "title": "Occupancystartson"
+        },
+        "participantDates": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "endsOn": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Endson"
+              },
+              "participantId": {
+                "format": "uuid",
+                "title": "Participantid",
+                "type": "string"
+              },
+              "startsOn": {
+                "format": "date",
+                "title": "Startson",
+                "type": "string"
+              }
+            },
+            "required": [
+              "participantId",
+              "startsOn"
+            ],
+            "title": "DraftParticipantDates",
+            "type": "object"
+          },
+          "maxItems": 100,
+          "title": "Participantdates",
+          "type": "array"
+        },
+        "petPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "allowed",
+                "allowed_with_approval"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Petpolicy"
+        },
+        "policyNotes": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Policynotes"
+        },
+        "rentersInsuranceMinLiabilityMinor": {
+          "anyOf": [
+            {
+              "maximum": 9999999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rentersinsuranceminliabilityminor"
+        },
+        "rentersInsuranceRequired": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rentersinsurancerequired"
+        },
+        "shortStayPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "with_written_consent",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Shortstaypolicy"
+        },
+        "smokingPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "outdoor_only",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Smokingpolicy"
+        },
+        "sublettingPolicy": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_allowed",
+                "with_written_consent",
+                "allowed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sublettingpolicy"
+        },
+        "utilities": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "enum": [
+                  "included_in_rent",
+                  "tenant_paid",
+                  "shared_or_other"
+                ],
+                "type": "string"
+              },
+              "propertyNames": {
+                "enum": [
+                  "water",
+                  "sewer",
+                  "trash",
+                  "electricity",
+                  "gas",
+                  "internet",
+                  "cable",
+                  "lawn_care",
+                  "snow_removal",
+                  "hoa_dues"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Utilities"
         }
       },
       "required": [
@@ -8132,6 +9049,98 @@
         "idempotencyKey"
       ],
       "title": "LeasePatchRequest",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "lease.operating_note.record",
+    "title": "Record operating note",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/operating-notes",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "leaseRecordOperatingNote",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "enum": [
+            "permission",
+            "insurance",
+            "utilities",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "correctionReason": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Correctionreason"
+        },
+        "effectiveOn": {
+          "format": "date",
+          "title": "Effectiveon",
+          "type": "string"
+        },
+        "expectedLeaseRevision": {
+          "minimum": 0,
+          "title": "Expectedleaserevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Note",
+          "type": "string"
+        },
+        "sourceReference": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sourcereference"
+        },
+        "supersedesId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Supersedesid"
+        }
+      },
+      "required": [
+        "expectedLeaseRevision",
+        "idempotencyKey",
+        "category",
+        "effectiveOn",
+        "note"
+      ],
+      "title": "OperatingNoteRequest",
       "type": "object"
     }
   },
@@ -8164,6 +9173,60 @@
           "title": "Currencycode",
           "type": "string"
         },
+        "depositInterestRateBasisPoints": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Depositinterestratebasispoints"
+        },
+        "depositReturnWindowDays": {
+          "anyOf": [
+            {
+              "maximum": 365,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Depositreturnwindowdays"
+        },
+        "depositRuleReference": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Depositrulereference"
+        },
+        "endOfTermBehavior": {
+          "anyOf": [
+            {
+              "enum": [
+                "month_to_month",
+                "fixed_end",
+                "renewal_required"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Endoftermbehavior"
+        },
         "expectedLeaseRevision": {
           "minimum": 0,
           "title": "Expectedleaserevision",
@@ -8174,6 +9237,18 @@
           "minLength": 1,
           "title": "Idempotencykey",
           "type": "string"
+        },
+        "noticeClause": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Noticeclause"
         },
         "paymentDueDay": {
           "anyOf": [
@@ -8195,6 +9270,66 @@
           ],
           "title": "Paymentfrequency",
           "type": "string"
+        },
+        "prorationMethod": {
+          "anyOf": [
+            {
+              "enum": [
+                "actual_days",
+                "thirty_day_month",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Prorationmethod"
+        },
+        "recurringCharges": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amountMinor": {
+                "exclusiveMinimum": 0,
+                "title": "Amountminor",
+                "type": "integer"
+              },
+              "chargeKind": {
+                "enum": [
+                  "pet_rent",
+                  "parking",
+                  "storage",
+                  "utility",
+                  "other"
+                ],
+                "title": "Chargekind",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 100,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "prorate": {
+                "default": true,
+                "title": "Prorate",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "chargeKind",
+              "label",
+              "amountMinor"
+            ],
+            "title": "RecurringChargeRequest",
+            "type": "object"
+          },
+          "maxItems": 20,
+          "title": "Recurringcharges",
+          "type": "array"
         }
       },
       "required": [
@@ -10874,6 +12009,18 @@
           "title": "Displayname",
           "type": "string"
         },
+        "duplicateReviewToken": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Duplicatereviewtoken"
+        },
         "expectedPropertyRevision": {
           "maximum": 0,
           "minimum": 0,
@@ -11551,6 +12698,17 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "confirmed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Confirmed"
+        },
         "effectiveOn": {
           "format": "date",
           "title": "Effectiveon",
@@ -11716,6 +12874,33 @@
           "minItems": 1,
           "title": "Ownerships",
           "type": "array"
+        },
+        "scheduleAction": {
+          "anyOf": [
+            {
+              "enum": [
+                "reschedule",
+                "cancel"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scheduleaction"
+        },
+        "scheduledFrom": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scheduledfrom"
         }
       },
       "required": [

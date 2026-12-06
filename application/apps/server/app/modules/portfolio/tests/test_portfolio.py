@@ -274,7 +274,11 @@ class PortfolioTests(unittest.TestCase):
             "expectedPropertyRevision": 0,
             "idempotencyKey": str(uuid4()),
         }
-        with TestClient(create_app(config)) as client:
+        same_local_day = datetime(2026, 10, 1, 16, tzinfo=ZoneInfo("UTC"))
+        with (
+            patch.object(PortfolioService, "_instant", return_value=same_local_day),
+            TestClient(create_app(config)) as client,
+        ):
             created = client.post("/api/properties", json=payload)
             self.assertEqual(created.status_code, 201, created.text)
             original = created.json()
@@ -618,6 +622,56 @@ class PortfolioTests(unittest.TestCase):
         with self.assertRaises(PortfolioError):
             self.service.archive_party(first_owner.id, confirmed=True)
 
+    def test_retime_and_cancel_keep_neighboring_ownership_intervals_and_replay(self):
+        property = self._property([OwnershipInput("local_operator")])
+        first, last = self._party(), self._party()
+        for owner, day in ((first, "2030-01-01"), (last, "2030-03-01")):
+            inventory_command(
+                self.service,
+                "replace_ownerships",
+                property.id,
+                (OwnershipInput("client_owner", owner.id),),
+                day,
+            )
+        revision = self.service.get_property(property.id)["propertyRevision"]
+        command = dict(
+            schedule_from="2030-01-01",
+            schedule_action="reschedule",
+            confirmed=True,
+            expected_revision=revision,
+            idempotency_key=str(uuid4()),
+        )
+        owners = (OwnershipInput("client_owner", first.id),)
+        with self.assertRaises(PortfolioError):
+            self.service.replace_ownerships(property.id, owners, "2030-03-02", **command)
+        result = self.service.replace_ownerships(property.id, owners, "2030-02-01", **command)
+        self.assertEqual(
+            self.service.replace_ownerships(property.id, owners, "2030-02-01", **command),
+            result,
+        )
+        self.service.replace_ownerships(
+            property.id,
+            owners,
+            "2030-02-01",
+            schedule_from="2030-02-01",
+            schedule_action="cancel",
+            confirmed=True,
+            expected_revision=result["propertyRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        retained = self.service.unit_of_work.ownerships(property.id)
+        self.assertEqual(len([row for row in retained if row.starts_on == row.ends_on]), 2)
+        self.assertEqual(
+            next(row.ends_on for row in retained if row.owner_kind == "local_operator"),
+            "2030-03-01",
+        )
+        self.assertEqual(
+            next(row.starts_on for row in retained if row.party_id == last.id), "2030-03-01"
+        )
+        self.assertIsNotNone(self.service.archive_party(first.id, confirmed=True).archived_at)
+        with self.assertRaises(PortfolioError):
+            self.service.archive_party(last.id, confirmed=True)
+
     def test_schema_validation_rejects_changed_partial_index_predicate(self) -> None:
         with sqlite3.connect(self.workspace.paths.database) as connection:
             connection.execute("DROP INDEX property_ownerships_one_active_operator")
@@ -774,6 +828,66 @@ class PortfolioTests(unittest.TestCase):
         all_spaces = {item.id: item for item in self.service.unit_of_work.spaces(office.id)}
         self.assertEqual(all_spaces[retired.id].status, "archived")
         self.assertEqual(all_spaces[replacement.id].status, "active")
+
+    def test_property_duplicate_review_is_address_scoped_and_rechecks_candidates(self) -> None:
+        config = Path(self.temp.name) / "property-duplicates-api.json"
+        config.write_text(
+            json.dumps({"localWorkspacePath": str(self.workspace.paths.root)}), encoding="utf-8"
+        )
+        with TestClient(create_app(config)) as client:
+            payload = {
+                "expectedPropertyRevision": 0,
+                "displayName": "First building",
+                "addressLine1": "12 Main Street",
+                "addressLine2": "Suite 1",
+                "city": "Portland",
+                "countryCode": "US",
+                "region": "OR",
+                "propertyType": "condo",
+                "ownerships": [{"ownerKind": "local_operator"}],
+            }
+
+            def create(**changes):
+                return client.post(
+                    "/api/properties", json={**payload, "idempotencyKey": str(uuid4()), **changes}
+                )
+
+            first = create(duplicateReviewToken="check")
+            self.assertEqual(first.status_code, 201, first.text)
+            unrelated = create(addressLine2="Suite 2", duplicateReviewToken="check")
+            self.assertEqual(unrelated.status_code, 201, unrelated.text)
+            duplicate = {
+                "displayName": "Separate property",
+                "addressLine1": "12 MAIN  street",
+                "addressLine2": "suite 1",
+            }
+            review = create(**duplicate, duplicateReviewToken="check")
+            self.assertEqual(review.status_code, 400, review.text)
+            previous = review.json()["detail"]
+            self.assertEqual(previous["code"], "portfolio_duplicate_review")
+            self.assertEqual([item["id"] for item in previous["candidates"]], [first.json()["id"]])
+            archived = client.post(
+                f"/api/properties/{first.json()['id']}/archive",
+                json={
+                    "confirmed": True,
+                    "expectedPropertyRevision": first.json()["propertyRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(archived.status_code, 200, archived.text)
+            changed = create(**duplicate, duplicateReviewToken=previous["reviewToken"])
+            self.assertEqual(changed.status_code, 400, changed.text)
+            current = changed.json()["detail"]
+            self.assertEqual(current["candidates"][0]["status"], "archived")
+            key = str(uuid4())
+            confirmed = {
+                **duplicate,
+                "idempotencyKey": key,
+                "duplicateReviewToken": current["reviewToken"],
+            }
+            first_commit = create(**confirmed)
+            self.assertEqual(first_commit.status_code, 201, first_commit.text)
+            self.assertEqual(create(**confirmed).json(), first_commit.json())
 
     def test_space_patch_archive_and_restore_api(self) -> None:
         config = Path(self.temp.name) / "space-api-config.json"

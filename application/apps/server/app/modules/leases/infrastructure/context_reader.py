@@ -11,7 +11,27 @@ from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseTerminationCaseModel,
     LeaseTerminationProposalModel,
     LeaseTermModel,
+    LeaseTermRecurringChargeModel,
 )
+
+
+def _recurring_charges_by_term(connection: Any, term_ids: Collection[str]) -> dict[str, list[dict]]:
+    ids = set(term_ids)
+    if not ids:
+        return {}
+    grouped: dict[str, list[dict]] = {tid: [] for tid in ids}
+    rows = connection.execute(
+        LeaseTermRecurringChargeModel.__table__.select()
+        .where(LeaseTermRecurringChargeModel.lease_term_id.in_(ids))
+        .order_by(
+            LeaseTermRecurringChargeModel.lease_term_id,
+            LeaseTermRecurringChargeModel.sort_order,
+            LeaseTermRecurringChargeModel.id,
+        )
+    ).mappings()
+    for row in rows:
+        grouped[row["lease_term_id"]].append(dict(row))
+    return grouped
 
 
 class SQLiteLeaseContextReader:
@@ -96,6 +116,31 @@ class SQLiteLeaseContextReader:
         if lease is None or term is None:
             return None
         return {"lease": lease, "term": term}
+
+    def latest_term_context(self, connection: Any, lease_id: str) -> Mapping[str, object] | None:
+        lease = (
+            connection.execute(LeaseModel.__table__.select().where(LeaseModel.id == lease_id))
+            .mappings()
+            .first()
+        )
+        if lease is None:
+            return None
+        term = (
+            connection.execute(
+                LeaseTermModel.__table__.select()
+                .where(LeaseTermModel.lease_id == lease_id)
+                .order_by(LeaseTermModel.effective_on.desc(), LeaseTermModel.id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        if term is None:
+            return None
+        return {"lease": lease, "term": term}
+
+    def term_recurring_charges(self, connection: Any, term_id: str) -> list[dict[str, object]]:
+        return _recurring_charges_by_term(connection, [term_id]).get(term_id, [])
 
     def term_contexts(
         self, connection: Any, pairs: Collection[tuple[str, str]]

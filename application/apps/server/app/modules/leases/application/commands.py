@@ -9,6 +9,7 @@ LeaseCommandAction = Literal[
     "create",
     "patch",
     "replace_initial_term",
+    "record_operating_note",
     "add_participant",
     "update_participant",
     "remove_participant",

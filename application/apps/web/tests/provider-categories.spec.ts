@@ -55,7 +55,6 @@ test("Settings manages categories separately from Services, retains assignments 
   const provider = (await providerResponse.json()) as Schema["ProviderMutationResponse"];
   await page.goto(`/providers?workflow=provider.category.patch&target=${custom.id}`);
   await page.getByRole("textbox", { name: /^Display name/ }).fill("Renamed specialist");
-  await page.getByRole("checkbox", { name: "Clear description", exact: true }).uncheck();
   await page.getByRole("textbox", { name: /^Description/ }).fill("Editable directory grouping");
   await page.getByRole("spinbutton", { name: /Display order/ }).fill("0");
   await save(page, "edit provider category");
@@ -77,7 +76,7 @@ test("Settings manages categories separately from Services, retains assignments 
   );
   await page.goto(`/providers?workflow=provider.category.archive&target=${custom.id}`);
   await page.getByLabel("Reason (required)").fill("Temporarily retire grouping");
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await save(page, "archive provider category");
   await page.goto("/settings/provider-categories");
   await expect(page.getByRole("region", { name: "Archived Provider categories" })).toContainText(
@@ -96,7 +95,7 @@ test("Settings manages categories separately from Services, retains assignments 
       .getByRole("option", { name: "Renamed specialist" }),
   ).toHaveCount(0);
   await page.goto(`/providers?workflow=provider.category.restore&target=${custom.id}`);
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await save(page, "restore provider category");
   expect(
     (await catalog(request)).find((item) => item.id === custom.id)?.effectiveProviderCount,
@@ -259,4 +258,35 @@ test("category settings distinguish unavailable data from an empty catalog and a
     }),
   ).toBeVisible();
   await expect(page.getByText("No archived categories.", { exact: true })).toBeVisible();
+});
+
+test("Provider category outage keeps profile edit and filtered return usable", async ({
+  page,
+  request,
+}) => {
+  const name = `Provider independently editable ${crypto.randomUUID()}`;
+  const response = await request.post("/api/providers", {
+    data: {
+      party: { partyKind: "organization", displayName: name },
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  await page.route("**/api/provider-categories?*", (route) =>
+    route.fulfill({ status: 503, json: { detail: "Catalog temporarily unavailable" } }),
+  );
+  const directory = `/providers?q=${encodeURIComponent(name)}`;
+  await page.goto(directory);
+  const card = page.getByRole("link", { name, exact: true });
+  await card.press("Enter");
+  await page.getByRole("link", { name: /Back to Providers/ }).click();
+  await expect(page).toHaveURL(directory);
+  await expect(card).toBeFocused();
+  await card.click();
+  await page.getByRole("button", { name: "Edit provider", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Notes (optional)", exact: true })
+    .fill("Saved independently");
+  await save(page, "edit provider without catalog");
 });

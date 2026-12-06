@@ -13,6 +13,7 @@ class ContextScope:
     properties: FromClause
     references: FromClause
     party_id: str | None = None
+    direct_owner_id: str | None = None
 
 
 @dataclass(frozen=True)

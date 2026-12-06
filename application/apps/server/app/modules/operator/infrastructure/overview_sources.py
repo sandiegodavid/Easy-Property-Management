@@ -62,7 +62,12 @@ class OverviewSources:
         ):
             queries.append(select(relation.c.entity_type, relation.c.entity_id))
         refs = union_all(*queries).cte("context_references")
-        return ContextScope(properties, refs, party_id)
+        return ContextScope(
+            properties,
+            refs,
+            party_id,
+            subject.id if subject.kind == "owner" and property_links_only else None,
+        )
 
     def page(self, connection, section, subject, window, *, property_links_only=False):
         if section in {"properties", "relationships", "spaces"}:
@@ -82,13 +87,17 @@ class OverviewSources:
             references = union_all(select(scope.references), select(tasks)).cte(
                 "context_with_task_references"
             )
-            scope = ContextScope(scope.properties, references, scope.party_id)
+            scope = ContextScope(
+                scope.properties, references, scope.party_id, scope.direct_owner_id
+            )
         if section == "tasks":
             communications = self.communications.references(scope)
             references = union_all(select(scope.references), select(communications)).cte(
                 "task_context_references"
             )
-            scope = ContextScope(scope.properties, references, scope.party_id)
+            scope = ContextScope(
+                scope.properties, references, scope.party_id, scope.direct_owner_id
+            )
         if section == "leases" and subject.kind == "property":
             return self.leases.page(connection, scope, window, property_id=subject.id)
         return readers[section].page(connection, scope, window)

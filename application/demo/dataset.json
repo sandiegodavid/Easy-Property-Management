@@ -283,6 +283,14 @@
       "type": "single_family_home",
       "rentMinor": 215000,
       "tenants": ["Alex Morgan (Demo)", "Sam Patel (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "actual_days",
+        "noticeClause": "Tenant gives written notice at least 30 days before the fixed term ends if they do not intend to renew. See section 8.",
+        "endOfTermBehavior": "month_to_month",
+        "depositReturnWindowDays": 21,
+        "depositInterestRateBasisPoints": 0,
+        "depositRuleReference": "Synthetic lease section 9 — Return and interest"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic.",
       "lateFeeScenario": {
         "policy": {
@@ -295,7 +303,20 @@
         },
         "priorMonthFullWaiver": true,
         "priorMonthWaiverReason": "Courtesy full waiver after confirmed bank delay",
-        "priorMonthLeaveFeeUnpaid": true
+        "priorMonthLeaveFeeUnpaid": true,
+        "nextPolicy": {
+          "ruleBasis": "Synthetic lease addendum B — Revised late-fee policy",
+          "gracePeriodDays": 7,
+          "calculationBasis": "current_unpaid_rent",
+          "formulaKind": "percentage_once",
+          "percentageBps": 300,
+          "perPeriodMinMinor": 1500,
+          "perPeriodCapMinor": 7500,
+          "minimumUnpaidThresholdMinor": 10000,
+          "roundingMode": "floor",
+          "appliesToProratedPeriods": true,
+          "notes": "Applies from next month. Charge 3% of current unpaid rent of at least USD 100.00, with a USD 15.00 minimum and USD 75.00 cap."
+        }
       }
     },
     {
@@ -309,6 +330,28 @@
       "type": "office",
       "rentMinor": 280000,
       "tenants": ["Juniper Studio LLC (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "thirty_day_month",
+        "noticeClause": "Tenant gives written notice at least 90 days before the term ends to request an extension. See exhibit B.",
+        "endOfTermBehavior": "renewal_required",
+        "depositReturnWindowDays": 45,
+        "depositRuleReference": "Synthetic commercial lease exhibit B, section 4"
+      },
+      "recurringCharges": [
+        {
+          "chargeKind": "parking",
+          "label": "Reserved parking (2 spaces)",
+          "amountMinor": 15000,
+          "prorate": false
+        },
+        {
+          "chargeKind": "utility",
+          "label": "Common-area utility pass-through",
+          "amountMinor": 7500,
+          "prorate": true
+        }
+      ],
+      "nsfReturnedCheck": true,
       "notes": "Fictional demonstration property; all people and transactions are synthetic."
     },
     {
@@ -322,6 +365,14 @@
       "type": "townhome",
       "rentMinor": 195000,
       "tenants": ["Taylor Reed (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "actual_days",
+        "noticeClause": "Tenant gives written notice at least 45 days before a planned move-out at the end of the term. See section 8.",
+        "endOfTermBehavior": "fixed_end",
+        "depositReturnWindowDays": 30,
+        "depositInterestRateBasisPoints": 100,
+        "depositRuleReference": "Synthetic lease section 9"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic.",
       "late": true,
       "lateFeeScenario": {
@@ -357,6 +408,13 @@
       "type": "single_family_home",
       "rentMinor": 235000,
       "tenants": ["Jamie Brooks (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "none",
+        "noticeClause": "Owner and tenant confirm move-out arrangements in writing 30 days before the fixed end date. See section 10.",
+        "endOfTermBehavior": "fixed_end",
+        "depositReturnWindowDays": 14,
+        "depositRuleReference": "Synthetic lease section 11"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic.",
       "prepaid": true
     },
@@ -372,6 +430,14 @@
       "type": "condo",
       "rentMinor": 180000,
       "tenants": ["Jordan Ellis (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "none",
+        "noticeClause": "Tenant requests renewal in writing at least 60 days before the term ends. See section 5.",
+        "endOfTermBehavior": "renewal_required",
+        "depositReturnWindowDays": 14,
+        "depositInterestRateBasisPoints": 200,
+        "depositRuleReference": "Synthetic condo lease section 6"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
       "unit": "Unit 101",
       "ownerReportedCurrentRent": true
@@ -387,9 +453,15 @@
       "type": "condo",
       "rentMinor": 185000,
       "tenants": ["Casey Quinn (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "thirty_day_month",
+        "depositReturnWindowDays": 14,
+        "depositRuleReference": "Synthetic condo lease section 6"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
       "unit": "Unit 102",
-      "partialNextMonth": true
+      "partialNextMonth": true,
+      "unappliedCreditMinor": 10000
     },
     {
       "key": "o2-condo-103",
@@ -404,7 +476,12 @@
       "tenants": ["Riley Parker (Demo)"],
       "notes": "Fictional demonstration property; all people and transactions are synthetic. One independently managed condo unit in the shared Riverbend building.",
       "unit": "Unit 103",
-      "dueToday": true
+      "dueToday": true,
+      "currentMonthCredit": {
+        "category": "repair_credit",
+        "amountMinor": 15000,
+        "reason": "Slow kitchen drain inconvenience credit"
+      }
     },
     {
       "key": "o2-home",
@@ -417,6 +494,14 @@
       "type": "single_family_home",
       "rentMinor": 260000,
       "tenants": ["Avery Lane (Demo)", "Maya Chen (Demo)", "Leo Bennett (Demo)"],
+      "leaseTermClauses": {
+        "prorationMethod": "actual_days",
+        "noticeClause": "For month-to-month occupancy, the primary tenant gives written notice 30 days before the planned move-out. See section 8.",
+        "endOfTermBehavior": "month_to_month",
+        "depositReturnWindowDays": 0,
+        "depositInterestRateBasisPoints": 250,
+        "depositRuleReference": "Synthetic lease addendum A — Same-day return and interest"
+      },
       "notes": "Fictional demonstration property; all people and transactions are synthetic. Three college students share one residential lease.",
       "lateFeeScenario": {
         "policy": {

@@ -46,6 +46,50 @@ class TaskTests(unittest.TestCase):
         with self.assertRaises(TaskError):
             self.tasks.reminders(task.id, limit=101)
 
+    def test_reminder_queue_pages_anchors_and_checks_all_delete_blockers(self) -> None:
+        task = self.tasks.create({"title": "Paged reminders"})
+        first = self.tasks.add_reminder(task.id, "2020-01-01T09:00:00Z")
+        later = self.tasks.add_reminder(task.id, "2020-01-02T09:00:00Z")
+        future = self.tasks.add_reminder(task.id, "2999-01-01T09:00:00Z")
+        now = "2020-01-03T09:00:00+00:00"
+        queue = self.tasks.unit_of_work.reminder_queue
+        page = queue(now=now, limit=1)
+        self.assertEqual(page["matchingTotal"], 2)
+        self.assertEqual(page["items"][0]["id"], first.id)
+        second = queue(now=now, limit=1, after=page["nextCursor"])
+        self.assertEqual(second["items"][0]["id"], later.id)
+        self.assertIsNone(second["nextCursor"])
+
+        self.tasks.set_reminder_status(task.id, first.id, "dismissed")
+        self.tasks.set_reminder_status(task.id, later.id, "acknowledged")
+        self.tasks.set_reminder_status(task.id, future.id, "dismissed")
+        history = queue(now=now, limit=1, task_id=task.id, view="history")
+        self.assertEqual(history["matchingTotal"], 3)
+        self.assertEqual(history["items"][0]["status"], "dismissed")
+        self.assertEqual(history["deleteBlocker"], "active_reminders")
+        anchored = queue(now=now, limit=1, task_id=task.id, anchor=later.id)
+        self.assertEqual(anchored["items"][0]["id"], later.id)
+        self.assertEqual(anchored["items"][0]["status"], "acknowledged")
+        other = self.tasks.create({"title": "Other task"})
+        self.assertIsNone(queue(now=now, limit=1, task_id=other.id, anchor=later.id))
+
+    def test_task_statuses_filter_before_paging_and_history_sorts_by_outcome(self) -> None:
+        first = self.tasks.create({"title": "Oldest created"})
+        second = self.tasks.create({"title": "Second created"})
+        self.tasks.transition(second.id, "cancelled", "Cancelled first")
+        self.tasks.transition(first.id, "completed", "Completed later")
+        active = self.tasks.create({"title": "Active"})
+        page, _ = self.tasks.page(status="open,in_progress", page_size=1)
+        self.assertEqual([item.id for item in page], [active.id])
+        page, cursor = self.tasks.page(
+            status="completed,cancelled", include_voided=True, page_size=1
+        )
+        self.assertEqual([item.id for item in page], [first.id])
+        page, _ = self.tasks.page(
+            status="completed,cancelled", include_voided=True, page_size=1, cursor=cursor
+        )
+        self.assertEqual([item.id for item in page], [second.id])
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

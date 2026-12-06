@@ -25,7 +25,9 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeWaiverModel,
     PrepaidCheckModel,
     PrepaidCheckOperationModel,
+    RentExpectationAdjustmentModel,
     RentExpectationModel,
+    RentCoverageExtensionModel,
     RentExpectationTimelinessReviewModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
@@ -53,7 +55,9 @@ MODELS = (
     FinanceCommandRevisionModel,
     FinanceCommandOperationModel,
     RentExpectationModel,
+    RentCoverageExtensionModel,
     RentExpectationTimelinessReviewModel,
+    RentExpectationAdjustmentModel,
     RentReceiptModel,
     RentReceiptAllocationModel,
     PrepaidCheckModel,
@@ -197,6 +201,7 @@ def validate_finance_data(connection):
     validate_category_commands(connection)
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
         raise MigrationSchemaError("Workspace contains broken foreign-key references.")
+    _validate_rent_coverage_extensions(connection)
     for receipt in connection.execute(
         text(
             "SELECT payment_method_kind, payment_method_label, masked_reference, other_payment_method_note FROM rent_receipts"
@@ -238,7 +243,9 @@ def validate_finance_data(connection):
     checks = (
         """SELECT 1 FROM prepaid_checks item JOIN rent_expectations expectation ON expectation.id = item.expectation_id
             WHERE item.lease_id != expectation.lease_id OR item.amount_minor != expectation.expected_amount_minor
-               OR item.currency_code != expectation.currency_code OR expectation.is_prorated != 0 LIMIT 1""",
+               OR item.currency_code != expectation.currency_code OR expectation.is_prorated != 0
+               OR expectation.occurrence_starts_on != expectation.period_starts_on
+               OR expectation.occurrence_ends_on != expectation.period_ends_on LIMIT 1""",
         """SELECT 1 FROM prepaid_checks item
             WHERE item.status = 'scheduled' AND (
                 EXISTS (SELECT 1 FROM rent_expectations expectation WHERE expectation.id = item.expectation_id AND expectation.voided_at IS NOT NULL)
@@ -471,6 +478,33 @@ def validate_finance_data(connection):
             raise MigrationSchemaError("FIN-007 reminder scheduling is incompatible.") from None
         if due_date != reminder["check_dated_on"]:
             raise MigrationSchemaError("FIN-007 reminder scheduling is incompatible.")
+
+
+def _validate_rent_coverage_extensions(connection):
+    invalid = connection.exec_driver_sql("""
+        WITH pieces AS (
+            SELECT extension.*, expectation.occurrence_ends_on,
+                   lag(extension.period_ends_on, 1, expectation.period_ends_on)
+                     OVER (PARTITION BY expectation.id ORDER BY extension.period_starts_on) AS previous_end
+            FROM rent_coverage_extensions extension
+            JOIN rent_expectations expectation ON expectation.id = extension.expectation_id
+        )
+        SELECT 1 FROM pieces
+        WHERE occurrence_ends_on IS NULL OR period_ends_on > occurrence_ends_on
+           OR date(previous_end, '+1 day') IS NOT period_starts_on
+           OR NOT EXISTS (
+               SELECT 1 FROM audit_events event
+               WHERE event.entity_type = 'rent_coverage_extension'
+                 AND event.entity_id = pieces.id AND event.action = 'created'
+                 AND json_extract(event.after_snapshot, '$.expectationId') = pieces.expectation_id
+                 AND json_extract(event.after_snapshot, '$.periodStartsOn') = pieces.period_starts_on
+                 AND json_extract(event.after_snapshot, '$.periodEndsOn') = pieces.period_ends_on
+                 AND json_extract(event.after_snapshot, '$.createdAt') = pieces.created_at
+           )
+        LIMIT 1
+    """).first()
+    if invalid:
+        raise MigrationSchemaError("Rent coverage extensions differ from their recorded history.")
 
 
 def _validate_late_fee_data(connection):

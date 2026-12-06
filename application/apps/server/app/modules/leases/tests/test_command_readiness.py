@@ -255,6 +255,7 @@ def test_lease_recovery_forms_are_registered_with_source_owned_bindings():
         "lease.create",
         "lease.patch",
         "lease.term.replace",
+        "lease.operating_note.record",
         "lease.participant.add",
         "lease.participant.update",
         "lease.participant.remove",

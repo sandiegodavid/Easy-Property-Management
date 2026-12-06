@@ -4,6 +4,8 @@ Status: Implemented (Slices 1–4 complete; 2026-11-30)
 Date: 2026-11-30
 Owning specs: [operator-experience.md](../ui/operator-experience.md), [frontend-architecture.md](../ui/frontend-architecture.md)
 
+The [Task workflow audit follow-up](task-workflow-audit-follow-up.md) and its [delivery checkpoint](task-workflow-checkpoint.md) describe the current status filters, reminder pages, and recoverable actions. The original layout proposal and initial checkpoint below are retained for context.
+
 ## 1. Problem Statement
 
 The backend Tasks module already supports a full operator task lifecycle (create, edit, start, complete with outcome note, cancel, reopen, delete, waiting/follow-up tracking, reminders with snooze/dismiss, and typed links to properties, leases, issues, owners, and tenants). However, the current operator UI makes tasks hard to find, awkward to create, and cluttered to triage:

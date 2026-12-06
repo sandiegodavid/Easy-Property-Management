@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -69,44 +69,19 @@ export function ContactValue({
 function ContactRow({
   contact,
   partyId,
-  partyRevision,
   archivedParty,
   linkContact = false,
 }: {
   contact: Contact;
   partyId: string;
-  partyRevision: number;
   archivedParty: boolean;
   linkContact?: boolean;
 }) {
   const { scope } = useWorkspace();
-  const queryClient = useQueryClient();
-  const makePrimary = useMutation({
-    mutationFn: async () =>
-      readResult(
-        await api.PATCH("/api/parties/{party_id}/contact-methods/{method_id}", {
-          params: { path: { party_id: partyId, method_id: contact.id } },
-          body: {
-            methodKind: contact.methodKind,
-            value: contact.displayValue,
-            extension: contact.extension ?? null,
-            label: contact.label ?? null,
-            isPrimary: true,
-            expectedRevision: partyRevision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-        }),
-      ),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: scope.key("identity-record", partyId) });
-      await queryClient.invalidateQueries({ queryKey: scope.key("owner-identity", partyId) });
-      await queryClient.invalidateQueries({ queryKey: scope.key("tenant-record", partyId) });
-    },
-  });
   return (
     <li className="person-contact-row">
       <ContactValue contact={contact} linkContact={linkContact} />
-      {!archivedParty && (
+      {scope.canWrite && !archivedParty && (
         <div className="person-contact-actions">
           <CommandLinks
             target={partyId}
@@ -125,16 +100,16 @@ function ContactRow({
               "party.contact.restore": "Restore",
             }}
           />
-          {scope.canWrite && contact.status === "active" && !contact.isPrimary && (
-            <button
-              type="button"
-              disabled={makePrimary.isPending}
-              onClick={() => makePrimary.mutate()}
+          {contact.status === "active" && !contact.isPrimary && (
+            <Link
+              className="button-link"
+              id={`primary-contact-${contact.id}`}
+              data-restore-record-focus
+              to={`${workflowUrl("party.contact.update", partyId, contact.id)}&setPrimary=true`}
             >
-              {makePrimary.isPending ? "Updating…" : "Make primary"}
-            </button>
+              Make primary
+            </Link>
           )}
-          {makePrimary.error && <p role="alert">{makePrimary.error.message}</p>}
         </div>
       )}
     </li>
@@ -152,13 +127,14 @@ export function ContactList({
   allowEditName?: boolean;
   linkContacts?: boolean;
 }) {
+  const { scope } = useWorkspace();
   const active = party.contactMethods?.filter((contact) => contact.status === "active") ?? [];
   const archived = party.contactMethods?.filter((contact) => contact.status === "archived") ?? [];
   return (
     <section className="person-detail-panel" aria-label="Contact details">
       <header className="person-detail-section-heading">
         <h3>Contact details</h3>
-        {(allowAdd || allowEditName) && !party.archivedAt && (
+        {scope.canWrite && (allowAdd || allowEditName) && !party.archivedAt && (
           <CommandLinks
             target={party.id}
             keys={[
@@ -182,7 +158,6 @@ export function ContactList({
               key={contact.id}
               contact={contact}
               partyId={party.id}
-              partyRevision={party.revision}
               archivedParty={!!party.archivedAt}
               linkContact={linkContacts}
             />
@@ -200,7 +175,6 @@ export function ContactList({
                 key={contact.id}
                 contact={contact}
                 partyId={party.id}
-                partyRevision={party.revision}
                 archivedParty={!!party.archivedAt}
               />
             ))}

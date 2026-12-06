@@ -5,6 +5,7 @@ import { api } from "@epm/contracts";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { useDefaultTimeZone } from "../shared/form-time-zone";
+import { formatDate, formatUsd } from "../shared/presentation";
 import { formatHomeTime } from "../shared/home-time";
 import { TimeZoneSelect, ZonedDateTimeInput } from "../shared/zoned-date-time";
 import { readResult } from "./reads";
@@ -41,6 +42,10 @@ const LINK_GROUPS = {
   owners: "Owner",
   spaces: "Rental unit",
   intake_sources: "Retained source",
+  rent_periods: "Rent period",
+  rent_receipts: "Rent receipt",
+  renewal_options: "Renewal option",
+  tasks: "Task",
 } as const;
 
 type LinkGroupKey = keyof typeof LINK_GROUPS;
@@ -179,6 +184,9 @@ function AddRelatedRecordPicker({
   const { scope } = useWorkspace();
   const id = useId();
   const [group, setGroup] = useState<LinkGroupKey>("properties");
+  const [selectedLease, setSelectedLease] = useState("");
+  const leaseScoped =
+    group === "renewal_options" || group === "rent_periods" || group === "rent_receipts";
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -187,98 +195,223 @@ function AddRelatedRecordPicker({
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const preloaded = useQuery({
-    queryKey: scope.key("comm-link-preload", group),
-    enabled: group !== "spaces",
+  const linkedLeases = useInfiniteQuery({
+    queryKey: scope.key("comm-related-leases"),
+    enabled: leaseScoped,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
+      readResult(
+        await api.GET("/api/leases/directory", {
+          signal,
+          params: { query: { limit: 50, cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+  const preloaded = useInfiniteQuery({
+    queryKey: scope.key("comm-link-preload", group, selectedLease),
+    enabled: group !== "spaces" && (!leaseScoped || !!selectedLease),
+    initialPageParam: undefined as string | undefined,
     queryFn: async ({
       signal,
-    }): Promise<{ entityType: string; entityId: string; label: string }[]> => {
+      pageParam,
+    }): Promise<{
+      items: { entityType: string; entityId: string; label: string }[];
+      nextCursor?: string | null;
+    }> => {
       switch (group) {
         case "properties": {
           const res = readResult(
-            await api.GET("/api/properties", { signal, params: { query: { pageSize: 100 } } }),
+            await api.GET("/api/properties", {
+              signal,
+              params: { query: { pageSize: 50, cursor: pageParam } },
+            }),
           );
-          return res.items.map((item) => ({
-            entityType: "property",
-            entityId: item.id,
-            label: item.displayName,
-          }));
+          return {
+            items: res.items.map((item) => ({
+              entityType: "property",
+              entityId: item.id,
+              label: item.displayName,
+            })),
+            nextCursor: res.nextCursor,
+          };
         }
         case "leases": {
           const res = readResult(
-            await api.GET("/api/leases/directory", { signal, params: { query: { limit: 100 } } }),
+            await api.GET("/api/leases/directory", {
+              signal,
+              params: { query: { limit: 50, cursor: pageParam } },
+            }),
           );
-          return res.items.map((item) => ({
-            entityType: "lease",
-            entityId: item.id,
-            label: `${item.propertyName ?? "Property"}${item.rentalName ? ` · ${item.rentalName}` : ""}`,
-          }));
+          return {
+            items: res.items.map((item) => ({
+              entityType: "lease",
+              entityId: item.id,
+              label: `${item.propertyName ?? "Property"}${item.rentalName ? ` · ${item.rentalName}` : ""}`,
+            })),
+            nextCursor: res.nextCursor,
+          };
         }
         case "maintenance": {
           const res = readResult(
             await api.GET("/api/maintenance-issues", {
               signal,
-              params: { query: { pageSize: 100 } },
+              params: { query: { pageSize: 50, cursor: pageParam } },
             }),
           );
-          return res.items.map((item) => ({
-            entityType: "maintenance_issue",
-            entityId: item.id,
-            label: `${item.summary} (${item.property.displayName})`,
-          }));
+          return {
+            items: res.items.map((item) => ({
+              entityType: "maintenance_issue",
+              entityId: item.id,
+              label: `${item.summary} (${item.property.displayName})`,
+            })),
+            nextCursor: res.nextCursor,
+          };
         }
         case "owner_concerns": {
           const res = readResult(
             await api.GET("/api/owner-concerns", {
               signal,
-              params: { query: { pageSize: 100 } },
+              params: { query: { pageSize: 50, cursor: pageParam } },
             }),
           );
-          return res.items
-            .filter((item) => item.status === "open" || item.status === "in_progress")
-            .map((item) => ({
-              entityType: "owner_concern",
-              entityId: item.id,
-              label: `${item.summary} (${item.propertyDisplayNameSnapshot})`,
-            }));
+          return {
+            items: res.items
+              .filter((item) => item.status === "open" || item.status === "in_progress")
+              .map((item) => ({
+                entityType: "owner_concern",
+                entityId: item.id,
+                label: `${item.summary} (${item.propertyDisplayNameSnapshot})`,
+              })),
+            nextCursor: res.nextCursor,
+          };
         }
         case "tenants": {
           const res = readResult(
             await api.GET("/api/operator/tenants", { signal, params: { query: { limit: 50 } } }),
           );
-          return (res.groups.tenants.items ?? []).map((item) => ({
-            entityType: "party",
-            entityId: item.target.entityId,
-            label: item.label,
-          }));
+          return {
+            items: (res.groups.tenants.items ?? []).map((item) => ({
+              entityType: "party",
+              entityId: item.target.entityId,
+              label: item.label,
+            })),
+          };
         }
         case "owners": {
           const res = readResult(
-            await api.GET("/api/operator/owners", { signal, params: { query: { limit: 100 } } }),
+            await api.GET("/api/operator/owners", {
+              signal,
+              params: { query: { limit: 50, cursor: pageParam } },
+            }),
           );
-          return res.items.map((item) => ({
-            entityType: "party",
-            entityId: item.partyId,
-            label: item.displayName,
-          }));
+          return {
+            items: res.items.map((item) => ({
+              entityType: "party",
+              entityId: item.partyId,
+              label: item.displayName,
+            })),
+            nextCursor: res.nextCursor,
+          };
+        }
+        case "tasks": {
+          const result = readResult(
+            await api.GET("/api/tasks", {
+              signal,
+              params: { query: { pageSize: 50, cursor: pageParam } },
+            }),
+          );
+          return {
+            items: result.items.map((item) => ({
+              entityType: "task",
+              entityId: item.id,
+              label: item.title,
+            })),
+            nextCursor: result.nextCursor,
+          };
+        }
+        case "rent_periods": {
+          const result = readResult(
+            await api.GET("/api/rent-expectations", {
+              signal,
+              params: {
+                query: {
+                  pageSize: 50,
+                  cursor: pageParam,
+                  newestFirst: true,
+                  leaseId: selectedLease,
+                },
+              },
+            }),
+          );
+          return {
+            items: result.items.map((item) => ({
+              entityType: "rent_expectation",
+              entityId: item.id,
+              label: `${formatDate(item.periodStartsOn)} – ${formatDate(item.periodEndsOn)}`,
+            })),
+            nextCursor: result.nextCursor,
+          };
+        }
+        case "rent_receipts": {
+          const result = readResult(
+            await api.GET("/api/rent-receipts", {
+              signal,
+              params: {
+                query: {
+                  pageSize: 50,
+                  cursor: pageParam,
+                  newestFirst: true,
+                  leaseId: selectedLease,
+                },
+              },
+            }),
+          );
+          return {
+            items: result.items.map((item) => ({
+              entityType: "rent_receipt",
+              entityId: item.id,
+              label: `${formatDate(item.receivedOn)} · ${formatUsd(item.amountMinor / 100)}`,
+            })),
+            nextCursor: result.nextCursor,
+          };
+        }
+        case "renewal_options": {
+          const result = readResult(
+            await api.GET("/api/leases/{lease_id}", {
+              signal,
+              params: { path: { lease_id: selectedLease } },
+            }),
+          );
+          return {
+            items: result.renewalOptions.map((item) => ({
+              entityType: "renewal_option",
+              entityId: item.id,
+              label: `Renewal from ${formatDate(item.proposedStartsOn)}`,
+            })),
+          };
         }
         case "intake_sources": {
           const res = readResult(
             await api.GET("/api/intake/sources", {
               signal,
-              params: { query: { limit: 100, technicalStatus: "ready" } },
+              params: { query: { limit: 50, cursor: pageParam, technicalStatus: "ready" } },
             }),
           );
-          return res.items.map((item) => ({
-            entityType: "intake_source",
-            entityId: item.sourceId,
-            label: `${item.sourceKind.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())} · ${formatHomeTime(item.occurredAtUtc)}`,
-          }));
+          return {
+            items: res.items.map((item) => ({
+              entityType: "intake_source",
+              entityId: item.sourceId,
+              label: `${item.sourceKind.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase())} · ${formatHomeTime(item.occurredAtUtc)}`,
+            })),
+            nextCursor: res.nextCursor,
+          };
         }
         default:
-          return [];
+          return { items: [] };
       }
     },
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 
   const spaceSearch = useQuery({
@@ -293,6 +426,7 @@ function AddRelatedRecordPicker({
       ),
   });
 
+  const options = preloaded.data?.pages.flatMap((page) => page.items) ?? [];
   const isLinked = (entityType: string, entityId: string) =>
     existing.some((item) => item.entityType === entityType && item.entityId === entityId);
 
@@ -318,6 +452,34 @@ function AddRelatedRecordPicker({
             ))}
           </select>
         </label>
+        {leaseScoped && (
+          <label>
+            Lease for related record
+            <select
+              value={selectedLease}
+              onChange={(event) => setSelectedLease(event.target.value)}
+              disabled={disabled}
+            >
+              <option value="">Choose a lease</option>
+              {linkedLeases.data?.pages
+                .flatMap((page) => page.items)
+                .map((lease) => (
+                  <option key={lease.id} value={lease.id}>
+                    {lease.propertyName} · {lease.rentalName} · {formatDate(lease.contractStartsOn)}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        {leaseScoped && linkedLeases.hasNextPage && (
+          <button
+            type="button"
+            disabled={disabled || linkedLeases.isFetchingNextPage}
+            onClick={() => void linkedLeases.fetchNextPage()}
+          >
+            Load more leases
+          </button>
+        )}
         {group === "spaces" ? (
           <label htmlFor={`${id}-space`}>
             Find rental unit
@@ -338,7 +500,7 @@ function AddRelatedRecordPicker({
               disabled={disabled || preloaded.isPending}
               value=""
               onChange={(event) => {
-                const chosen = preloaded.data?.find((item) => item.entityId === event.target.value);
+                const chosen = options.find((item) => item.entityId === event.target.value);
                 if (chosen && !isLinked(chosen.entityType, chosen.entityId)) {
                   onAdd({ entityType: chosen.entityType, entityId: chosen.entityId });
                 }
@@ -349,7 +511,7 @@ function AddRelatedRecordPicker({
                   ? `Loading ${LINK_GROUPS[group].toLowerCase()}s…`
                   : `Choose a ${LINK_GROUPS[group].toLowerCase()} to link`}
               </option>
-              {(preloaded.data ?? [])
+              {options
                 .filter((item) => !isLinked(item.entityType, item.entityId))
                 .map((item) => (
                   <option key={item.entityId} value={item.entityId}>
@@ -360,6 +522,15 @@ function AddRelatedRecordPicker({
           </label>
         )}
       </div>
+      {preloaded.hasNextPage && (
+        <button
+          type="button"
+          disabled={disabled || preloaded.isFetchingNextPage}
+          onClick={() => void preloaded.fetchNextPage()}
+        >
+          Load more related records
+        </button>
+      )}
       {group === "spaces" && spaceSearch.data?.groups.spaces.items && (
         <div className="comm-search-hits">
           {spaceSearch.data.groups.spaces.items.map((hit) => (
@@ -600,27 +771,6 @@ export function CommunicationFields({
             />
           </label>
         </div>
-        <div className="workflow-field">
-          <ZonedDateTimeInput
-            label="Occurred at"
-            required
-            value={scalar(values.occurredAtUtc)}
-            timeZone={occurredZone}
-            disabled={disabled}
-            onChange={(next) =>
-              onChange({ ...values, occurredAtUtc: next, occurredTimezone: occurredZone })
-            }
-          />
-          <details className="task-exact-time-details">
-            <summary>Time zone ({occurredZone})</summary>
-            <TimeZoneSelect
-              label="Occurred time zone"
-              value={occurredZone}
-              disabled={disabled}
-              onChange={(next) => onChange({ ...values, occurredTimezone: next })}
-            />
-          </details>
-        </div>
         {isCreate && (
           <fieldset className="appointment-outcome-toggle">
             <legend>Save mode</legend>
@@ -640,7 +790,7 @@ export function CommunicationFields({
                 name="communicationSaveMode"
                 checked={values.record !== true}
                 disabled={disabled}
-                onChange={() => onChange({ ...values, record: false })}
+                onChange={() => onChange({ ...values, record: false, followUp: undefined })}
               />
               Save as draft
             </label>
@@ -831,6 +981,9 @@ export function CommunicationFields({
                   Cancel
                 </button>
               </div>
+              <p className="field-hint">
+                The new contact profile is saved even if you leave this conversation unfinished.
+              </p>
               {createParty.error && <p role="alert">{createParty.error.message}</p>}
             </div>
           )}
@@ -864,7 +1017,10 @@ export function CommunicationFields({
         />
       </section>
 
-      {hasFollowUpSchema && (
+      {isCreate && values.record !== true && (
+        <p className="field-hint">You can add a follow-up task when you record this draft.</p>
+      )}
+      {hasFollowUpSchema && (!isCreate || values.record === true) && (
         <section className="tidy-form-section" aria-label="Follow-up task">
           <label className="observation-edit-checkbox">
             <input

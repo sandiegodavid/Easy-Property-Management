@@ -194,7 +194,7 @@ export function ExpenseFilters() {
       </label>
       <MoneyPropertySelect
         value={propertyId}
-        searchable
+        loadAll
         onSelect={(value) => {
           const next = new URLSearchParams(params);
           for (const key of ["propertyId", "spaceId", "leaseId", "cursor"]) next.delete(key);

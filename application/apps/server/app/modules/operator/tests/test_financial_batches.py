@@ -26,6 +26,7 @@ from app.modules.finance.domain.expense_models import (
     RefundCreateCommand,
 )
 from app.modules.finance.domain.models import (
+    FinanceConflictError,
     VoidCommand,
     SynchronizeExpectationsCommand,
     ReceiptAllocationCommand,
@@ -581,6 +582,112 @@ def test_deposit_children_deleted_sources_and_draft_patches_recover():
         assert_receipts(service.unit_of_work.engine, "deposit")
         validate_latest_schema(fixture.workspace.paths.database)
     finally:
+        fixture.doCleanups()
+
+
+def test_deposit_replacement_copy_is_atomic_replayable_and_restorable():
+    fixture = consumer_fixtures.DepositCommandTests()
+    fixture.setUp()
+    service = fixture.deposits
+    support = support_for(fixture, service)
+    try:
+        original = fixture.settlement
+        account_id = fixture.account["id"]
+        deduction = service.add_deduction(
+            original["id"],
+            DeductionCommand("damage", "1.00", "Wall repair", "Inspected damage"),
+            expected_revision=2,
+            idempotency_key=str(uuid4()),
+        )
+        credit = service.add_credit(
+            original["id"],
+            CreditCommand("other", "1.00", "Adjustment"),
+            expected_revision=3,
+            idempotency_key=str(uuid4()),
+        )
+        proof = Path(fixture.temp.name) / "repair.txt"
+        proof.write_bytes(b"repair receipt")
+        stored = fixture.files.add(
+            proof,
+            proof.name,
+            "text/plain",
+            entity_type="security_deposit_deduction",
+            entity_id=deduction["id"],
+            purpose="supporting_document",
+        )
+        original_link = fixture.files.get(stored.id).links[0]["id"]
+        today = datetime.now(UTC).date()
+        expectations = fixture.finance.synchronize(
+            fixture.lease["id"],
+            SynchronizeExpectationsCommand(
+                fixture.lease["terms"][0]["id"],
+                (today + timedelta(days=60)).isoformat(),
+                today.replace(day=1).isoformat(),
+            ),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        source = service.add_deduction_source(
+            deduction["id"],
+            "rent_expectation",
+            expectations["items"][0]["id"],
+            expected_revision=4,
+            idempotency_key=str(uuid4()),
+        )
+        service.void_settlement(
+            original["id"],
+            VoidCommand(True, "Prepare a corrected settlement"),
+            expected_revision=5,
+            idempotency_key=str(uuid4()),
+        )
+        command = replace(fixture.settlement_command, replaces_settlement_id=original["id"])
+        with pytest.raises(FinanceConflictError, match="selected evidence"):
+            service.create_settlement(
+                account_id,
+                replace(
+                    command,
+                    copy_deduction_ids=(deduction["id"],),
+                    copy_file_link_ids=(str(uuid4()),),
+                ),
+                expected_revision=6,
+                idempotency_key=str(uuid4()),
+            )
+        assert service.revision(account_id) == 6
+        assert service.account(account_id)["settlementId"] is None
+        key = str(uuid4())
+        prepared = replace(
+            command,
+            copy_deduction_ids=(deduction["id"],),
+            copy_credit_ids=(credit["id"],),
+            copy_source_ids=(source["id"],),
+            copy_file_link_ids=(original_link,),
+        )
+        replacement = service.create_settlement(
+            account_id, prepared, expected_revision=6, idempotency_key=key
+        )
+        assert (
+            service.create_settlement(
+                account_id, prepared, expected_revision=6, idempotency_key=key
+            )
+            == replacement
+        )
+        assert service.revision(account_id) == 7
+        assert replacement["status"] == "draft"
+        assert replacement["credits"][0]["id"] != credit["id"]
+        assert replacement["deductions"][0]["id"] != deduction["id"]
+        copied_source = replacement["deductions"][0]["sources"][0]
+        assert copied_source["id"] != source["id"]
+        assert copied_source["sourceId"] == source["sourceId"]
+        copied = replacement["deductions"][0]["evidence"][0]
+        assert copied["fileId"] == stored.id
+        assert copied["linkId"] != original_link
+        assert (
+            service.settlement(original["id"])["deductions"][0]["evidence"][0]["linkId"]
+            == original_link
+        )
+        assert_recovery_archive(fixture, service, support, "deposit")
+    finally:
+        support.unit_of_work.engine.dispose()
         fixture.doCleanups()
 
 

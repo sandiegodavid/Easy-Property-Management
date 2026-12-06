@@ -1,3 +1,4 @@
+import { prorationLabels } from "./lease-fields";
 import { useState } from "react";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -6,8 +7,76 @@ import { readResult } from "./reads";
 import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { formatDate, formatUsd } from "../shared/presentation";
+import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 
 type Preview = components["schemas"]["SchedulePreviewResponse"];
+type ScheduleBlocker = components["schemas"]["ScheduleBlocker"];
+
+function RentScheduleBlocker({ blocker, leaseId }: { blocker: ScheduleBlocker; leaseId: string }) {
+  const displayRange = (period: { periodStartsOn: string; periodEndsOn: string }) =>
+    `${formatDate(period.periodStartsOn)} – ${formatDate(period.periodEndsOn)}`;
+  return (
+    <section aria-label="Affected rent records" className="record-detail-panel">
+      <h4>Review before synchronizing</h4>
+      <dl className="workflow-facts">
+        <div>
+          <dt>Approved rent through</dt>
+          <dd>
+            {blocker.approvedResponsibilityEndsOn
+              ? formatDate(blocker.approvedResponsibilityEndsOn)
+              : "No fixed date"}
+          </dd>
+        </div>
+        <div>
+          <dt>Proposed rent through</dt>
+          <dd>
+            {blocker.proposedResponsibilityEndsOn
+              ? formatDate(blocker.proposedResponsibilityEndsOn)
+              : "No fixed date"}
+          </dd>
+        </div>
+        {blocker.proposedPeriod && (
+          <div>
+            <dt>Proposed rent period</dt>
+            <dd>{displayRange(blocker.proposedPeriod)}</dd>
+          </div>
+        )}
+        {blocker.confirmedScheduleAnchorOn && (
+          <div>
+            <dt>Confirmed billing cycle start</dt>
+            <dd>{formatDate(blocker.confirmedScheduleAnchorOn)}</dd>
+          </div>
+        )}
+      </dl>
+      {blocker.affectedRecords.length > 0 && (
+        <ul>
+          {blocker.affectedRecords.map((row) => (
+            <li key={`${row.expectationId}:${row.periodStartsOn}`}>
+              <Link to={`/money?record=expectation&id=${row.expectationId}`}>
+                {row.kind === "coverage_extension" ? "Coverage" : "Rent charge"} {displayRange(row)}
+              </Link>
+              {row.lifecycleStatus === "voided" && " · Voided"}
+              {row.kind === "charge" && ` · Received ${formatUsd(cents(row.receivedAmountMinor))}`}
+              {row.prepaidCheck && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <Link to={`/money?record=check&id=${row.prepaidCheck.id}`}>
+                    View prepaid check
+                  </Link>{" "}
+                  ({row.prepaidCheck.status}, {formatDate(row.prepaidCheck.checkDatedOn)})
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {blocker.affectedRecordCount > blocker.affectedRecords.length && (
+        <Link to={`/money?tab=rent&leaseId=${leaseId}`}>View all lease rent periods</Link>
+      )}
+    </section>
+  );
+}
 function scheduleRequest(values: Record<string, unknown>) {
   return {
     leaseTermId: scalar(values.leaseTermId, ""),
@@ -61,10 +130,22 @@ function ScheduleChargeTable({ items, caption }: { items: Preview["items"]; capt
               <td>{formatDate(item.dueOn)}</td>
               <td>
                 {formatUsd(cents(item.expectedAmountMinor))}
+                {item.isPartialPeriod && !item.isProrated && <p>Partial period charged in full</p>}
+                {item.isPartialPeriod &&
+                  item.prorationMethod === "thirty_day_month" &&
+                  item.prorationNumeratorDays === 30 && (
+                    <p>30-day cap reached. Full rent applies to this partial period.</p>
+                  )}
                 {item.isProrated && (
                   <details>
                     <summary>Prorated</summary>
                     {item.prorationNumeratorDays} of {item.prorationDenominatorDays} days
+                    {item.occurrenceStartsOn && item.occurrenceEndsOn && (
+                      <p>
+                        Billing period {formatDate(item.occurrenceStartsOn)} –{" "}
+                        {formatDate(item.occurrenceEndsOn)}
+                      </p>
+                    )}
                   </details>
                 )}
               </td>
@@ -92,6 +173,7 @@ export function RentScheduleContext({
 }) {
   const [preview, setPreview] = useState<{ key: string; data: Preview }>();
   const [error, setError] = useState<string>();
+  const [blocker, setBlocker] = useState<{ key: string; data: ScheduleBlocker }>();
   const [loading, setLoading] = useState(false);
   const [confirmed, setConfirmed] = useState<string>();
   const key = scheduleKey(values);
@@ -99,7 +181,6 @@ export function RentScheduleContext({
   const term = (Array.isArray(lease.terms) ? lease.terms : [])
     .map(record)
     .find((term) => term.id === values.leaseTermId);
-  const suggestion = term && rentScheduleSuggestedAnchor(term);
   return (
     <section className="tidy-form-section" aria-label="Rent schedule preview">
       <h3>Review the rent schedule</h3>
@@ -113,18 +194,6 @@ export function RentScheduleContext({
           labels={{ endsOn: "Lease end date" }}
         />
       )}
-      {suggestion && !values.scheduleAnchorOn && (
-        <p>
-          Suggested billing cycle start: {formatDate(suggestion)}{" "}
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => onChange({ ...values, scheduleAnchorOn: suggestion })}
-          >
-            Use suggested date
-          </button>
-        </p>
-      )}
       {Boolean(values.responsibilityEndsOnOverride) && (
         <p>Confirm the change to the rent end date and enter a reason.</p>
       )}
@@ -135,15 +204,23 @@ export function RentScheduleContext({
           void (async () => {
             setLoading(true);
             setError(undefined);
+            setPreview(undefined);
+            setBlocker(undefined);
             onConfirm(undefined);
             setConfirmed(undefined);
             try {
-              const data = readResult(
-                await api.POST("/api/leases/{lease_id}/rent-expectations/preview", {
-                  params: { path: { lease_id: leaseId } },
-                  body: scheduleRequest(values),
-                }),
+              const result = await api.POST("/api/leases/{lease_id}/rent-expectations/preview", {
+                params: { path: { lease_id: leaseId } },
+                body: scheduleRequest(values),
+              });
+              const detail =
+                result.error && "detail" in result.error ? result.error.detail : undefined;
+              setBlocker(
+                detail && "scheduleBlocker" in detail && detail.scheduleBlocker
+                  ? { key, data: detail.scheduleBlocker }
+                  : undefined,
               );
+              const data = readResult(result);
               if (data.rentLedgerRevision !== values.expectedRevision)
                 throw new Error(
                   "The rent ledger changed. Review the current source before confirming.",
@@ -161,9 +238,17 @@ export function RentScheduleContext({
       </button>
       {loading && <p role="status">Loading rent schedule…</p>}
       {error && <p role="alert">{error}</p>}
+      {blocker?.key === key && <RentScheduleBlocker blocker={blocker.data} leaseId={leaseId} />}
       {!current && <p>Preview the rent schedule, then confirm it before saving.</p>}
       {current && (
         <>
+          <p>Proration method: {prorationLabels[current.prorationMethod]}</p>
+          {current.coverageExtensions?.map((item) => (
+            <p key={item.id}>
+              {formatDate(item.periodStartsOn)} – {formatDate(item.periodEndsOn)} · Coverage only,
+              no new charge
+            </p>
+          ))}
           <MoneyFacts
             value={current}
             fields={[
@@ -192,6 +277,12 @@ export function RentScheduleContext({
               disabled={locked}
               checked={confirmed === key}
               onChange={(event) => {
+                onChange({
+                  ...values,
+                  scheduleReviewFingerprint: event.target.checked
+                    ? current.scheduleReviewFingerprint
+                    : undefined,
+                });
                 setConfirmed(event.target.checked ? key : undefined);
                 onConfirm(event.target.checked ? key : undefined);
               }}

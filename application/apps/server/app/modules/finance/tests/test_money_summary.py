@@ -86,6 +86,9 @@ from app.modules.portfolio.application.service import (
 )
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
 from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
+from app.modules.portfolio.application.owner_read_ports import PortfolioSubject
+from app.modules.portfolio.infrastructure.owner_context_reader import SQLiteOwnerContextReader
+from app.modules.parties.infrastructure.identity_relations import SQLitePartyIdentityRelations
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
 from app.modules.portfolio.infrastructure.unit_of_work import (
     SQLitePortfolioUnitOfWork,
@@ -1123,6 +1126,40 @@ class MoneySummaryTests(unittest.TestCase):
         )
         with self.assertRaises(MoneyViewChanged):
             self.reader.sources(replace(query, cursor=first.next_cursor), Metric.REMAINDER)
+
+    def test_owner_money_sources_follow_current_ownership_and_invalidate_at_local_midnight(self):
+        self.record_sources(False)
+        owner = self.portfolio.create_party(PartyCreateCommand("individual", "Reporting owner"))
+        inventory_command(
+            self.portfolio,
+            "replace_ownerships",
+            self.property_id,
+            (OwnershipInput("client_owner", party_id=owner.id),),
+            "2026-10-06",
+        )
+        inventory_command(
+            self.portfolio,
+            "replace_ownerships",
+            self.property_id,
+            (OwnershipInput("local_operator"),),
+            "2026-10-07",
+        )
+        owners = SQLiteOwnerContextReader(SQLitePartyIdentityRelations())
+        self.reader.unit_of_work.owner_scope = lambda connection, owner_id, instant: (
+            owners.property_scope(connection, PortfolioSubject("owner", owner_id), as_of=instant)
+        )
+        query = replace(self.query, owner_id=owner.id, page_size=1)
+        first = self.reader.sources(query, Metric.REMAINDER)
+        self.assertIsNotNone(first.next_cursor)
+        second = self.reader.sources(replace(query, cursor=first.next_cursor), Metric.REMAINDER)
+        self.assertEqual(
+            {first.items[0].source_id, second.items[0].source_id},
+            {self.receipt["id"], self.expense["id"]},
+        )
+        self.reader.now = lambda: datetime(2026, 10, 7, 7, tzinfo=UTC)
+        with self.assertRaises(MoneyViewChanged):
+            self.reader.sources(replace(query, cursor=first.next_cursor), Metric.REMAINDER)
+        self.assertEqual(self.reader.sources(query, Metric.REMAINDER).items, ())
 
     def test_one_snapshot_survives_concurrent_financial_change(self):
         self.record_sources(False)

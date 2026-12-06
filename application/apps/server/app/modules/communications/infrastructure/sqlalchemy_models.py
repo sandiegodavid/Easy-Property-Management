@@ -31,12 +31,12 @@ class CommunicationModel(LocalBase):
         CheckConstraint("revision >= 1"),
         CheckConstraint("direction IN ('inbound','outbound','internal')"),
         CheckConstraint("channel IN ('phone','email','sms','in_person','letter','other')"),
-        CheckConstraint("status IN ('draft','recorded','superseded')"),
+        CheckConstraint("status IN ('draft','recorded','superseded','discarded')"),
         CheckConstraint("length(trim(subject)) BETWEEN 1 AND 240"),
         CheckConstraint("length(trim(body)) BETWEEN 1 AND 10000"),
         CheckConstraint("length(trim(occurred_timezone)) > 0"),
         CheckConstraint(
-            "(status = 'draft' AND recorded_at IS NULL AND supersedes_communication_id IS NULL AND superseded_by_communication_id IS NULL AND correction_reason IS NULL) OR (status = 'recorded' AND recorded_at IS NOT NULL AND superseded_by_communication_id IS NULL AND ((supersedes_communication_id IS NULL AND correction_reason IS NULL) OR (supersedes_communication_id IS NOT NULL AND correction_reason IS NOT NULL AND length(trim(correction_reason)) BETWEEN 1 AND 1000))) OR (status = 'superseded' AND recorded_at IS NOT NULL AND superseded_by_communication_id IS NOT NULL AND ((supersedes_communication_id IS NULL AND correction_reason IS NULL) OR (supersedes_communication_id IS NOT NULL AND correction_reason IS NOT NULL AND length(trim(correction_reason)) BETWEEN 1 AND 1000)))"
+            "(status IN ('draft','discarded') AND recorded_at IS NULL AND supersedes_communication_id IS NULL AND superseded_by_communication_id IS NULL AND correction_reason IS NULL) OR (status = 'recorded' AND recorded_at IS NOT NULL AND superseded_by_communication_id IS NULL AND ((supersedes_communication_id IS NULL AND correction_reason IS NULL) OR (supersedes_communication_id IS NOT NULL AND correction_reason IS NOT NULL AND length(trim(correction_reason)) BETWEEN 1 AND 1000))) OR (status = 'superseded' AND recorded_at IS NOT NULL AND superseded_by_communication_id IS NOT NULL AND ((supersedes_communication_id IS NULL AND correction_reason IS NULL) OR (supersedes_communication_id IS NOT NULL AND correction_reason IS NOT NULL AND length(trim(correction_reason)) BETWEEN 1 AND 1000)))"
         ),
         Index("communications_occurred", "occurred_at_utc", "id"),
         Index("communications_status_occurred", "status", "occurred_at_utc", "id"),
@@ -103,7 +103,7 @@ class CommunicationOperationModel(LocalBase):
         CheckConstraint(
             "(action = 'created' AND expected_revision = 0) OR (action != 'created' AND expected_revision >= 1)"
         ),
-        CheckConstraint("action IN ('created','recorded','corrected','patched')"),
+        CheckConstraint("action IN ('created','recorded','corrected','patched','discarded')"),
         CheckConstraint("length(request_fingerprint) = 64"),
         Index("communication_operations_result", "result_communication_id"),
     )

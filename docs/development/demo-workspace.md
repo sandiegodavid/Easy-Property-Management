@@ -36,7 +36,7 @@ Run verification immediately after generation:
 .venv/bin/python demo/verify.py
 ```
 
-The verifier checks exact record counts, ownership membership and percentages (including a property assignment for every owner), tenant and provider IDs, expense-group totals, provider links, funded deposits, executed leases, the vacancy and rent scenarios. It uses read-only SQL and real API reads, checks SQLite integrity and foreign keys, and validates the current application schema. It prints the result and saves `verification.json` in the sibling runtime directory.
+The verifier checks exact record counts, ownership membership and percentages (including a property assignment for every owner), tenant and provider IDs, expense-group totals, provider links, funded deposits, signed lease clauses, late-fee policy versions, and vacancy and rent scenarios. It uses read-only SQL and real API reads, checks SQLite integrity and foreign keys, and validates the current application schema. It prints the result and saves `verification.json` in the sibling runtime directory.
 
 Verification assumes the original scenario date and records. Manual edits or date rollover can change the expected results; see [Dates and repeatability](#dates-and-repeatability).
 
@@ -73,9 +73,9 @@ Open the corresponding loopback URL, for example `http://127.0.0.1:8002/properti
 
 | Group                                    | Properties                                                      | Scenario/activity                                                                                                                                                         |
 | ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local operator                           | 4: vacant cottage, rented home, rented office, two-suite office | 2 maintenance issues including 1 upcoming furnace appointment, 2 communications, 12 expenses                                                                              |
+| Local operator                           | 4: vacant cottage, rented home, rented office, two-suite office | 2 maintenance issues including 1 upcoming furnace appointment, 2 communications, 12 expenses; Operator Office includes 2 recurring add-on charges (USD 150.00 flat reserved parking + USD 75.00 prorated common-area utility) and 1 `Returned (NSF)` check receipt (`Check •••• 7731`) replaced by a bank transfer |
 | Morgan Chen (Owner 1)                    | 2 rented homes                                                  | 2 maintenance issues including 1 routine inspection appointment, 1 unpaid rent expectation with follow-up Task, 1 residential initial + daily late-fee scenario (USD 50.00 initial + USD 10.00/day, capped at USD 100.00; prior month accrued 9 days to USD 130.00, capped to USD 100.00, USD 20.00 courtesy partial waiver, USD 80.00 paid via combined rent + late-fee check; current month unassessed for live preview), 1 communication, 8 expenses, 1 next-month rent prepayment |
-| Sam Rivera (Owner 2)                     | 5: three condo units, rented home, rented office                | 5 maintenance issues including 2 urgent issues with 3 competing quotes each, 1 commercial percentage late-fee scenario on Owner 2 Office (5% capped at USD 250.00; prior month assessed USD 160.00 and unpaid), 3 communications, 1 condition inspection draft, 20 expenses, 1 repair appointment |
+| Sam Rivera (Owner 2)                     | 5: three condo units, rented home, rented office                | 5 maintenance issues including 2 urgent issues with 3 competing quotes each, 1 commercial percentage late-fee scenario on Owner 2 Office (5% capped at USD 250.00; prior month assessed USD 160.00 and unpaid), Riverbend Condo 102 holds USD 100.00 unapplied tenant overpayment credit ready for 1-click apply, Riverbend Condo 103 has a USD 150.00 repair credit adjustment on current-month rent, 3 communications, 1 condition inspection draft, 20 expenses, 1 repair appointment |
 | Local operator + Morgan + Sam            | Alder House — Co-owned                                          | Vacant home with three current owners; leasing status deliberately unclassified to demonstrate status review; no fabricated lease or expenses                             |
 | Morgan + Sam + Priya Shah + Elena Torres | Magnolia House — Four Owners                                    | Vacant home with four current client owners and no local-operator ownership; open for leasing now; no fabricated lease or expenses                                        |
 
@@ -86,12 +86,15 @@ The generated workspace contains:
 | Properties / rentable Spaces   | 14 / 15 |
 | Client owner identities        |      11 |
 | Executed leases                |       9 |
+| Recurring lease add-on charges |       2 |
+| Rent credit adjustments        |       1 |
+| Returned (NSF) rent receipts   |       1 |
 | Tenants / lease participants   | 12 / 12 |
 | Fully funded security deposits |       9 |
-| Late-fee policy versions       |       2 |
-| Late-fee assessments           |       2 |
-| Late-fee waivers               |       1 |
-| Late-fee receipts              |       1 |
+| Late-fee policy versions       |       5 |
+| Late-fee assessments           |       4 |
+| Late-fee waivers               |       2 |
+| Late-fee receipts              |       2 |
 | Providers                      |      20 |
 | Paid expenses                  |      40 |
 | Recorded communications        |       6 |
@@ -101,6 +104,26 @@ The generated workspace contains:
 | Condition reports              |       1 |
 
 Every occupied rental, including both rented offices, has monthly USD rent and an agreed deposit equal to one month's rent, with an actual deposit receipt. The vacant cottage, three co-owned homes and Harbor Offices' two vacant suites have no fabricated leases or deposits.
+
+Open **Leasing → Lease terms** on the following synthetic leases to compare the signed rules.
+
+| Lease | Proration | Notice and term end | Deposit terms |
+| --- | --- | --- | --- |
+| Maple House | Actual days | 30-day nonrenewal notice, then month to month | 21 days and 0% annual interest |
+| Operator Office | 30-day month | 90-day extension request, renewal required | 45 days, interest rate unrecorded |
+| Willow House | Full rent for a partial period | 30-day move-out coordination, fixed end | 14 days, interest rate unrecorded |
+| Spruce House | Actual days | 30-day notice for month-to-month move-out | Same-day return and 2.5% annual interest |
+
+The deposit windows start on the first vacant day. Clause references and rates are fictional contract examples. Generate a fresh demo to see the new terms. Resuming a seed keeps the original signed leases.
+
+The **Late fees** card on Lease Details shows these fictional policies and their effective dates.
+
+| Lease | Policy example |
+| --- | --- |
+| Maple House | USD 50 flat fee after 5 days. A second version starts next month and charges 3% of current unpaid rent after 7 days when at least USD 100 remains unpaid. It has a USD 15 minimum, a USD 75 cap, and applies to partial periods. |
+| Birch Townhome | USD 50 initial charge plus USD 10 per day after 5 days, capped at USD 100 per period. |
+| Spruce House | USD 10 per day after 5 days, capped at USD 60 per period. |
+| Owner 2 Office | One-time fee of 5% of unpaid rent at the end of the 5-day grace period, capped at USD 250 per period. |
 
 Alder House has the local operator (50%), Morgan (25%) and Sam (25%) as owners. Magnolia House has Morgan, Sam, Priya and Elena with 25% each. Sequoia House — Ten Owners is a vacant home owned by ten individual client owners with 10% each, without local-operator ownership; it is open for leasing now and has no fabricated lease or expenses. Its directory card shows five owner names and a link to the remaining five. These are additional properties, not changes to the original expense groups. Every owner has at least one current property assignment; sole owners have a recorded 100% share. These percentages are explicit synthetic facts, not inferred equal shares. Use a fresh workspace after this dataset change so the request journal and catalog describe the same scenarios.
 
@@ -124,7 +147,7 @@ Office properties are included in the property totals. The three Riverbend condo
 
 Owner 1's inspection appointment belongs to a separate low-priority plumbing issue. The unpaid-rent scenario lives in Finance and Tasks rather than Maintenance. The condition report remains a reviewable pre-move-in draft, and quotes remain available for comparison without an automatic acceptance.
 
-Two leases include synthetic late-fee scenarios covering both residential initial-plus-daily accrual with a per-period cap and commercial percentage fees. **Birch Townhome — Rent Follow-up** (`Lease Section 6(b) — Late Charge Policy`, USD 50.00 initial + USD 10.00/day after a 5-day grace period, capped at USD 100.00) begins in the prior month: its prior-month late fee accrued across 9 delinquent days (`USD 50.00 + 8 × USD 10.00 = USD 130.00`, capped at `USD 100.00`), received a USD 20.00 first-time courtesy partial waiver, and had the remaining USD 80.00 paid alongside prior-month rent in a single combined check (`Check •••• 4412`) on the first of the current month so **Money → Reporting** immediately shows **Late fees received: USD 80.00**; its current-month rent remains unpaid and automatically assesses once past the grace period (visible directly on the Rent due detail page, Lease Details, and **Money → Late fees**, where you can waive it per occurrence or at the lease level). **Owner 2 Office** (`Commercial Lease Exhibit C §4 — Late Payment Charge`, 5% of unpaid rent capped at USD 250.00 after a 5-day grace period) also begins in the prior month: its prior-month rent was paid late and its USD 160.00 assessed late fee (`USD 3,200.00 × 5.00%`) remains **Unpaid** in **Money → Late fees** for payment, waiver, or void testing.
+**Birch Townhome — Rent Follow-up** (`Lease Section 6(b) — Late Charge Policy`, USD 50.00 initial + USD 10.00/day after a 5-day grace period, capped at USD 100.00) begins in the prior month: its prior-month late fee accrued across 9 delinquent days (`USD 50.00 + 8 × USD 10.00 = USD 130.00`, capped at `USD 100.00`), received a USD 20.00 first-time courtesy partial waiver, and had the remaining USD 80.00 paid alongside prior-month rent in a single combined check (`Check •••• 4412`) on the first of the current month so **Money → Reporting** immediately shows **Late fees received: USD 80.00**; its current-month rent remains unpaid and automatically assesses once past the grace period (visible directly on the Rent due detail page, Lease Details, and **Money → Late fees**, where you can waive it per occurrence or at the lease level). **Owner 2 Office** (`Commercial Lease Exhibit C §4 — Late Payment Charge`, 5% of unpaid rent capped at USD 250.00 after a 5-day grace period) also begins in the prior month: its prior-month rent was paid late and its USD 160.00 assessed late fee (`USD 3,200.00 × 5.00%`) remains **Unpaid** in **Money → Late fees** for payment, waiver, or void testing.
 
 Maintenance includes 1 issue in Portland, 3 in Austin, 3 in Princeton and 2 in New York, including the original issues. Austin adds office lighting and a dripping tap at Birch Townhome; Princeton adds a kitchen outlet at Spruce House and uneven office cooling; New York adds a slow drain at Riverbend Condo 103. These additions do not create extra appointments or quotes. Generate a fresh workspace to see the complete updated dataset; verification checks the persisted issue totals by city.
 

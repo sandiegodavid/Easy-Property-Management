@@ -136,7 +136,7 @@ def _route(origin, method, path, endpoint):
                 "transport": {
                     "protocol": "http",
                     "dial_timeout": "5s",
-                    "response_header_timeout": "5s",
+                    "response_header_timeout": "15s",
                     "tls": tls,
                 },
                 "headers": {
@@ -228,7 +228,7 @@ def _workspace_eligible_routes(origin, endpoint):
                 "transport": {
                     "protocol": "http",
                     "dial_timeout": "5s",
-                    "response_header_timeout": "5s",
+                    "response_header_timeout": "25s",
                     "tls": tls,
                 },
                 "headers": {

@@ -140,6 +140,11 @@ class SettlementCreateCommand:
     deadline_override_reason: str | None = None
     replaces_settlement_id: str | None = None
 
+    copy_deduction_ids: tuple[str, ...] = ()
+    copy_credit_ids: tuple[str, ...] = ()
+    copy_source_ids: tuple[str, ...] = ()
+    copy_file_link_ids: tuple[str, ...] = ()
+
     def __post_init__(self):
         object.__setattr__(
             self, "settlement_due_on", local_date(self.settlement_due_on, "Settlement due date")
@@ -187,6 +192,37 @@ class SettlementCreateCommand:
                 "replaces_settlement_id",
                 identifier(self.replaces_settlement_id, "Replacement settlement ID"),
             )
+
+        for field in (
+            "copy_deduction_ids",
+            "copy_credit_ids",
+            "copy_source_ids",
+            "copy_file_link_ids",
+        ):
+            ids = getattr(self, field) or ()
+            if len(ids) > 100:
+                raise FinanceError("Select at most 100 items of each type to copy.")
+            object.__setattr__(
+                self,
+                field,
+                tuple(sorted({identifier(value, "Settlement item ID") for value in ids})),
+            )
+        if self.replaces_settlement_id is None and any(
+            (
+                self.copy_deduction_ids,
+                self.copy_credit_ids,
+                self.copy_source_ids,
+                self.copy_file_link_ids,
+            )
+        ):
+            raise FinanceError("Select an original settlement before copying its items.")
+
+    def request_payload(self):
+        return {
+            key: value
+            for key, value in asdict(self).items()
+            if not key.startswith("copy_") or value
+        }
 
 
 @dataclass(frozen=True)

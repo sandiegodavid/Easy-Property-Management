@@ -353,8 +353,8 @@ test("narrow navigation, keyboard operation, nested history and unsupported sect
   await expect(page.locator(".narrow-nav")).not.toHaveAttribute("open", "");
   await page.goto(`/properties/${property.id}/units`);
   const sections = page.getByRole("navigation", { name: "property sections", exact: true });
-  await sections.getByRole("link", { name: "Property setup", exact: true }).click();
-  await expect(page).toHaveURL(`/properties/${property.id}/setup`);
+  await sections.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page).toHaveURL(`/properties/${property.id}/overview`);
   await page.goBack();
   await expect(page).toHaveURL(`/properties/${property.id}/units`);
   await page.reload();

@@ -60,7 +60,10 @@ test("imported messages show named source participants and preserve plain text i
       });
     }
 });
-test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
+test.use({
+  timezoneId: "America/Los_Angeles",
+  extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" },
+});
 const occurred = "2026-01-02T12:00:00-05:00";
 async function source(request: APIRequestContext, body: string, originSystem = "local_operator") {
   const response = await request.post("/api/intake/sources", {
@@ -77,8 +80,8 @@ async function source(request: APIRequestContext, body: string, originSystem = "
   return (await response.json()) as Schema["SourceMutationResponse"];
 }
 async function input(page: Page, body: string) {
-  await page.getByLabel("Body (required)", { exact: true }).fill(body);
-  await page.getByLabel("Occurred at utc (required)", { exact: true }).fill(occurred);
+  await page.getByLabel("Message / content (required)", { exact: true }).fill(body);
+  await page.getByLabel("Occurred at (required)", { exact: true }).fill("2026-01-02T09:00");
 }
 async function save(page: Page, action: string) {
   await test.step(action, async () => {
@@ -102,19 +105,24 @@ test("manual source admission resumes a saved draft and reconciles a lost respon
   await page.goto("/conversations");
   await page.getByRole("link", { name: "Retained sources", exact: true }).click();
   await expect(page.getByRole("region", { name: "Retained sources", exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Retained sources", exact: true })).toBeVisible();
-  await page.getByText("Retain evidence", { exact: true }).click();
-  await page.getByRole("link", { name: "Retain source", exact: true }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Retained sources" })
+      .getByRole("heading", { name: "Conversations", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Admit message", exact: true }).click();
   await input(page, "Private source testimony");
+  await page.getByText("Advanced origin details (optional)", { exact: true }).click();
   await page.getByLabel("Origin system (required)", { exact: true }).fill(originSystem);
-  await page.getByRole("button", { name: "Add participants entry" }).click();
-  await page.getByLabel("Role (required)").fill("reporter");
-  await page.getByLabel("Address", { exact: true }).fill("private@example.test");
+  await page.getByRole("button", { name: "+ Add participant" }).click();
+  await page.getByLabel("Email or phone (optional)").fill("private@example.test");
   await expect(page.getByText(/^Unfinished form saved/)).toBeVisible();
   await page.goto("/settings/recovery");
   await expect(page.getByText("Private source testimony", { exact: true })).toHaveCount(0);
   await page.getByRole("link", { name: "Continue editing: Retain source", exact: true }).click();
-  await expect(page.getByLabel("Body (required)")).toHaveValue("Private source testimony");
+  await expect(page.getByLabel("Message / content (required)")).toHaveValue(
+    "Private source testimony",
+  );
   await expect(page.getByLabel("Origin system (required)", { exact: true })).toHaveValue(
     originSystem,
   );
@@ -137,9 +145,8 @@ test("manual source admission resumes a saved draft and reconciles a lost respon
   await expect(page.getByRole("region", { name: "Retained source detail" })).toContainText(
     "private@example.test",
   );
-  await expect(page.getByRole("region", { name: "Retained source detail" })).toContainText(
-    occurred,
-  );
+  const detail = page.getByRole("region", { name: "Retained source detail" });
+  await expect(detail).toContainText("Jan 2, 2026");
   const sourceId = new URL(page.url()).searchParams.get("source");
   expect(sourceId).toBeTruthy();
   const records = await request.get(`/api/intake/sources?originSystem=${originSystem}&limit=25`);
@@ -232,7 +239,7 @@ test("correction, dismissal, reopening and supersession retain source history", 
 }) => {
   const original = await source(request, "Original evidence");
   await page.goto(`/conversations?workflow=intake.source.correct&target=${original.sourceId}`);
-  await page.getByLabel("Body (required)").fill("Corrected evidence");
+  await page.getByLabel("Message / content (required)").fill("Corrected evidence");
   await page.getByLabel("Correction reason (required)").fill("Clarify original testimony");
   await save(page, "correct source");
   await page.goto(`/conversations?workflow=intake.source.dismiss&target=${original.sourceId}`);
@@ -242,7 +249,7 @@ test("correction, dismissal, reopening and supersession retain source history", 
   await page.getByLabel("Reason (required)").fill("New context needs review");
   await save(page, "reopen source");
   await page.goto(`/conversations?workflow=intake.source.supersede&target=${original.sourceId}`);
-  await page.getByLabel("Body (required)").fill("Replacement evidence");
+  await page.getByLabel("Message / content (required)").fill("Replacement evidence");
   await save(page, "supersede source");
   const detail = (await (
     await request.get(`/api/intake/sources/${original.sourceId}`)
@@ -320,7 +327,7 @@ test("a stale correction preserves edits and requires review of current source e
 }) => {
   const original = await source(request, "Initial source context");
   await page.goto(`/conversations?workflow=intake.source.correct&target=${original.sourceId}`);
-  await page.getByLabel("Body (required)").fill("My retained correction");
+  await page.getByLabel("Message / content (required)").fill("My retained correction");
   await page.getByLabel("Correction reason (required)").fill("My contextual reason");
   const concurrent = await request.post(`/api/intake/sources/${original.sourceId}/correct`, {
     data: {
@@ -338,7 +345,9 @@ test("a stale correction preserves edits and requires review of current source e
   expect(concurrent.ok(), await concurrent.text()).toBe(true);
   await page.getByRole("button", { name: "Save source correction", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
-  await expect(page.getByLabel("Body (required)")).toHaveValue("My retained correction");
+  await expect(page.getByLabel("Message / content (required)")).toHaveValue(
+    "My retained correction",
+  );
   await page.getByRole("button", { name: "Review current source", exact: true }).click();
   await expect(page.getByRole("region", { name: "Current source review" })).toContainText(
     "Concurrent source correction",
@@ -408,7 +417,7 @@ test("retention does not create conversations; explicit source links preserve in
   const successor = (await replacement.json()) as Schema["SourceMutationResponse"];
   const current = (await (
     await request.get(`/api/communications/${conversation.id}`)
-  ).json()) as Schema["CommunicationResponse"];
+  ).json()) as Schema["CommunicationDetailResponse"];
   expect(current.body).toBe(conversation.body);
   expect(current.revision).toBe(conversation.revision);
   expect(current.links[0].entityId).toBe(original.sourceId);
@@ -421,7 +430,9 @@ test("retention does not create conversations; explicit source links preserve in
   await expect(
     page.getByText("Operator recorded discussion, not copied source", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("superseded", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "View replacement source", exact: true }),
+  ).toBeVisible();
 });
 
 test("source directory continuation preserves filters without gaps or detail requests", async ({

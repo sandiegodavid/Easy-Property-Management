@@ -10,10 +10,10 @@ import {
   leaseLastCoveredOn,
 } from "../shared/lease-dates";
 import { usePropertyRecord } from "../shared/use-property-record";
-import { formatDate } from "../shared/presentation";
+import { formatDate, formatUsd } from "../shared/presentation";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { availabilityText } from "../shared/leasing-status";
-import { Fields } from "./fields";
+import { Fields, label } from "./fields";
 import { NewTenantDialog } from "./new-tenant-dialog";
 import { readResult } from "./reads";
 import { Dollars } from "./receipt-fields";
@@ -351,15 +351,437 @@ function orderFields(schema: RequestSchema, order: string[]): RequestSchema {
   };
 }
 
+export const leaseTermClauseKeys = [
+  "prorationMethod",
+  "noticeClause",
+  "endOfTermBehavior",
+  "depositReturnWindowDays",
+  "depositInterestRateBasisPoints",
+  "depositRuleReference",
+];
+export const leasePolicyKeys = [
+  "utilities",
+  "maxOccupants",
+  "petPolicy",
+  "smokingPolicy",
+  "sublettingPolicy",
+  "shortStayPolicy",
+  "rentersInsuranceRequired",
+  "rentersInsuranceMinLiabilityMinor",
+  "earlyTerminationTerms",
+  "policyNotes",
+];
+export const prorationLabels: Record<string, string> = {
+  actual_days: "Actual days in the billing period",
+  thirty_day_month: "30-day month",
+  none: "No proration — charge full period",
+};
+export const endOfTermLabels: Record<string, string> = {
+  month_to_month: "Converts to month-to-month",
+  fixed_end: "Ends on contract end date",
+  renewal_required: "Renewal required",
+};
+const utilityLabels: Record<string, string> = {
+  water: "Water",
+  sewer: "Sewer",
+  trash: "Trash",
+  electricity: "Electricity",
+  gas: "Gas",
+  internet: "Internet",
+  cable: "Cable",
+  lawn_care: "Lawn care",
+  snow_removal: "Snow removal",
+  hoa_dues: "HOA dues",
+};
+const utilities = Object.keys(utilityLabels);
+const responsibilities = {
+  included_in_rent: "Included in rent",
+  tenant_paid: "Tenant-paid",
+  shared_or_other: "Shared or other",
+};
+
+export function leasePolicyFacts(values: Record<string, unknown>) {
+  return leasePolicyKeys.flatMap((key) => {
+    const value = values[key];
+    if (value == null) return [];
+    if (key === "utilities") {
+      const selected = record(value);
+      return (Object.entries(responsibilities) as [keyof typeof responsibilities, string][])
+        .map(([kind, heading]) => {
+          const names = utilities
+            .filter((utility) => selected[utility] === kind)
+            .map((utility) => utilityLabels[utility]);
+          return names.length ? ([heading, names.join(", ")] as [string, string]) : null;
+        })
+        .filter((entry): entry is [string, string] => entry !== null);
+    }
+    if (key === "rentersInsuranceRequired")
+      return [[label(key), value === true ? "Required" : "Not required"]];
+    if (key === "rentersInsuranceMinLiabilityMinor")
+      return [["Minimum liability coverage", formatUsd((Number(value) / 100).toFixed(2))]];
+    return [
+      [
+        label(key),
+        typeof value === "string"
+          ? key.endsWith("Policy")
+            ? label(value.replaceAll("_", " "))
+            : value
+          : typeof value === "number"
+            ? String(value)
+            : "",
+      ],
+    ];
+  });
+}
+
+function LeaseClauses({
+  title,
+  keys,
+  schema,
+  value,
+  disabled,
+  onChange,
+  residential,
+  fixed,
+  alwaysOpen = false,
+}: {
+  title: string;
+  keys: string[];
+  schema: RequestSchema;
+  value: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (next: Record<string, unknown>) => void;
+  residential: boolean;
+  fixed: boolean;
+  alwaysOpen?: boolean;
+}) {
+  const properties = Object.fromEntries(
+    keys.flatMap((key) => {
+      const property = schema.properties?.[key];
+      if (!property) return [];
+      if (
+        !residential &&
+        ["petPolicy", "rentersInsuranceRequired", "rentersInsuranceMinLiabilityMinor"].includes(key)
+      )
+        return [];
+      if (key === "endOfTermBehavior" && !fixed) return [];
+      if (key === "rentersInsuranceMinLiabilityMinor" && value.rentersInsuranceRequired !== true)
+        return [];
+      return [[key, property]];
+    }),
+  );
+  if (!Object.keys(properties).length) return null;
+  const recorded = Object.keys(properties).some((key) =>
+    key === "utilities"
+      ? Object.keys(record(value[key])).length
+      : value[key] != null && value[key] !== "actual_days",
+  );
+  const content = (
+    <Fields
+      schema={{ ...schema, required: [], properties }}
+      value={value}
+      showChangeControls={false}
+      disabled={disabled}
+      onChange={(next) => {
+        const changed = record(next);
+        const explicit = Object.fromEntries(
+          Object.keys(properties).map((key) => [
+            key,
+            changed[key] === undefined && value[key] !== undefined ? null : changed[key],
+          ]),
+        );
+        onChange({
+          ...value,
+          ...explicit,
+          ...(Object.hasOwn(properties, "rentersInsuranceRequired") &&
+          changed.rentersInsuranceRequired !== true &&
+          value.rentersInsuranceMinLiabilityMinor != null
+            ? { rentersInsuranceMinLiabilityMinor: null }
+            : {}),
+        });
+      }}
+      fieldLabels={{
+        noticeClause: "Notice clause",
+        endOfTermBehavior: "At term end",
+        depositReturnWindowDays: "Deposit return window (days)",
+        depositRuleReference: "Deposit rule reference",
+      }}
+      renderField={({ key, value: current, onChange: update }) => {
+        if (key === "prorationMethod")
+          return (
+            <label>
+              Proration method
+              <select
+                disabled={disabled}
+                value={scalar(current) || "actual_days"}
+                onChange={(event) => update(event.target.value)}
+              >
+                {Object.entries(prorationLabels).map(([method, text]) => (
+                  <option
+                    key={method}
+                    value={method}
+                    disabled={method === "thirty_day_month" && value.paymentFrequency === "weekly"}
+                  >
+                    {text}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        if (key === "utilities") {
+          const currentUtilities = record(current);
+          const hasAnyUtility = Object.keys(currentUtilities).length > 0;
+          const hasSharedOrOther = Object.values(currentUtilities).includes("shared_or_other");
+          const setAllUtilities = (kind: keyof typeof responsibilities) =>
+            update(Object.fromEntries(utilities.map((utility) => [utility, kind])));
+          return (
+            <fieldset className="lease-utilities-fieldset" disabled={disabled}>
+              <legend>Utilities and services</legend>
+              {!disabled && (
+                <div className="lease-detail-actions lease-utilities-presets">
+                  <button type="button" onClick={() => setAllUtilities("tenant_paid")}>
+                    All tenant-paid
+                  </button>
+                  <button type="button" onClick={() => setAllUtilities("included_in_rent")}>
+                    All included in rent
+                  </button>
+                  {hasAnyUtility && (
+                    <button type="button" onClick={() => update({})}>
+                      Clear all
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="lease-utilities-grid">
+                {utilities.map((utility) => (
+                  <label key={utility}>
+                    {utilityLabels[utility]}
+                    <select
+                      value={scalar(currentUtilities[utility])}
+                      onChange={(event) => {
+                        const selected = { ...currentUtilities };
+                        if (event.target.value) selected[utility] = event.target.value;
+                        else delete selected[utility];
+                        update(selected);
+                      }}
+                    >
+                      <option value="">Not specified</option>
+                      {Object.entries(responsibilities).map(([kind, text]) => (
+                        <option key={kind} value={kind}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+              {hasSharedOrOther && (
+                <p className="field-hint">
+                  Describe the split or billing arrangement for “Shared or other” utilities in
+                  Policy notes below.
+                </p>
+              )}
+            </fieldset>
+          );
+        }
+        if (key === "rentersInsuranceRequired")
+          return (
+            <label>
+              Renter’s insurance
+              <select
+                disabled={disabled}
+                value={typeof current === "boolean" ? String(current) : ""}
+                onChange={(event) =>
+                  update(event.target.value === "" ? null : event.target.value === "true")
+                }
+              >
+                <option value="">Not specified</option>
+                <option value="true">Required</option>
+                <option value="false">Not required</option>
+              </select>
+            </label>
+          );
+        if (key === "depositInterestRateBasisPoints" || key === "rentersInsuranceMinLiabilityMinor")
+          return (
+            <>
+              <Dollars
+                name={
+                  key === "depositInterestRateBasisPoints"
+                    ? "Annual deposit interest rate (%)"
+                    : "Minimum liability coverage (USD)"
+                }
+                value={current}
+                disabled={disabled}
+                onChange={(next) => update(next === "" ? null : next)}
+                retainInvalid={false}
+                required={false}
+              />
+              {key === "depositInterestRateBasisPoints" && (
+                <p className="field-hint">
+                  Starting or contractual rate only — statutory or bank deposit rates can change
+                  during the tenancy and can be adjusted per date range at deposit settlement.
+                </p>
+              )}
+            </>
+          );
+      }}
+    />
+  );
+  if (alwaysOpen)
+    return (
+      <section className="tidy-form-section" aria-label={title}>
+        <h4>{title}</h4>
+        {content}
+      </section>
+    );
+  return (
+    <details className="tidy-form-section" open={recorded ? true : undefined}>
+      <summary>{title}</summary>
+      {content}
+    </details>
+  );
+}
+
+type LeaseDateSource = Pick<
+  components["schemas"]["LeaseResponse"],
+  | "leaseKind"
+  | "contractStartsOn"
+  | "contractEndsOn"
+  | "occupancyStartsOn"
+  | "terms"
+  | "participants"
+>;
+
+function DraftParticipantDates({
+  lease,
+  names,
+  values,
+  disabled,
+  onChange,
+}: {
+  lease: LeaseDateSource;
+  names?: ReadonlyMap<string, string>;
+  values: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (next: Record<string, unknown>) => void;
+}) {
+  const start = scalar(values.contractStartsOn) || lease.contractStartsOn;
+  const end = Object.hasOwn(values, "contractEndsOn")
+    ? scalar(values.contractEndsOn) || null
+    : lease.contractEndsOn;
+  const occupancy = scalar(values.occupancyStartsOn) || lease.occupancyStartsOn;
+  const changes = Array.isArray(values.participantDates) ? values.participantDates.map(record) : [];
+  if (
+    !lease.participants.length ||
+    (!changes.length &&
+      start === lease.contractStartsOn &&
+      end === lease.contractEndsOn &&
+      occupancy === lease.occupancyStartsOn)
+  )
+    return null;
+  const range = (from: string, through: string | null | undefined) =>
+    `${formatDate(from)} – ${through ? formatDate(leaseLastCoveredOn(through) ?? through) : "No fixed end date"}`;
+  return (
+    <section className="tidy-form-section" aria-label="Review participant dates">
+      <h3>Review participant dates</h3>
+      <p>
+        Recorded lease: {range(lease.contractStartsOn, lease.contractEndsOn)}. Occupancy starts{" "}
+        {formatDate(lease.occupancyStartsOn)}.
+      </p>
+      <p>
+        Proposed lease: {range(start, end)}. Occupancy starts {formatDate(occupancy)}.
+      </p>
+      {lease.participants.map((participant, index) => {
+        const change = changes.find((row) => row.participantId === participant.id);
+        const startsOn = change ? scalar(change.startsOn) : participant.startsOn;
+        const endsOn = change ? scalar(change.endsOn) || null : participant.endsOn;
+        const update = (nextStart: string, nextEnd: string | null | undefined) =>
+          onChange({
+            ...values,
+            participantDates: [
+              ...changes.filter((row) => row.participantId !== participant.id),
+              {
+                participantId: participant.id,
+                startsOn: nextStart || null,
+                endsOn: nextEnd || null,
+              },
+            ],
+          });
+        const atBoundary =
+          participant.startsOn === lease.contractStartsOn ||
+          participant.endsOn === lease.contractEndsOn;
+        const outside =
+          !startsOn ||
+          startsOn < start ||
+          (end && startsOn >= end) ||
+          (endsOn && (endsOn <= startsOn || (end && endsOn > end)));
+        return (
+          <fieldset key={participant.id} disabled={disabled}>
+            <legend>{names?.get(participant.tenantPartyId) ?? `Participant ${index + 1}`}</legend>
+            <p className="field-hint">
+              Recorded: {range(participant.startsOn, participant.endsOn)}
+            </p>
+            <div className="tidy-form-grid">
+              <label>
+                Participant starts on
+                <input
+                  type="date"
+                  required
+                  value={startsOn}
+                  onChange={(e) => update(e.target.value, endsOn)}
+                />
+              </label>
+              <label>
+                Last day of participation
+                <input
+                  type="date"
+                  value={endsOn ? (leaseLastCoveredOn(endsOn) ?? "") : ""}
+                  onChange={(e) =>
+                    update(startsOn, e.target.value ? leaseExclusiveEnd(e.target.value) : null)
+                  }
+                />
+              </label>
+            </div>
+            {atBoundary && (
+              <button
+                type="button"
+                onClick={() =>
+                  update(
+                    participant.startsOn === lease.contractStartsOn ? start : startsOn,
+                    participant.endsOn === lease.contractEndsOn ? end : endsOn,
+                  )
+                }
+              >
+                Move matching dates with lease
+              </button>
+            )}
+            {outside && (
+              <p className="field-hint">
+                This participant’s dates must fall within the proposed lease.
+              </p>
+            )}
+          </fieldset>
+        );
+      })}
+    </section>
+  );
+}
+
 export function LeaseFields({
   schema,
   signingDateEdit = false,
+  policiesOnly = false,
+  lease,
+  participantNames,
   values,
   disabled,
   onChange,
 }: {
   schema: RequestSchema;
   signingDateEdit?: boolean;
+  policiesOnly?: boolean;
+  lease?: LeaseDateSource;
+  participantNames?: ReadonlyMap<string, string>;
   values: Record<string, unknown>;
   disabled: boolean;
   onChange: (values: Record<string, unknown>) => void;
@@ -368,6 +790,7 @@ export function LeaseFields({
   const shape = fieldSchema(schema);
   const properties = shape.properties ?? {};
   const creatingDraft = "spaceId" in properties;
+  const editingRent = !creatingDraft && "baseRentMinor" in properties;
   const term = record(values.initialTerm);
   const needsUsd = values.initialTerm != null && term.currencyCode !== "USD";
   const hasOtherCurrency = needsUsd && !!term.currencyCode;
@@ -399,21 +822,66 @@ export function LeaseFields({
   const participants: unknown[] = Array.isArray(values.participants) ? values.participants : [];
   const currentFirst = record(participants[0]);
   const roleWasChosen = useRef(!!currentFirst.participantRole);
-  const participantStartWasChosen = useRef(!!currentFirst.startsOn);
-  const participantEndWasChosen = useRef(currentFirst.endsOn !== undefined);
-  const occupancyWasChosen = useRef(!!values.occupancyStartsOn);
+  const participantStartWasChosen = useRef(
+    !!currentFirst.startsOn && currentFirst.startsOn !== values.contractStartsOn,
+  );
+  const participantEndWasChosen = useRef(
+    currentFirst.endsOn !== undefined && currentFirst.endsOn !== values.contractEndsOn,
+  );
+  const occupancyWasChosen = useRef(
+    !!values.occupancyStartsOn && values.occupancyStartsOn !== values.contractStartsOn,
+  );
+  const [dependentChanges, setDependentChanges] = useState<string[]>([]);
   function change(next: Record<string, unknown>) {
+    if (editingRent && next.paymentFrequency !== values.paymentFrequency) {
+      const weekly = next.paymentFrequency === "weekly";
+      if (weekly && next.prorationMethod === "thirty_day_month") {
+        setDependentChanges(["Weekly rent uses actual days instead of the 30-day month rule."]);
+        next = { ...next, prorationMethod: "actual_days" };
+      }
+      next = { ...next, paymentDueDay: weekly ? undefined : 1 };
+    }
     if (creatingDraft) {
       const nextTerm = record(next.initialTerm);
+      const messages: string[] = [];
       if (nextTerm.paymentFrequency !== term.paymentFrequency) {
+        if (
+          nextTerm.paymentFrequency === "weekly" &&
+          nextTerm.prorationMethod === "thirty_day_month"
+        )
+          messages.push("Weekly rent uses actual days instead of the 30-day month rule.");
         next = {
           ...next,
           initialTerm: {
             ...nextTerm,
             paymentDueDay: nextTerm.paymentFrequency === "monthly" ? 1 : undefined,
+            ...(nextTerm.paymentFrequency === "weekly" &&
+            nextTerm.prorationMethod === "thirty_day_month"
+              ? { prorationMethod: "actual_days" }
+              : {}),
           },
         };
       }
+      if (!next.contractEndsOn && record(next.initialTerm).endOfTermBehavior) {
+        messages.push(
+          "The fixed-term ending clause was cleared because this lease has no end date.",
+        );
+        next = { ...next, initialTerm: { ...record(next.initialTerm), endOfTermBehavior: null } };
+      }
+      if (next.leaseKind === "commercial" && values.leaseKind !== "commercial") {
+        if (next.petPolicy != null || next.rentersInsuranceRequired != null)
+          messages.push(
+            "Residential pet and renters insurance clauses were cleared for the commercial lease.",
+          );
+        next = {
+          ...next,
+          petPolicy: null,
+          rentersInsuranceRequired: null,
+          rentersInsuranceMinLiabilityMinor: null,
+        };
+      }
+      if (messages.length)
+        setDependentChanges((previous) => [...new Set([...previous, ...messages])]);
       if (next.occupancyStartsOn !== values.occupancyStartsOn) {
         occupancyWasChosen.current = true;
       } else if (!occupancyWasChosen.current && next.contractStartsOn !== values.contractStartsOn) {
@@ -475,7 +943,18 @@ export function LeaseFields({
       ])
     : schema;
   const participantList = fieldSchema(properties.participants ?? {});
-  const orderedSchema =
+  const omitRecurring = (s: RequestSchema): RequestSchema => {
+    if (!s.properties) return s;
+    const nextProps = { ...s.properties };
+    delete nextProps.recurringCharges;
+    if (nextProps.initialTerm?.properties) {
+      const termProps = { ...nextProps.initialTerm.properties };
+      delete termProps.recurringCharges;
+      nextProps.initialTerm = { ...nextProps.initialTerm, properties: termProps };
+    }
+    return { ...s, properties: nextProps };
+  };
+  const orderedSchema = omitRecurring(
     creatingDraft && orderedDraftSchema.properties && participantList.items
       ? {
           ...orderedDraftSchema,
@@ -492,9 +971,33 @@ export function LeaseFields({
             },
           },
         }
-      : orderedDraftSchema;
+      : orderedDraftSchema,
+  );
+  if (policiesOnly)
+    return (
+      <div className="tidy-form-sections">
+        <LeaseClauses
+          title="Utilities and property policies"
+          keys={leasePolicyKeys}
+          schema={shape}
+          value={values}
+          residential={(values.leaseKind ?? lease?.leaseKind) !== "commercial"}
+          fixed={false}
+          disabled={disabled}
+          alwaysOpen
+          onChange={change}
+        />
+      </div>
+    );
   return (
     <div className="tidy-form-sections">
+      <div role="status">
+        {dependentChanges.map((message) => (
+          <p className="field-hint" key={message}>
+            {message}
+          </p>
+        ))}
+      </div>
       {creatingDraft && (
         <p className="field-hint">
           Lease dates can be in the past. If the tenant already moved in, enter their actual move-in
@@ -529,7 +1032,14 @@ export function LeaseFields({
             paymentDueDay: "Payment due day",
           }}
           renderField={({ key, value, onChange: update, required }) => {
-            if (key === "predecessorLeaseId" || key === "renewalOptionId") return null;
+            if (
+              key === "predecessorLeaseId" ||
+              key === "renewalOptionId" ||
+              key === "participantDates" ||
+              leaseTermClauseKeys.includes(key) ||
+              leasePolicyKeys.includes(key)
+            )
+              return null;
             if (creatingDraft && key === "currencyCode") return null;
             if (key === "spaceId")
               return (
@@ -578,7 +1088,10 @@ export function LeaseFields({
                   )}
                 </>
               );
-            if (key === "paymentDueDay" && creatingDraft && term.paymentFrequency === "weekly")
+            if (
+              key === "paymentDueDay" &&
+              record(values.initialTerm ?? values).paymentFrequency === "weekly"
+            )
               return null;
             if (
               key === "paymentDueDay" &&
@@ -670,6 +1183,54 @@ export function LeaseFields({
           }}
         />
       </section>
+      {lease && "participantDates" in properties && (
+        <DraftParticipantDates
+          lease={lease}
+          names={participantNames}
+          values={values}
+          disabled={disabled}
+          onChange={change}
+        />
+      )}
+      {(creatingDraft || "baseRentMinor" in properties) && (
+        <RecurringChargesEditor
+          term={creatingDraft ? term : values}
+          disabled={disabled}
+          onChange={(nextTerm) =>
+            change(creatingDraft ? { ...values, initialTerm: nextTerm } : nextTerm)
+          }
+        />
+      )}
+      {(creatingDraft || "baseRentMinor" in properties) && (
+        <LeaseClauses
+          title="Proration, notice and deposit rules"
+          keys={leaseTermClauseKeys}
+          schema={creatingDraft ? fieldSchema(properties.initialTerm ?? {}) : shape}
+          value={creatingDraft ? term : values}
+          residential={(values.leaseKind ?? lease?.leaseKind) !== "commercial"}
+          fixed={creatingDraft ? !!values.contractEndsOn : !!lease?.contractEndsOn}
+          disabled={disabled}
+          onChange={(next) => change(creatingDraft ? { ...values, initialTerm: next } : next)}
+        />
+      )}
+      {creatingDraft && "utilities" in properties && (
+        <LeaseClauses
+          title="Utilities and property policies"
+          keys={leasePolicyKeys}
+          schema={shape}
+          value={values}
+          residential={(values.leaseKind ?? lease?.leaseKind) !== "commercial"}
+          fixed={false}
+          disabled={disabled}
+          onChange={change}
+        />
+      )}
+      {!creatingDraft &&
+        "contractEndsOn" in properties &&
+        !values.contractEndsOn &&
+        lease?.terms?.[0]?.endOfTermBehavior && (
+          <p>Saving an open-ended lease clears the recorded fixed-term ending clause.</p>
+        )}
     </div>
   );
 }
@@ -796,6 +1357,169 @@ export function LeaseParticipantFields({
         </div>
       </section>
     </div>
+  );
+}
+
+type RecurringChargeRow = {
+  chargeKind: "pet_rent" | "parking" | "storage" | "utility" | "other";
+  label: string;
+  amountMinor: number | string | undefined;
+  prorate: boolean;
+};
+
+const RECURRING_CHARGE_KINDS: { value: RecurringChargeRow["chargeKind"]; label: string }[] = [
+  { value: "pet_rent", label: "Pet rent" },
+  { value: "parking", label: "Parking / garage" },
+  { value: "storage", label: "Storage" },
+  { value: "utility", label: "Fixed utility" },
+  { value: "other", label: "Other recurring charge" },
+];
+
+function RecurringChargesEditor({
+  term,
+  disabled,
+  onChange,
+}: {
+  term: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (nextTerm: Record<string, unknown>) => void;
+}) {
+  const rows: RecurringChargeRow[] = Array.isArray(term.recurringCharges)
+    ? term.recurringCharges.map((item) => {
+        const row = record(item);
+        return {
+          chargeKind: (scalar(row.chargeKind, "pet_rent") ||
+            "pet_rent") as RecurringChargeRow["chargeKind"],
+          label: scalar(row.label, ""),
+          amountMinor:
+            typeof row.amountMinor === "number" || typeof row.amountMinor === "string"
+              ? row.amountMinor
+              : undefined,
+          prorate: row.prorate !== false,
+        };
+      })
+    : [];
+  const baseMinor = typeof term.baseRentMinor === "number" ? term.baseRentMinor : 0;
+  const recurringTotal = rows.reduce(
+    (sum, row) => sum + (typeof row.amountMinor === "number" ? row.amountMinor : 0),
+    0,
+  );
+
+  function setRows(nextRows: RecurringChargeRow[]) {
+    onChange({
+      ...term,
+      recurringCharges: nextRows,
+    });
+  }
+
+  return (
+    <details className="tidy-form-section" open={rows.length > 0}>
+      <summary>
+        Recurring add-on charges (optional)
+        {rows.length > 0 && ` · ${rows.length} ${rows.length === 1 ? "charge" : "charges"}`}
+      </summary>
+      <p className="field-hint">
+        Add monthly pet rent, parking, storage, or fixed utilities billed alongside base rent.
+      </p>
+      {rows.map((row, index) => (
+        <div key={index} className="record-detail-panel">
+          <div className="form-grid">
+            <label>
+              Type
+              <select
+                value={row.chargeKind}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = [...rows];
+                  next[index] = {
+                    ...row,
+                    chargeKind: e.target.value as RecurringChargeRow["chargeKind"],
+                  };
+                  setRows(next);
+                }}
+              >
+                {RECURRING_CHARGE_KINDS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Label
+              <input
+                type="text"
+                maxLength={100}
+                placeholder="e.g. Pet rent (1 dog)"
+                value={row.label}
+                disabled={disabled}
+                required
+                onChange={(e) => {
+                  const next = [...rows];
+                  next[index] = { ...row, label: e.target.value };
+                  setRows(next);
+                }}
+              />
+            </label>
+            <Dollars
+              name="Amount (USD)"
+              value={row.amountMinor}
+              disabled={disabled}
+              retainInvalid={false}
+              onChange={(val) => {
+                const next = [...rows];
+                next[index] = { ...row, amountMinor: val };
+                setRows(next);
+              }}
+            />
+          </div>
+          <div className="form-actions">
+            <label>
+              <input
+                type="checkbox"
+                checked={row.prorate}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = [...rows];
+                  next[index] = { ...row, prorate: e.target.checked };
+                  setRows(next);
+                }}
+              />{" "}
+              Prorate on partial periods
+            </label>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setRows(rows.filter((_, idx) => idx !== index))}
+            >
+              Remove charge
+            </button>
+          </div>
+        </div>
+      ))}
+      <div className="form-actions">
+        <button
+          type="button"
+          disabled={disabled || rows.length >= 20}
+          onClick={() =>
+            setRows([
+              ...rows,
+              { chargeKind: "pet_rent", label: "Pet rent", amountMinor: undefined, prorate: true },
+            ])
+          }
+        >
+          + Add recurring charge
+        </button>
+      </div>
+      {baseMinor > 0 && recurringTotal > 0 && (
+        <p className="field-hint">
+          <strong>
+            Total billed rent: ${(Math.round(baseMinor + recurringTotal) / 100).toFixed(2)}
+          </strong>{" "}
+          (${(baseMinor / 100).toFixed(2)} base + ${(recurringTotal / 100).toFixed(2)} recurring)
+        </p>
+      )}
+    </details>
   );
 }
 

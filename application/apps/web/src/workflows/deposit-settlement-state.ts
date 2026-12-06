@@ -44,6 +44,18 @@ export function depositSettlementState(settlement: Record<string, unknown>) {
   return { refunded, remaining, unsettled, action };
 }
 
+export function depositCompletionProblem(settlement: Record<string, unknown> | undefined) {
+  if (!settlement) return "The current settlement could not be checked.";
+  if (settlement.status !== "approved") return "Only an approved settlement can be completed.";
+  const { action, remaining, unsettled } = depositSettlementState(settlement);
+  if (action === "finance.deposit_settlement.complete") return;
+  if (remaining === undefined || unsettled === undefined)
+    return "The current balance could not be checked.";
+  if (unsettled > 0n) return "Review the new receipts and prepare a replacement settlement.";
+  if (remaining > 0n) return "Record the remaining refund before completing this settlement.";
+  return "Review the recorded refunds before completing this settlement.";
+}
+
 export const depositQueueStages = [
   { value: "needs_review", label: "Needs review" },
   { value: "refund_due", label: "Refund due" },

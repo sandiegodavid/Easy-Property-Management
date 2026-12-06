@@ -1,17 +1,21 @@
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useLocation, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { workflows, record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader } from "./command";
-import { Facts, readResult } from "./reads";
+import { Facts, History, readResult } from "./reads";
 import { WorkJournal } from "./work-journal";
 import { Fields, type Choices } from "./fields";
-import { ProviderCreateFields, ProviderProfileFields } from "./provider-fields";
+import {
+  providerIdentityFingerprint,
+  ProviderCreateFields,
+  ProviderProfileFields,
+} from "./provider-fields";
 import { officialIdProblem } from "./official-id-fields";
 import { OfficialIdList } from "../shared/official-identification";
 import { formatHomeTime } from "../shared/home-time";
@@ -28,41 +32,29 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     child = params.get("child") ?? undefined;
   const { scope } = useWorkspace();
   const [session] = useState(() => crypto.randomUUID());
-  const [duplicateWarning, setDuplicateWarning] = useState<string>();
+  const [duplicateReview, setDuplicateReview] = useState<{
+    fingerprint: string;
+    ids: string[];
+    message: string;
+    contactMatch?: boolean;
+  }>();
+  const [confirmedDuplicate, setConfirmedDuplicate] = useState<string>();
+  const reviewKey = (ids: string[], fingerprint: string) =>
+    JSON.stringify([fingerprint, [...ids].sort()]);
   const archived = params.get("history") === "true" || !!definition;
-  const needsProperties =
-    Boolean(target) ||
-    definition?.formKey === "provider.work_history.add" ||
-    definition?.formKey === "provider.work_history.update";
-  const properties = useQuery({
-    queryKey: scope.key("provider-property-choices"),
-    enabled: needsProperties,
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const items: components["schemas"]["app__modules__portfolio__api__router__PropertyResponse"][] =
-        [];
-      let cursor: string | undefined;
-      for (let pageCount = 0; pageCount < 20; pageCount += 1) {
-        const page = readResult(
-          await api.GET("/api/properties", {
-            signal,
-            params: { query: { pageSize: 100, cursor } },
-          }),
-        );
-        items.push(...page.items);
-        if (!page.nextCursor) break;
-        cursor = page.nextCursor;
-      }
-      return { items };
-    },
-  });
-  const propertyNames = Object.fromEntries(
-    (properties.data?.items ?? []).map((item) => [item.id, item.displayName]),
-  );
+  const workHistoryForm = !!definition?.formKey.match(/^provider\.work_history\.(add|update)$/);
+  const catalogRequired =
+    !!definition &&
+    (definition.formKey === "provider.create" ||
+      definition.formKey.startsWith("provider.category.") ||
+      definition.formKey === "provider.category_assignment.assign" ||
+      definition.formKey === "provider.category_assignment.restore");
   const categories = useQuery({
     queryKey: definition
       ? scope.key("category-command-source", session)
       : scope.key("provider-categories", "all"),
+    enabled: !definition ? !target : catalogRequired,
+    retry: false,
     staleTime: definition ? Infinity : 0,
     refetchOnWindowFocus: !definition,
     queryFn: async ({ signal }) =>
@@ -77,6 +69,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     queryKey: definition
       ? scope.key("provider-command-source", session, target)
       : scope.key("provider-record", target, archived),
+    retry: false,
     staleTime: definition ? Infinity : 0,
     refetchOnWindowFocus: !definition,
     placeholderData: (previous) => (previous?.party.id === target ? previous : undefined),
@@ -96,17 +89,18 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
   const choices: Choices = {
     categoryId:
       categories.data
-        ?.filter((item) => !item.archivedAt)
+        ?.filter(
+          (item) =>
+            !item.archivedAt &&
+            !provider.data?.categories.some(
+              (assignment) => assignment.id === item.id && !assignment.assignmentArchivedAt,
+            ),
+        )
         .map((item) => ({ id: item.id, label: item.displayName, revision: item.revision })) ?? [],
     categoryIds:
       categories.data
         ?.filter((item) => !item.archivedAt)
         .map((item) => ({ id: item.id, label: item.displayName, revision: item.revision })) ?? [],
-    propertyId:
-      properties.data?.items.map((item) => ({
-        id: item.id,
-        label: `${item.displayName}${item.status === "archived" ? " · Archived" : ""}`,
-      })) ?? [],
   };
   if (definition) {
     if (!definition.formKey.startsWith("provider."))
@@ -114,16 +108,33 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     if (definition.sourceKind && !target)
       return <p role="alert">Select the owning Provider or category first.</p>;
     if (
-      categories.isPending ||
+      (catalogRequired && categories.isPending && !categories.isFetched) ||
       (target &&
         definition.sourceKind === "provider" &&
         definition.formKey !== "provider.designate" &&
-        provider.isPending)
+        provider.isPending &&
+        !provider.isFetched)
     )
       return <p role="status">Loading displayed record…</p>;
-    if (categories.error || provider.error)
-      return <p role="alert">{categories.error?.message ?? provider.error?.message}</p>;
-    if (definition.sourceKind === "provider_category" && !category)
+    const sourceError =
+      (catalogRequired && definition.formKey !== "provider.create" ? categories.error : null) ??
+      provider.error;
+    const retrySource = sourceError && (
+      <p role="alert">
+        Could not load the provider form details.{" "}
+        <button
+          type="button"
+          onClick={() => {
+            if (categories.error) void categories.refetch();
+            if (provider.error) void provider.refetch();
+          }}
+        >
+          Retry form details
+        </button>
+      </p>
+    );
+    if (sourceError && !params.has("resume")) return retrySource;
+    if (definition.sourceKind === "provider_category" && !category && !params.has("resume"))
       return <p role="alert">Category not found.</p>;
     const lists = provider.data
       ? [
@@ -138,19 +149,21 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     const selected = lists
       .flat()
       .find((item) => item.id === child || record(item).assignmentId === child);
-    if (child && !selected)
+    if (child && !selected && !params.has("resume"))
       return (
         <p role="alert">
           This child record is not visible in the selected Provider. Open history to select an
           archived record.
         </p>
       );
+    const assignmentRestoreBlocked =
+      definition.formKey === "provider.category_assignment.restore" &&
+      !!record(selected).archivedAt;
     const initial: Record<string, unknown> =
       definition.formKey === "provider.create"
         ? {
             party: { partyKind: "organization" },
             selectionStatus: "neutral",
-            officialIds: [{ issuingCountry: "US" }],
           }
         : definition.formKey === "provider.profile.patch"
           ? {
@@ -177,6 +190,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       )?.revision;
     return (
       <>
+        {retrySource}
         {provider.data && definition.sourceKind === "provider" && (
           <div className="selected-command-context">
             <strong>{provider.data.party.displayName}</strong>
@@ -189,12 +203,26 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
           childId={child}
           revision={
             definition.sourceKind === "provider_category"
-              ? category!.revision
+              ? (category?.revision ?? 0)
               : definition.formKey === "provider.designate"
                 ? 0
                 : (provider.data?.profile.revision ?? 0)
           }
           initial={initial}
+          onDuplicateParty={
+            definition.formKey === "provider.create"
+              ? (payload, ids) => {
+                  setDuplicateReview({
+                    fingerprint: providerIdentityFingerprint(payload),
+                    ids,
+                    contactMatch: true,
+                    message:
+                      "These contact details match a saved person or business. Review the match before adding a separate contact.",
+                  });
+                  setConfirmedDuplicate(undefined);
+                }
+              : undefined
+          }
           returnTo={
             definition.formKey.startsWith("provider.category.")
               ? "/settings/provider-categories"
@@ -203,26 +231,86 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                 : "/providers"
           }
           choices={choices}
+          submitBlockedReason={(values) => {
+            if (
+              sourceError ||
+              (provider.isEnabled && !provider.data) ||
+              (catalogRequired && definition.formKey !== "provider.create" && !categories.data)
+            )
+              return "Reload the form details before saving a new change.";
+            if (
+              definition.formKey === "provider.create" &&
+              categories.error &&
+              Array.isArray(values.categoryIds) &&
+              values.categoryIds.length
+            )
+              return "Retry the category list before saving the selected categories.";
+            if (assignmentRestoreBlocked)
+              return "Restore the catalog category before restoring this assignment.";
+            if (definition.formKey === "provider.restore" && provider.data?.party.archivedAt)
+              return "Restore this contact first.";
+            if (
+              definition.formKey === "provider.category_assignment.assign" &&
+              values.categoryId &&
+              !choices.categoryId?.some((item) => item.id === values.categoryId)
+            )
+              return "Choose an active category that is not already assigned.";
+            return undefined;
+          }}
+          submitLabel={definition.formKey === "provider.create" ? "Add provider" : undefined}
           renderFields={
             definition.formKey === "provider.create"
-              ? (values, locked, onChange) => (
-                  <ProviderCreateFields
-                    schema={definition.schema}
-                    values={values}
-                    choices={choices}
-                    disabled={locked}
-                    onChange={onChange}
-                    duplicateWarning={duplicateWarning}
-                  />
-                )
-              : definition.formKey === "provider.profile.patch"
-                ? (values, locked, onChange) => (
-                    <ProviderProfileFields
+              ? (values, locked, onChange, _expenseSetup, openIdentity) => (
+                  <>
+                    {categories.error && (
+                      <p role="alert">
+                        Categories are unavailable.{" "}
+                        <button type="button" onClick={() => void categories.refetch()}>
+                          Retry categories
+                        </button>
+                      </p>
+                    )}
+                    <ProviderCreateFields
                       schema={definition.schema}
                       values={values}
+                      choices={choices}
                       disabled={locked}
                       onChange={onChange}
+                      openIdentity={openIdentity}
+                      duplicateReview={
+                        duplicateReview?.fingerprint === providerIdentityFingerprint(values)
+                          ? {
+                              ...duplicateReview,
+                              confirmed:
+                                confirmedDuplicate ===
+                                reviewKey(duplicateReview.ids, duplicateReview.fingerprint),
+                              onConfirm: (confirmed) => {
+                                setConfirmedDuplicate(
+                                  confirmed
+                                    ? reviewKey(duplicateReview.ids, duplicateReview.fingerprint)
+                                    : undefined,
+                                );
+                                onChange({ ...values, confirmedNewParty: confirmed });
+                              },
+                            }
+                          : undefined
+                      }
                     />
+                  </>
+                )
+              : ["provider.profile.patch", "provider.designate"].includes(definition.formKey)
+                ? (values, locked, onChange) => (
+                    <>
+                      {definition.formKey === "provider.designate" && target && (
+                        <ProviderIdentityContext partyId={target} />
+                      )}
+                      <ProviderProfileFields
+                        schema={definition.schema}
+                        values={values}
+                        disabled={locked}
+                        onChange={onChange}
+                      />
+                    </>
                   )
                 : (values, locked, onChange) => {
                     const notices: Record<string, string> = {
@@ -235,13 +323,44 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                     return (
                       <div className="tidy-form-sections">
                         <section className="tidy-form-section" aria-label="Provider action details">
+                          {definition.formKey === "provider.archive" && target && (
+                            <ProviderEngagements partyId={target} />
+                          )}
+                          {["provider.restore", "provider.designate"].includes(
+                            definition.formKey,
+                          ) &&
+                            target && <ProviderIdentityContext partyId={target} />}
+                          {assignmentRestoreBlocked && (
+                            <Link to="/settings/provider-categories">
+                              Restore the catalog category in Settings
+                            </Link>
+                          )}
+                          {workHistoryForm && (
+                            <ProviderPropertyPicker
+                              id={scalar(values.propertyId)}
+                              disabled={locked}
+                              onChange={(propertyId) => onChange({ ...values, propertyId })}
+                            />
+                          )}
                           {notice && (
                             <div className="space-archive-notice">
                               <p>{notice}</p>
                             </div>
                           )}
                           <Fields
-                            schema={definition.schema}
+                            schema={
+                              workHistoryForm
+                                ? {
+                                    ...definition.schema,
+                                    properties: Object.fromEntries(
+                                      Object.entries(definition.schema.properties ?? {}).filter(
+                                        ([key]) => key !== "propertyId",
+                                      ),
+                                    ),
+                                  }
+                                : definition.schema
+                            }
+                            fieldLabels={{ categoryId: "Category" }}
                             value={values}
                             disabled={locked}
                             onChange={(next) => onChange(record(next))}
@@ -253,34 +372,86 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                     );
                   }
           }
+          reviewSource={
+            definition.formKey.startsWith("provider.category_assignment.") && target
+              ? async (values) => {
+                  const latest = readResult(
+                    await api.GET("/api/providers/{party_id}", {
+                      params: { path: { party_id: target }, query: { includeArchived: true } },
+                    }),
+                  );
+                  if (definition.formKey.endsWith(".archive"))
+                    return { revision: latest.profile.revision, value: latest.profile };
+                  const entries = (await categories.refetch()).data;
+                  const selectedId = scalar(
+                    values?.categoryId ??
+                      latest.categories.find((item) => item.assignmentId === child)?.id,
+                  );
+                  const entry = entries?.find((item) => item.id === selectedId);
+                  if (!entry || entry.archivedAt)
+                    throw new Error(
+                      "The selected category is unavailable. Choose an active category or restore it in Settings.",
+                    );
+                  return {
+                    revision: latest.profile.revision,
+                    value: { category: entry.displayName },
+                    relatedRevisions: {
+                      expectedCategoryRevision: entry.revision,
+                    },
+                  };
+                }
+              : undefined
+          }
           checkSource={
             definition.formKey === "provider.create"
               ? async (values) => {
-                  const idProblem = officialIdProblem(values.officialIds);
+                  const idProblem = officialIdProblem(values.officialIds, false);
                   if (idProblem) throw new Error(idProblem);
-                  const name = scalar(record(values.party).displayName, "").trim();
-                  if (!name || values.confirmedNewParty === true) {
-                    setDuplicateWarning(undefined);
+                  const name = scalar(record(values.party).displayName).trim();
+                  if (!name) return;
+                  const folded = name.normalize("NFKC").toLowerCase();
+                  const fingerprint = providerIdentityFingerprint(values);
+                  const candidates: string[] =
+                    duplicateReview?.contactMatch && duplicateReview.fingerprint === fingerprint
+                      ? [...duplicateReview.ids]
+                      : [];
+                  let cursor: string | undefined;
+                  do {
+                    const existing = readResult(
+                      await api.GET("/api/parties/selection", {
+                        params: {
+                          query: { search: name, includeArchived: true, cursor, limit: 50 },
+                        },
+                      }),
+                    );
+                    for (const item of existing.items)
+                      if (item.displayName.trim().normalize("NFKC").toLowerCase() === folded)
+                        candidates.push(item.id);
+                    cursor = existing.nextCursor ?? undefined;
+                  } while (cursor && candidates.length < 10);
+                  if (!candidates.length) return;
+                  const ids = [...new Set(candidates)].slice(0, 10);
+                  if (
+                    confirmedDuplicate === reviewKey(ids, fingerprint) &&
+                    values.confirmedNewParty === true
+                  )
                     return;
-                  }
-                  const existing = readResult(
-                    await api.GET("/api/providers", {
-                      params: { query: { search: name, archiveState: "all", limit: 5 } },
-                    }),
-                  );
-                  const match = existing.items.find(
-                    (item) => item.party.displayName.toLowerCase() === name.toLowerCase(),
-                  );
-                  if (match) {
-                    const message = `A provider named “${match.party.displayName}” already exists. Check the box below if you still want to create a separate provider.`;
-                    setDuplicateWarning(message);
-                    throw new Error(message);
-                  }
-                  setDuplicateWarning(undefined);
+                  const message = duplicateReview?.contactMatch
+                    ? duplicateReview.message
+                    : `A contact named “${name}” is already recorded. Use an existing person or business, or confirm this is a separate contact.`;
+                  setDuplicateReview({
+                    fingerprint,
+                    ids,
+                    message,
+                    contactMatch:
+                      duplicateReview?.contactMatch && duplicateReview.fingerprint === fingerprint,
+                  });
+                  setConfirmedDuplicate(undefined);
+                  throw new Error(message);
                 }
               : definition.formKey === "provider.profile.patch"
                 ? (values) => {
-                    const idProblem = officialIdProblem(values.officialIds);
+                    const idProblem = officialIdProblem(values.officialIds, false);
                     return idProblem ? Promise.reject(new Error(idProblem)) : Promise.resolve();
                   }
                 : undefined
@@ -290,12 +461,15 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
     );
   }
   if (target) {
-    if (provider.isPending || provider.error)
+    if (!provider.data || provider.error)
       return (
         <>
           <ParentBackLink to="/providers">← Back to Providers</ParentBackLink>
           {provider.error ? (
-            <p role="alert">{provider.error.message}</p>
+            <p role="alert">
+              Provider details are unavailable.{" "}
+              <button onClick={() => void provider.refetch()}>Retry provider</button>
+            </p>
           ) : (
             <p role="status">Loading Provider…</p>
           )}
@@ -303,6 +477,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       );
     const item = provider.data;
     const active = !item.profile.archivedAt;
+    const canEdit = active && scope.canWrite;
     return (
       <section aria-label="Provider record" className="provider-detail">
         <ParentBackLink to="/providers">← Back to Providers</ParentBackLink>
@@ -317,18 +492,22 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             </div>
           </div>
           <div className="lease-detail-actions">
-            <CommandLinks
-              target={target}
-              keys={active ? ["provider.profile.patch", "provider.archive"] : ["provider.restore"]}
-              labels={{
-                "provider.profile.patch": "Edit provider",
-                "provider.archive": "Archive provider",
-              }}
-              title="Provider actions"
-              asButtons
-              collapsible={false}
-            />
-            {active && scope.canWrite && (
+            {scope.canWrite && (
+              <CommandLinks
+                target={target}
+                keys={
+                  active ? ["provider.profile.patch", "provider.archive"] : ["provider.restore"]
+                }
+                labels={{
+                  "provider.profile.patch": "Edit provider",
+                  "provider.archive": "Archive provider",
+                }}
+                title="Provider actions"
+                asButtons
+                collapsible={false}
+              />
+            )}
+            {canEdit && (
               <>
                 <Link
                   className="button-link"
@@ -365,11 +544,29 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             ]}
           />
         </section>
+        {!scope.canWrite && <p role="status">This provider is read-only.</p>}
         <ProviderContacts partyId={item.party.id} />
-        <section className="context-section" aria-label="Official identification">
+        <History
+          kind="provider_profile"
+          id={item.party.id}
+          snapshotFields={["selectionStatus", "selectionReason", "notes", "archivedAt"]}
+        />
+        <section className="context-section" aria-label="Provider follow-ups">
+          <h3>Follow-ups</h3>
+          <Link to={`/tasks?entityType=party&entityId=${item.party.id}`}>View provider tasks</Link>
+          {" · "}
+          <Link to={`/conversations?entityType=party&entityId=${item.party.id}`}>
+            View provider conversations
+          </Link>
+        </section>
+        <section
+          id="provider-official-ids"
+          className="context-section"
+          aria-label="Official identification"
+        >
           <header className="person-detail-section-heading">
             <h3>Official identification</h3>
-            {active && (
+            {canEdit && (
               <CommandLinks
                 target={target}
                 keys={["provider.profile.patch"]}
@@ -400,7 +597,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             onChange={(event) => {
               const next = new URLSearchParams(params);
               next.set("history", String(event.target.checked));
-              setParams(next, { flushSync: true });
+              setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
             }}
           />
           Show archived records
@@ -408,7 +605,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
         <section className="context-section">
           <header className="person-detail-section-heading">
             <h3>Categories</h3>
-            {active && (
+            {canEdit && (
               <CommandLinks
                 target={target}
                 keys={["provider.category_assignment.assign"]}
@@ -432,6 +629,11 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                       : "Active"}
                 </span>
               </header>
+              <History
+                kind="provider_category_assignment"
+                id={category.assignmentId}
+                snapshotFields={["archivedAt", "archiveReason"]}
+              />
               <ReadableFacts
                 value={category}
                 fields={[
@@ -442,19 +644,35 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
                   ...(category.archivedAt ? ["archivedAt", "archiveReason"] : []),
                 ].filter((key) => record(category)[key] != null)}
               />
-              {active && (
+              {category.archivedAt && (
+                <p>
+                  The catalog category is archived.{" "}
+                  {scope.canWrite && (
+                    <Link
+                      id={`restore-catalog-${category.assignmentId}`}
+                      data-restore-record-focus
+                      to={`/providers?workflow=provider.category.restore&target=${category.id}`}
+                    >
+                      Restore catalog category
+                    </Link>
+                  )}
+                </p>
+              )}
+              {canEdit && (
                 <CommandLinks
                   asButtons
                   collapsible={false}
                   target={target}
                   child={category.assignmentId}
                   labels={{
-                    "provider.category_assignment.restore": "Restore",
+                    "provider.category_assignment.restore": "Restore assignment",
                     "provider.category_assignment.archive": "Remove",
                   }}
                   keys={
                     category.assignmentArchivedAt
-                      ? ["provider.category_assignment.restore"]
+                      ? category.archivedAt
+                        ? []
+                        : ["provider.category_assignment.restore"]
                       : ["provider.category_assignment.archive"]
                   }
                   title={`Assignment ${category.displayName}`}
@@ -470,7 +688,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             rows={item.services}
             fields={["displayName"]}
             target={target}
-            active={active}
+            active={canEdit}
           />
           <ProviderChildren
             kind="area"
@@ -478,7 +696,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             rows={item.serviceAreas}
             fields={["displayName", "countryCode"]}
             target={target}
-            active={active}
+            active={canEdit}
           />
           <ProviderChildren
             kind="reference"
@@ -493,7 +711,7 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
               "notes",
             ]}
             target={target}
-            active={active}
+            active={canEdit}
           />
           <ProviderChildren
             kind="reputation_link"
@@ -501,20 +719,20 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
             rows={item.reputationLinks}
             fields={["sourceKind", "sourceName", "url", "lastCheckedOn", "notes"]}
             target={target}
-            active={active}
+            active={canEdit}
           />
         </div>
         <section className="context-section" aria-label="Work history">
           <h3>Work history</h3>
+          <ProviderEngagements partyId={item.party.id} />
           <WorkJournal id={target} provider />
           <ProviderChildren
             kind="work_history"
             title="Other work"
             rows={item.workHistory}
             fields={["performedOn", "summary", "propertyId", "outcomeNotes"]}
-            propertyNames={propertyNames}
             target={target}
-            active={active}
+            active={canEdit}
           />
         </section>
       </section>
@@ -525,13 +743,15 @@ export function ProviderWorkspace({ catalogOnly = false }: { catalogOnly?: boole
       <section className="provider-directory-page" aria-label="Providers">
         <header className="provider-directory-heading">
           <h2>Providers</h2>
-          <CommandLinks
-            keys={["provider.create"]}
-            labels={{ "provider.create": "Add provider" }}
-            title="Provider actions"
-            asButtons
-            collapsible={false}
-          />
+          {scope.canWrite && (
+            <CommandLinks
+              keys={["provider.create"]}
+              labels={{ "provider.create": "Add provider" }}
+              title="Provider actions"
+              asButtons
+              collapsible={false}
+            />
+          )}
         </header>
         {categories.error && (
           <p role="alert">
@@ -660,6 +880,8 @@ function ProviderCategoryCard({ category, canWrite }: { category: Category; canW
           {(archived ? ["restore"] : ["patch", "archive"]).map((action) => (
             <Link
               key={action}
+              id={`provider-category-${action}-${category.id}`}
+              data-restore-record-focus
               className={
                 action === "archive"
                   ? "provider-category-action provider-category-action-subtle"
@@ -678,6 +900,17 @@ function ProviderCategoryCard({ category, canWrite }: { category: Category; canW
           ))}
         </nav>
       )}
+      <History
+        kind="provider_category"
+        id={category.id}
+        snapshotFields={[
+          "displayName",
+          "description",
+          "displayOrder",
+          "archivedAt",
+          "archiveReason",
+        ]}
+      />
       <footer className="provider-category-footer">
         <span className="ui-muted">Display order: {category.displayOrder}</span>
       </footer>
@@ -707,16 +940,25 @@ function ProviderContacts({ partyId }: { partyId: string }) {
         <h3>Contact details</h3>
         <Link
           className="button-link"
+          id={`provider-contact-${partyId}`}
+          data-restore-record-focus
           to={`/parties?identity=${partyId}`}
           state={{ returnTo: pathname + search }}
         >
-          Manage contact details
+          {scope.canWrite && !party.data?.archivedAt
+            ? "Manage contact details"
+            : "View shared contact"}
         </Link>
       </header>
       {party.isPending ? (
         <p role="status">Loading contact details…</p>
       ) : party.isError ? (
-        <p role="alert">Contact details are unavailable.</p>
+        <p role="alert">
+          Contact details are unavailable.{" "}
+          <button type="button" onClick={() => void party.refetch()}>
+            Retry contact details
+          </button>
+        </p>
       ) : contacts.length ? (
         <ul className="person-contact-list">
           {contacts.map((contact) => (
@@ -737,7 +979,6 @@ function ProviderChildren({
   title,
   rows,
   fields,
-  propertyNames,
   target,
   active,
 }: {
@@ -745,7 +986,6 @@ function ProviderChildren({
   title: string;
   rows: { id: string; archivedAt: string | null }[];
   fields: string[];
-  propertyNames?: Record<string, string>;
   target: string;
   active: boolean;
 }) {
@@ -783,10 +1023,21 @@ function ProviderChildren({
               </EntryHeading>
               <span className="record-pill">{row.archivedAt ? "Archived" : "Active"}</span>
             </header>
-            {propertyId && propertyNames?.[propertyId] && (
-              <p className="record-detail-note">
-                Property:{" "}
-                <Link to={`/properties/${propertyId}/overview`}>{propertyNames[propertyId]}</Link>
+            {propertyId && <ProviderPropertyName id={propertyId} />}
+            {kind === "reference" && (
+              <p>
+                {scalar(record(row).email) && (
+                  <a
+                    href={`mailto:${encodeURIComponent(scalar(record(row).email)).replace("%40", "@")}`}
+                  >
+                    {scalar(record(row).email)}
+                  </a>
+                )}{" "}
+                {scalar(record(row).phone) && (
+                  <a href={`tel:${scalar(record(row).phone).replace(/[^+0-9]/g, "")}`}>
+                    {scalar(record(row).phone)}
+                  </a>
+                )}
               </p>
             )}
             <ReadableFacts
@@ -794,7 +1045,14 @@ function ProviderChildren({
               fields={[...fields, "archivedAt"].filter(
                 (key) =>
                   !key.endsWith("Id") &&
-                  !["displayName", "summary", "referenceName", "sourceName"].includes(key) &&
+                  ![
+                    "displayName",
+                    "summary",
+                    "referenceName",
+                    "sourceName",
+                    "email",
+                    "phone",
+                  ].includes(key) &&
                   record(row)[key] != null &&
                   record(row)[key] !== "",
               )}
@@ -811,6 +1069,11 @@ function ProviderChildren({
                 </a>
               </p>
             )}
+            <History
+              kind={kind === "area" ? "provider_service_area" : `provider_${kind}`}
+              id={row.id}
+              snapshotFields={fields.filter((field) => !field.endsWith("Id")).concat("archivedAt")}
+            />
             {active && (
               <CommandLinks
                 asButtons
@@ -849,9 +1112,14 @@ function reputationUrl(row: unknown): string | undefined {
 }
 
 function ProviderDirectory({ categories }: { categories: Category[] }) {
+  const location = useLocation();
+  const navigationType = useNavigationType();
   const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const [reset, setReset] = useState(0);
+  const [lastPop, setLastPop] = useState(location.key);
+  if (String(navigationType) === "POP" && lastPop !== location.key) setLastPop(location.key);
+  const previous = params.getAll("previousCursor");
   const archive = params.get("archiveState"),
     selection = params.get("selectionStatus"),
     categoryState = params.get("categoryState");
@@ -896,10 +1164,14 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         }),
       ),
   });
+  const advancedCount =
+    Number(!!archive && archive !== "active") +
+    ["categoryState", "service", "serviceArea", "hasReference"].filter((key) => !!params.get(key))
+      .length;
   return (
     <section aria-label="Provider directory">
       <DynamicFilterForm
-        key={reset}
+        key={`${lastPop}:${reset}`}
         className="provider-directory-filters"
         aria-label="Provider filters"
         onReset={(event) => {
@@ -944,6 +1216,16 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
             defaultValue={params.get("categoryId") ?? ""}
           >
             <option value="">Any category</option>
+            {params.get("categoryId") &&
+              !categories.some(
+                (item) => item.id === params.get("categoryId") && !item.archivedAt,
+              ) && (
+                <option value={params.get("categoryId")!}>
+                  {categories.find((item) => item.id === params.get("categoryId"))?.displayName ??
+                    "Unavailable category"}{" "}
+                  (inactive)
+                </option>
+              )}
             {categories
               .filter((category) => !category.archivedAt)
               .map((category) => (
@@ -954,7 +1236,7 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
           </select>
         </label>
         <details className="provider-more-filters">
-          <summary>More filters</summary>
+          <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
           <div className="provider-filter-details">
             <label>
               Show providers
@@ -1000,8 +1282,8 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         </details>
         {params.has("propertyId") && (
           <p className="provider-filter-hint">
-            Limited to providers with recorded work for the selected property. Clear filters to see
-            other providers.
+            Limited to providers with manually recorded other work for the selected property. Clear
+            filters to see other providers.
           </p>
         )}
         {hasActiveFilters && (
@@ -1018,7 +1300,8 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
             onClick={() => {
               const next = new URLSearchParams(params);
               next.delete("cursor");
-              setParams(next, { preventScrollReset: true });
+              next.delete("previousCursor");
+              setParams(next, { replace: true, preventScrollReset: true });
               if (!params.has("cursor")) void result.refetch();
             }}
           >
@@ -1030,7 +1313,8 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         <>
           {result.data.items.length > 0 && (
             <p className="provider-directory-count">
-              {result.data.items.length} {result.data.items.length === 1 ? "provider" : "providers"}
+              {result.data.items.length} {result.data.items.length === 1 ? "provider" : "providers"}{" "}
+              on this page
             </p>
           )}
           {result.data.items.length === 0 && (
@@ -1038,10 +1322,12 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
               {!hasActiveFilters ? (
                 <>
                   <h3>No providers yet</h3>
-                  <p>
-                    <Link to="/providers?workflow=provider.create">Add a provider</Link> to get
-                    started.
-                  </p>
+                  {scope.canWrite && (
+                    <p>
+                      <Link to="/providers?workflow=provider.create">Add a provider</Link> to get
+                      started.
+                    </p>
+                  )}
                 </>
               ) : (
                 <>
@@ -1056,6 +1342,8 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
               <li key={item.party.id}>
                 <Link
                   className="provider-directory-card"
+                  id={`provider-card-${item.party.id}`}
+                  data-restore-record-focus
                   aria-label={item.party.displayName}
                   state={{ returnTo: `/providers?${params}` }}
                   to={`/providers/${item.party.id}/details`}
@@ -1108,17 +1396,22 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
                 type="button"
                 onClick={() => {
                   const next = new URLSearchParams(params);
-                  next.delete("cursor");
+                  const prior = previous.at(-1);
+                  if (prior) next.set("cursor", prior);
+                  else next.delete("cursor");
+                  next.delete("previousCursor");
+                  for (const page of previous.slice(0, -1)) next.append("previousCursor", page);
                   setParams(next, { preventScrollReset: true });
                 }}
               >
-                Back to first page
+                Previous providers
               </button>
             )}
             {result.data.nextCursor && (
               <button
                 onClick={() => {
                   const next = new URLSearchParams(params);
+                  next.append("previousCursor", params.get("cursor") ?? "");
                   next.set("cursor", result.data?.nextCursor ?? "");
                   setParams(next, { preventScrollReset: true });
                 }}
@@ -1130,5 +1423,223 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         </>
       )}
     </section>
+  );
+}
+
+function useProviderProperty(id: string) {
+  const { scope } = useWorkspace();
+  return useQuery({
+    queryKey: scope.key("provider-work-property", id),
+    enabled: !!id,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties/{property_id}", {
+          signal,
+          params: { path: { property_id: id } },
+        }),
+      ),
+  });
+}
+
+function ProviderPropertyName({ id }: { id: string }) {
+  const result = useProviderProperty(id);
+  return (
+    <p className="record-detail-note">
+      {result.data ? (
+        <Link to={`/properties/${id}/overview`}>{result.data.displayName}</Link>
+      ) : result.error ? (
+        <>
+          Property unavailable.{" "}
+          <button type="button" onClick={() => void result.refetch()}>
+            Retry property
+          </button>
+        </>
+      ) : (
+        "Loading property…"
+      )}
+    </p>
+  );
+}
+
+function ProviderPropertyPicker({
+  id,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  disabled: boolean;
+  onChange: (id: string | null) => void;
+}) {
+  const { scope } = useWorkspace();
+  const selected = useProviderProperty(id);
+  const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState<string>();
+  const results = useQuery({
+    queryKey: scope.key("provider-work-property-search", search, cursor),
+    enabled: !!search.trim(),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/operator/properties", {
+          signal,
+          params: { query: { q: search.trim(), status: "all", cursor, limit: 15 } },
+        }),
+      ),
+  });
+  return (
+    <div>
+      {id && (
+        <p>
+          Property: {selected.data?.displayName ?? (selected.error ? "Unavailable" : "Loading…")}{" "}
+          <button type="button" disabled={disabled} onClick={() => onChange(null)}>
+            Remove property
+          </button>
+          {selected.error && (
+            <button type="button" onClick={() => void selected.refetch()}>
+              Retry selected property
+            </button>
+          )}
+        </p>
+      )}
+      <label>
+        Find a property by name (optional)
+        <input
+          type="search"
+          value={search}
+          disabled={disabled}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setCursor(undefined);
+          }}
+        />
+      </label>
+      {search.trim() && results.isPending && <p role="status">Finding properties…</p>}
+      {results.error && (
+        <p role="alert">
+          Properties are unavailable.{" "}
+          <button type="button" onClick={() => void results.refetch()}>
+            Retry properties
+          </button>
+        </p>
+      )}
+      {results.data?.items.length === 0 && <p>No matching properties.</p>}
+      {results.data?.items.map((property) => (
+        <button
+          type="button"
+          key={property.id}
+          disabled={disabled}
+          onClick={() => {
+            onChange(property.id);
+            setSearch("");
+            setCursor(undefined);
+          }}
+        >
+          {property.displayName}
+          {property.status === "archived" ? " · Archived" : ""}
+        </button>
+      ))}
+      {cursor && (
+        <button type="button" onClick={() => setCursor(undefined)}>
+          First properties
+        </button>
+      )}
+      {results.data?.nextCursor && (
+        <button type="button" onClick={() => setCursor(results.data?.nextCursor ?? undefined)}>
+          Next properties
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ProviderEngagements({ partyId }: { partyId: string }) {
+  const { scope } = useWorkspace();
+  const [cursor, setCursor] = useState<string>();
+  const result = useQuery({
+    queryKey: scope.key("provider-current-engagements", partyId, cursor),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/maintenance-issues", {
+          signal,
+          params: {
+            query: { providerPartyId: partyId, hasCurrentAssignment: true, pageSize: 10, cursor },
+          },
+        }),
+      ),
+  });
+  return (
+    <section aria-label="Current Maintenance assignments">
+      <h4>Current Maintenance assignments</h4>
+      {result.isPending && <p role="status">Loading assignments…</p>}
+      {result.error && (
+        <p role="alert">
+          Current assignments are unavailable.{" "}
+          <button type="button" onClick={() => void result.refetch()}>
+            Retry assignments
+          </button>
+        </p>
+      )}
+      {result.data?.items.length === 0 && <p>No current assignments.</p>}
+      {!!result.data?.items.length && (
+        <>
+          <p>
+            Existing assignments stay in place if you archive this provider. Open the issue to end
+            or reassign the work.
+          </p>
+          <ul>
+            {result.data.items.map((item) => (
+              <li key={item.id}>
+                <Link
+                  id={`provider-engagement-${partyId}-${item.id}`}
+                  data-restore-record-focus
+                  to={`/maintenance?record=issue&id=${item.id}`}
+                >
+                  {item.summary}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {cursor && (
+        <button type="button" onClick={() => setCursor(undefined)}>
+          First assignments
+        </button>
+      )}
+      {result.data?.nextCursor && (
+        <button type="button" onClick={() => setCursor(result.data?.nextCursor ?? undefined)}>
+          Next assignments
+        </button>
+      )}
+    </section>
+  );
+}
+
+function ProviderIdentityContext({ partyId }: { partyId: string }) {
+  const { scope } = useWorkspace();
+  const party = useQuery({
+    queryKey: scope.key("identity-record", partyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/parties/{party_id}", {
+          signal,
+          params: { path: { party_id: partyId } },
+        }),
+      ),
+  });
+  if (!party.data) return null;
+  return (
+    <p>
+      <strong>{party.data.displayName}</strong>
+      {party.data.archivedAt && (
+        <>
+          {" "}
+          Restore this contact before restoring its provider role.{" "}
+          <Link to={`/parties?identity=${partyId}`}>View archived contact</Link>
+        </>
+      )}
+    </p>
   );
 }

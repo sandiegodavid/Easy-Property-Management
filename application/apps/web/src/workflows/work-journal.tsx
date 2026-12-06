@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -9,6 +9,7 @@ import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
 import { workflowUrl } from "./command";
 import { workUrl } from "./work-links";
+import { SourceWorkflowLink } from "../shared/home-navigation";
 import { formatHomeTime, formatHomeTemporal } from "../shared/home-time";
 
 function workDuration(seconds: number) {
@@ -85,7 +86,20 @@ export function WorkJournal({
   addUrl?: string;
 }) {
   const { scope } = useWorkspace();
-  const [cursor, setCursor] = useState<string>();
+  const [localCursor, setLocalCursor] = useState<string>();
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const cursor = provider ? (params.get("workHistoryCursor") ?? undefined) : localCursor;
+  function setCursor(value?: string) {
+    if (!provider) {
+      setLocalCursor(value);
+      return;
+    }
+    const next = new URLSearchParams(params);
+    if (value) next.set("workHistoryCursor", value);
+    else next.delete("workHistoryCursor");
+    setParams(next, { replace: true, preventScrollReset: true, state: location.state as unknown });
+  }
   const result = useQuery({
     queryKey: scope.key("work-journal", provider, id, cursor),
     queryFn: async ({ signal }) =>
@@ -115,7 +129,20 @@ export function WorkJournal({
         )}
       </div>
       {result.isPending && <p role="status">Loading work journal…</p>}
-      {result.error && <p role="alert">Work journal unavailable: {result.error.message}</p>}
+      {result.error && (
+        <p role="alert">
+          Work journal is unavailable.{" "}
+          <button
+            type="button"
+            onClick={() => {
+              if (cursor) setCursor(undefined);
+              else void result.refetch();
+            }}
+          >
+            Retry work journal
+          </button>
+        </p>
+      )}
       {result.data?.items.length === 0 && <p>No work entries on this page.</p>}
       <ol className="work-journal-timeline">
         {result.data?.items.map((item) => (
@@ -168,9 +195,13 @@ export function WorkJournal({
                 <p>Superseded factual entry; retained for context, not current completion.</p>
               )}
               {provider ? (
-                <Link to={workUrl("issue", item.issueId)}>
+                <SourceWorkflowLink
+                  id={`provider-journal-${item.id}`}
+                  data-restore-record-focus
+                  to={workUrl("issue", item.issueId)}
+                >
                   Review owning issue: {item.issueSummary}
-                </Link>
+                </SourceWorkflowLink>
               ) : (
                 <>
                   {item.files

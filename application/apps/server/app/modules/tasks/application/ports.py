@@ -161,10 +161,22 @@ class TaskUnitOfWork(Protocol):
         related_entity_id: str | None,
         limit: int,
         cursor: tuple[int, str | None, str, str] | None,
+        history: bool = False,
     ) -> list[Task]: ...
     def reminders(
         self, task_id: str | None = None, *, limit: int | None = None
     ) -> list[TaskReminder]: ...
+    def reminder_queue(
+        self,
+        *,
+        now: str,
+        limit: int,
+        after: str | None = None,
+        task_id: str | None = None,
+        anchor: str | None = None,
+        view: str = "all",
+        scope: tuple[str, str] | None = None,
+    ) -> dict[str, object] | None: ...
     def summary(self, *, now: datetime, limit: int) -> TaskSummary: ...
 
 

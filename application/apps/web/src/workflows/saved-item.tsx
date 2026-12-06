@@ -6,9 +6,35 @@ import { OfficialIdList } from "../shared/official-identification";
 import { cents } from "./money-presentation";
 import { label } from "./fields";
 import { formatDate, formatUsd } from "../shared/presentation";
+import { sortLeaseParticipants } from "../shared/lease-participants";
 
 const hidden =
-  /(?:^id$|Ids?$|revision|fingerprint|correlation|idempotency|sha256|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$|^statusSummary$)/i;
+  /(?:^id$|Ids?$|revision|fingerprint|correlation|idempotency|sha256|hash$|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$|^statusSummary$|^calculationSnapshot$|^calculationSteps$|^recordedAssignmentToWorkStartSeconds$)/i;
+
+const RESOLVED_PARTY_FIELDS: {
+  idKey: string;
+  snapshotKeys: string[];
+  kindKey?: string;
+}[] = [
+  { idKey: "payerPartyId", snapshotKeys: ["payerName", "payerDisplayNameSnapshot"] },
+  { idKey: "paidByPartyId", snapshotKeys: ["paidByName"], kindKey: "paidByKind" },
+  { idKey: "receivedByPartyId", snapshotKeys: ["receivedByName"], kindKey: "receivedByKind" },
+  { idKey: "receivedFromPartyId", snapshotKeys: ["receivedFromName"] },
+  { idKey: "recipientPartyId", snapshotKeys: ["recipientName"] },
+  { idKey: "ownerPartyId", snapshotKeys: ["ownerDisplayNameSnapshot", "ownerName", "party"] },
+  { idKey: "providerPartyId", snapshotKeys: ["providerDisplayNameSnapshot", "provider"] },
+  { idKey: "tenantPartyId", snapshotKeys: ["tenantDisplayNameSnapshot", "tenantName"] },
+];
+
+const DAY_COUNT_KEYS = new Set([
+  "depositReturnWindowDays",
+  "gracePeriodDays",
+  "maxAccrualDays",
+  "accrualDays",
+  "dayCount",
+  "prorationNumeratorDays",
+  "prorationDenominatorDays",
+]);
 const headings: Record<string, string> = {
   party: "Name and identity",
   profile: "Profile",
@@ -45,6 +71,52 @@ function fieldLabel(key: string) {
     createdAtUtc: "Created",
     updatedAtUtc: "Updated",
     occurredTimezone: "Time zone",
+    propertyTimezoneSnapshot: "Time zone",
+    timeZone: "Time zone",
+    ownerDisplayNameSnapshot: "Owner",
+    tenantDisplayNameSnapshot: "Tenant",
+    propertyDisplayNameSnapshot: "Property",
+    spaceDisplayNameSnapshot: "Rental unit",
+    leaseDisplaySnapshot: "Lease",
+    providerDisplayNameSnapshot: "Provider",
+    providerSelectionStatusSnapshot: "Provider status",
+    payerPartyId: "Payer",
+    paidByPartyId: "Paid by",
+    receivedByPartyId: "Received by",
+    receivedFromPartyId: "Received from",
+    recipientPartyId: "Recipient",
+    ownerPartyId: "Owner",
+    providerPartyId: "Provider",
+    tenantPartyId: "Tenant",
+    depositInterestRateBasisPoints: "Deposit interest rate",
+    annualRateBasisPoints: "Annual interest rate",
+    percentageBps: "Percentage rate",
+    endOfTermBehavior: "At term end",
+    depositReturnWindowDays: "Deposit return window",
+    gracePeriodDays: "Grace period",
+    maxAccrualDays: "Maximum accrual",
+    accrualDays: "Accrual days",
+    dayCount: "Days",
+    prorationNumeratorDays: "Prorated days",
+    prorationDenominatorDays: "Billing period days",
+    hoa_dues: "HOA dues",
+    maskedReference: "Reference",
+    lifecycleStatus: "Status",
+    paymentMethodKind: "Payment method",
+    paymentMethodLabel: "Payment method",
+    formulaKind: "Formula",
+    roundingMode: "Rounding",
+    ruleBasisSnapshot: "Rule basis",
+    perPeriodMin: "Per-period minimum",
+    perPeriodCap: "Per-period cap",
+    flatAmount: "Flat fee",
+    dailyAmount: "Daily fee",
+    agreedAmount: "Agreed deposit",
+    activeReceivedAmount: "Deposit received",
+    activeRefundedAmount: "Deposit refunded",
+    calculatedAmount: "Calculated interest",
+    calculatorPrincipal: "Principal",
+    operatorConfirmedAt: "Confirmed",
   };
   return names[key] ?? label(key.replaceAll("_", " "));
 }
@@ -56,6 +128,20 @@ function text(
   displayTimeZone?: string,
 ) {
   if (key === "sharePercent") return value === "Not recorded" ? value : `${Number(value)}%`;
+  if (key === "depositInterestRateBasisPoints" && typeof value === "number")
+    return `${value / 100}% (starting rate; subject to change at settlement)`;
+  if ((key === "annualRateBasisPoints" || key === "percentageBps") && typeof value === "number")
+    return `${value / 100}%`;
+  if (DAY_COUNT_KEYS.has(key) && typeof value === "number")
+    return `${value} ${value === 1 ? "day" : "days"}`;
+  if (key === "prorationMethod") {
+    const proration: Record<string, string> = {
+      actual_days: "Actual days in the billing period",
+      thirty_day_month: "30-day month",
+      none: "No proration — charge full period",
+    };
+    return proration[String(value)] ?? String(value).replaceAll("_", " ");
+  }
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (/Minor$/.test(key) && /^-?\d+$/.test(String(value))) return formatUsd(cents(value));
   if (
@@ -79,11 +165,51 @@ function text(
   const words: Record<string, string> = {
     local_operator: "You",
     single_space: "Whole home",
+    whole_home: "Whole home",
     whole_office: "Whole office",
+    office_suite: "Office suite",
     office_suites: "Suites",
     available_now: "Available now",
     available_on: "Available later",
     unavailable: "Not available",
+    not_available: "Not available",
+    month_to_month: "Converts to month-to-month",
+    fixed_end: "Ends on contract end date",
+    renewal_required: "Renewal required",
+    included_in_rent: "Included in rent",
+    tenant_paid: "Tenant-paid",
+    shared_or_other: "Shared or other",
+    primary_tenant: "Primary tenant",
+    co_tenant: "Co-tenant",
+    guarantor: "Guarantor",
+    business_signatory: "Business signatory",
+    not_allowed: "Not allowed",
+    with_written_consent: "With written consent",
+    outdoor_only: "Outdoor only",
+    flat_once: "Flat fee",
+    percentage_once: "Percentage",
+    flat_plus_daily: "Flat fee + daily accrual",
+    daily_only: "Daily accrual",
+    half_up: "Round half up",
+    floor: "Round down",
+    unpaid_rent: "Unpaid rent",
+    scheduled_rent: "Scheduled rent",
+    pre_move_in: "Pre-move-in",
+    post_move_out: "Post-move-out",
+    not_present: "Not present",
+    not_recorded: "Not recorded",
+    ach: "ACH",
+    bank_transfer: "Bank transfer",
+    money_order: "Money order",
+    zelle: "Zelle",
+    venmo: "Venmo",
+    paypal: "PayPal",
+    in_progress: "In progress",
+    under_review: "Under review",
+    partially_paid: "Partially paid",
+    paid_on_time: "Paid on time",
+    paid_late: "Paid late",
+    needs_review: "Needs review",
   };
   return words[String(value)] ?? String(value).replaceAll("_", " ");
 }
@@ -93,25 +219,45 @@ function SavedData({
   value,
   depth = 0,
   displayTimeZone,
+  partyNames,
 }: {
   value: unknown;
   depth?: number;
   displayTimeZone?: string;
+  partyNames?: Map<string, string>;
 }) {
   if (depth > 5) return null;
-  const entries = Object.entries(record(value)).filter(
+  const raw = record(value);
+  const resolvedPartyFacts: [string, string][] = [];
+  const suppressedKindKeys = new Set<string>();
+  for (const { idKey, snapshotKeys, kindKey } of RESOLVED_PARTY_FIELDS) {
+    const id = scalar(raw[idKey]);
+    const resolved = id ? partyNames?.get(id) : undefined;
+    if (resolved && !snapshotKeys.some((snap) => Boolean(raw[snap]))) {
+      resolvedPartyFacts.push([idKey, resolved]);
+      if (kindKey && raw[kindKey] === "party") {
+        suppressedKindKeys.add(kindKey);
+      }
+    }
+  }
+  const entries = Object.entries(raw).filter(
     ([key, entry]) =>
-      !(key === "value" && record(value).displayValue) &&
-      !(key === "updatedAt" && record(value).createdAt === entry) &&
+      !(key === "value" && raw.displayValue) &&
+      !(key === "paymentMethodKind" && raw.paymentMethodLabel) &&
+      !suppressedKindKeys.has(key) &&
+      !(key === "updatedAt" && raw.createdAt === entry) &&
       (entry !== null || key === "sharePercent") &&
       entry !== undefined &&
       (key === "officialIds" || !hidden.test(key)) &&
       !(typeof entry === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(entry)),
   );
-  const facts = entries.filter(
-    ([key, entry]) =>
-      key === "sharePercent" || ["string", "number", "boolean"].includes(typeof entry),
-  );
+  const facts: [string, unknown][] = [
+    ...resolvedPartyFacts,
+    ...entries.filter(
+      ([key, entry]) =>
+        key === "sharePercent" || ["string", "number", "boolean"].includes(typeof entry),
+    ),
+  ];
   return (
     <>
       {!!facts.length && (
@@ -152,9 +298,27 @@ function SavedData({
               </section>
             ) : null;
           }
-          const rows: unknown[] = Array.isArray(entry)
+          const rawRows: unknown[] = Array.isArray(entry)
             ? entry.filter((row) => key !== "ownerships" || !record(row).endsOn)
-            : [entry];
+            : typeof entry === "object" && entry !== null && Object.keys(record(entry)).length === 0
+              ? []
+              : [entry];
+          const rows: unknown[] =
+            key === "participants"
+              ? sortLeaseParticipants(
+                  rawRows.map((row) => {
+                    const obj = record(row);
+                    return {
+                      row,
+                      id: scalar(obj.id),
+                      tenantPartyId: scalar(obj.tenantPartyId),
+                      participantRole: scalar(obj.participantRole),
+                      startsOn: scalar(obj.startsOn),
+                    };
+                  }),
+                  partyNames,
+                ).map((item) => item.row)
+              : rawRows;
           return rows.length ? (
             <section
               key={key}
@@ -216,7 +380,65 @@ function SavedData({
                         </div>
                         <span className="record-pill">{shareText}</span>
                       </div>
-                      <SavedData value={rest} depth={depth + 1} displayTimeZone={displayTimeZone} />
+                      <SavedData
+                        value={rest}
+                        depth={depth + 1}
+                        displayTimeZone={displayTimeZone}
+                        partyNames={partyNames}
+                      />
+                    </div>
+                  );
+                }
+                if (key === "participants" && typeof row === "object" && row !== null) {
+                  const participantRow = record(row);
+                  const partyId = scalar(participantRow.tenantPartyId);
+                  const participantName =
+                    (partyId ? partyNames?.get(partyId) : undefined) ||
+                    scalar(
+                      participantRow.displayName ??
+                        participantRow.tenantName ??
+                        participantRow.partyDisplayName,
+                      "Participant",
+                    );
+                  const roleLabel =
+                    typeof participantRow.participantRole === "string"
+                      ? text(
+                          "participantRole",
+                          participantRow.participantRole,
+                          participantRow,
+                          displayTimeZone,
+                        )
+                      : undefined;
+                  const rest = Object.fromEntries(
+                    Object.entries(participantRow).filter(
+                      ([field]) =>
+                        ![
+                          "tenantPartyId",
+                          "participantRole",
+                          "displayName",
+                          "tenantName",
+                          "partyDisplayName",
+                          "createdAt",
+                          "updatedAt",
+                          "createdAtUtc",
+                          "updatedAtUtc",
+                        ].includes(field),
+                    ),
+                  );
+                  return (
+                    <div key={index} className="saved-item-entry">
+                      <div className="saved-item-entry-header">
+                        <div className="saved-item-entry-title">
+                          <strong>{participantName}</strong>
+                          {roleLabel && <span className="record-pill">{roleLabel}</span>}
+                        </div>
+                      </div>
+                      <SavedData
+                        value={rest}
+                        depth={depth + 1}
+                        displayTimeZone={displayTimeZone}
+                        partyNames={partyNames}
+                      />
                     </div>
                   );
                 }
@@ -313,7 +535,12 @@ function SavedData({
                     typeof row === "boolean" ? (
                       <p>{text(key, row, record(value), displayTimeZone)}</p>
                     ) : (
-                      <SavedData value={row} depth={depth + 1} displayTimeZone={displayTimeZone} />
+                      <SavedData
+                        value={row}
+                        depth={depth + 1}
+                        displayTimeZone={displayTimeZone}
+                        partyNames={partyNames}
+                      />
                     )}
                   </div>
                 );
@@ -333,6 +560,7 @@ export function SavedItem({
   embedded = false,
   children,
   displayTimeZone,
+  partyNames,
 }: {
   title: string;
   value?: unknown;
@@ -340,6 +568,7 @@ export function SavedItem({
   embedded?: boolean;
   children?: ReactNode;
   displayTimeZone?: string;
+  partyNames?: Map<string, string>;
 }) {
   const heading = useId();
   return (
@@ -347,7 +576,9 @@ export function SavedItem({
       <header className="saved-item-heading" role="status">
         {embedded ? <h3 id={heading}>{title}</h3> : <h2 id={heading}>{title}</h2>}
       </header>
-      {value !== undefined && <SavedData value={value} displayTimeZone={displayTimeZone} />}
+      {value !== undefined && (
+        <SavedData value={value} displayTimeZone={displayTimeZone} partyNames={partyNames} />
+      )}
       {children}
       {destination && (
         <footer className="saved-item-actions">

@@ -111,6 +111,10 @@ class SettlementCreateForm(FinancialForm, SettlementFields):
     eligibilityOverrideConfirmed: StrictBool = False
     eligibilityOverrideReason: str | None = Field(None, max_length=1000)
     replacesSettlementId: UUID | None = None
+    copyDeductionIds: list[UUID] | None = Field(None, max_length=100)
+    copyCreditIds: list[UUID] | None = Field(None, max_length=100)
+    copySourceIds: list[UUID] | None = Field(None, max_length=100)
+    copyFileLinkIds: list[UUID] | None = Field(None, max_length=100)
 
 
 class SettlementPatchForm(FinancialForm):
@@ -220,6 +224,16 @@ class OwnerVerifyForm(FinancialForm):
     replacesReceiptId: UUID | None = None
 
 
+class LeaseDepositReceiptForm(DepositReceiptForm):
+    leaseId: UUID | None = None
+    leaseTermId: UUID | None = None
+
+
+class LeaseSettlementCreateForm(SettlementCreateForm):
+    leaseId: UUID | None = None
+    leaseTermId: UUID | None = None
+
+
 FINANCIAL_SCHEMAS = {
     "finance.expense.create": ExpenseCreateForm,
     "finance.expense.patch": ExpensePatchForm,
@@ -232,8 +246,10 @@ FINANCIAL_SCHEMAS = {
     "finance.expense_category.restore": FinancialVoidForm,
     "finance.deposit_account.create": DepositAccountForm,
     "finance.deposit_receipt.create": DepositReceiptForm,
+    "finance.deposit_receipt.create_for_lease": LeaseDepositReceiptForm,
     "finance.deposit_receipt.void": TargetVoidForm,
     "finance.deposit_settlement.create": SettlementCreateForm,
+    "finance.deposit_settlement.create_for_lease": LeaseSettlementCreateForm,
     "finance.deposit_settlement.patch": SettlementPatchForm,
     "finance.deposit_settlement.approve": SettlementApproveForm,
     "finance.deposit_settlement.complete": SettlementCompleteForm,

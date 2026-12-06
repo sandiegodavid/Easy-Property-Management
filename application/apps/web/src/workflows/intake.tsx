@@ -331,7 +331,9 @@ function SourceDetail({ id }: { id: string }) {
       readResult(
         await api.GET("/api/communications", {
           signal,
-          params: { query: { entityType: "intake_source", entityId: id, pageSize: 25 } },
+          params: {
+            query: { entityType: "intake_source", entityId: id, status: "recorded", pageSize: 25 },
+          },
         }),
       ),
     retry: false,

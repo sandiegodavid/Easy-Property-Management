@@ -27,14 +27,12 @@ test("provider IDs retain optional full numbers with explicit reveal and origina
   await page
     .getByRole("combobox", { name: "ID type (required)", exact: true })
     .selectOption("license");
-  await page
-    .getByRole("textbox", { name: "Issuing country (two-letter code) (required)", exact: true })
-    .fill("US");
+  await page.getByRole("textbox", { name: "Issuing country (required)", exact: true }).fill("US");
   const number = page.getByLabel("Full ID number (optional)", { exact: false });
   await number.fill("OR-123456");
   await expect(number).toHaveAttribute("type", "password");
   await expect(
-    page.getByRole("textbox", { name: "Last four letters or digits only (required)", exact: true }),
+    page.getByRole("textbox", { name: "Last four letters or digits (required)", exact: true }),
   ).toHaveValue("3456");
   for (const theme of ["light", "dark"]) {
     await page.evaluate((value) => {
@@ -101,7 +99,7 @@ test("provider IDs retain optional full numbers with explicit reveal and origina
     await (await request.get(`/api/providers/operations/${original.operationId}`)).json(),
   ).toEqual(original);
   await page.getByRole("button", { name: "Edit provider", exact: true }).click();
-  await page.getByRole("button", { name: "Remove official ID 1", exact: true }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page
     .getByRole("group", { name: "Form actions", exact: true })
     .locator('button[type="submit"]')
@@ -111,4 +109,38 @@ test("provider IDs retain optional full numbers with explicit reveal and origina
     await request.get(`/api/providers/${provider.party.id}`)
   ).json()) as Schema["ProviderResponse"];
   expect(result.profile.officialIds).toEqual([]);
+});
+
+test("Provider creation offers an existing shared identity and saves without an official ID", async ({
+  page,
+  request,
+}) => {
+  const name = `Shared contact ${crypto.randomUUID()}`;
+  const party = await request.post("/api/parties", {
+    data: {
+      displayName: name,
+      partyKind: "individual",
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(party.ok(), await party.text()).toBe(true);
+  const { id } = (await party.json()) as Schema["PartyMutationResponse"];
+  await page.goto("/providers?workflow=provider.create");
+  await page.getByLabel("Display name (required)", { exact: true }).fill(name);
+  const save = () =>
+    page
+      .getByRole("group", { name: "Form actions", exact: true })
+      .locator('button[type="submit"]')
+      .click();
+  await save();
+  await expect(page.getByText(/already recorded/).first()).toBeVisible();
+  await page.getByText("Use an existing person or business", { exact: true }).click();
+  await page.getByRole("button", { name: "Use this contact", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`target=${id}`));
+  await save();
+  await expect(page.locator(".saved-item")).toBeVisible();
+  const saved = await request.get(`/api/providers/${id}`);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect(((await saved.json()) as Schema["ProviderResponse"]).profile.officialIds).toEqual([]);
 });

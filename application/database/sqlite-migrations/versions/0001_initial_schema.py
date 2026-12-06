@@ -72,7 +72,12 @@ def upgrade() -> None:
         ProviderWorkHistoryModel,
     )
     from app.modules.vendors.domain.category_seeds import PROVIDER_CATEGORY_SEEDS
-    from app.modules.leases.infrastructure.sqlalchemy_models import LeaseCommandOperationModel
+    from app.modules.leases.infrastructure.sqlalchemy_models import (
+        LeaseCommandOperationModel,
+        LeaseOperatingNoteModel,
+        LeaseTermRecurringChargeModel,
+        LEASE_NOTE_TRIGGERS,
+    )
     from app.modules.leases.infrastructure.command_triggers import LEASE_COMMAND_TRIGGERS
     from app.modules.finance.infrastructure.command_models import (
         FINANCE_COMMAND_TRIGGERS,
@@ -93,6 +98,8 @@ def upgrade() -> None:
         LateFeeReceiptModel,
         LateFeeWaiverModel,
         RentExpectationModel,
+        RentCoverageExtensionModel,
+        RentExpectationAdjustmentModel,
         RentExpectationTimelinessReviewModel,
         RentReceiptModel,
         RentReceiptAllocationModel,
@@ -598,6 +605,42 @@ def upgrade() -> None:
         sa.Column("notes", sa.String()),
         sa.Column("created_at", sa.String(), nullable=False),
         sa.Column("updated_at", sa.String(), nullable=False),
+        sa.Column("utilities", sa.String(), nullable=False, server_default=sa.text("'{}'")),
+        sa.Column("max_occupants", sa.Integer()),
+        sa.Column("pet_policy", sa.String()),
+        sa.Column("smoking_policy", sa.String()),
+        sa.Column("subletting_policy", sa.String()),
+        sa.Column("short_stay_policy", sa.String()),
+        sa.Column("renters_insurance_required", sa.Boolean()),
+        sa.Column("renters_insurance_min_liability_minor", sa.Integer()),
+        sa.Column("early_termination_terms", sa.String()),
+        sa.Column("policy_notes", sa.String()),
+        sa.CheckConstraint("json_valid(utilities) AND json_type(utilities) = 'object'"),
+        sa.CheckConstraint(
+            "max_occupants IS NULL OR (typeof(max_occupants) = 'integer' AND max_occupants BETWEEN 1 AND 100)"
+        ),
+        sa.CheckConstraint(
+            "pet_policy IS NULL OR (lease_kind = 'residential' AND pet_policy IN ('not_allowed', 'allowed', 'allowed_with_approval'))"
+        ),
+        sa.CheckConstraint(
+            "smoking_policy IS NULL OR smoking_policy IN ('not_allowed', 'outdoor_only', 'allowed')"
+        ),
+        sa.CheckConstraint(
+            "subletting_policy IS NULL OR subletting_policy IN ('not_allowed', 'with_written_consent', 'allowed')"
+        ),
+        sa.CheckConstraint(
+            "short_stay_policy IS NULL OR short_stay_policy IN ('not_allowed', 'with_written_consent', 'allowed')"
+        ),
+        sa.CheckConstraint(
+            "renters_insurance_required IS NULL OR (lease_kind = 'residential' AND renters_insurance_required IN (0, 1))"
+        ),
+        sa.CheckConstraint(
+            "renters_insurance_min_liability_minor IS NULL OR (renters_insurance_required IS 1 AND typeof(renters_insurance_min_liability_minor) = 'integer' AND renters_insurance_min_liability_minor BETWEEN 1 AND 9999999999)"
+        ),
+        sa.CheckConstraint(
+            "early_termination_terms IS NULL OR length(trim(early_termination_terms)) BETWEEN 1 AND 1000"
+        ),
+        sa.CheckConstraint("policy_notes IS NULL OR length(trim(policy_notes)) BETWEEN 1 AND 2000"),
         sa.CheckConstraint("lease_kind IN ('residential', 'commercial')"),
         sa.CheckConstraint("typeof(lease_revision) = 'integer' AND lease_revision >= 1"),
         sa.CheckConstraint("status IN ('draft', 'executed', 'ended', 'terminated', 'void')"),
@@ -629,6 +672,33 @@ def upgrade() -> None:
         sa.Column("payment_due_day", sa.Integer()),
         sa.Column("agreed_security_deposit_minor", sa.Integer(), nullable=False),
         sa.Column("created_at", sa.String(), nullable=False),
+        sa.Column(
+            "proration_method", sa.String(), nullable=False, server_default=sa.text("'actual_days'")
+        ),
+        sa.Column("notice_clause", sa.String()),
+        sa.Column("end_of_term_behavior", sa.String()),
+        sa.Column("deposit_return_window_days", sa.Integer()),
+        sa.Column("deposit_interest_rate_basis_points", sa.Integer()),
+        sa.Column("deposit_rule_reference", sa.String()),
+        sa.CheckConstraint("proration_method IN ('actual_days', 'thirty_day_month', 'none')"),
+        sa.CheckConstraint(
+            "proration_method != 'thirty_day_month' OR payment_frequency = 'monthly'"
+        ),
+        sa.CheckConstraint(
+            "notice_clause IS NULL OR length(trim(notice_clause)) BETWEEN 1 AND 1000"
+        ),
+        sa.CheckConstraint(
+            "end_of_term_behavior IS NULL OR (ends_on IS NOT NULL AND end_of_term_behavior IN ('month_to_month', 'fixed_end', 'renewal_required'))"
+        ),
+        sa.CheckConstraint(
+            "deposit_return_window_days IS NULL OR (typeof(deposit_return_window_days) = 'integer' AND deposit_return_window_days BETWEEN 0 AND 365)"
+        ),
+        sa.CheckConstraint(
+            "deposit_interest_rate_basis_points IS NULL OR (typeof(deposit_interest_rate_basis_points) = 'integer' AND deposit_interest_rate_basis_points BETWEEN 0 AND 100000)"
+        ),
+        sa.CheckConstraint(
+            "deposit_rule_reference IS NULL OR length(trim(deposit_rule_reference)) BETWEEN 1 AND 500"
+        ),
         sa.CheckConstraint("ends_on IS NULL OR ends_on > effective_on"),
         sa.CheckConstraint("typeof(base_rent_minor) = 'integer' AND base_rent_minor > 0"),
         sa.CheckConstraint("length(currency_code) = 3 AND currency_code GLOB '[A-Z][A-Z][A-Z]'"),
@@ -641,6 +711,10 @@ def upgrade() -> None:
     op.create_index(
         "lease_terms_lease_dates", "lease_term_versions", ["lease_id", "effective_on", "ends_on"]
     )
+    LeaseTermRecurringChargeModel.__table__.create(op.get_bind())
+    LeaseOperatingNoteModel.__table__.create(op.get_bind())
+    for statement in LEASE_NOTE_TRIGGERS:
+        op.execute(statement)
     op.create_table(
         "lease_participants",
         sa.Column("id", sa.String(), primary_key=True),
@@ -791,6 +865,8 @@ def upgrade() -> None:
         ProviderReferenceModel.__table__,
         ProviderReputationLinkModel.__table__,
         RentExpectationModel.__table__,
+        RentCoverageExtensionModel.__table__,
+        RentExpectationAdjustmentModel.__table__,
         RentExpectationTimelinessReviewModel.__table__,
         RentReceiptModel.__table__,
         RentReceiptAllocationModel.__table__,
@@ -1099,6 +1175,8 @@ def downgrade() -> None:
     op.drop_table("rent_receipt_allocations")
     op.drop_table("rent_receipts")
     op.drop_table("rent_expectation_timeliness_reviews")
+    op.drop_table("rent_expectation_adjustments")
+    op.drop_table("rent_coverage_extensions")
     op.drop_table("rent_expectations")
     op.drop_table("condition_checklist_template_items")
     op.drop_table("condition_checklist_templates")
@@ -1119,8 +1197,10 @@ def downgrade() -> None:
     op.drop_table("lease_termination_cases")
     op.drop_table("lease_renewal_options")
     op.drop_table("lease_participants")
+    op.drop_table("lease_term_recurring_charges")
     op.drop_table("lease_term_versions")
     op.drop_table("lease_command_operations")
+    op.drop_table("lease_operating_notes")
     op.drop_table("leases")
     op.execute("DROP TRIGGER space_status_operations_no_replace")
     op.execute("DROP TRIGGER space_status_operations_no_delete")

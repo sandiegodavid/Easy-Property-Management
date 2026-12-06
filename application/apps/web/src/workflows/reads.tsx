@@ -141,7 +141,14 @@ export function History({
         <p className="property-history-intro">Recorded changes, newest first.</p>
       )}
       {result.isPending && open && <p role="status">Loading history…</p>}
-      {result.error && <p role="alert">{result.error.message}</p>}
+      {result.error && (
+        <p role="alert">
+          History is unavailable.{" "}
+          <button type="button" onClick={() => void result.refetch()}>
+            Retry history
+          </button>
+        </p>
+      )}
       {result.data?.map((event) => (
         <article key={scalar(event.id)}>
           {timeline ? (
@@ -171,7 +178,7 @@ export function History({
                   )
                 : !!event.reason && (
                     <p className="property-history-reason">
-                      {kind === "space_availability"
+                      {kind === "space_availability" || kind.startsWith("provider_")
                         ? label(scalar(event.reason).replaceAll("_", " "))
                         : scalar(event.reason)}
                     </p>

@@ -239,6 +239,7 @@ class TaskService:
             raise TaskError("relatedEntityType and relatedEntityId must be supplied together.")
         if type(page_size) is not int or not 1 <= page_size <= 500:
             raise TaskError("Page size must be between 1 and 500.")
+        history = bool(statuses) and set(statuses) <= {"completed", "cancelled"}
         due_filter = _due_filter(due, as_of or self._instant())
         scan_cursor = _task_cursor(cursor) if cursor else None
         matched: list[Task] = []
@@ -253,15 +254,18 @@ class TaskService:
                 related_entity_id=related_id,
                 limit=limit,
                 cursor=scan_cursor,
+                history=history,
             )
             scanned += len(tasks)
             matched.extend(task for task in tasks if due_filter(task))
             if len(matched) > page_size:
                 page = matched[:page_size]
-                return page, _encode_task_cursor(page[-1])
+                return page, _encode_task_cursor_values(
+                    _task_values_for_cursor(page[-1], history=history)
+                )
             if len(tasks) < limit:
                 return matched, None
-            scan_cursor = _task_values_for_cursor(tasks[-1])
+            scan_cursor = _task_values_for_cursor(tasks[-1], history=history)
         return matched, _encode_task_cursor_values(scan_cursor) if scan_cursor else None
 
     def transition(self, task_id: str, status: str, outcome_note: str | None = None) -> Task:
@@ -604,14 +608,12 @@ def _task_cursor(value: str) -> tuple[int, str | None, str, str]:
         raise TaskError("Cursor is invalid.") from error
 
 
-def _encode_task_cursor(task: Task) -> str:
-    values = _task_values_for_cursor(task)
-    return _encode_task_cursor_values(values)
-
-
 def _encode_task_cursor_values(values: tuple[int, str | None, str, str]) -> str:
     return urlsafe_b64encode(dumps(values, separators=(",", ":")).encode()).decode()
 
 
-def _task_values_for_cursor(task: Task) -> tuple[int, str | None, str, str]:
-    return int(task.due_at_utc is None), task.due_at_utc, task.created_at_utc, task.id
+def _task_values_for_cursor(
+    task: Task, *, history: bool = False
+) -> tuple[int, str | None, str, str]:
+    stamp = (task.completed_at_utc or task.cancelled_at_utc) if history else task.due_at_utc
+    return int(stamp is None), stamp, task.created_at_utc, task.id

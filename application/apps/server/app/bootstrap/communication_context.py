@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.communications.domain.models import Communication
 from app.modules.communications.application.service import FollowUpInput
@@ -125,7 +125,11 @@ class SQLiteCommunicationContextOperations:
                 connection, SecurityDepositAccountModel.id, entity_id, "deposit account"
             ),
             "communication": lambda: _existing_link(
-                connection, CommunicationModel.id, entity_id, "communication"
+                connection,
+                CommunicationModel.id,
+                entity_id,
+                "recorded communication",
+                CommunicationModel.status == "recorded",
             ),
             "renewal_option": lambda: _one_zone(
                 connection,
@@ -184,13 +188,23 @@ class SQLiteCommunicationContextOperations:
         self, connection: Any, entity_type: str, entity_id: str
     ) -> dict[str, object] | None:
         """Mutable context is a read projection only; the stored COM link is immutable."""
+        if entity_type == "renewal_option":
+            lease_id = connection.execute(
+                select(LeaseRenewalOptionModel.lease_id).where(
+                    LeaseRenewalOptionModel.id == entity_id
+                )
+            ).scalar_one_or_none()
+            return {"leaseId": lease_id} if lease_id else None
         if entity_type != "intake_source":
             return None
         row = self.intake_sources.source_state(connection, entity_id)
         if row is None:
             return {"targetExists": False}
+        source = self.intake_sources.source_projection(connection, entity_id) or {}
         return {
             "targetExists": True,
+            "sourceKind": source.get("sourceKind"),
+            "occurredAtUtc": source.get("occurredAtUtc"),
             "technicalStatus": row["technical_status"],
             "currentRevision": row["current_revision_id"],
             "supersededBySourceId": row["superseded_by_source_id"],
@@ -221,6 +235,19 @@ class SQLiteCommunicationContextOperations:
         )
         self.task_operations.insert_task(connection, task)
         return task.to_dict()
+
+    def task_counts(self, connection: Any, communication_ids: set[str]) -> dict[str, int]:
+        return dict(
+            connection.execute(
+                select(TaskModel.related_entity_id, func.count())
+                .where(
+                    TaskModel.related_entity_type == "communication",
+                    TaskModel.related_entity_id.in_(communication_ids),
+                    TaskModel.deleted_at_utc.is_(None),
+                )
+                .group_by(TaskModel.related_entity_id)
+            ).all()
+        )
 
     def task_views(self, connection: Any, communication_id: str) -> list[dict[str, object]]:
         rows = connection.execute(

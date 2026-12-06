@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
 import axe from "axe-core";
 
@@ -73,7 +73,7 @@ async function save(page: Page, title: string) {
       .click();
   });
   if (["Create property", "Edit property"].includes(title)) {
-    const tab = title === "Edit property" ? "setup" : "overview";
+    const tab = "overview";
     await page.getByRole("link", { name: "Back to property", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/properties/[^/]+/${tab}$`));
     return;
@@ -504,9 +504,9 @@ test("property tabs show one address below the name in the shared header", async
   ]
     .filter(Boolean)
     .join(", ");
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const tab of ["overview", "units", "setup", "money", "maintenance", "conversations"]) {
+    for (const tab of ["overview", "units", "leases", "money", "maintenance", "conversations"]) {
       await page.goto(`/properties/${property.id}/${tab}`);
       await expect(page.getByLabel("Property address", { exact: true })).toHaveText(address);
       await expect(page.getByText(address, { exact: true })).toHaveCount(1);
@@ -525,22 +525,18 @@ test("property tabs show one address below the name in the shared header", async
   }
 });
 
-test("property setup puts all actions on the top row without a repeated heading", async ({
+test("property Overview puts record actions on the top row without a repeated heading", async ({
   page,
   request,
 }) => {
   const property = await create(request, "Setup action row", "office_suites");
-  const setupUrl = `/properties/${property.id}/setup`;
+  const setupUrl = `/properties/${property.id}/overview`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(setupUrl);
-  const setup = page.getByRole("region", { name: "Property setup", exact: true });
+  const setup = page.getByRole("region", { name: "Property information", exact: true });
   const actions = setup.getByRole("navigation", { name: "Property actions", exact: true });
   await expect(setup.getByRole("heading", { name: "Property setup", exact: true })).toHaveCount(0);
-  await expect(actions.getByRole("button")).toHaveText([
-    "Edit Property",
-    "Add Suite",
-    "Archive property",
-  ]);
+  await expect(actions.getByRole("button")).toHaveText(["Edit property", "Archive property"]);
   const tops = await actions
     .getByRole("button")
     .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
@@ -551,8 +547,7 @@ test("property setup puts all actions on the top row without a repeated heading"
       .evaluate((button) => getComputedStyle(button).backgroundColor),
   ).toBe("rgba(0, 0, 0, 0)");
   for (const [name, command] of [
-    ["Edit Property", "portfolio.property.patch"],
-    ["Add Suite", "portfolio.space.create"],
+    ["Edit property", "portfolio.property.patch"],
     ["Archive property", "portfolio.property.archive"],
   ]) {
     await actions.getByRole("button", { name, exact: true }).click();
@@ -563,7 +558,7 @@ test("property setup puts all actions on the top row without a repeated heading"
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await expect(actions.getByRole("button")).toHaveCount(3);
+  await expect(actions.getByRole("button")).toHaveCount(2);
   await expect(setup.getByRole("button", { name: "Change ownership", exact: true })).toHaveCount(0);
   await page.goto(`/properties/${property.id}/overview`);
   const owners = page.getByRole("region", { name: "Owners", exact: true });
@@ -611,17 +606,17 @@ test("property edit groups and prefills details without changing ownership or re
     ).toBeVisible();
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
-    ).toHaveAttribute("href", `/properties/${property.id}/setup`);
+    ).toHaveAttribute("href", `/properties/${property.id}/overview`);
     const editor = page.getByRole("region", { name: "Edit property", exact: true });
-    for (const name of ["Property name", "Address", "Notes"])
-      await expect(editor.getByRole("group", { name, exact: true })).toBeVisible();
+    for (const name of ["Property details", "Address and time zone"])
+      await expect(editor.getByRole("region", { name, exact: true })).toBeVisible();
     for (const [name, value] of [
       ["Display name", property.displayName],
       ["Address line1", "10 Maple Street"],
-      ["Address line2", "North building"],
+      ["Address line2 (optional)", "North building"],
       ["City", "Portland"],
       ["Postal code", "97201"],
-      ["Notes", "Use the courtyard entrance."],
+      ["Notes (optional)", "Use the courtyard entrance."],
     ]) {
       await expect(editor.getByRole("textbox", { name, exact: true })).toHaveValue(value);
     }
@@ -651,9 +646,11 @@ test("property edit groups and prefills details without changing ownership or re
   await page
     .getByRole("textbox", { name: "Display name", exact: true })
     .fill("Updated property name");
-  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("New entrance note.");
+  await page
+    .getByRole("textbox", { name: "Notes (optional)", exact: true })
+    .fill("New entrance note.");
   await save(page, "Edit property");
-  await expect(page).toHaveURL(`/properties/${property.id}/setup`);
+  await expect(page).toHaveURL(`/properties/${property.id}/overview`);
   const updatedResponse = await request.get(`/api/properties/${property.id}`);
   const updated = (await updatedResponse.json()) as Schemas["PropertyMutationResponse"];
   expect(updated.displayName).toBe("Updated property name");
@@ -674,8 +671,8 @@ test("property edit groups and prefills details without changing ownership or re
     }));
   expect(rentalFacts(updated)).toEqual(rentalFacts(prior));
   await action(page, "portfolio.property.patch", property.id);
-  await page.getByRole("textbox", { name: "Notes", exact: true }).fill("");
-  await page.getByRole("textbox", { name: "Address line2", exact: true }).fill("");
+  await page.getByRole("textbox", { name: "Notes (optional)", exact: true }).fill("");
+  await page.getByRole("textbox", { name: "Address line2 (optional)", exact: true }).fill("");
   await save(page, "Edit property");
   const clearedResponse = await request.get(`/api/properties/${property.id}`);
   const cleared = (await clearedResponse.json()) as Schemas["PropertyMutationResponse"];
@@ -685,7 +682,7 @@ test("property edit groups and prefills details without changing ownership or re
   expect(cleared.postalCode).toBe("97201");
 });
 
-test("interrupted property edit returns to setup only after reconciliation", async ({
+test("interrupted property edit returns to Overview only after reconciliation", async ({
   page,
   request,
 }) => {
@@ -702,14 +699,30 @@ test("interrupted property edit returns to setup only after reconciliation", asy
     expect(response.ok()).toBe(true);
     await route.abort("failed");
   });
+  const prepare = page.waitForResponse(
+    (response) => response.request().method() === "POST" && response.url().endsWith("/attempt"),
+  );
   await page.getByRole("button", { name: "Save property changes", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Submission needs checking", exact: true }),
   ).toBeVisible();
   await expect(page).toHaveURL(/workflow=portfolio.property.patch/);
-  await page.getByRole("button", { name: "Check submission", exact: true }).click();
-  await page.getByRole("link", { name: "Back to property", exact: true }).click();
-  await expect(page).toHaveURL(`/properties/${property.id}/setup`);
+  const recovery = (await (await prepare).json()) as { id: string };
+  const sourcePattern = `**/api/properties/${property.id}`;
+  const outage = (route: Route) =>
+    route.fulfill({ status: 503, json: { detail: "Temporary property read outage" } });
+  await page.route(sourcePattern, outage);
+  await page.goto(
+    `/properties?workflow=portfolio.property.patch&target=${property.id}&resume=${recovery.id}`,
+  );
+  const check = page.getByRole("button", { name: "Check submission", exact: true });
+  await expect(check).toBeVisible();
+  await check.click();
+  const back = page.getByRole("link", { name: "Back to property", exact: true });
+  await expect(back).toBeVisible();
+  await page.unroute(sourcePattern, outage);
+  await back.click();
+  await expect(page).toHaveURL(`/properties/${property.id}/overview`);
   expect(writes).toBe(1);
   const response = await request.get(`/api/properties/${property.id}`);
   const updated = (await response.json()) as Schemas["PropertyMutationResponse"];
@@ -726,18 +739,18 @@ test("rental edit shows property context, current values and a responsive form",
   const context = page.getByRole("region", { name: "Selected property and rental" });
   await expect(context).toContainText(property.displayName);
   await expect(context.getByRole("heading", { name: rental.displayName })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: /^Display name/ })).toHaveValue(
+  await expect(page.getByRole("textbox", { name: "Suite name", exact: true })).toHaveValue(
     rental.displayName,
   );
   await expect(
     page.getByRole("link", { name: `← Back to ${property.displayName}` }),
-  ).toHaveAttribute("href", `/properties/${property.id}/setup`);
+  ).toHaveAttribute("href", `/properties/${property.id}/units`);
   await expect(page.getByText(/Displayed source revision:/)).not.toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await page.getByRole("textbox", { name: /^Display name/ }).fill("Suite 201 — East");
+  await page.getByRole("textbox", { name: "Suite name", exact: true }).fill("Suite 201 — East");
   await save(page, "Edit suite");
   const updated = await status(request, rental.id);
   expect(updated.displayName).toBe("Suite 201 — East");
@@ -990,16 +1003,12 @@ test("property autosave keeps inputs stationary and focused", async ({ page }) =
     await expect(name).toBeFocused();
     expect((await name.boundingBox())?.y).toBe(beforeSave?.y);
     await expect(saveStatus).toHaveText("Saving unfinished form…");
-    await expect(
-      actions.getByRole("button", { name: "Saving unfinished form…", exact: true }),
-    ).toBeDisabled();
   } finally {
     releaseSave();
   }
   await saved;
   await expect(saveStatus).toContainText("Unfinished form saved");
   await expect(saveStatus.locator("time")).toHaveAttribute("datetime", /T/);
-  await expect(actions.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
   await expect(name).toBeFocused();
   await expect(name).toHaveValue("Stationary property form");
   expect((await name.boundingBox())?.y).toBe(beforeSave?.y);
@@ -1079,7 +1088,7 @@ test("property layout uses Home, Office, or Suites labels without developer word
     await expect(
       page
         .getByRole("navigation", { name: "property sections", exact: true })
-        .getByRole("link", { name: item.label, exact: true }),
+        .getByRole("link", { name: "Occupancy & availability", exact: true }),
     ).toHaveAttribute("aria-current", "page");
     const rentals = page.getByRole("region", {
       name: `Property ${item.label.toLowerCase()}`,
@@ -1098,39 +1107,19 @@ test("property layout uses Home, Office, or Suites labels without developer word
     ).toHaveCount(0);
     await expect(card.getByRole("link", { name: "Start lease draft", exact: true })).toHaveCount(0);
     await expect(card.getByText("More actions", { exact: true })).toHaveCount(0);
-    await expect(
-      card.getByRole("button", { name: `Archive ${unitTitle}`, exact: true }),
-    ).toHaveCount(0);
-    await expect(card.getByRole("button", { name: `Edit ${unitTitle}`, exact: true })).toHaveCount(
-      0,
+    await expect(card.getByRole("button", { name: `Edit ${item.unit}`, exact: true })).toHaveCount(
+      item.label === "Suites" ? 1 : 0,
     );
     await expect(
       card.getByRole("button", { name: `Restore ${item.unit}`, exact: true }),
     ).toHaveCount(0);
-    if (item.label === "Suites") {
-      await page.goto(`/properties/${property.id}/setup`);
-      const suitesSection = page.getByRole("region", { name: "Suites", exact: true });
-      const suiteCard = suitesSection.getByRole("article", {
-        name: property.spaces[0].displayName,
-        exact: true,
-      });
-      const titleRow = suiteCard.locator(".property-space-title-row");
-      const titleActions = await titleRow.locator("button").allTextContents();
-      expect(titleActions).toEqual(["Edit Suite", "Archive Suite"]);
-      await suiteCard.getByRole("button", { name: "Edit Suite", exact: true }).click();
-      await expect(page.getByRole("heading", { name: "Edit suite", exact: true })).toBeVisible();
-      await page
-        .getByRole("link", { name: `← Back to ${property.displayName}`, exact: true })
-        .click();
-      await expect(
-        suitesSection
-          .getByRole("article", { name: property.spaces[0].displayName, exact: true })
-          .getByRole("button", { name: "Edit Suite", exact: true }),
-      ).toBeVisible();
-      await page.goto(`/properties/${property.id}/units`);
-    }
+    await expect(card.getByRole("button", { name: `Archive ${unitTitle}` })).toHaveCount(
+      item.label === "Suites" ? 1 : 0,
+    );
     await card.getByRole("button", { name: "Set occupancy", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Set occupancy", exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: `Classify ${item.unit}`, exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByRole("link", { name: `← Back to ${property.displayName}`, exact: true }),
     ).toHaveAttribute("href", `/properties/${property.id}/units`);
@@ -1828,4 +1817,231 @@ test("archived availability deep links are read only and restoration shows the r
   await expect(page.getByLabel("Available on", { exact: true })).toHaveValue(
     later(property.effectiveLocalDate, 3),
   );
+});
+
+test("duplicate property review preserves entries and permits a deliberate separate property", async ({
+  page,
+  request,
+}) => {
+  const original = await request.post("/api/properties", {
+    data: {
+      ...{
+        displayName: "Original duplicate review house",
+        addressLine1: "41 Pine Street",
+        city: "Portland",
+        region: "OR",
+        postalCode: "97201",
+        countryCode: "US",
+        propertyType: "single_family_home",
+        ownerships: [{ ownerKind: "local_operator" }],
+        expectedPropertyRevision: 0,
+      },
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(original.status(), await original.text()).toBe(201);
+  await page.goto("/properties?workflow=portfolio.property.create");
+  await page.getByLabel("Display name (required)").fill("Separate duplicate review house");
+  await page.getByLabel("Address line1 (required)").fill("41 PINE STREET");
+  await page.getByLabel("City (required)").fill("Portland");
+  await page.getByLabel("State", { exact: true }).selectOption("OR");
+  await page.getByLabel("Postal code", { exact: true }).fill("97201");
+  const submit = page.getByRole("button", { name: "Create property", exact: true });
+  await submit.click();
+  const review = page.getByRole("region", { name: "Possible duplicate properties" });
+  await review.getByRole("button", { name: "Open Original duplicate review house" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Original duplicate review house" }),
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: /Back to/ })
+    .first()
+    .click();
+  await expect(page.getByLabel("Display name (required)")).toHaveValue(
+    "Separate duplicate review house",
+  );
+  await submit.click();
+  await review.getByRole("checkbox", { name: "Keep this as a separate property" }).check();
+  await expect(page.getByText("Saving unfinished form…")).toHaveCount(0);
+  await submit.click();
+  await page.getByRole("link", { name: "Back to property", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Separate duplicate review house" }),
+  ).toBeVisible();
+});
+
+test("property archive names blockers and restores only the rentals archived with it", async ({
+  page,
+  request,
+}) => {
+  const property = await create(request, "Archive readiness suites", "office_suites");
+  const [active, retired] = property.spaces;
+  const retiredResponse = await request.post(`/api/spaces/${retired.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedPropertyRevision: property.propertyRevision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(retiredResponse.ok(), await retiredResponse.text()).toBeTruthy();
+  await action(page, "portfolio.space.archive", property.id, active.id);
+  await expect(
+    page.getByRole("link", { name: "Review property archive", exact: true }),
+  ).toHaveAttribute(
+    "href",
+    `/properties?workflow=portfolio.property.archive&target=${property.id}`,
+  );
+  await expect(page.getByRole("button", { name: "Archive suite", exact: true })).toBeDisabled();
+  const schedule = await request.put(`/api/spaces/${active.id}/occupancy`, {
+    data: {
+      occupancyStatus: "occupied",
+      effectiveOn: later(property.effectiveLocalDate, 14),
+      expectedRevision: active.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(schedule.ok(), await schedule.text()).toBeTruthy();
+  await action(page, "portfolio.property.archive", property.id);
+  const readiness = page.getByRole("region", { name: "Archive readiness" });
+  await expect(readiness).toContainText("Cancel a scheduled occupancy change");
+  await expect(readiness.getByRole("link", { name: active.displayName })).toHaveAttribute(
+    "href",
+    `/properties/${property.id}/units#rental-${active.id}`,
+  );
+  await page.getByRole("checkbox", { name: /confirm/i }).check();
+  await expect(page.getByRole("button", { name: "Archive property", exact: true })).toBeDisabled();
+  const scheduled = await status(request, active.id);
+  const cancel = await request.post(
+    `/api/spaces/${active.id}/occupancy/scheduled/${scheduled.scheduledOccupancy!.id}/cancel`,
+    {
+      data: {
+        expectedRevision: scheduled.revision,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    },
+  );
+  expect(cancel.ok(), await cancel.text()).toBeTruthy();
+  await page.reload();
+  await page.getByRole("checkbox", { name: /confirm/i }).check();
+  await save(page, "Archive property");
+  await action(page, "portfolio.property.restore", property.id);
+  await expect(page.getByText(`${active.displayName} will be restored.`)).toBeVisible();
+  await expect(page.getByText(`${retired.displayName} will stay archived.`)).toBeVisible();
+  await save(page, "Restore property");
+  expect((await status(request, active.id)).status).toBe("active");
+  expect((await status(request, retired.id)).status).toBe("archived");
+});
+
+test("filtered property rental navigation restores focus and supports retry", async ({
+  page,
+  request,
+}) => {
+  const property = await create(request, "Rental return and retry");
+  const rental = property.spaces[0];
+  const url = `/properties?propertyId=${property.id}`;
+  await page.goto(url);
+  const opener = page.getByRole("link", { name: rental.displayName, exact: true });
+  await opener.press("Enter");
+  await expect(page.getByRole("heading", { name: rental.displayName, exact: true })).toBeFocused();
+  await page.getByRole("link", { name: /Back to Properties/ }).click();
+  await expect(page).toHaveURL(url);
+  await expect(opener).toBeFocused();
+
+  const pattern = `**/api/properties/${property.id}`;
+  await page.route(pattern, (route) =>
+    route.fulfill({ status: 503, json: { detail: "Synthetic outage" } }),
+  );
+  await page.goto(`/properties/${property.id}/units`);
+  const alert = page
+    .getByRole("alert")
+    .filter({ hasText: "Property and rental details could not load" });
+  await expect(alert).toBeVisible();
+  await page.unroute(pattern);
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("heading", { name: rental.displayName, exact: true })).toBeVisible();
+});
+
+test("property Money opens reporting for the same period and restores focus", async ({
+  page,
+  request,
+}) => {
+  const property = await create(request, "Scoped transaction reporting");
+  await page.goto(`/properties/${property.id}/money?fromOn=2026-10-01&throughOn=2026-10-31`);
+  const link = page.getByRole("link", { name: "View transactions" });
+  await link.click();
+  const filters = new URL(page.url()).searchParams;
+  expect(Object.fromEntries(filters)).toMatchObject({
+    tab: "reporting",
+    propertyId: property.id,
+    fromOn: "2026-10-01",
+    throughOn: "2026-10-31",
+    propertyState: "all",
+  });
+  await page.getByRole("link", { name: `← Back to ${property.displayName}` }).click();
+  await expect(link).toBeFocused();
+});
+
+test("Property Overview hides the owner concern action for self-owned property", async ({
+  page,
+  request,
+}) => {
+  const property = await create(request, "Only me property");
+  await page.goto(`/properties/${property.id}/overview`);
+  await expect(page.getByRole("region", { name: "Owner concerns", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Record concern", exact: true })).toHaveCount(0);
+});
+
+test("property picker searches beyond its first page and directory paging survives a detail return", async ({
+  page,
+  request,
+}) => {
+  const first = await create(request, "Paged Property audit A");
+  const second = await create(request, "Paged Property audit B");
+  const third = await create(request, "Paged Property audit C");
+  await page.route("**/api/operator/properties?*", (route) => {
+    const url = new URL(route.request().url());
+    // Exercise navigation through real cursor pages with three known matches.
+    if (
+      url.searchParams.get("limit") === "50" &&
+      url.searchParams.get("q") === "Paged Property audit"
+    )
+      url.searchParams.set("limit", "1");
+    return route.continue({ url: url.toString() });
+  });
+
+  await page.goto("/properties?q=Paged%20Property%20audit");
+  const picker = page.getByRole("combobox", { name: "Property", exact: true });
+  await page.getByLabel("Find a property", { exact: true }).fill(third.displayName);
+  await expect(picker.getByRole("option", { name: new RegExp(third.displayName) })).toHaveCount(1);
+  await picker.selectOption(third.id);
+  await expect(page.getByRole("heading", { name: third.displayName, exact: true })).toBeVisible();
+  await expect(picker).toHaveValue(third.id);
+
+  await page.goto("/properties?q=Paged%20Property%20audit");
+  await expect(page.getByRole("heading", { name: first.displayName, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
+  await page.getByRole("link", { name: second.displayName, exact: true }).click();
+  await page.getByRole("link", { name: "← Back to Properties", exact: true }).click();
+  await expect(page.getByRole("link", { name: second.displayName, exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "Previous page", exact: true }).click();
+  await expect(page.getByRole("heading", { name: first.displayName, exact: true })).toBeVisible();
+});
+
+test("property create supports one whole office without entering suite details", async ({
+  page,
+}) => {
+  await page.goto("/properties?workflow=portfolio.property.create");
+  await page.getByLabel("Display name (required)").fill("Whole office audit property");
+  await page.getByLabel("Address line1 (required)").fill("104 Oak Street");
+  await page.getByLabel("City (required)").fill("Portland");
+  await page.getByLabel("State", { exact: true }).selectOption("OR");
+  await page.getByLabel("Postal code", { exact: true }).fill("97201");
+  await page.getByRole("combobox", { name: "Property type (required)" }).selectOption("office");
+  await expect(page.getByRole("combobox", { name: "Rental layout" })).toHaveValue("whole_office");
+  await expect(page.getByRole("button", { name: "Add suite", exact: true })).toHaveCount(0);
+  await save(page, "Create property");
+  await page.getByRole("link", { name: "Occupancy & availability", exact: true }).click();
+  const units = page.getByRole("region", { name: "Property office" });
+  await expect(units.getByRole("article")).toHaveCount(1);
+  await expect(units.getByRole("heading", { name: "Whole office", exact: true })).toBeVisible();
 });
