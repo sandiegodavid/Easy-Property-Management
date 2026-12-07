@@ -1,6 +1,5 @@
-"""Hosted operator external Google Form links (feedback and invite request)."""
+"""Operator external Google Form links (feedback and invite request)."""
 
-import os
 import re
 
 from fastapi import APIRouter
@@ -13,19 +12,14 @@ _GOOGLE_FORM_URL = re.compile(
 )
 
 
-def _configured_google_form_url(env_var: str) -> str | None:
-    url = os.environ.get(env_var, "").strip()
-    if not url or not _GOOGLE_FORM_URL.fullmatch(url):
+def validated_google_form_url(url: str | None) -> str | None:
+    """Validate an operator-configured Google Form URL fail-closed."""
+    if not isinstance(url, str):
         return None
-    return url
-
-
-def configured_feedback_form_url() -> str | None:
-    return _configured_google_form_url("EPM_FEEDBACK_FORM_URL")
-
-
-def configured_invite_request_url() -> str | None:
-    return _configured_google_form_url("EPM_INVITE_REQUEST_URL")
+    stripped = url.strip()
+    if not stripped or not _GOOGLE_FORM_URL.fullmatch(stripped):
+        return None
+    return stripped
 
 
 class FeedbackAvailability(BaseModel):
@@ -37,15 +31,16 @@ def product_feedback_router(
     *,
     feedback_form_url: str | None = None,
     invite_request_url: str | None = None,
+    require_actor: bool = True,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/operator/feedback", tags=["operator"])
 
     @router.get("", operation_id="getOperatorFeedbackAvailability")
     def availability() -> FeedbackAvailability:
-        has_actor = current_operator_actor() is not None
+        allowed = (current_operator_actor() is not None) if require_actor else True
         return FeedbackAvailability(
-            feedbackFormUrl=feedback_form_url if has_actor else None,
-            inviteRequestUrl=invite_request_url if has_actor else None,
+            feedbackFormUrl=feedback_form_url if allowed else None,
+            inviteRequestUrl=invite_request_url if allowed else None,
         )
 
     return router

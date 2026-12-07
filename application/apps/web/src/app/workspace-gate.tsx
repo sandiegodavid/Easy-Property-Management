@@ -235,7 +235,7 @@ function Gate({ children }: { children: ReactNode }) {
 export function WorkspaceGate({ children }: { children: ReactNode }) {
   const [client] = useState(queryClient);
   return (
-    <Page title="Easy Property Management" brand={<StedanaBrand variant="operator" />}>
+    <Page title="Stedana" brand={<StedanaBrand variant="operator" />}>
       <QueryClientProvider client={client}>
         <Gate>{children}</Gate>
       </QueryClientProvider>

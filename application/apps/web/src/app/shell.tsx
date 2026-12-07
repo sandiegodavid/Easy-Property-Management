@@ -61,7 +61,11 @@ import { HostedMaintenanceBanner } from "./hosted-settings";
 import { hostedMode } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
 
-function NavigationIcon({ kind }: { kind: (typeof destinations)[number]["icon"] }) {
+function NavigationIcon({
+  kind,
+}: {
+  kind: (typeof destinations)[number]["icon"] | "feedback" | "invite";
+}) {
   const paths = {
     home: "m3 10 9-7 9 7v10H3Zm6 10v-8h6v8",
     building: "M4 21V3h12v18M16 9h4v12M8 7h4M8 11h4M8 15h4M8 21v-3h4v3",
@@ -72,6 +76,9 @@ function NavigationIcon({ kind }: { kind: (typeof destinations)[number]["icon"] 
     tools: "m14 6 4 4M4 20l8-8M14 3l-3 3 7 7 3-3M3 15l6 6",
     settings:
       "M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+    feedback: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5",
+    invite:
+      "M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M20 8v6M17 11h6",
   };
   return (
     <svg
@@ -476,7 +483,7 @@ function Layout() {
         : (destinations.find((item) => item.route === location.pathname)?.label ??
           destination(location.pathname.split("/")[1] ?? "")?.label ??
           "Workspace")
-    } · Easy Property Management`;
+    } · Stedana`;
   }, [location.pathname]);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -526,11 +533,13 @@ function Layout() {
           </NavLink>
           {feedback.data?.feedbackFormUrl && (
             <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
+              <NavigationIcon kind="feedback" />
               Send feedback
             </a>
           )}
           {feedback.data?.inviteRequestUrl && (
             <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
+              <NavigationIcon kind="invite" />
               Request invite
             </a>
           )}

@@ -17,7 +17,7 @@ ADMIN_DB = Path("/srv/epm/data/host/h0312-identity/admin.sqlite")
 ADMIN_SIGNER = Path("/srv/epm/data/host/h0312-identity/signer")
 OP_BASE = Path("/etc/epm/pilot0-operators")
 REG_PATH = OP_BASE / "registry.json"
-SHARED_ENV_PATH = OP_BASE / "shared.env"
+OPERATOR_DEFAULTS_PATH = OP_BASE / "operator-defaults.json"
 BASELINE_RELEASE_ID = "00000000-0000-4000-8000-000000000610"
 BASELINE_CATALOG_DIGEST = "7b0e6791a60ddf3faac7d7633e992fcbcb0fd557021aaf001b2f144a7427864e"
 BASELINE_IMAGE_ID = "sha256:280ed69c7d9f9323ab4af1e0dbc1b423101dec53cca9835f17f4634fd99af1b7"
@@ -168,7 +168,6 @@ def _start_container(
             net_name,
         )
 
-    env_args = ("--env-file", str(SHARED_ENV_PATH)) if SHARED_ENV_PATH.is_file() else ()
     ctr_id = run(
         "docker",
         "run",
@@ -192,7 +191,6 @@ def _start_container(
         "no-new-privileges",
         "--tmpfs",
         "/tmp:rw,nosuid,nodev,noexec,size=32m",
-        *env_args,
         "--mount",
         f"type=bind,source={op_dir},target=/control,readonly",
         "--mount",
@@ -275,9 +273,23 @@ def main() -> int:
     central_key = Ed25519PrivateKey.from_private_bytes(ADMIN_SIGNER.read_bytes())
     central_pub_hex = central_key.public_key().public_bytes_raw().hex()
 
-    write_private(
-        op_dir / "workspace.json", json.dumps({"localWorkspacePath": "/data/workspace"}).encode()
+    workspace_cfg_path = op_dir / "workspace.json"
+    existing_ws_cfg = (
+        json.loads(workspace_cfg_path.read_text(encoding="utf-8"))
+        if workspace_cfg_path.is_file()
+        else {}
     )
+    defaults_cfg = (
+        json.loads(OPERATOR_DEFAULTS_PATH.read_text(encoding="utf-8"))
+        if OPERATOR_DEFAULTS_PATH.is_file()
+        else {}
+    )
+    workspace_cfg = {"localWorkspacePath": "/data/workspace"}
+    for key in ("feedbackFormUrl", "inviteRequestUrl"):
+        value = existing_ws_cfg.get(key) if key in existing_ws_cfg else defaults_cfg.get(key)
+        if value is not None:
+            workspace_cfg[key] = value
+    write_private(workspace_cfg_path, (json.dumps(workspace_cfg, indent=2) + "\n").encode())
     writer_lock = Path(f"/srv/epm/data/control/{operator_id}/writer.lock")
     if not writer_lock.exists():
         write_private(writer_lock, b"")

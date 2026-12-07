@@ -3,5 +3,7 @@
   "backupDestinationPath": "/Users/your-name/Property-Management-Backups",
   "fileStorageProvider": "local",
   "s3Bucket": null,
-  "s3Prefix": "managed"
+  "s3Prefix": "managed",
+  "feedbackFormUrl": null,
+  "inviteRequestUrl": null
 }

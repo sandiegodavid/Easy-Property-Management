@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stedana — Property management for small portfolios and their owners</title>
+<meta name="description" content="Stedana is property management software for small portfolios and their owners. Request an invite or send feedback.">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="512x512" href="/favicon-512.png">
+<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<style>
+  :root {
+    --bg: #0d1f1c;
+    --panel: #122b27;
+    --text: #e8f0ee;
+    --muted: #9db8b2;
+    --green: #2fbf71;
+    --green-dark: #25a35f;
+    --line: #2a4a44;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 48px 24px;
+    text-align: center;
+  }
+  main { max-width: 640px; width: 100%; }
+  .logo { width: min(440px, 88vw); height: auto; }
+  .intro {
+    margin-top: 28px;
+    font-size: 1.125rem;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+  .actions {
+    margin-top: 36px;
+    display: flex;
+    gap: 14px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .btn {
+    display: inline-block;
+    padding: 13px 30px;
+    border-radius: 8px;
+    font-size: 1rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .btn-primary { background: var(--green); color: #08130e; }
+  .btn-primary:hover { background: var(--green-dark); color: #ffffff; }
+  .btn-secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .btn-secondary:hover { border-color: var(--muted); }
+  footer {
+    margin-top: 56px;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+  <main>
+    <img class="logo" src="stedana-owner-logo-dark.png" alt="Stedana — property management for small portfolios and their owners">
+    <p class="intro">Stedana is a calmer way to run a small rental portfolio: clean records, clear owner reporting, and AI-driven portals for owners and tenants. Now in private beta.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://docs.google.com/forms/d/e/1FAIpQLSdKg9XECNhhZuizlHPJbwTA2b0KET_vvnYjLecSX4pYDCQKvg/viewform">Request Invite</a>
+      <a class="btn btn-secondary" href="https://docs.google.com/forms/d/e/1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform">Send Feedback</a>
+    </div>
+    <footer>© 2026 Stedana</footer>
+  </main>
+</body>
+</html>

@@ -91,7 +91,10 @@ function createInviteRequestForm() {
     ScriptApp.newTrigger("onInviteRequestSubmit").forForm(form).onFormSubmit().create();
   }
 
-  Logger.log("Published form URL (set as EPM_INVITE_REQUEST_URL): %s", form.getPublishedUrl());
+  Logger.log(
+    "Published form URL (set as inviteRequestUrl in operator config): %s",
+    form.getPublishedUrl(),
+  );
   Logger.log("Form edit URL: %s", form.getEditUrl());
   Logger.log("Linked response Sheet URL: %s", spreadsheet.getUrl());
   if (!alertEmail) {

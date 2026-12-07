@@ -60,10 +60,13 @@ links are not prerequisites. Tenant and owner sessions cannot inherit operator a
 | T03 | Embed PAY-001 payment/history/help/autopay, adding assessed-fee allocation only after FIN-009 integration qualifies | Preview separates rent/fees, discloses order and consent, shows recipient/method/processing. No redirect-as-success or duplicate income. Preserve PAY-001 accounting/lifecycle/live-funds gates. |
 | T04 | Report issue, safe evidence upload, receipt/status/follow-up and operator handling | Resolve property/lease/reporter from grant. Schema/size limits, idempotent submission and retained original receipt. Source-owned Maintenance issue/reporter history; attachment failure does not duplicate a committed issue. Tenant sees only published responses/status, never internal/provider private notes. |
 | T05 | Full mobile/multi-device, revocation, downgrade, backup/restore and live qualification | Safe reads/history/help after collection ends; cancellation remains available; no historical grant revival. Issue submission after plan loss follows explicit current capability and never claims delivery when blocked. Show emergency contact guidance; submission is not monitored emergency dispatch. |
+| T06 | Optional Zillow rental-experience review entry from the Stedana tenant portal | First verify Zillow currently supports tenant reviews for the intended rental/property or manager and that its terms allow this flow. Show an optional CTA to eligible current/former tenants and open Zillow's official submission flow; tenants author and submit directly. Do not incentivize, condition service/benefits on a review, steer sentiment, scrape Zillow, or submit on a tenant's behalf. If Zillow has no supported tenant review path, hold this slice for a scope decision. |
 
 PORTAL-001 includes usable issue submission and tracking, not a general tenant chat or
 unrestricted document library. It need not wait for INTAKE-001's later scoped-link channel.
-PAY-001 remains the sole payment engine; T01/T03 accept its work rather than repeating it.
+The Zillow review entry is an external, tenant-controlled submission and is gated on a
+verified official Zillow path. PAY-001 remains the sole payment engine; T01/T03 accept
+its work rather than repeating it.
 
 ## PORTAL-002 — owner slices
 

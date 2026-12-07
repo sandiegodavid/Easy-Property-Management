@@ -21,6 +21,7 @@ from app.bootstrap.api import create_app
 from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
 from app.modules.host_agent.application.auth_routes import IdentityCookiePolicy
 from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
+from app.modules.hosted_access.api.middleware import BUSINESS_ROOTS, FORBIDDEN_PREFIXES
 from app.modules.hosted_access.api.operator_settings import SETTINGS_ROUTE
 from app.modules.hosted_access.application.identity_evidence import (
     IdentityBinding,
@@ -63,6 +64,7 @@ NOW = 3_000_000
 MIB = 1024 * 1024
 HTTP_OK = 200
 HTTP_CREATED = 201
+HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
 HTTP_CONFLICT = 409
 HTTP_SERVICE_UNAVAILABLE = 503
@@ -130,7 +132,16 @@ def hosted_app(tmp_path):
         directory.mkdir(mode=0o700)
 
     config_path = control_dir / "workspace.json"
-    config_path.write_text(json.dumps({"localWorkspacePath": str(workspace_dir)}), encoding="utf-8")
+    config_path.write_text(
+        json.dumps(
+            {
+                "localWorkspacePath": str(workspace_dir),
+                "feedbackFormUrl": "https://docs.google.com/forms/d/e/1FAIpQLScFeedbackFormId/viewform",
+                "inviteRequestUrl": "https://docs.google.com/forms/d/e/1FAIpQLScInviteFormId/viewform",
+            }
+        ),
+        encoding="utf-8",
+    )
     ws_service = WorkspaceService(
         LocalConfig(config_path=config_path, workspace_path=workspace_dir)
     )
@@ -346,15 +357,12 @@ def test_nightly_assessment_status_requires_own_hosted_session(hosted_app):
         }
 
 
-def test_product_feedback_and_invite_links_require_hosted_session(request, monkeypatch):
+def test_product_feedback_and_invite_links_require_hosted_session(hosted_app):
     feedback_url = "https://docs.google.com/forms/d/e/1FAIpQLScFeedbackFormId/viewform"
     invite_url = "https://docs.google.com/forms/d/e/1FAIpQLScInviteFormId/viewform"
-    monkeypatch.setenv("EPM_FEEDBACK_FORM_URL", feedback_url)
-    monkeypatch.setenv("EPM_INVITE_REQUEST_URL", invite_url)
-    hosted = request.getfixturevalue("hosted_app")
     path = "/api/operator/feedback"
-    with TestClient(hosted["app"], base_url=ORIGIN) as client:
-        assert client.get(path).status_code == 401
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        assert client.get(path).status_code == HTTP_UNAUTHORIZED
         assert client.get(path, headers=_headers(COOKIE_A, CSRF_A)).json() == {
             "feedbackFormUrl": feedback_url,
             "inviteRequestUrl": invite_url,
@@ -496,3 +504,23 @@ def test_free_storage_admission_releases_on_error_and_marks_unknown_on_crash(hos
     reconciled, count = usage.reconcile_unknown()
     assert count == 1
     assert reconciled.reserved_bytes == 0
+
+
+def test_hosted_business_roots_cover_all_non_forbidden_business_api_routes(hosted_app):
+    missing = sorted(
+        {
+            path.split("/")[2]
+            for path in create_app().openapi()["paths"]
+            if path.startswith("/api/")
+            and not path.startswith("/api/hosted/")
+            and not any(
+                path == prefix or path.startswith(prefix + "/") for prefix in FORBIDDEN_PREFIXES
+            )
+            and path.split("/")[2] not in BUSINESS_ROOTS
+        }
+    )
+    assert missing == [], f"Business API roots missing from BUSINESS_ROOTS: {missing}"
+
+    with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
+        response = client.get("/api/inspection-work?limit=3", headers=_headers(COOKIE_A, CSRF_A))
+        assert response.status_code == HTTP_OK, response.text

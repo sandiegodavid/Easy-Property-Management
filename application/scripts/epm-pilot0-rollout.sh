@@ -657,15 +657,28 @@ for op_id, op in selected:
     if stale.exists():
         stale.unlink()
     # IMPORTANT: Never pass --health-cmd; inherit exec-form HEALTHCHECK from Dockerfile.operator.
-    shared_env = Path("/etc/epm/pilot0-operators/shared.env")
-    env_args = ["--env-file", str(shared_env)] if shared_env.is_file() else []
+    defaults_path = Path("/etc/epm/pilot0-operators/operator-defaults.json")
+    if defaults_path.is_file():
+        defaults_cfg = json.loads(defaults_path.read_text(encoding="utf-8"))
+        ws_cfg_path = Path(op_dir) / "workspace.json"
+        ws_cfg = json.loads(ws_cfg_path.read_text(encoding="utf-8")) if ws_cfg_path.is_file() else {"localWorkspacePath": "/data/workspace"}
+        changed = False
+        for key in ("feedbackFormUrl", "inviteRequestUrl"):
+            if key not in ws_cfg and defaults_cfg.get(key) is not None:
+                ws_cfg[key] = defaults_cfg[key]
+                changed = True
+        if changed:
+            tmp = ws_cfg_path.with_name(".workspace.json.tmp")
+            tmp.write_text(json.dumps(ws_cfg, indent=2) + "\n", encoding="utf-8")
+            os.chown(tmp, CENTRAL_UID, CENTRAL_UID)
+            tmp.chmod(0o600)
+            tmp.replace(ws_cfg_path)
     subprocess.run([
         "docker", "run", "-d", "--name", ctr_name, "--restart", "unless-stopped",
         "--pull", "never", "--user", f"{CENTRAL_UID}:{CENTRAL_UID}",
         "--network", net_name, "--ip", op_ip,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
-        *env_args,
         "--mount", f"type=bind,source={op_dir},target=/control,readonly",
         "--mount", f"type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace",
         "--mount", f"type=bind,source=/srv/epm/data/control/{op_id},target=/data/control",

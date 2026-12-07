@@ -1334,6 +1334,7 @@ aside {
   border-right: 1px solid var(--border);
 }
 .sidebar-footer {
+  margin-top: auto;
   flex-shrink: 0;
   padding-top: 0.75rem;
   padding-bottom: 0.25rem;
@@ -1676,6 +1677,7 @@ li {
     border-bottom: 1px solid var(--border);
   }
   .sidebar-footer {
+    margin-top: 0;
     padding-top: 0.5rem;
   }
   ol {

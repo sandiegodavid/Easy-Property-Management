@@ -2,6 +2,10 @@
 application/config.local.json
 application/demo/config.local.json
 
+# Local-only agent rules.
+.agents/rules/local.md
+.agents/rules/*.local.md
+
 # Python environments and generated artifacts.
 .venv/
 __pycache__/

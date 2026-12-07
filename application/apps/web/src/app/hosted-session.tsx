@@ -97,7 +97,7 @@ function SessionGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!ready) {
-      document.title = "Sign in · Easy Property Management";
+      document.title = "Sign in · Stedana";
       heading.current?.focus();
       return;
     }
@@ -199,7 +199,7 @@ function SessionGate({ children }: { children: ReactNode }) {
         </div>
       )}
       {!ready && (
-        <Page title="Easy Property Management" brand={<StedanaBrand variant="login" />}>
+        <Page title="Stedana" brand={<StedanaBrand variant="login" />}>
           <h2 ref={heading} tabIndex={-1}>
             Sign in to your demo workspace
           </h2>

@@ -34,6 +34,8 @@ class LocalConfig:
     file_storage_provider: str = "local"
     s3_bucket: str | None = None
     s3_prefix: str = "managed"
+    feedback_form_url: str | None = None
+    invite_request_url: str | None = None
 
 
 def load_local_config(config_path: Path | None = None) -> LocalConfig:
@@ -78,6 +80,8 @@ def load_local_config(config_path: Path | None = None) -> LocalConfig:
         raise LocalConfigError("s3Bucket must be nonblank text when provided.")
     if not isinstance(s3_prefix, str):
         raise LocalConfigError("s3Prefix must be text.")
+    feedback_form_url = _optional_text(raw_config.get("feedbackFormUrl"), "feedbackFormUrl")
+    invite_request_url = _optional_text(raw_config.get("inviteRequestUrl"), "inviteRequestUrl")
 
     return LocalConfig(
         config_path=resolved_config_path,
@@ -86,6 +90,8 @@ def load_local_config(config_path: Path | None = None) -> LocalConfig:
         file_storage_provider=file_storage_provider,
         s3_bucket=s3_bucket.strip() if isinstance(s3_bucket, str) else None,
         s3_prefix=s3_prefix.strip("/"),
+        feedback_form_url=feedback_form_url,
+        invite_request_url=invite_request_url,
     )
 
 
@@ -115,6 +121,15 @@ def save_backup_destination(config: LocalConfig, destination_path: Path) -> Loca
     except OSError as error:
         raise LocalConfigError(f"Unable to save local configuration: {error}") from error
     return load_local_config(config.config_path)
+
+
+def _optional_text(value: object, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise LocalConfigError(f"{field_name} must be text when provided.")
+    stripped = value.strip()
+    return stripped or None
 
 
 def _absolute_path(value: str, field_name: str) -> Path:

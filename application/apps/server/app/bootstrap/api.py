@@ -141,9 +141,8 @@ from app.modules.maintenance.application.work_journal_service import WorkJournal
 from app.modules.maintenance.domain.audit_policy import MAINTENANCE_ACTIVITY_POLICY
 from app.modules.maintenance.infrastructure.unit_of_work import SQLiteMaintenanceUnitOfWork
 from app.modules.operator.api.product_feedback import (
-    configured_feedback_form_url,
-    configured_invite_request_url,
     product_feedback_router,
+    validated_google_form_url,
 )
 from app.modules.operator.api.router import build_router as build_operator_router
 from app.modules.owner_accounting.api.router import build_router as build_owner_rent_report_router
@@ -894,8 +893,9 @@ def create_app(  # noqa: C901, PLR0915
     )
     app.include_router(
         product_feedback_router(
-            feedback_form_url=configured_feedback_form_url() if hosted_business_enabled else None,
-            invite_request_url=configured_invite_request_url() if hosted_business_enabled else None,
+            feedback_form_url=validated_google_form_url(service.config.feedback_form_url),
+            invite_request_url=validated_google_form_url(service.config.invite_request_url),
+            require_actor=hosted_business_enabled,
         )
     )
     app.include_router(build_deposit_router(deposits, runtime))

@@ -251,7 +251,7 @@ function Login() {
 
   return (
     <section className="operator-sign-in">
-      <p className="brand">Easy Property Management</p>
+      <p className="brand">Stedana</p>
       <h1>{recentMode ? "Confirm your identity" : "Sign in to your workspace"}</h1>
       <p role="status">{status}</p>
       {result ? (

@@ -187,7 +187,7 @@ function Admin() {
 
   return (
     <section aria-busy={busy} className={session ? "admin-shell" : "auth-shell"}>
-      <p className="brand">Easy Property Management</p>
+      <p className="brand">Stedana</p>
       <div className="header-bar">
         <h1 tabIndex={-1} ref={heading}>
           {session ? "Admin" : "Admin sign-in"}

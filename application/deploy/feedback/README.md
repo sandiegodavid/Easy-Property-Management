@@ -1,6 +1,6 @@
-# Hosted Operator "Send feedback" Google Form
+# Operator "Send feedback" Google Form
 
-When `EPM_FEEDBACK_FORM_URL` is configured on a hosted Operator deployment, the sidebar footer displays a **Send feedback** link that opens the product-owned Google Form in a new tab. Local workspaces and unconfigured deployments hide **Send feedback**.
+When `feedbackFormUrl` is configured in an operator's workspace configuration (`config.local.json` for local workspaces, or `/etc/epm/pilot0-operators/<operator_id>/workspace.json` / `/etc/epm/pilot0-operators/operator-defaults.json` for hosted Operator deployments), the sidebar footer displays a **Send feedback** link that opens the product-owned Google Form in a new tab. Unconfigured operators hide **Send feedback**.
 
 ## 1. Create the Google Form & Linked Response Sheet
 
@@ -27,15 +27,20 @@ When `EPM_FEEDBACK_FORM_URL` is configured on a hosted Operator deployment, the 
 - **Reply email (optional)** (validated email address)
 - **Confirmation message:** Thank-you confirmation shown immediately on submit
 
-## 2. Enable the Link in Hosted Operator Deployments
+## 2. Enable the Link in Operator Configuration
 
-Set `EPM_FEEDBACK_FORM_URL` on the target Operator container environment:
+Add `feedbackFormUrl` to the operator's workspace config JSON:
 
-```bash
-EPM_FEEDBACK_FORM_URL="https://docs.google.com/forms/d/e/<FORM_ID>/viewform"
+- **Local workspace** (`application/config.local.json`):
+- **Hosted Operator** (`/etc/epm/pilot0-operators/<operator_id>/workspace.json`, or host-wide default in `/etc/epm/pilot0-operators/operator-defaults.json` copied from `application/deploy/hosted-mvp/gcp/pilot0-operator-defaults.json`):
+
+```json
+{
+  "feedbackFormUrl": "https://docs.google.com/forms/d/e/<FORM_ID>/viewform"
+}
 ```
 
-Accepted URL formats (validated fail-closed by `configured_feedback_form_url()` in `product_feedback.py`):
+Accepted URL formats (validated fail-closed by `validated_google_form_url()` in `product_feedback.py`):
 
 - `https://docs.google.com/forms/d/e/<id>/viewform`
 - `https://docs.google.com/forms/d/<id>/viewform`

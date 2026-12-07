@@ -1,6 +1,6 @@
-# Hosted Operator "Request invite" Google Form
+# Operator "Request invite" Google Form
 
-When `EPM_INVITE_REQUEST_URL` is configured on a hosted Operator deployment, the sidebar footer displays a **Request invite** link (next to **Send feedback**) that opens the product-owned Google Form in a new tab. Local workspaces and unconfigured deployments hide **Request invite**.
+When `inviteRequestUrl` is configured in an operator's workspace configuration (`config.local.json` for local workspaces, or `/etc/epm/pilot0-operators/<operator_id>/workspace.json` / `/etc/epm/pilot0-operators/operator-defaults.json` for hosted Operator deployments), the sidebar footer displays a **Request invite** link (next to **Send feedback**) that opens the product-owned Google Form in a new tab. Unconfigured operators hide **Request invite**.
 
 ## 1. Create the Google Form & Linked Response Sheet
 
@@ -23,15 +23,20 @@ When `EPM_INVITE_REQUEST_URL` is configured on a hosted Operator deployment, the
 - **Notes or questions** (optional)
 - **Pilot 0 acknowledgment** (required disclosure checkbox)
 
-## 2. Enable the Link in Hosted Operator Deployments
+## 2. Enable the Link in Operator Configuration
 
-Set `EPM_INVITE_REQUEST_URL` on the target Operator container environment (for example, `demo-a` or all Pilot 0 operators):
+Add `inviteRequestUrl` to the operator's workspace config JSON:
 
-```bash
-EPM_INVITE_REQUEST_URL="https://docs.google.com/forms/d/e/<FORM_ID>/viewform"
+- **Local workspace** (`application/config.local.json`):
+- **Hosted Operator** (`/etc/epm/pilot0-operators/<operator_id>/workspace.json`, or host-wide default in `/etc/epm/pilot0-operators/operator-defaults.json` copied from `application/deploy/hosted-mvp/gcp/pilot0-operator-defaults.json`):
+
+```json
+{
+  "inviteRequestUrl": "https://docs.google.com/forms/d/e/<FORM_ID>/viewform"
+}
 ```
 
-Accepted URL formats (validated fail-closed by `configured_invite_request_url()` in `product_feedback.py`):
+Accepted URL formats (validated fail-closed by `validated_google_form_url()` in `product_feedback.py`):
 
 - `https://docs.google.com/forms/d/e/<id>/viewform`
 - `https://docs.google.com/forms/d/<id>/viewform`
