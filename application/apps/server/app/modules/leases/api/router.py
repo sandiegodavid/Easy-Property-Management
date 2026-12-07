@@ -454,7 +454,7 @@ class LeaseActionReadiness(Contract):
         Literal["occupancy", "move_out", "rent", "deposit", "inspections", "termination"]
     ] = Field(default_factory=list)
     voidBlockerSources: list[
-        Literal["occupancy", "move_out", "rent", "deposit", "inspections", "termination"]
+        Literal["occupancy", "move_out", "rent", "deposit", "inspections", "termination", "renewal"]
     ] = Field(default_factory=list)
     existingBlocker: str | None
     existingOccupancy: ExistingLeaseOccupancy | None
@@ -709,19 +709,22 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             "notes": "notes",
         }
         supplied = frozenset(mapping[field] for field in data.model_fields_set if field in mapping)
-        command = LeasePatchCommand(
-            contract_starts_on=data.contractStartsOn,
-            contract_ends_on=data.contractEndsOn,
-            occupancy_starts_on=data.occupancyStartsOn,
-            notes=data.notes,
-            supplied_fields=supplied,
-            policy_changes=provided_clauses(data.model_dump(exclude_unset=True), POLICY_NAMES),
-            participant_dates=tuple(row.model_dump(mode="json") for row in data.participantDates),
-        )
         return invoke(
             lambda: service.patch(
                 str(lease_id),
-                command,
+                LeasePatchCommand(
+                    contract_starts_on=data.contractStartsOn,
+                    contract_ends_on=data.contractEndsOn,
+                    occupancy_starts_on=data.occupancyStartsOn,
+                    notes=data.notes,
+                    supplied_fields=supplied,
+                    policy_changes=provided_clauses(
+                        data.model_dump(exclude_unset=True), POLICY_NAMES
+                    ),
+                    participant_dates=tuple(
+                        row.model_dump(mode="json") for row in data.participantDates
+                    ),
+                ),
                 expected_revision=data.expectedLeaseRevision,
                 idempotency_key=data.idempotencyKey,
             )
@@ -921,17 +924,16 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
     )
     def add_renewal(lease_id: UUID, data: RenewalRequest):
         ready(True)
-        command = RenewalCommand(
-            data.proposedStartsOn,
-            data.proposedEndsOn,
-            data.noticeDueOn,
-            data.responseDueOn,
-            data.notes,
-        )
         return invoke(
             lambda: service.add_renewal_option(
                 str(lease_id),
-                command,
+                RenewalCommand(
+                    data.proposedStartsOn,
+                    data.proposedEndsOn,
+                    data.noticeDueOn,
+                    data.responseDueOn,
+                    data.notes,
+                ),
                 expected_revision=data.expectedLeaseRevision,
                 idempotency_key=data.idempotencyKey,
             )
@@ -964,21 +966,20 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             "responseDueOn": "response_due_on",
             "notes": "notes",
         }
-        command = RenewalPatchCommand(
-            proposed_starts_on=data.proposedStartsOn,
-            proposed_ends_on=data.proposedEndsOn,
-            notice_due_on=data.noticeDueOn,
-            response_due_on=data.responseDueOn,
-            notes=data.notes,
-            supplied_fields=frozenset(
-                mapping[field] for field in data.model_fields_set if field in mapping
-            ),
-        )
         return invoke(
             lambda: service.update_renewal_option(
                 str(lease_id),
                 str(option_id),
-                command,
+                RenewalPatchCommand(
+                    proposed_starts_on=data.proposedStartsOn,
+                    proposed_ends_on=data.proposedEndsOn,
+                    notice_due_on=data.noticeDueOn,
+                    response_due_on=data.responseDueOn,
+                    notes=data.notes,
+                    supplied_fields=frozenset(
+                        mapping[field] for field in data.model_fields_set if field in mapping
+                    ),
+                ),
                 expected_revision=data.expectedLeaseRevision,
                 idempotency_key=data.idempotencyKey,
             )

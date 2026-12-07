@@ -35,6 +35,7 @@ class DepositFileLinkValidator:
 
     def validate_create(self, connection, link: FileLink):
         self._target(connection, link)
+        self._require_draft_deduction(connection, link)
         if self.links.active_link_count(connection, link.entity_type, link.entity_id) >= 20:
             raise FileError(
                 "A security-deposit record may have at most twenty active evidence links."
@@ -42,12 +43,21 @@ class DepositFileLinkValidator:
 
     def validate_archive(self, connection, link: FileLink):
         self._target(connection, link)
+        self._require_draft_deduction(connection, link)
 
     def validate_retained(self, connection, link: FileLink):
         self._target(connection, link)
         if self.links.active_link_count(connection, link.entity_type, link.entity_id) > 20:
             raise FileError(
                 "A security-deposit record may have at most twenty active evidence links."
+            )
+
+    def _require_draft_deduction(self, connection, link: FileLink):
+        if link.entity_type != "security_deposit_deduction":
+            return
+        if self.operations.deduction_settlement_status(connection, link.entity_id) != "draft":
+            raise FileError(
+                "Deduction evidence can only be changed while its settlement is in draft."
             )
 
     def _target(self, connection, link):

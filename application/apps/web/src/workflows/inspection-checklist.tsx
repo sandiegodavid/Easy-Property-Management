@@ -117,9 +117,32 @@ export function InspectionChecklist({
                       }
                       disabled={disabled}
                       showChangeControls={false}
-                      renderField={({ key }) => (key === "existingId" ? null : undefined)}
+                      renderField={({ key }) =>
+                        ["existingId", "priorObservationId", "usePriorEvidence"].includes(key)
+                          ? null
+                          : undefined
+                      }
                     />
                   </div>
+                  {Boolean(item.priorObservationId) && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={item.usePriorEvidence === true}
+                        onChange={(event) =>
+                          updateItems(
+                            observations.map((current, position) =>
+                              position === itemIndex
+                                ? { ...current, usePriorEvidence: event.target.checked }
+                                : current,
+                            ),
+                          )
+                        }
+                      />
+                      Reference files from the original observation
+                    </label>
+                  )}
                   <div className="form-actions">
                     <button
                       type="button"

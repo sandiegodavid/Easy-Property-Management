@@ -32,7 +32,9 @@ class SQLiteIssueCommandReceiptReader:
             ),
             "quote": (
                 MaintenanceQuoteModel,
-                MaintenanceQuoteModel.withdrawn_at.label("terminal_at"),
+                func.coalesce(
+                    MaintenanceQuoteModel.withdrawn_at, MaintenanceQuoteModel.declined_at
+                ).label("terminal_at"),
             ),
             "assignment": (
                 MaintenanceAssignmentModel,

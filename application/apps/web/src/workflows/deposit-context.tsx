@@ -111,7 +111,8 @@ export function DepositSettlementFields({
   const actualMoveOutOn = scalar(account.actualMoveOutOn);
   const settlementDueOn = scalar(values.settlementDueOn);
   const needsEarlySettlement =
-    formKey === "finance.deposit_settlement.create" &&
+    (formKey === "finance.deposit_settlement.create" ||
+      formKey === "finance.deposit_settlement.create_for_lease") &&
     (!["ended", "terminated", "void"].includes(leaseStatus) ||
       (leaseStatus !== "void" && !actualMoveOutOn));
   const showEarlySettlement =
@@ -399,10 +400,40 @@ export function DepositCreditFields({
               statutory or bank rate changed during the lease, add one interest credit per date
               range — or leave these blank to enter actual bank interest directly.
             </p>
-            {suggestedRate !== undefined && (
+            {(suggestedRate !== undefined ||
+              Boolean(
+                values.calculatorPrincipal ||
+                values.annualRateBasisPoints != null ||
+                values.startsOn ||
+                values.endsOn,
+              )) && (
               <p className="field-hint">
-                Annual interest rate in the lease: {suggestedRate / 100}%.
-                {suggestedRate > 0 && (
+                {suggestedRate !== undefined && (
+                  <>
+                    Annual interest rate in the lease: {suggestedRate / 100}%.
+                    {suggestedRate > 0 && values.annualRateBasisPoints !== suggestedRate && (
+                      <>
+                        {" "}
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            setRateDraft(null);
+                            onChange({ ...values, annualRateBasisPoints: suggestedRate });
+                          }}
+                        >
+                          Use lease rate
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+                {Boolean(
+                  values.calculatorPrincipal ||
+                  values.annualRateBasisPoints != null ||
+                  values.startsOn ||
+                  values.endsOn,
+                ) && (
                   <>
                     {" "}
                     <button
@@ -410,10 +441,15 @@ export function DepositCreditFields({
                       disabled={disabled}
                       onClick={() => {
                         setRateDraft(null);
-                        onChange({ ...values, annualRateBasisPoints: suggestedRate });
+                        const next = { ...values };
+                        delete next.calculatorPrincipal;
+                        delete next.annualRateBasisPoints;
+                        delete next.startsOn;
+                        delete next.endsOn;
+                        onChange(next);
                       }}
                     >
-                      Use lease rate
+                      Clear calculator
                     </button>
                   </>
                 )}
@@ -602,7 +638,9 @@ export function depositPaymentProblem(
   settlement: Record<string, unknown> | undefined,
   today: string | undefined,
 ) {
-  const receipt = formKey === "finance.deposit_receipt.create";
+  const receipt =
+    formKey === "finance.deposit_receipt.create" ||
+    formKey === "finance.deposit_receipt.create_for_lease";
   const refund = formKey === "finance.deposit_refund.create";
   if (!receipt && !refund) return;
   if (refund && !values.recipientPartyId) return "Choose who received the refund.";
@@ -905,16 +943,18 @@ export function DepositContext({
       });
       const original = readResult(result);
       if (original.accountId !== account.id || original.status !== "voided")
-        throw new Error("Select a voided settlement from this deposit account.");
+        throw new Error("Select a voided settlement from this security deposit.");
       return record(original);
     },
   });
   const received = minor(account.activeReceivedAmount) ?? 0n;
   const payment =
-    formKey === "finance.deposit_receipt.create" || formKey === "finance.deposit_refund.create";
+    formKey === "finance.deposit_receipt.create" ||
+    formKey === "finance.deposit_receipt.create_for_lease" ||
+    formKey === "finance.deposit_refund.create";
   return (
     <section aria-label="Deposit review">
-      <h3>{settlement ? "Deposit and settlement" : "Deposit account"}</h3>
+      <h3>{settlement ? "Deposit and settlement" : "Security deposit"}</h3>
       {property.data && formKey !== "finance.deposit_settlement.approve" && (
         <p>
           {property.data.displayName}
@@ -954,7 +994,8 @@ export function DepositContext({
           )}
         </>
       )}
-      {formKey === "finance.deposit_settlement.create" && (
+      {(formKey === "finance.deposit_settlement.create" ||
+        formKey === "finance.deposit_settlement.create_for_lease") && (
         <section aria-label="Settlement timing">
           <p>
             After saving the draft, you can review the receipts and add any deductions, credits, and
@@ -1075,7 +1116,7 @@ export function DepositContext({
       {formKey === "finance.deposit_settlement.void" && (
         <p>
           Voiding this settlement keeps the original in history. Any payments already refunded still
-          count. After voiding, review the deposit account to see whether a replacement is needed.
+          count. After voiding, review the security deposit to see whether a replacement is needed.
         </p>
       )}
       {candidates.length > 0 && (
@@ -1254,7 +1295,7 @@ export function DepositFilters() {
           value={params.get("queueStage") ?? ""}
           onChange={(event) => update("queueStage", event.target.value)}
         >
-          <option value="">All accounts</option>
+          <option value="">All deposits</option>
           {depositQueueStages.map(({ value, label }) => (
             <option key={value} value={value}>
               {label}
@@ -2261,10 +2302,19 @@ export function DepositSettlementBalance({
             depositReceived: cents(received!),
             credits: cents(credits!),
             deductions: cents(deductions!),
-            refund: cents(isDraft ? calculated : (approved ?? calculated)),
+            refund: cents(isDraft ? (draftTotals?.proposedRefund ?? 0n) : (approved ?? calculated)),
+            tenantOwes:
+              isDraft && (draftTotals?.tenantOwes ?? 0n) > 0n
+                ? cents(draftTotals!.tenantOwes!)
+                : !isDraft && scalar(settlement.tenantOwes) && settlement.tenantOwes !== "0.00"
+                  ? scalar(settlement.tenantOwes)
+                  : undefined,
           }}
-          fields={["depositReceived", "credits", "deductions", "refund"]}
-          labels={{ refund: isDraft ? "Proposed refund" : "Approved refund" }}
+          fields={["depositReceived", "credits", "deductions", "refund", "tenantOwes"]}
+          labels={{
+            refund: isDraft ? "Proposed refund" : "Approved refund",
+            tenantOwes: "Balance owed by tenant",
+          }}
         />
       )}
       {inspectionWarnings.length > 0 && typeof settlement.leaseId === "string" && (
@@ -2439,6 +2489,14 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
   const collection = {
     agreedAmount: account.agreedAmount,
     activeReceivedAmount: account.activeReceivedAmount,
+    transferredInAmount:
+      account.transferredInAmount && account.transferredInAmount !== "0.00"
+        ? account.transferredInAmount
+        : undefined,
+    transferredOutAmount:
+      account.transferredOutAmount && account.transferredOutAmount !== "0.00"
+        ? account.transferredOutAmount
+        : undefined,
     stillToCollect: hasShortfall ? cents(-variance) : undefined,
     collectedOverage: variance !== undefined && variance > 0n ? cents(variance) : undefined,
   };

@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
 
-test("hosted product feedback keeps the same submission when delivery is uncertain", async ({
+test("hosted sidebar shows external Google Form links for feedback and invite requests", async ({
   page,
 }) => {
   await page.goto("/home");
   await expect(page.getByRole("link", { name: "Send feedback", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Request invite", exact: true })).toHaveCount(0);
   await page.route("**/money?tab=expenses", async (route) => {
     const response = await route.fetch();
     const html = (await response.text()).replace(/<meta\b[^>]*name="epm-deployment"[^>]*>/, "");
@@ -27,68 +28,19 @@ test("hosted product feedback keeps the same submission when delivery is uncerta
       },
     }),
   );
-  const submissions: components["schemas"]["FeedbackInput"][] = [];
+  const feedbackFormUrl = "https://docs.google.com/forms/d/e/1FAIpQLScFeedbackFormId/viewform";
+  const inviteRequestUrl = "https://docs.google.com/forms/d/e/1FAIpQLScInviteFormId/viewform";
   await page.route("**/api/operator/feedback", async (route) => {
-    if (route.request().method() === "GET") {
-      await route.fulfill({ json: { enabled: true } });
-      return;
-    }
-    expect(route.request().headers()["x-epm-csrf"]).toBe("feedback-test-csrf");
-    submissions.push(route.request().postDataJSON() as components["schemas"]["FeedbackInput"]);
-    if (submissions.length === 1) {
-      await route.fulfill({
-        status: 503,
-        json: {
-          detail: { code: "feedback_unavailable", message: "Feedback could not be confirmed." },
-        },
-      });
-    } else {
-      await route.fulfill({ status: 202, json: { feedbackId: "synthetic-feedback" } });
-    }
+    await route.fulfill({ json: { feedbackFormUrl, inviteRequestUrl } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/money?tab=expenses");
-  await page.getByRole("link", { name: "Send feedback", exact: true }).click();
-  await page.getByLabel("Feedback type (required)").selectOption("improvement");
-  await expect(page.getByLabel("URL (optional)")).toHaveValue(/\/money\?tab=expenses$/);
-  await page.getByLabel("Issue description (required)").fill("Synthetic feedback");
-  const pngBytes = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-    "base64",
-  );
-  await page.getByLabel("Screenshots (optional, up to 3)").setInputFiles({
-    name: "issue-screen.png",
-    mimeType: "image/png",
-    buffer: pngBytes,
-  });
-  await expect(page.getByText("issue-screen.png")).toBeVisible();
-  await page.getByRole("checkbox", { name: "Include the app section (money)" }).check();
-  await page.getByRole("button", { name: "Send feedback", exact: true }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "Feedback could not be confirmed" }),
-  ).toBeVisible();
-  await expect(page.getByLabel("Issue description (required)")).toHaveValue("Synthetic feedback");
-  await page.getByRole("button", { name: "Retry sending" }).click();
-  await expect(
-    page
-      .getByRole("status")
-      .filter({ hasText: /Thank you for your feedback!.*synthetic-feedback/ }),
-  ).toBeVisible();
-  expect(submissions).toHaveLength(2);
-  expect(submissions[1]).toEqual(submissions[0]);
-  expect(submissions[0]).toMatchObject({
-    category: "improvement",
-    message: "Synthetic feedback",
-    pageUrl: expect.stringMatching(/\/money\?tab=expenses$/),
-    section: "money",
-    screenshots: [
-      {
-        filename: "issue-screen.png",
-        contentType: "image/png",
-        data: pngBytes.toString("base64"),
-      },
-    ],
-  });
+  const feedbackLink = page.getByRole("link", { name: "Send feedback", exact: true });
+  const inviteLink = page.getByRole("link", { name: "Request invite", exact: true });
+  await expect(feedbackLink).toHaveAttribute("href", feedbackFormUrl);
+  await expect(feedbackLink).toHaveAttribute("target", "_blank");
+  await expect(inviteLink).toHaveAttribute("href", inviteRequestUrl);
+  await expect(inviteLink).toHaveAttribute("target", "_blank");
 });
 
 test("brand follows the selected appearance on desktop and mobile after reload", async ({

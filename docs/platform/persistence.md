@@ -2,7 +2,11 @@
 
 ## Current implementation
 
-The server uses SQLAlchemy over SQLite in an external workspace. The current Alembic baseline, model metadata, exact-schema checks and retained-data validators describe one latest greenfield schema. New work updates them together; there is no legacy-format compatibility requirement.
+The server uses SQLAlchemy over SQLite in an external workspace. The project is
+brownfield: released workspaces and their accepted records must be preserved. New
+schema changes require forward Alembic revisions and coordinated model, exact-schema,
+retained-data validation, packaging, and upgrade tests. Follow the
+[project lifecycle and migration policy](../PROJECT_LIFECYCLE.md).
 
 The shared engine enables SQLite foreign keys, a 5,000 ms busy timeout and deterministic Unicode normalization for indexed matching/sorting. One server owns the workspace writer lock. Domain writes open immediate transactions and validate lifecycle/revision inside that boundary. Read compositions use one deferred snapshot and one captured UTC instant. Never combine independently transactional reads and claim one consistent response. No transaction remains open across HTTP page requests.
 

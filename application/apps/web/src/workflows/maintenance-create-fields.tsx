@@ -34,9 +34,11 @@ export function MaintenanceCreateFields({
   ];
   const used = new Set([...groups.flatMap(([, keys]) => keys), "reporter"]);
   const remaining = Object.keys(schema.properties ?? {}).filter(
-    (key) => !used.has(key) && !["expectedRevision", "idempotencyKey"].includes(key),
+    (key) =>
+      !used.has(key) &&
+      !["expectedRevision", "idempotencyKey", "inspectionObservationId"].includes(key),
   );
-  function fields(keys: string[]) {
+  function fields(keys: string[], lockLocation = false) {
     return (
       <Fields
         schema={{
@@ -50,7 +52,7 @@ export function MaintenanceCreateFields({
         value={value}
         onChange={handleChange}
         choices={choices}
-        disabled={disabled}
+        disabled={disabled || lockLocation}
         showChangeControls={false}
         fieldLabels={{
           propertyId: "Property",
@@ -70,7 +72,12 @@ export function MaintenanceCreateFields({
       {groups.map(([title, keys]) => (
         <section key={title} aria-label={title} className="maintenance-create-section">
           <h3>{title}</h3>
-          <div className="maintenance-create-grid">{fields(keys)}</div>
+          <div className="maintenance-create-grid">
+            {fields(
+              keys,
+              title === "Property and people" && Boolean(value.inspectionObservationId),
+            )}
+          </div>
         </section>
       ))}
       {

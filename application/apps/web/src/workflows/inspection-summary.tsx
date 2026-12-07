@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
@@ -34,18 +34,69 @@ export function InspectionHandoff({
     },
   });
   const settlementId = account.data?.settlementId;
+  const settlement = useQuery({
+    queryKey: scope.key("inspection-deposit-settlement", settlementId),
+    enabled: scope.canWrite && !!settlementId,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/security-deposit-settlements/{settlement_id}", {
+          signal,
+          params: { path: { settlement_id: settlementId! } },
+        }),
+      ),
+  });
   if (!scope.canWrite) return null;
+  if (account.isError || settlement.isError)
+    return (
+      <span role="status">
+        Deposit eligibility is unavailable.{" "}
+        <button
+          type="button"
+          onClick={() => void (account.isError ? account.refetch() : settlement.refetch())}
+        >
+          Retry
+        </button>
+      </span>
+    );
+  if (account.isPending || (settlementId && settlement.isPending))
+    return <span role="status">Checking deposit…</span>;
+  const evidence = new URLSearchParams({ sourceKind: kind, sourceId: id });
+  if (settlementId)
+    return (
+      <Link to={`/money?record=settlement&id=${settlementId}&${evidence}`}>
+        {settlement.data?.status === "draft"
+          ? "Review as deposit evidence"
+          : "View deposit settlement"}
+      </Link>
+    );
   return (
     <Link
       to={
-        settlementId
-          ? `/money?record=settlement&id=${settlementId}&sourceKind=${kind}&sourceId=${id}`
-          : `/money?tab=deposits&leaseId=${leaseId}`
+        account.data
+          ? `${workflowUrl("finance.deposit_settlement.create", account.data.id)}&${evidence}`
+          : `/money?workflow=finance.deposit_settlement.create_for_lease&leaseId=${leaseId}&${evidence}`
       }
     >
-      {settlementId ? "Review as deposit evidence" : "View deposit workflow"}
+      Prepare settlement with this evidence
     </Link>
   );
+}
+
+function printInspection(sheet: HTMLElement | null) {
+  if (!sheet) return;
+  sheet.dataset.inspectionPrintTarget = "true";
+  function clear() {
+    if (sheet) delete sheet.dataset.inspectionPrintTarget;
+  }
+  window.addEventListener("afterprint", clear, { once: true });
+  try {
+    window.print();
+  } catch (error) {
+    window.removeEventListener("afterprint", clear);
+    clear();
+    throw error;
+  }
 }
 
 export function InspectionPrint({
@@ -57,6 +108,7 @@ export function InspectionPrint({
 }) {
   const [photos, setPhotos] = useState(false);
   const [notes, setNotes] = useState(false);
+  const sheet = useRef<HTMLElement>(null);
   return (
     <details className="record-detail-section">
       <summary>Printable inspection</summary>
@@ -76,13 +128,18 @@ export function InspectionPrint({
         />{" "}
         Include report and observation notes
       </label>
-      <section className="deposit-print-sheet" aria-label="Inspection print preview">
+      <section ref={sheet} className="deposit-print-sheet" aria-label="Inspection print preview">
         <h3>{report.reportKind === "pre_move_in" ? "Move-in" : "Move-out"} inspection</h3>
         <p>
           {formatDate(report.walkthroughOn)} · {label(report.status)} · Conducted by{" "}
           {report.conductedBy}
         </p>
-        {report.supersedesReportId && <p>Corrected version · {report.correctionReason}</p>}
+        {report.supersedesReportId && (
+          <p>
+            Corrected version
+            {notes && report.correctionReason ? ` · ${report.correctionReason}` : ""}
+          </p>
+        )}
         <InspectionLeaseBanner leaseId={report.leaseId} />
         {notes && report.generalNotes && <p>{report.generalNotes}</p>}
         {report.areas.map((area) => (
@@ -94,9 +151,10 @@ export function InspectionPrint({
                 {item.cleanlinessState && ` · ${label(item.cleanlinessState)}`}
                 {notes && item.notes && <p>{item.notes}</p>}
                 <ul>
-                  {item.files.map((file) => (
+                  {[...item.files, ...item.priorFiles].map((file) => (
                     <li key={file.id}>
                       {file.originalName}
+                      {item.priorFiles.includes(file) && " · From the original report"}
                       {!file.available && " · Unavailable"}
                       {photos && <InspectionPhoto file={file} print />}
                     </li>
@@ -120,7 +178,7 @@ export function InspectionPrint({
           <p>No acknowledgments recorded.</p>
         )}
       </section>
-      <button type="button" onClick={() => window.print()}>
+      <button type="button" onClick={() => printInspection(sheet.current)}>
         Print inspection
       </button>
     </details>
@@ -147,6 +205,7 @@ export function InspectionComparisonPanel({
   const { scope } = useWorkspace();
   const [photos, setPhotos] = useState(false);
   const [notes, setNotes] = useState(false);
+  const sheet = useRef<HTMLElement>(null);
   const query = useQuery({
     queryKey: scope.key("inspection-comparison-summary", leaseId),
     enabled: hasPair,
@@ -237,7 +296,7 @@ export function InspectionComparisonPanel({
           <p className="record-pill">
             {item.requiresFreshReview
               ? "Reports changed"
-              : item.comparisons.length
+              : item.reviewed
                 ? "Reviewed"
                 : "Ready to compare"}
           </p>
@@ -279,7 +338,11 @@ export function InspectionComparisonPanel({
                   />{" "}
                   Include observation and comparison notes
                 </label>
-                <section className="deposit-print-sheet" aria-label="Comparison print preview">
+                <section
+                  ref={sheet}
+                  className="deposit-print-sheet"
+                  aria-label="Comparison print preview"
+                >
                   <h3>Condition comparison</h3>
                   <InspectionLeaseBanner leaseId={leaseId} />
                   <p>
@@ -288,7 +351,7 @@ export function InspectionComparisonPanel({
                   </p>
                   {table(item.comparisons, true)}
                 </section>
-                <button type="button" onClick={() => window.print()}>
+                <button type="button" onClick={() => printInspection(sheet.current)}>
                   Print comparison
                 </button>
               </details>
@@ -298,14 +361,35 @@ export function InspectionComparisonPanel({
             <details>
               <summary>Earlier comparison reviews</summary>
               <ul>
-                {history.map((row) => (
-                  <li key={row.id}>
-                    {label(row.comparisonState)} · {formatDate(row.createdAt.slice(0, 10))} ·{" "}
-                    <Link to={`/inspections/${row.preReportId}`}>Earlier move-in report</Link>
-                    {" · "}
-                    <Link to={`/inspections/${row.postReportId}`}>Earlier move-out report</Link>
-                  </li>
-                ))}
+                {history.map((row) => {
+                  const pre =
+                    item.historicalReports.find((report) => report.id === row.preReportId) ?? null;
+                  const post =
+                    item.historicalReports.find((report) => report.id === row.postReportId) ?? null;
+                  return (
+                    <li key={row.id}>
+                      <details>
+                        <summary>
+                          {formatDate(row.createdAt.slice(0, 10))} ·{" "}
+                          {comparisonObservation(pre, row.preObservationId).title} /{" "}
+                          {comparisonObservation(post, row.postObservationId).title}
+                        </summary>
+                        <p>{label(row.comparisonState)}</p>
+                        {row.operatorNotes && <p>{row.operatorNotes}</p>}
+                        <p>
+                          <Link to={`/inspections/${row.preReportId}`}>
+                            Move-in report · {formatDate(pre?.walkthroughOn ?? "")}
+                          </Link>
+                        </p>
+                        <p>
+                          <Link to={`/inspections/${row.postReportId}`}>
+                            Move-out report · {formatDate(post?.walkthroughOn ?? "")}
+                          </Link>
+                        </p>
+                      </details>
+                    </li>
+                  );
+                })}
               </ul>
             </details>
           )}

@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -45,6 +45,7 @@ class ReporterInput(Contract):
 class IssueInput(CommandInput):
     propertyId: UUID
     spaceId: UUID | None = None
+    inspectionObservationId: UUID | None = None
     summary: str = Field(min_length=1, max_length=240)
     description: str = Field(min_length=1, max_length=10000)
     category: Literal[
@@ -95,18 +96,30 @@ class Reason(CommandInput):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class IssueTransitionReason(Reason):
+    endOpenAssignment: StrictBool = False
+
+
 class ReporterCorrectionInput(CommandInput):
     reporter: ReporterInput
     confirmed: StrictBool
     reason: str = Field(min_length=1, max_length=1000)
 
 
+ENTRY_NOTICE_METHOD = Literal["email", "sms", "phone", "written", "in_person", "portal", "other"]
+
+
 class AppointmentInput(CommandInput):
+    assignmentId: UUID | None = None
+    providerPartyId: UUID | None = None
     startsAtUtc: AwareDatetime
     endsAtUtc: AwareDatetime | None = None
     scheduledTimezone: str | None = Field(None, max_length=100)
     purpose: str = Field(min_length=1, max_length=500)
     instructions: str | None = Field(None, max_length=4000)
+    entryNoticeSentAt: AwareDatetime | None = None
+    entryNoticeMethod: ENTRY_NOTICE_METHOD | None = None
+    entryNoticeNotes: str | None = Field(None, max_length=1000)
     idempotencyKey: UUID
 
 
@@ -128,11 +141,16 @@ class ExpenseLinkInput(CommandInput):
 
 
 class AppointmentPatch(CommandInput):
+    assignmentId: UUID | None = None
+    providerPartyId: UUID | None = None
     startsAtUtc: AwareDatetime
     endsAtUtc: AwareDatetime | None = None
     scheduledTimezone: str | None = Field(None, max_length=100)
     purpose: str = Field(min_length=1, max_length=500)
     instructions: str | None = Field(None, max_length=4000)
+    entryNoticeSentAt: AwareDatetime | None = None
+    entryNoticeMethod: ENTRY_NOTICE_METHOD | None = None
+    entryNoticeNotes: str | None = Field(None, max_length=1000)
     rescheduleReason: str | None = Field(None, max_length=1000)
 
 
@@ -209,11 +227,16 @@ class WorkJournalInput(CommandInput):
 class AppointmentResponse(Contract):
     id: UUID
     issueId: UUID
+    assignmentId: UUID | None = None
+    providerPartyId: UUID | None = None
     startsAtUtc: AwareDatetime
     endsAtUtc: AwareDatetime | None
     scheduledTimezone: str
     purpose: str
     instructions: str | None
+    entryNoticeSentAt: AwareDatetime | None = None
+    entryNoticeMethod: ENTRY_NOTICE_METHOD | None = None
+    entryNoticeNotes: str | None = None
     status: Literal["scheduled", "completed", "cancelled"]
     completedAt: AwareDatetime | None
     outcomeNote: str | None
@@ -353,6 +376,8 @@ class QuoteFields(Contract):
     replacesQuoteId: UUID | None
     withdrawnAt: AwareDatetime | None
     withdrawalReason: str | None
+    declinedAt: AwareDatetime | None = None
+    declineReason: str | None = None
     createdAt: AwareDatetime
     currentPartyState: Literal["active", "archived"] | None = None
     currentProviderProfileState: Literal["active", "archived"] | None = None
@@ -453,11 +478,21 @@ class IssueSummaryResponse(Contract):
     currentAssignmentProviderSnapshot: str | None = None
 
 
+class CostSummaryResponse(Contract):
+    latestEstimateMinor: int | None = None
+    latestWorkReportedMinor: int | None = None
+    acceptedQuoteMinor: int | None = None
+    linkedExpensesMinor: int = 0
+    varianceMinor: int | None = None
+    currencyCode: Literal["USD"] = "USD"
+
+
 class IssueResponse(Contract):
     revision: StrictInt = Field(ge=0)
     id: UUID
     propertyId: UUID
     spaceId: UUID | None
+    inspectionObservationId: UUID | None = None
     summary: str
     description: str
     category: str
@@ -479,6 +514,7 @@ class IssueResponse(Contract):
     appointments: list[DetailedAppointmentResponse]
     costContexts: list[DetailedCostResponse]
     expenseLinks: list[DetailedExpenseLinkResponse]
+    costSummary: CostSummaryResponse
     tasks: list[TaskSummaryResponse]
     communications: list[CommunicationSummaryResponse]
     quotes: list[QuoteResponse] = []
@@ -664,6 +700,7 @@ def build_router(
                         reporter.historicalSelectionConfirmed,
                         reporter.historicalSelectionReason,
                     ),
+                    str(data.inspectionObservationId) if data.inspectionObservationId else None,
                 ),
                 str(data.idempotencyKey),
                 expected_revision=data.expectedRevision,
@@ -720,6 +757,10 @@ def build_router(
         hasLinkedExpense: bool | None = None,
         expenseId: UUID | None = None,
         hasActiveTask: bool | None = None,
+        search: str | None = Query(None, max_length=200),
+        sortBy: Literal[
+            "priority", "reported_newest", "reported_oldest", "updated_newest"
+        ] = "priority",
         cursor: str | None = None,
         pageSize: int = Query(100, ge=1, le=500),
     ):
@@ -727,12 +768,19 @@ def build_router(
         parsed = None
         if cursor:
             try:
-                priority_value, reported, item_id = cursor.split("|", 2)
-                if priority_value not in {"urgent", "high", "normal", "low"}:
-                    raise ValueError
-                if datetime.fromisoformat(reported).tzinfo is None:
-                    raise ValueError
-                parsed = (priority_value, reported, str(UUID(item_id)))
+                head, mid, item_id = cursor.split("|", 2)
+                if sortBy == "priority":
+                    if head not in {"urgent", "high", "normal", "low"}:
+                        raise ValueError
+                    if datetime.fromisoformat(mid).tzinfo is None:
+                        raise ValueError
+                    parsed = (head, mid, str(UUID(item_id)))
+                else:
+                    if head != sortBy:
+                        raise ValueError
+                    if datetime.fromisoformat(mid).tzinfo is None:
+                        raise ValueError
+                    parsed = (mid, str(UUID(item_id)))
             except (ValueError, AttributeError) as error:
                 raise api_problem(422, "maintenance_validation", "cursor is invalid.") from error
         return invoke(
@@ -749,14 +797,18 @@ def build_router(
                 provider_party_id=str(providerPartyId) if providerPartyId else None,
                 has_active_quote=hasActiveQuote,
                 has_current_assignment=hasCurrentAssignment,
-                reported_from=reportedFrom.isoformat() if reportedFrom else None,
-                reported_to=reportedTo.isoformat() if reportedTo else None,
-                appointment_from=appointmentFrom.isoformat() if appointmentFrom else None,
-                appointment_to=appointmentTo.isoformat() if appointmentTo else None,
+                reported_from=reportedFrom.astimezone(UTC).isoformat() if reportedFrom else None,
+                reported_to=reportedTo.astimezone(UTC).isoformat() if reportedTo else None,
+                appointment_from=(
+                    appointmentFrom.astimezone(UTC).isoformat() if appointmentFrom else None
+                ),
+                appointment_to=appointmentTo.astimezone(UTC).isoformat() if appointmentTo else None,
                 has_evidence=hasEvidence,
                 has_linked_expense=hasLinkedExpense,
                 expense_id=str(expenseId) if expenseId else None,
                 has_active_task=hasActiveTask,
+                search=search,
+                sort_by=sortBy,
                 cursor=parsed,
                 page_size=pageSize,
             )
@@ -932,7 +984,7 @@ def build_router(
         )
 
     def lifecycle_endpoint(action):
-        def endpoint(issue_id: UUID, data: Reason):
+        def endpoint(issue_id: UUID, data: IssueTransitionReason):
             ready(True)
             return invoke(
                 lambda: service.transition(
@@ -940,6 +992,9 @@ def build_router(
                     action,
                     data.reason,
                     data.confirmed,
+                    end_open_assignment=data.endOpenAssignment
+                    if action in {"resolve", "cancel"}
+                    else False,
                     expected_revision=data.expectedRevision,
                     idempotency_key=str(data.idempotencyKey),
                 )
@@ -977,6 +1032,11 @@ def build_router(
                     data.purpose,
                     data.instructions,
                     data.scheduledTimezone,
+                    str(data.assignmentId) if data.assignmentId else None,
+                    str(data.providerPartyId) if data.providerPartyId else None,
+                    data.entryNoticeSentAt.isoformat() if data.entryNoticeSentAt else None,
+                    data.entryNoticeMethod,
+                    data.entryNoticeNotes,
                 ),
                 str(data.idempotencyKey),
                 expected_revision=data.expectedRevision,
@@ -1081,6 +1141,23 @@ def build_router(
         )
 
     @router.post(
+        "/maintenance-quotes/{quote_id}/decline",
+        response_model=QuoteCommandResponse,
+        operation_id="declineMaintenanceQuote",
+    )
+    def decline_quote(quote_id: UUID, data: Reason):
+        ready(True)
+        return invoke(
+            lambda: service.decline_quote(
+                str(quote_id),
+                data.reason,
+                data.confirmed,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
         "/maintenance-issues/{issue_id}/assignments",
         operation_id="createMaintenanceAssignment",
         response_model=AssignmentCommandResponse,
@@ -1141,6 +1218,11 @@ def build_router(
                     data.purpose,
                     data.instructions,
                     data.scheduledTimezone,
+                    str(data.assignmentId) if data.assignmentId else None,
+                    str(data.providerPartyId) if data.providerPartyId else None,
+                    data.entryNoticeSentAt.isoformat() if data.entryNoticeSentAt else None,
+                    data.entryNoticeMethod,
+                    data.entryNoticeNotes,
                 ),
                 data.rescheduleReason,
                 expected_revision=data.expectedRevision,

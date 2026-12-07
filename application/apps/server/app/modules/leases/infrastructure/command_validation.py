@@ -51,6 +51,7 @@ BUSINESS_AUDITS = {
         ("space_occupancy", "created"),
     ),
     "correct_move_out": (("lease", "move_out_corrected"), ("space_occupancy", "corrected")),
+    "correct_start_date": (("lease", "start_date_corrected"),),
     "ended": (("lease", "ended"), ("space_occupancy", "ended"), ("space_occupancy", "created")),
     "terminated": (
         ("lease", "terminated"),
@@ -246,6 +247,13 @@ def _history(connection, source_operations):
             ):
                 raise ValueError("Invalid early move-out correction receipt.")
             early_moves[receipt["lease_id"]] = response["earlyMoveOutOn"]
+        if (
+            action == "correct_start_date"
+            and effective
+            and prior_snapshot is not None
+            and response.get("occupancyStartsOn") != prior_snapshot.get("occupancyStartsOn")
+        ):
+            required_audits = (*required_audits, ("space_occupancy", "corrected"))
         if effective and not set(required_audits).issubset(
             business_by_correlation.get(receipt["correlation_id"], set())
         ):
@@ -277,7 +285,13 @@ def _history(connection, source_operations):
             or response.get("operationId") != receipt["id"]
         ):
             raise ValueError("Response identity differs.")
-        if action in TIMELINE_ACTIONS and not draft_void:
+        start_date_timeline = (
+            action == "correct_start_date"
+            and effective == 1
+            and prior_snapshot is not None
+            and response.get("occupancyStartsOn") != prior_snapshot.get("occupancyStartsOn")
+        )
+        if (action in TIMELINE_ACTIONS and not draft_void) or start_date_timeline:
             TimelineLeaseResponse.model_validate(response)
             source = source_operations.source_timeline_operation(
                 connection, receipt["idempotency_key"]
@@ -299,6 +313,13 @@ def _history(connection, source_operations):
                 or response["revision"] != request["payload"]["expectedSpaceRevision"] + 1
             ):
                 raise ValueError("Lease and Portfolio receipts disagree.")
+        elif action == "correct_start_date":
+            TimelineLeaseResponse.model_validate(response)
+            if (
+                source_operations.source_timeline_operation(connection, receipt["idempotency_key"])
+                is not None
+            ):
+                raise ValueError("Unexpected Portfolio source receipt for start-date correction.")
         elif response.get("leaseId") is not None:
             TerminationCaseMutationResponse.model_validate(response)
             if cases.get(response["id"]) != lease["id"] or response["leaseId"] != lease["id"]:

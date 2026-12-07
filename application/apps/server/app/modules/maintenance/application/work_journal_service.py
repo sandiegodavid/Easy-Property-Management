@@ -31,8 +31,8 @@ def _view(row, *, corrected_ids: set[str] | None = None, files=None, assignment_
     }
     result["effectiveKind"] = row["corrected_entry_kind"] or row["entry_kind"]
     result["isEffective"] = row["id"] not in (corrected_ids or set())
-    if row.get("assignment_id") is not None:
-        result["recordedAssignmentToWorkStartSeconds"] = (assignment_start_seconds or {}).get(
+    if row.get("assignment_id") is not None and assignment_start_seconds is not None:
+        result["recordedAssignmentToWorkStartSeconds"] = assignment_start_seconds.get(
             row["assignment_id"]
         )
     if files is not None:

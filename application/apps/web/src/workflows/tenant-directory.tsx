@@ -165,10 +165,14 @@ export function TenantDirectory() {
                   {browsing && !archived ? (
                     <>
                       <h3>No tenants yet</h3>
-                      <p>
-                        <Link to="/tenants?workflow=tenant.create">Create a tenant</Link> to get
-                        started.
-                      </p>
+                      {scope.canWrite ? (
+                        <p>
+                          <Link to="/tenants?workflow=tenant.create">Create a tenant</Link> to get
+                          started.
+                        </p>
+                      ) : (
+                        <p>No tenant records have been created yet.</p>
+                      )}
                     </>
                   ) : (
                     <>

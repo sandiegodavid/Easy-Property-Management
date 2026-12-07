@@ -1591,42 +1591,6 @@ fieldset {
   align-items: center;
   gap: 0.5rem;
 }
-.feedback-screenshots-list {
-  list-style: none;
-  margin: 0.5rem 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-.feedback-screenshot-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.feedback-screenshot-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-width: 0;
-}
-.feedback-screenshot-thumb {
-  width: 44px;
-  height: 32px;
-  object-fit: cover;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.feedback-screenshot-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .settings-save-bar {
   display: flex;
   flex-direction: column;
@@ -6595,6 +6559,17 @@ details.issue-detail-section > summary {
   body:has(details[open] > .deposit-print-sheet) .deposit-print-sheet,
   body:has(details[open] > .deposit-print-sheet) .deposit-print-sheet * {
     visibility: visible;
+  }
+
+  body:has([data-inspection-print-target]) .deposit-print-sheet:not([data-inspection-print-target]),
+  body:has([data-inspection-print-target])
+    .deposit-print-sheet:not([data-inspection-print-target])
+    * {
+    visibility: hidden;
+  }
+
+  [data-inspection-print-target] .inspection-print-item {
+    break-inside: avoid;
   }
 
   .deposit-print-sheet .ui-facts > div {

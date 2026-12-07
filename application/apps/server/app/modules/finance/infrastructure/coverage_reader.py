@@ -20,12 +20,11 @@ class SQLiteFinanceCoverageReader:
     def __init__(self, marker: AuditEntityReadMarker):
         self.marker = marker
 
-    def fact_relation(self, connection, contexts):
+    def fact_relation(self, connection, contexts, lease_ids):
         register_json_function(connection, "coverage_finance_facts", 7, _relational_facts)
         t, a = RentExpectationModel.__table__, SecurityDepositAccountModel.__table__
         lease_id = func.json_extract(contexts.c.lease_context, "$.lease_id")
         term_id = func.json_extract(contexts.c.lease_context, "$.term_id")
-        lease_ids = select(lease_id).where(contexts.c.subject_kind == "space")
         rents = (
             select(
                 t.c.lease_term_id,

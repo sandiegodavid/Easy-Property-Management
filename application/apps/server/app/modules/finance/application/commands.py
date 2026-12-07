@@ -24,6 +24,7 @@ SCOPE_ACTIONS = {
     "rent_ledger": frozenset(
         {
             "synchronize_expectations",
+            "ensure_rent_schedule",
             "record_receipt",
             "void_receipt",
             "return_nsf",
@@ -74,6 +75,12 @@ SCOPE_ACTIONS = {
             "void_refund",
             "complete_settlement",
             "void_settlement",
+            "return_nsf_receipt",
+            "carry_over_deposit",
+            "sync_agreed_amount",
+            "record_settlement_notice",
+            "record_settlement_dispute",
+            "update_refund_delivery",
         }
     ),
 }
@@ -87,7 +94,9 @@ def fingerprint(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
-def recovery_request_fingerprint(request_json: str, key: str) -> str:
+def recovery_request_fingerprint(
+    request_json: str, key: str, *, lease_id: str | None = None
+) -> str:
     """Normalize only server-generated creation identities for pre-dispatch OPS.
 
     The persisted financial identity remains unchanged. All semantic fields,
@@ -98,6 +107,12 @@ def recovery_request_fingerprint(request_json: str, key: str) -> str:
         request.update(scopeId=key, targetId=key)
     elif request["scopeKind"] == "deposit_account" and request["action"] == "create_account":
         request["scopeId"] = key
+    elif (
+        lease_id is not None
+        and request["scopeKind"] == "deposit_account"
+        and request["action"] in {"record_receipt", "create_settlement"}
+    ):
+        request.update(scopeId=key, targetId=lease_id, expectedRevision=0)
     return fingerprint(canonical_json(request))
 
 

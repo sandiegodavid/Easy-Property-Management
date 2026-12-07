@@ -290,7 +290,7 @@ def test_synchronization_fingerprint_uses_source_command_defaults_and_normalizat
         override_confirmed=override,
     )
     assert finance_request("synchronize_expectations", LEASE_ID, payload, KEY) == _expected(
-        "synchronize_expectations", LEASE_ID, asdict(command)
+        "synchronize_expectations", LEASE_ID, command.request_payload()
     )
 
 

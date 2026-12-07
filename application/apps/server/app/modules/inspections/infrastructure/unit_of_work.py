@@ -8,7 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Any, TypeVar
 
-from sqlalchemy import and_, case, func, literal, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -64,6 +64,7 @@ class SQLiteInspectionUnitOfWork:
                     self.recorder,
                     lease_context_reader=self._lease_context_reader,
                     file_link_reader=self._file_link_reader,
+                    space_time_zones=self._space_time_zones,
                 )
             )
 
@@ -76,6 +77,7 @@ class SQLiteInspectionUnitOfWork:
                         self.recorder,
                         lease_context_reader=self._lease_context_reader,
                         file_link_reader=self._file_link_reader,
+                        space_time_zones=self._space_time_zones,
                     )
                 )
         except IntegrityError as error:
@@ -98,7 +100,7 @@ class SQLiteInspectionUnitOfWork:
             raise RuntimeError("Inspection lease locations are unavailable.")
         lease = self._lease_locations.locations()
         report = ConditionReportModel.__table__
-        comparisons = ConditionComparisonModel.__table__
+        commands = InspectionCommandOperationModel.__table__
 
         def report_id(kind, status):
             return (
@@ -163,29 +165,65 @@ class SQLiteInspectionUnitOfWork:
             drafts.append(
                 base(
                     kind,
-                    case((draft.is_not(None), "continue"), else_="start"),
+                    case(
+                        (and_(draft.is_not(None), final.is_not(None)), "correct"),
+                        (and_(draft.is_not(None), boundary.is_(None)), "await_move_out"),
+                        (draft.is_not(None), "continue"),
+                        else_="start",
+                    ),
                     draft,
                     boundary,
                 ).where(or_(draft.is_not(None), and_(final.is_(None), relevant)))
             )
 
-        reviewed = (
-            select(comparisons.c.id)
+        last_result = (
+            select(commands.c.result_json)
             .where(
-                comparisons.c.lease_id == lease.c.lease_id,
-                comparisons.c.pre_report_id == pre,
-                comparisons.c.post_report_id == post,
+                commands.c.lease_id == lease.c.lease_id, commands.c.action == "comparison.review"
             )
+            .order_by(commands.c.revision.desc())
+            .limit(1)
             .correlate(lease)
-            .exists()
+            .scalar_subquery()
+        )
+        reviewed = func.coalesce(
+            and_(
+                func.json_extract(last_result, "$.reportPair[0]") == pre,
+                func.json_extract(last_result, "$.reportPair[1]") == post,
+            ),
+            False,
         )
         review = base(
             "comparison", literal("review"), literal(None), lease.c.actual_move_out_on
         ).where(pre.is_not(None), post.is_not(None), ~reviewed)
         work = drafts[0].union_all(drafts[1], review).subquery()
-        query = select(work).order_by(work.c.key).limit(limit + 1)
+        rank = case(
+            (work.c.action == "start", 0),
+            (work.c.action == "continue", 1),
+            (work.c.action == "correct", 1),
+            (work.c.action == "review", 2),
+            else_=3,
+        )
+        sort_date = func.coalesce(work.c.date, "9999-12-31")
+        query = (
+            select(work, rank.label("rank")).order_by(rank, sort_date, work.c.key).limit(limit + 1)
+        )
         if cursor:
-            query = query.where(work.c.key > cursor)
+            try:
+                priority, on, key = cursor.split("|", 2)
+                from datetime import date
+
+                rank_value = int(priority)
+                if not 0 <= rank_value <= 3 or not key:
+                    raise ValueError("Invalid inspection cursor")
+                day = date.fromisoformat(on).isoformat()
+            except ValueError as error:
+                from app.modules.inspections.application.commands import InspectionError
+
+                raise InspectionError(
+                    "The inspection page expired. Go back to the first page."
+                ) from error
+            query = query.where(tuple_(rank, sort_date, work.c.key) > (rank_value, day, key))
         with self.engine.connect() as connection:
             connection.connection.driver_connection.create_function(
                 "inspection_local_day",
@@ -194,10 +232,14 @@ class SQLiteInspectionUnitOfWork:
                 deterministic=True,
             )
             rows = [dict(row) for row in connection.execute(query).mappings()]
-        return {
-            "items": rows[:limit],
-            "nextCursor": rows[limit - 1]["key"] if len(rows) > limit else None,
-        }
+        items = rows[:limit]
+        last = items[-1] if len(rows) > limit else None
+        next_cursor = (
+            f"{last['rank']}|{last['date'] or '9999-12-31'}|{last['key']}" if last else None
+        )
+        for row in items:
+            del row["rank"]
+        return {"items": items, "nextCursor": next_cursor}
 
     def command_lookup(self, *, operation_id=None, idempotency_key=None):
         model = InspectionCommandOperationModel
@@ -278,7 +320,7 @@ class SQLiteInspectionUnitOfWork:
                 "time_zone": zones.get(row["space_id"]),
             }
 
-    def template_views(self):
+    def template_views(self, *, include_archived=False):
         with Session(self.engine) as session:
             revision = (
                 select(func.coalesce(func.max(InspectionCommandOperationModel.revision), 0))
@@ -291,7 +333,7 @@ class SQLiteInspectionUnitOfWork:
             )
             rows = session.execute(
                 select(ConditionChecklistTemplateModel, revision)
-                .where(ConditionChecklistTemplateModel.archived_at.is_(None))
+                .where(or_(include_archived, ConditionChecklistTemplateModel.archived_at.is_(None)))
                 .order_by(
                     func.lower(ConditionChecklistTemplateModel.display_name),
                     ConditionChecklistTemplateModel.id,
@@ -342,7 +384,9 @@ class _Transaction:
         *,
         lease_context_reader=None,
         file_link_reader=None,
+        space_time_zones=None,
     ):
+        self._space_time_zones = space_time_zones
         self.connection = connection
         self.recorder = recorder
         self._lease_context_reader = lease_context_reader
@@ -377,6 +421,11 @@ class _Transaction:
         if self._lease_context_reader is None:
             raise RuntimeError("Lease context reader is not configured.")
         return self._lease_context_reader.lease_row(self.connection, item_id)
+
+    def space_time_zone(self, space_id):
+        if self._space_time_zones is None:
+            return None
+        return self._space_time_zones(self.connection, {space_id}).get(space_id)
 
     def report(self, item_id):
         return _domain(self.connection, ConditionReportModel, ConditionReport, item_id)
@@ -499,7 +548,11 @@ class _Transaction:
             before, after = observation.alias("pre_item"), observation.alias("post_item")
             before_area, after_area = area.alias("pre_area"), area.alias("post_area")
             record_id, when = comparison.c.id, post.c.walkthrough_on
-            active = and_(pre.c.status == "finalized", post.c.status == "finalized")
+            active = and_(
+                pre.c.status == "finalized",
+                post.c.status == "finalized",
+                comparison.c.superseded_at.is_(None),
+            )
             statement = (
                 select(
                     record_id,
@@ -532,15 +585,15 @@ class _Transaction:
             .all()
         )
 
-    def recent_comparison_results(self, lease_id):
+    def last_comparison_pair(self, lease_id):
         model = InspectionCommandOperationModel
-        snapshots = self.connection.scalars(
+        snapshot = self.connection.scalar(
             select(model.result_json)
             .where(model.lease_id == lease_id, model.action == "comparison.review")
             .order_by(model.revision.desc())
-            .limit(10)
+            .limit(1)
         )
-        return [item for snapshot in snapshots for item in json.loads(snapshot)["comparisons"]]
+        return json.loads(snapshot)["reportPair"] if snapshot else None
 
     def termination_accepted(self, lease_id):
         if self._lease_context_reader is None:
@@ -650,12 +703,8 @@ class _Transaction:
     def insert_comparison(self, item):
         self.insert(ConditionComparisonModel, item)
 
-    def delete_comparison(self, item_id):
-        self.connection.execute(
-            ConditionComparisonModel.__table__.delete().where(
-                ConditionComparisonModel.id == item_id
-            )
-        )
+    def replace_comparison(self, item):
+        self.replace(ConditionComparisonModel, item)
 
     def record_change(self, **change):
         self.recorder.record_change(self.connection.connection.driver_connection, **change)
@@ -739,12 +788,55 @@ def _report_views_for_rows(
         for obs_row in observation_rows:
             observations_by_area[obs_row.condition_area_id].append(obs_row)
 
-    observation_ids = [obs_row.id for obs_row in observation_rows]
+    observation_ids = list(
+        dict.fromkeys(
+            [obs_row.id for obs_row in observation_rows]
+            + [
+                obs_row.prior_observation_id
+                for obs_row in observation_rows
+                if obs_row.prior_observation_id and obs_row.use_prior_evidence
+            ]
+        )
+    )
     files_by_observation: dict[str, list[dict[str, Any]]] = (
         file_link_reader.active_observation_files(session.connection(), observation_ids)
         if observation_ids and file_link_reader is not None
         else {obs_id: [] for obs_id in observation_ids}
     )
+
+    from app.modules.maintenance.infrastructure.sqlalchemy_models import MaintenanceIssueModel
+    from app.modules.tasks.infrastructure.sqlalchemy_models import TaskModel
+
+    finalized_ids = {row.id for row in rows if row.status == "finalized"}
+    follow_up_ids = [
+        entry.id
+        for report_id in finalized_ids
+        for area in areas_by_report[report_id]
+        for entry in observations_by_area[area.id]
+    ]
+    open_issues: dict[str, str] = {}
+    open_tasks: dict[str, str] = {}
+    if follow_up_ids:
+        for observation_id, record_id in session.execute(
+            select(MaintenanceIssueModel.inspection_observation_id, MaintenanceIssueModel.id)
+            .where(
+                MaintenanceIssueModel.inspection_observation_id.in_(follow_up_ids),
+                MaintenanceIssueModel.status.in_(("open", "in_progress")),
+            )
+            .order_by(MaintenanceIssueModel.created_at.desc(), MaintenanceIssueModel.id)
+        ):
+            open_issues.setdefault(observation_id, record_id)
+        for observation_id, record_id in session.execute(
+            select(TaskModel.related_entity_id, TaskModel.id)
+            .where(
+                TaskModel.related_entity_type == "condition_observation",
+                TaskModel.related_entity_id.in_(follow_up_ids),
+                TaskModel.status.in_(("open", "in_progress")),
+                TaskModel.deleted_at_utc.is_(None),
+            )
+            .order_by(TaskModel.created_at_utc.desc(), TaskModel.id)
+        ):
+            open_tasks.setdefault(observation_id, record_id)
 
     acknowledgments_by_report: dict[str, list[dict[str, Any]]] = {
         report_id: [] for report_id in report_ids
@@ -783,6 +875,13 @@ def _report_views_for_rows(
                     }
                 ).to_dict()
                 item["files"] = files_by_observation[obs_row.id]
+                item["openIssueId"] = open_issues.get(obs_row.id)
+                item["openTaskId"] = open_tasks.get(obs_row.id)
+                item["priorFiles"] = (
+                    files_by_observation.get(obs_row.prior_observation_id, [])
+                    if obs_row.use_prior_evidence
+                    else []
+                )
                 observations.append(item)
             area["observations"] = observations
             areas.append(area)

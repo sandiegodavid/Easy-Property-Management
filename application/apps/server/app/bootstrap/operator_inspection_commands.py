@@ -30,6 +30,8 @@ def areas(values):
                     item.get("isCompleted", False),
                     item.get("notes"),
                     item.get("existingId"),
+                    item.get("priorObservationId"),
+                    item.get("usePriorEvidence", False),
                 )
                 for item in area.get("observations", ())
             ),

@@ -7,6 +7,7 @@ from app.modules.leases.application.service import (
     LeasePatchCommand,
     OperatingNoteCommand,
     ParticipantCommand,
+    RecurringChargeCommand,
     RenewalCommand,
     RenewalPatchCommand,
     TermCommand,
@@ -66,6 +67,7 @@ def _request(action, source_id, payload):
         "ended": lambda: _timeline(action, source_id, payload),
         "early_move_out": lambda: _timeline(action, source_id, payload),
         "correct_move_out": lambda: _timeline(action, source_id, payload),
+        "correct_start_date": lambda: _timeline(action, source_id, payload),
         "terminated": lambda: _timeline(action, source_id, payload),
         "complete_termination_case": lambda: _timeline(action, source_id, payload),
         "void": lambda: _timeline(action, source_id, payload),
@@ -110,6 +112,15 @@ def _term(payload):
         payload.get("paymentDueDay"),
         payload["agreedSecurityDepositMinor"],
         provided_clauses(payload, TERM_NAMES),
+        tuple(
+            RecurringChargeCommand(
+                charge_kind=item["chargeKind"],
+                label=item["label"],
+                amount_minor=item["amountMinor"],
+                prorate=item.get("prorate", True),
+            )
+            for item in (payload.get("recurringCharges") or ())
+        ),
     )
 
 
@@ -164,6 +175,13 @@ def _timeline(action, source_id, payload):
             "actualMoveOutOn": payload["actualMoveOutOn"],
             "reason": payload["reason"].strip(),
             "confirmed": payload["confirmed"],
+            "expectedSpaceRevision": payload["expectedSpaceRevision"],
+        }
+    elif action == "correct_start_date":
+        body = {
+            "contractStartsOn": payload["contractStartsOn"],
+            "occupancyStartsOn": payload.get("occupancyStartsOn"),
+            "reason": payload["reason"].strip(),
             "expectedSpaceRevision": payload["expectedSpaceRevision"],
         }
     elif action == "void":

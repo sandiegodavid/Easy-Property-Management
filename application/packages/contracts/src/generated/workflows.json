@@ -2317,6 +2317,18 @@
           "title": "Idempotencykey",
           "type": "string"
         },
+        "inspectionObservationId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Inspectionobservationid"
+        },
         "priority": {
           "default": "normal",
           "enum": [
@@ -2780,6 +2792,11 @@
           "title": "Confirmed",
           "type": "boolean"
         },
+        "endOpenAssignment": {
+          "default": false,
+          "title": "Endopenassignment",
+          "type": "boolean"
+        },
         "expectedRevision": {
           "minimum": 0,
           "title": "Expectedrevision",
@@ -2803,7 +2820,7 @@
         "confirmed",
         "reason"
       ],
-      "title": "Reason",
+      "title": "IssueTransitionReason",
       "type": "object"
     }
   },
@@ -2823,47 +2840,9 @@
           "title": "Confirmed",
           "type": "boolean"
         },
-        "expectedRevision": {
-          "minimum": 0,
-          "title": "Expectedrevision",
-          "type": "integer"
-        },
-        "idempotencyKey": {
-          "format": "uuid",
-          "title": "Idempotencykey",
-          "type": "string"
-        },
-        "reason": {
-          "maxLength": 1000,
-          "minLength": 1,
-          "title": "Reason",
-          "type": "string"
-        }
-      },
-      "required": [
-        "expectedRevision",
-        "idempotencyKey",
-        "confirmed",
-        "reason"
-      ],
-      "title": "Reason",
-      "type": "object"
-    }
-  },
-  {
-    "formKey": "maintenance.issue.reopen",
-    "title": "Reopen maintenance issue",
-    "method": "post",
-    "path": "/api/maintenance-issues/{issue_id}/reopen",
-    "sourceKind": "maintenance_issue",
-    "nesting": null,
-    "childKey": null,
-    "operationId": "reopenMaintenanceIssue",
-    "schema": {
-      "additionalProperties": false,
-      "properties": {
-        "confirmed": {
-          "title": "Confirmed",
+        "endOpenAssignment": {
+          "default": false,
+          "title": "Endopenassignment",
           "type": "boolean"
         },
         "expectedRevision": {
@@ -2889,7 +2868,55 @@
         "confirmed",
         "reason"
       ],
-      "title": "Reason",
+      "title": "IssueTransitionReason",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "maintenance.issue.reopen",
+    "title": "Reopen maintenance issue",
+    "method": "post",
+    "path": "/api/maintenance-issues/{issue_id}/reopen",
+    "sourceKind": "maintenance_issue",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "reopenMaintenanceIssue",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "endOpenAssignment": {
+          "default": false,
+          "title": "Endopenassignment",
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "confirmed",
+        "reason"
+      ],
+      "title": "IssueTransitionReason",
       "type": "object"
     }
   },
@@ -2936,6 +2963,18 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "assignmentId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assignmentid"
+        },
         "endsAtUtc": {
           "anyOf": [
             {
@@ -2947,6 +2986,50 @@
             }
           ],
           "title": "Endsatutc"
+        },
+        "entryNoticeMethod": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "sms",
+                "phone",
+                "written",
+                "in_person",
+                "portal",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticemethod"
+        },
+        "entryNoticeNotes": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticenotes"
+        },
+        "entryNoticeSentAt": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticesentat"
         },
         "expectedRevision": {
           "minimum": 0,
@@ -2969,6 +3052,18 @@
             }
           ],
           "title": "Instructions"
+        },
+        "providerPartyId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Providerpartyid"
         },
         "purpose": {
           "maxLength": 500,
@@ -3694,6 +3789,18 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "assignmentId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assignmentid"
+        },
         "endsAtUtc": {
           "anyOf": [
             {
@@ -3705,6 +3812,50 @@
             }
           ],
           "title": "Endsatutc"
+        },
+        "entryNoticeMethod": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "sms",
+                "phone",
+                "written",
+                "in_person",
+                "portal",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticemethod"
+        },
+        "entryNoticeNotes": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticenotes"
+        },
+        "entryNoticeSentAt": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Entrynoticesentat"
         },
         "expectedRevision": {
           "minimum": 0,
@@ -3727,6 +3878,18 @@
             }
           ],
           "title": "Instructions"
+        },
+        "providerPartyId": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Providerpartyid"
         },
         "purpose": {
           "maxLength": 500,
@@ -3913,6 +4076,49 @@
     "nesting": null,
     "childKey": "targetId",
     "operationId": "withdrawMaintenanceQuote",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "confirmed",
+        "reason"
+      ],
+      "title": "Reason",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "maintenance.quote.decline",
+    "title": "Decline quote",
+    "method": "post",
+    "path": "/api/maintenance-quotes/{quote_id}/decline",
+    "sourceKind": "maintenance_issue",
+    "nesting": null,
+    "childKey": "targetId",
+    "operationId": "declineMaintenanceQuote",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -4845,6 +5051,248 @@
         "idempotencyKey"
       ],
       "title": "SynchronizeInput",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "finance.rent_adjustment.create",
+    "title": "Record rent adjustment",
+    "method": "post",
+    "path": "/api/rent-expectations/{expectation_id}/adjustments",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": "expectationId",
+    "operationId": "createRentAdjustment",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "adjustmentKind": {
+          "enum": [
+            "credit",
+            "charge"
+          ],
+          "title": "Adjustmentkind",
+          "type": "string"
+        },
+        "amountMinor": {
+          "exclusiveMinimum": 0,
+          "title": "Amountminor",
+          "type": "integer"
+        },
+        "category": {
+          "enum": [
+            "concession",
+            "repair_credit",
+            "habitability_credit",
+            "utility_pass_through",
+            "nsf_fee",
+            "deposit_applied",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "effectiveOn": {
+          "format": "date",
+          "title": "Effectiveon",
+          "type": "string"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Notes"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "adjustmentKind",
+        "category",
+        "amountMinor",
+        "effectiveOn",
+        "reason"
+      ],
+      "title": "RentAdjustmentInput",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "finance.rent_adjustment.void",
+    "title": "Void rent adjustment",
+    "method": "post",
+    "path": "/api/rent-adjustments/{adjustment_id}/void",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": "adjustmentId",
+    "operationId": "voidRentAdjustment",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "voidReason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Voidreason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "confirmed",
+        "voidReason"
+      ],
+      "title": "VoidInput",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "finance.rent_receipt.return_nsf",
+    "title": "Record bank return",
+    "method": "post",
+    "path": "/api/rent-receipts/{receipt_id}/return-nsf",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": "receiptId",
+    "operationId": "returnRentReceiptNsf",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "returnedOn": {
+          "format": "date",
+          "title": "Returnedon",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "confirmed",
+        "returnedOn",
+        "reason"
+      ],
+      "title": "ReturnNsfInput",
+      "type": "object"
+    }
+  },
+  {
+    "formKey": "finance.rent_credit.apply",
+    "title": "Apply tenant credit",
+    "method": "post",
+    "path": "/api/leases/{lease_id}/rent-credits/apply",
+    "sourceKind": "lease",
+    "nesting": null,
+    "childKey": null,
+    "operationId": "applyRentCredit",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "allocations": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amountMinor": {
+                "exclusiveMinimum": 0,
+                "title": "Amountminor",
+                "type": "integer"
+              },
+              "expectationId": {
+                "format": "uuid",
+                "title": "Expectationid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectationId",
+              "amountMinor"
+            ],
+            "title": "AllocationInput",
+            "type": "object"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Allocations",
+          "type": "array"
+        },
+        "appliedOn": {
+          "format": "date",
+          "title": "Appliedon",
+          "type": "string"
+        },
+        "expectedRevision": {
+          "minimum": 0,
+          "title": "Expectedrevision",
+          "type": "integer"
+        },
+        "idempotencyKey": {
+          "format": "uuid",
+          "title": "Idempotencykey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "idempotencyKey",
+        "appliedOn",
+        "allocations"
+      ],
+      "title": "ApplyCreditInput",
       "type": "object"
     }
   },
@@ -7003,6 +7451,11 @@
           "title": "Confirmed",
           "type": "boolean"
         },
+        "deficiencyAcknowledged": {
+          "default": false,
+          "title": "Deficiencyacknowledged",
+          "type": "boolean"
+        },
         "expectedRevision": {
           "minimum": 0,
           "title": "Expectedrevision",
@@ -7542,6 +7995,11 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "applyToLedger": {
+          "default": false,
+          "title": "Applytoledger",
+          "type": "boolean"
+        },
         "duplicateUseConfirmed": {
           "default": false,
           "title": "Duplicateuseconfirmed",
@@ -7584,7 +8042,8 @@
             "inspection_comparison",
             "inspection_observation",
             "rent_expectation",
-            "expense"
+            "expense",
+            "late_fee_assessment"
           ],
           "title": "Sourcekind",
           "type": "string"
@@ -10019,11 +10478,6 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
-        "correctDecision": {
-          "default": false,
-          "title": "Correctdecision",
-          "type": "boolean"
-        },
         "expectedLeaseRevision": {
           "minimum": 0,
           "title": "Expectedleaserevision",
@@ -10116,6 +10570,11 @@
     "schema": {
       "additionalProperties": false,
       "properties": {
+        "correctDecision": {
+          "default": false,
+          "title": "Correctdecision",
+          "type": "boolean"
+        },
         "decidedOn": {
           "anyOf": [
             {
@@ -10690,6 +11149,23 @@
                         }
                       ],
                       "title": "Observedon"
+                    },
+                    "priorObservationId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Priorobservationid"
+                    },
+                    "usePriorEvidence": {
+                      "default": false,
+                      "title": "Usepriorevidence",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -10998,6 +11474,23 @@
                         }
                       ],
                       "title": "Observedon"
+                    },
+                    "priorObservationId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Priorobservationid"
+                    },
+                    "usePriorEvidence": {
+                      "default": false,
+                      "title": "Usepriorevidence",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -11282,6 +11775,23 @@
                         }
                       ],
                       "title": "Observedon"
+                    },
+                    "priorObservationId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Priorobservationid"
+                    },
+                    "usePriorEvidence": {
+                      "default": false,
+                      "title": "Usepriorevidence",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -11676,6 +12186,23 @@
                         }
                       ],
                       "title": "Observedon"
+                    },
+                    "priorObservationId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Priorobservationid"
+                    },
+                    "usePriorEvidence": {
+                      "default": false,
+                      "title": "Usepriorevidence",
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -11890,6 +12417,23 @@
                             }
                           ],
                           "title": "Observedon"
+                        },
+                        "priorObservationId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "title": "Priorobservationid"
+                        },
+                        "usePriorEvidence": {
+                          "default": false,
+                          "title": "Usepriorevidence",
+                          "type": "boolean"
                         }
                       },
                       "required": [

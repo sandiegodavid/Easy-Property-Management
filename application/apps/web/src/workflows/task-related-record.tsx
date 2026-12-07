@@ -65,10 +65,40 @@ export function useRelatedRecordMeta(
       label: string;
       url: string | null;
       leaseId?: string | null;
+      propertyId?: string;
+      spaceId?: string;
+      observationName?: string;
       archived?: boolean;
       check?: components["schemas"]["PrepaidCheckDetailResponse"];
     }> => {
       switch (entityType) {
+        case "condition_observation": {
+          const report = readRelatedRecord(
+            await api.GET("/api/condition-observations/{observation_id}/report", {
+              signal,
+              params: { path: { observation_id: entityId } },
+            }),
+          );
+          const area = report.areas.find((room) =>
+            room.observations.some((entry) => entry.id === entityId),
+          );
+          const entry = area?.observations.find((item) => item.id === entityId);
+          if (!area || !entry) throw new RelatedRecordMissing();
+          const space = readRelatedRecord(
+            await api.GET("/api/spaces/{space_id}/status", {
+              signal,
+              params: { path: { space_id: report.spaceId } },
+            }),
+          );
+          const observationName = `${area.displayName} · ${entry.itemName}`;
+          return {
+            label: `${space.displayName} · ${observationName}`,
+            observationName,
+            propertyId: space.propertyId,
+            spaceId: report.spaceId,
+            url: `/inspections/${report.id}?observation=${entityId}#observation-${entityId}`,
+          };
+        }
         case "property": {
           const item = readRelatedRecord(
             await api.GET("/api/properties/{property_id}", {

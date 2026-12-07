@@ -108,6 +108,7 @@ class SettlementFields(Contract):
 
 
 class SettlementCreateForm(FinancialForm, SettlementFields):
+    deadlineOverrideConfirmed: StrictBool = False
     eligibilityOverrideConfirmed: StrictBool = False
     eligibilityOverrideReason: str | None = Field(None, max_length=1000)
     replacesSettlementId: UUID | None = None
@@ -131,18 +132,16 @@ class DeductionForm(DepositTargetForm):
         Literal["unpaid_rent", "damage", "cleaning", "missing_property", "contractual_fee", "other"]
         | None
     ) = None
-    amount: str | None = Field(None, pattern=r"^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$", strict=True)
+    amount: str | None = Field(None, max_length=32, strict=True)
     description: str | None = Field(None, max_length=500)
     rationale: str | None = Field(None, max_length=2000)
 
 
 class CreditForm(DepositTargetForm):
     kind: Literal["interest", "other"] | None = None
-    amount: str | None = Field(None, pattern=r"^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$", strict=True)
+    amount: str | None = Field(None, max_length=32, strict=True)
     description: str | None = Field(None, max_length=500)
-    calculatorPrincipal: str | None = Field(
-        None, pattern=r"^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$", strict=True
-    )
+    calculatorPrincipal: str | None = Field(None, max_length=32, strict=True)
     annualRateBasisPoints: StrictInt | None = Field(None, ge=1, le=100000)
     startsOn: date | None = None
     endsOn: date | None = None
@@ -151,18 +150,26 @@ class CreditForm(DepositTargetForm):
 
 class DeductionSourceForm(DepositTargetForm):
     sourceKind: (
-        Literal["inspection_comparison", "inspection_observation", "rent_expectation", "expense"]
+        Literal[
+            "inspection_comparison",
+            "inspection_observation",
+            "rent_expectation",
+            "expense",
+            "late_fee_assessment",
+        ]
         | None
     ) = None
     sourceId: UUID | None = None
     historicalConfirmed: StrictBool = False
     historicalReason: str | None = Field(None, max_length=1000)
     duplicateUseConfirmed: StrictBool = False
+    applyToLedger: StrictBool = False
 
 
 class SettlementApproveForm(DepositTargetForm):
     confirmed: StrictBool | None = None
     zeroDollarClosureConfirmed: StrictBool = False
+    deficiencyAcknowledged: StrictBool = False
     approvalFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
 

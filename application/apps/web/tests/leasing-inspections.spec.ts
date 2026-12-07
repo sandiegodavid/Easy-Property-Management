@@ -313,7 +313,9 @@ test("termination documents and full proposal context preserve truthful occupanc
   await expect(requests).toContainText("USD 205.00");
   await expect(requests).toContainText("By appointment");
   await requests.getByRole("link", { name: "Attach termination document", exact: true }).click();
-  await page.getByLabel("Purpose (required)", { exact: true }).fill("relocation_support");
+  await page
+    .getByRole("combobox", { name: "Purpose (required)", exact: true })
+    .selectOption("relocation_support");
   await page.getByLabel("Evidence file (required)", { exact: true }).setInputFiles({
     name: "relocation.txt",
     mimeType: "text/plain",
@@ -735,8 +737,11 @@ for (const resume of [false, true]) {
     const lastDay = new Date(Date.parse(`${f.today}T12:00:00Z`) - 10 * 86_400_000)
       .toISOString()
       .slice(0, 10);
+    const beforeMoveIn = new Date(Date.parse(`${moveIn}T12:00:00Z`) - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
     const endDate = page.getByLabel("Lease ends on", { exact: true });
-    await endDate.fill(resume ? lastDay : moveIn);
+    await endDate.fill(resume ? lastDay : beforeMoveIn);
     await page.getByLabel("Rent (USD, required)").fill("1,000.00");
     if (resume) {
       await page.getByText("Proration, notice and deposit rules", { exact: true }).click();
@@ -1785,7 +1790,7 @@ test("termination negotiation and completion preserve the Lease and Space contra
     .proposals[0];
   await page.goto(`/leases/${f.lease.id}`);
   await page.getByRole("button", { name: "Accept termination proposal", exact: true }).click();
-  await page.getByLabel("Proposal id (required)").selectOption(proposal.id);
+  await page.getByLabel("Proposal (required)").selectOption(proposal.id);
   await page.getByLabel("Accepted on (required)").fill(f.today);
   await page.getByLabel("I confirm this action", { exact: true }).check();
   await save(page, "Accept termination proposal");
@@ -2082,11 +2087,11 @@ test("move-out inspection setup, checklist and comparison remain explicit steps"
   await page.getByRole("link", { name: "Review condition comparison", exact: true }).click();
   await page.getByRole("button", { name: "Add comparisons entry", exact: true }).click();
   await page
-    .getByRole("combobox", { name: "Pre observation id", exact: true })
+    .getByRole("combobox", { name: "Move-in observation", exact: true })
     .selectOption(pre.areas[0].observations[0].id);
   const postDetail = await request.get(`/api/condition-reports/${post.id}`);
   await page
-    .getByRole("combobox", { name: "Post observation id", exact: true })
+    .getByRole("combobox", { name: "Move-out observation", exact: true })
     .selectOption(
       ((await postDetail.json()) as Schemas["ReportResponse"]).areas[0].observations[0].id,
     );
@@ -2369,4 +2374,300 @@ test("inspection section failure preserves the committed Lease and unavailable e
   await page.goto(`/leases/${f.lease.id}`);
   await expect(page.getByRole("alert")).toContainText("Lease result remains committed");
   await expect(page.getByRole("region", { name: "Lease terms", exact: true })).toBeVisible();
+});
+
+test("tenant detail starts a draft with its tenant and returns focus to the link", async ({
+  page,
+  request,
+}) => {
+  const { tenant } = await fixture(request);
+  const detail = `/tenants?identity=${tenant.id}`;
+  await page.goto(detail);
+  const start = page.getByRole("link", { name: "Start lease draft", exact: true });
+  await start.click();
+  await expect(page.getByText(tenant.displayName, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: "Property (required)", exact: true }),
+  ).toHaveValue("");
+  await expect(
+    page.getByRole("combobox", { name: "Rental (required)", exact: true }),
+  ).toBeDisabled();
+  await page.getByRole("link", { name: "← Back to tenant", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/tenants\\?identity=${tenant.id}$`));
+  await expect(start).toBeFocused();
+
+  await start.click();
+  const draft = page.waitForResponse(
+    (response) =>
+      /\/api\/operator\/recovery\/[^/]+$/.test(response.url()) &&
+      response.request().method() === "PUT" &&
+      response.ok(),
+  );
+  await page.getByRole("button", { name: "Save and close", exact: true }).click();
+  const saved = (await (await draft).json()) as Schemas["RecoveryResponse"];
+  await expect(page).toHaveURL(/\/settings\/recovery$/);
+  await page.goto(`/leasing?workflow=lease.create&resume=${saved.id}`);
+  await expect(page.getByText(tenant.displayName, { exact: true })).toBeVisible();
+});
+
+for (const committedBeforeInterruption of [true, false]) {
+  test(`inline tenant creation ${committedBeforeInterruption ? "reconciles a lost response" : "retries an uncommitted attempt"} inside the same lease draft`, async ({
+    page,
+    request,
+  }) => {
+    const { tenant, property, today } = await fixture(request);
+    await page.goto(`/leasing?workflow=lease.create&tenantPartyId=${tenant.id}`);
+    await page
+      .getByRole("combobox", { name: "Property (required)", exact: true })
+      .selectOption(property.id);
+    await page.getByLabel("Lease starts on (required)", { exact: true }).fill(today);
+    await page.getByRole("button", { name: "Add participant", exact: true }).click();
+    const newTenant = page.getByRole("button", { name: "+ New tenant", exact: true }).last();
+    await newTenant.click();
+    const dialog = page.getByRole("dialog", { name: "New tenant" });
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(newTenant).toBeFocused();
+    await newTenant.click();
+    const displayName = `Inline recovered tenant ${crypto.randomUUID()}`;
+    await dialog.getByLabel("Display name (required)", { exact: true }).fill(displayName);
+    await dialog
+      .getByRole("combobox", { name: "ID type (required)", exact: true })
+      .selectOption("passport");
+    await dialog.getByLabel("Last four letters or digits (required)", { exact: true }).fill("T123");
+    const attemptKeys: string[] = [];
+    await page.route("**/api/tenants", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      const payload = route.request().postDataJSON() as { idempotencyKey: string };
+      attemptKeys.push(payload.idempotencyKey);
+      if (attemptKeys.length !== 1) {
+        await route.continue();
+        return;
+      }
+      if (committedBeforeInterruption) {
+        const committed = await route.fetch();
+        expect(committed.status(), await committed.text()).toBe(201);
+      }
+      await route.abort("failed");
+    });
+    await dialog.getByRole("button", { name: "Create tenant", exact: true }).click();
+    await expect(dialog.getByLabel("Display name (required)", { exact: true })).toBeDisabled();
+    await dialog
+      .getByRole("button", {
+        name: committedBeforeInterruption ? "Check submission" : "Retry original attempt",
+        exact: true,
+      })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(displayName, { exact: true })).toBeVisible();
+    await expect(page.getByText(tenant.displayName, { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Lease starts on (required)", { exact: true })).toHaveValue(today);
+    expect(attemptKeys).toHaveLength(committedBeforeInterruption ? 1 : 2);
+    expect(new Set(attemptKeys).size).toBe(1);
+    await expect(newTenant).toBeFocused();
+  });
+}
+
+test("tenant archive readiness links to current lease participation and blocks archive", async ({
+  page,
+  request,
+}) => {
+  const { tenant, property, lease, today } = await fixture(request);
+  const readiness = `/api/tenants/${tenant.id}/archive-readiness`;
+  const draft = await request.get(readiness);
+  expect(await draft.json()).toEqual({ leaseParticipation: [] });
+  const response = await request.post(`/api/leases/${lease.id}/execute`, {
+    data: {
+      expectedLeaseRevision: lease.leaseRevision,
+      expectedRevision: property.spaces[0].revision,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+      executedOn: today,
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  const executed = (await response.json()) as Schemas["LeaseMutationResponse"];
+  const participant = executed.participants[0];
+  await page.goto(`/tenants?workflow=tenant.archive&target=${tenant.id}`);
+  const blocker = page.getByRole("link", { name: "View lease participation", exact: true });
+  await expect(blocker).toHaveAttribute(
+    "href",
+    `/leases/${lease.id}#lease-participant-${participant.id}`,
+  );
+  await expect(page.getByRole("button", { name: "Archive tenant", exact: true })).toBeDisabled();
+  await blocker.click();
+  await expect(page.locator(`#lease-participant-${participant.id}`)).toBeFocused();
+  const rejected = await request.post(`/api/tenants/${tenant.id}/archive`, {
+    data: {
+      confirmed: true,
+      expectedRevision: tenant.profile.revision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(rejected.status()).toBe(409);
+});
+
+test("inspection rebase preserves a concurrent condition change and repairs a stale room URL", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const draft = await report(request, f);
+  const observation = draft.areas[0].observations[0];
+  await page.goto(`/inspections/${draft.id}?room=${crypto.randomUUID()}`);
+  await expect(page.getByText(/Showing all rooms/)).toBeVisible();
+  const card = page.getByRole("region", { name: "Counter", exact: true });
+  await card.getByRole("button", { name: "Edit", exact: true }).click();
+  await card.getByLabel("Notes", { exact: true }).fill("Check the finish next visit.");
+  const concurrent = await request.patch(`/api/condition-observations/${observation.id}`, {
+    data: {
+      expectedRevision: draft.revision,
+      idempotencyKey: crypto.randomUUID(),
+      conditionState: "poor",
+    },
+  });
+  expect(concurrent.ok(), await concurrent.text()).toBe(true);
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.getByRole("alert")).toBeVisible();
+  await card.getByRole("button", { name: "Review latest observation" }).click();
+  await expect(card.locator("select").first()).toHaveValue("poor");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card.getByText("Observation saved.")).toBeVisible();
+  const saved = (await (
+    await request.get(`/api/condition-reports/${draft.id}`)
+  ).json()) as Schemas["ReportResponse"];
+  expect(saved.areas[0].observations[0]).toMatchObject({
+    conditionState: "poor",
+    notes: "Check the finish next visit.",
+  });
+});
+
+test("inspection draft for a voided lease remains readable and rejects finalization", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request, true);
+  const draft = await report(request, f);
+  const voided = await request.post(`/api/leases/${f.lease.id}/void`, {
+    data: {
+      expectedLeaseRevision: 2,
+      expectedRevision: 1,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+    },
+  });
+  expect(voided.ok(), await voided.text()).toBe(true);
+  const finalization = await request.post(`/api/condition-reports/${draft.id}/finalize`, {
+    data: {
+      expectedRevision: draft.revision,
+      idempotencyKey: crypto.randomUUID(),
+      confirmed: true,
+    },
+  });
+  expect(finalization.status()).toBe(409);
+  await page.goto(`/inspections/${draft.id}`);
+  await expect(page.getByText("This lease was voided. The inspection is read-only.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Counter", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Finalize report", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+});
+
+test("inspection preserves archived templates, correction evidence, and follow-up provenance", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const draft = await report(request, f);
+  const observation = draft.areas[0].observations[0];
+  const template = await request.post("/api/condition-checklist-templates", {
+    data: {
+      displayName: "Archived inspection list check",
+      applicability: "office",
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(template.ok(), await template.text()).toBe(true);
+  const archivedTemplate = (await template.json()) as Schemas["TemplateCommandResponse"];
+  const archived = await request.patch(
+    `/api/condition-checklist-templates/${archivedTemplate.id}`,
+    {
+      data: {
+        expectedRevision: archivedTemplate.revision,
+        archived: true,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    },
+  );
+  expect(archived.ok(), await archived.text()).toBe(true);
+  await page.goto("/leasing?templates=true");
+  await page.getByLabel("Include archived").check();
+  await expect(
+    page.getByRole("heading", { name: archivedTemplate.displayName, exact: true }),
+  ).toBeVisible();
+
+  const ack = await request.put(`/api/condition-reports/${draft.id}/acknowledgments`, {
+    data: {
+      expectedRevision: draft.revision,
+      idempotencyKey: crypto.randomUUID(),
+      acknowledgments: { [f.lease.participants[0].id]: { status: "not_requested" } },
+    },
+  });
+  expect(ack.ok(), await ack.text()).toBe(true);
+  const acked = (await ack.json()) as Schemas["ReportCommandResponse"];
+  const finalized = await request.post(`/api/condition-reports/${draft.id}/finalize`, {
+    data: {
+      expectedRevision: acked.revision,
+      confirmed: true,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(finalized.ok(), await finalized.text()).toBe(true);
+  await page.goto(`/inspections/${draft.id}`);
+  await page.getByRole("link", { name: "Add follow-up task", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: /^Title/ })).toHaveValue(
+    "Follow up on Kitchen · Counter",
+  );
+  await save(page, "Record follow-up task from inspection");
+  await page.goto(`/inspections/${draft.id}`);
+  await expect(page.getByRole("link", { name: "View open follow-up task" })).toBeVisible();
+  await page.getByRole("link", { name: "Report a maintenance issue" }).click();
+  await expect(page.getByRole("textbox", { name: /^Summary/ })).toHaveValue(
+    "Inspection: Kitchen · Counter",
+  );
+
+  const current = (await (
+    await request.get(`/api/condition-reports/${draft.id}`)
+  ).json()) as Schemas["ReportResponse"];
+  const correction = await request.post(`/api/condition-reports/${draft.id}/corrections`, {
+    data: {
+      reportKind: "pre_move_in",
+      conductedBy: "Operator",
+      walkthroughOn: f.today,
+      expectedRevision: current.revision,
+      correctionReason: "Review alternate wording",
+      idempotencyKey: crypto.randomUUID(),
+      areas: [
+        {
+          displayName: "Kitchen",
+          observations: [
+            { itemName: "Countertop", conditionState: "good", priorObservationId: observation.id },
+          ],
+        },
+      ],
+    },
+  });
+  expect(correction.ok(), await correction.text()).toBe(true);
+  const pending = (await correction.json()) as Schemas["ReportCommandResponse"];
+  expect(pending.areas[0].observations[0].priorObservationId).toBe(observation.id);
+  await page.goto(`/inspections/${pending.id}`);
+  await expect(page.getByText("Prior observation and evidence", { exact: true })).toBeVisible();
+  await page.getByText("Abandon correction", { exact: true }).click();
+  await page.getByLabel("Reason for abandoning this correction").fill("The original is accurate");
+  await page.getByRole("button", { name: "Confirm abandon correction" }).click();
+  await expect(page.getByText("Correction abandoned", { exact: true })).toBeVisible();
+  await page.goto(`/inspections/${draft.id}`);
+  await expect(page.getByRole("button", { name: "Correct report", exact: true })).toBeVisible();
 });

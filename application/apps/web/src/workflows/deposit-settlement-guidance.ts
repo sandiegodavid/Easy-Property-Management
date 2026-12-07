@@ -17,13 +17,16 @@ const creditHints = {
   amount: "Enter the amount to add to the refund in dollars.",
 };
 
+const settlementCreateHints = {
+  ...timingHints,
+  eligibilityOverrideConfirmed:
+    "Use this only if the lease is still active or move-out has not been recorded.",
+  eligibilityOverrideReason: "Explain why you are preparing the settlement now.",
+};
+
 const formHints: Partial<Record<string, Record<string, string>>> = {
-  "finance.deposit_settlement.create": {
-    ...timingHints,
-    eligibilityOverrideConfirmed:
-      "Use this only if the lease is still active or move-out has not been recorded.",
-    eligibilityOverrideReason: "Explain why you are preparing the settlement now.",
-  },
+  "finance.deposit_settlement.create": settlementCreateHints,
+  "finance.deposit_settlement.create_for_lease": settlementCreateHints,
   "finance.deposit_settlement.patch": timingHints,
   "finance.deposit_settlement.approve": {
     confirmed: "Check the receipts, deductions, credits, and proposed refund before confirming.",

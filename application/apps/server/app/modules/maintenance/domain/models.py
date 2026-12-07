@@ -172,9 +172,16 @@ class IssueCreate:
     priority: str
     reported_at_utc: str | None
     reporter: ReporterAttribution
+    inspection_observation_id: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "property_id", uuid(self.property_id, "propertyId"))
+        if self.inspection_observation_id is not None:
+            object.__setattr__(
+                self,
+                "inspection_observation_id",
+                uuid(self.inspection_observation_id, "inspectionObservationId"),
+            )
         if self.space_id is not None:
             object.__setattr__(self, "space_id", uuid(self.space_id, "spaceId"))
         object.__setattr__(self, "summary", text(self.summary, "summary", 240, required=True))
@@ -209,6 +216,9 @@ class ReporterCorrection:
         object.__setattr__(self, "reason", text(self.reason, "reason", 1000, required=True))
 
 
+ENTRY_NOTICE_METHODS = {"email", "sms", "phone", "written", "in_person", "portal", "other"}
+
+
 @dataclass(frozen=True)
 class AppointmentCreate:
     starts_at_utc: str
@@ -216,6 +226,11 @@ class AppointmentCreate:
     purpose: str
     instructions: str | None = None
     scheduled_timezone: str | None = None
+    assignment_id: str | None = None
+    provider_party_id: str | None = None
+    entry_notice_sent_at: str | None = None
+    entry_notice_method: str | None = None
+    entry_notice_notes: str | None = None
 
     def __post_init__(self):
         start, end = (
@@ -226,6 +241,32 @@ class AppointmentCreate:
             raise MaintenanceError("Appointment end must be after start.")
         if self.scheduled_timezone is not None:
             zone(self.scheduled_timezone)
+        if self.assignment_id is not None:
+            object.__setattr__(self, "assignment_id", uuid(self.assignment_id, "assignmentId"))
+        if self.provider_party_id is not None:
+            object.__setattr__(
+                self, "provider_party_id", uuid(self.provider_party_id, "providerPartyId")
+            )
+        if self.entry_notice_sent_at is not None:
+            object.__setattr__(
+                self,
+                "entry_notice_sent_at",
+                instant(self.entry_notice_sent_at, "entryNoticeSentAt"),
+            )
+        if self.entry_notice_method is not None:
+            if self.entry_notice_method not in ENTRY_NOTICE_METHODS:
+                raise MaintenanceError("entryNoticeMethod is invalid.")
+            if self.entry_notice_sent_at is None:
+                raise MaintenanceError(
+                    "entryNoticeSentAt is required when entryNoticeMethod is set."
+                )
+        object.__setattr__(
+            self,
+            "entry_notice_notes",
+            text(self.entry_notice_notes, "entryNoticeNotes", 1000)
+            if self.entry_notice_notes is not None
+            else None,
+        )
         object.__setattr__(self, "starts_at_utc", start)
         object.__setattr__(self, "ends_at_utc", end)
         object.__setattr__(self, "purpose", text(self.purpose, "purpose", 500, required=True))
@@ -255,10 +296,7 @@ class CostCreate:
         # A cost observation is a property-local calendar date.  Datetime
         # strings are deliberately not accepted: accepting them would make
         # the persisted meaning depend on a later timezone conversion.
-        try:
-            date.fromisoformat(self.observed_on)
-        except ValueError as error:
-            raise MaintenanceError("observedOn must be an ISO date.") from error
+        object.__setattr__(self, "observed_on", local_date(self.observed_on, "observedOn"))
         object.__setattr__(
             self,
             "source_note",

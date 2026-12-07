@@ -13,6 +13,7 @@ class InspectionActivityPolicy(DefaultAuditSnapshotPolicy):
                 "generalNotes",
                 "operatorNotes",
                 "correctionReason",
+                "abandonedReason",
                 "timingExceptionReason",
             ):
                 if key in value:

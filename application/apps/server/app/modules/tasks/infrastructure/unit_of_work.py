@@ -433,6 +433,17 @@ class _SQLiteTaskTransaction:
         )
 
     def insert_task(self, task: Task) -> None:
+        if task.related_entity_type == "condition_observation":
+            from app.modules.inspections.infrastructure.context_reader import (
+                SQLiteInspectionContextReader,
+            )
+            from app.modules.tasks.application.service import TaskError
+
+            observation = SQLiteInspectionContextReader().observation_context(
+                self.connection, task.related_entity_id
+            )
+            if observation is None or observation["status"] != "finalized":
+                raise TaskError("Choose a finalized inspection observation for this follow-up.")
         self.connection.execute(TaskModel.__table__.insert().values(**_task_values(task)))
 
     def replace_task(self, task: Task) -> None:

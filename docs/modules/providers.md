@@ -12,7 +12,7 @@ Incomplete profiles and quotes may be saved, and a paid expense can be recorded 
 
 **Manage official IDs** uses the existing Provider profile command, revision and immutable receipt. Omission preserves IDs, `[]` clears them, effective edits advance the revision once, and no-op edits retain it. Full numbers are hidden by default in the form and detail page; **Show ID number** reveals an explicitly stored number for any Provider ID type. Last-four-only records cannot be unmasked. Directory summaries omit full numbers. General activity redacts the complete ID collection; contextual history, receipts, unfinished forms and backups retain it, including earlier numbers after an edit or removal. Tenant IDs remain masked-only; only the bounded field validation/editor/presentation mechanics are shared.
 
-The current greenfield baseline adds non-null `provider_profiles.official_ids_json`, with array/ten-entry checks; retained validation binds typed ID content to command and audit history. No compatibility migration is provided. Rebuild demo workspaces for this schema; demo Providers use fictional license suffixes ending `DEMO`.
+The current baseline includes non-null `provider_profiles.official_ids_json`, with array/ten-entry checks; retained validation binds typed ID content to command and audit history. Existing stores receive future schema changes through the [brownfield migration policy](../PROJECT_LIFECYCLE.md); demo Providers use fictional license suffixes ending `DEMO`.
 
 ## Categories and selection
 
@@ -58,8 +58,6 @@ Persistence identities below are read from the current models. Column definition
 | `provider_profiles`, `provider_command_operations`, `provider_category_command_operations`, `provider_categories`, `provider_category_assignments`, `provider_services`, `provider_service_areas`, `provider_work_history`, `provider_references`, `provider_reputation_links` | [sqlalchemy_models.py](../../application/apps/server/app/modules/vendors/infrastructure/sqlalchemy_models.py) |
 
 ## Validation
-
-The [December 6 Provider workflow audit](../ui/provider-workflow-test-results-2026-12-06.md) records the original findings. The [delivery checkpoint](../active/provider-workflow-checkpoint.md) tracks implementation and verification.
 
 VEND-001 and VEND-002 acceptance was completed on October 12, 2026. Their [profile acceptance record](../archive/designs/VEND-001_DESIGN_COMPLETED_2026-10-12.md) and [reputation acceptance record](../archive/designs/VEND-002_DESIGN_COMPLETED_2026-10-12.md) record focused results and check limitations. VEND-CAT-001's [October 13 acceptance](../archive/designs/VEND-CAT-001_DESIGN_COMPLETED_2026-10-13.md) records catalog/assignment/browser completion, 111 focused Provider backend tests, retained seed/audit validation, constant-budget paging and encrypted catalog/assignment/receipt preservation.
 

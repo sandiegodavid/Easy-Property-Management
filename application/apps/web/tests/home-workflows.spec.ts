@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { components } from "@epm/contracts/generated";
+import { formatUsd } from "../src/shared/presentation";
 
 type Schema = components["schemas"];
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
@@ -255,8 +256,7 @@ test("Home coverage action uses the source review receipt and preserves return c
 }) => {
   const home = await property(request);
   await page.goto(`/home/collections/information_review?propertyId=${home.id}`);
-  await page.getByRole("button", { name: /maintenance/i }).click();
-  await page.getByRole("link", { name: "Review information", exact: true }).click();
+  await page.getByRole("link", { name: /Maintenance.*Review information/ }).click();
   await page.getByLabel("Review reason").fill("Reviewed recorded maintenance responsibilities");
   await page.getByRole("button", { name: "Record review", exact: true }).click();
   await expect(page.getByText(/Recorded review: recorded/)).toBeVisible();
@@ -265,21 +265,18 @@ test("Home coverage action uses the source review receipt and preserves return c
     `/api/operator/coverage/property/${home.id}/maintenance`,
   );
   expect(current.state).toBe("recorded");
-  await page
-    .locator(".workspace-toolbar")
-    .getByRole("link", {
-      name: /^← Back to (Home|Needs action|Waiting|Upcoming|Calendar and appointments|Information review|Property status)$/,
-      exact: true,
-    })
-    .click();
+  await page.getByRole("link", { name: "← Back to Home", exact: true }).click();
   await expect(page).toHaveURL(
     new RegExp(`/home/collections/information_review\\?propertyId=${home.id}`),
   );
 });
 
-async function leaseFixture(request: APIRequestContext, fixedTerm = false) {
+async function leaseFixture(request: APIRequestContext, fixedTerm = false, startMonthsBack = 0) {
   const home = await property(request),
     today = home.effectiveLocalDate;
+  const start = new Date(`${today.slice(0, 7)}-01T12:00:00Z`);
+  start.setUTCMonth(start.getUTCMonth() - startMonthsBack);
+  const startsOn = start.toISOString().slice(0, 10);
   const end = new Date(`${today}T12:00:00Z`);
   end.setUTCDate(end.getUTCDate() + 10);
   const endsOn = end.toISOString().slice(0, 10);
@@ -295,7 +292,7 @@ async function leaseFixture(request: APIRequestContext, fixedTerm = false) {
     idempotencyKey: crypto.randomUUID(),
     spaceId: home.spaces[0].id,
     leaseKind: "residential",
-    contractStartsOn: `${today.slice(0, 7)}-01`,
+    contractStartsOn: startsOn,
     ...(fixedTerm ? { contractEndsOn: endsOn } : {}),
     occupancyStartsOn: today,
     initialTerm: {
@@ -314,11 +311,11 @@ async function leaseFixture(request: APIRequestContext, fixedTerm = false) {
     confirmed: true,
     executedOn: today,
   });
-  return { home, lease, today, endsOn };
+  return { home, lease, today, startsOn, endsOn };
 }
 
-async function rentFixture(request: APIRequestContext) {
-  const { home, lease, today } = await leaseFixture(request);
+async function rentFixture(request: APIRequestContext, startMonthsBack = 0) {
+  const { home, lease, today, startsOn } = await leaseFixture(request, false, startMonthsBack);
   const schedule = await post<Schema["SynchronizeResponse"]>(
     request,
     `/api/leases/${lease.id}/rent-expectations/synchronize`,
@@ -329,10 +326,10 @@ async function rentFixture(request: APIRequestContext) {
       throughOn: new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) + 1, 0))
         .toISOString()
         .slice(0, 10),
-      scheduleAnchorOn: `${today.slice(0, 7)}-01`,
+      scheduleAnchorOn: startsOn,
     },
   );
-  return { home, lease, today, expectation: schedule.items[0] };
+  return { home, lease, today, expectation: schedule.items[0], schedule };
 }
 
 test("Home lease review opens the source and records a renewal without implying executed continuation", async ({
@@ -395,21 +392,122 @@ test("a failed current-source read offers no lifecycle commands and keeps Home r
   await expect(page.getByRole("button", { name: new RegExp(f.issue.summary) })).toBeVisible();
 });
 
+test("Home snapshot opens the correct adjusted rent period and matches Finance balances", async ({
+  page,
+  request,
+}) => {
+  const { home, lease, today, expectation, schedule } = await rentFixture(request, 1);
+  const settled = schedule.items[1];
+  const credit = await post<Schema["ExpectationMutationResponse"]>(
+    request,
+    `/api/rent-expectations/${expectation.id}/adjustments`,
+    {
+      expectedRevision: schedule.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      adjustmentKind: "credit",
+      category: "concession",
+      amountMinor: 15000,
+      effectiveOn: today,
+      reason: "Recorded rent concession",
+    },
+  );
+  const receipt = await post<Schema["app__modules__finance__api__router__ReceiptMutationResponse"]>(
+    request,
+    "/api/rent-receipts",
+    {
+      expectedRevision: credit.rentLedgerRevision,
+      idempotencyKey: crypto.randomUUID(),
+      leaseId: lease.id,
+      receivedOn: today,
+      amountMinor: 25000 + settled.outstandingAmountMinor,
+      currencyCode: "USD",
+      paymentMethodKind: "cash",
+      allocations: [
+        { expectationId: expectation.id, amountMinor: 25000 },
+        { expectationId: settled.id, amountMinor: settled.outstandingAmountMinor },
+      ],
+    },
+  );
+  const propertyQuery = `propertyId=${home.id}`;
+  const snapshot = await get<Schema["HomeResponse"]>(
+    request,
+    `/api/operator/home?${propertyQuery}&fromOn=${today}&throughOn=${today}`,
+  );
+  expect(snapshot.money.status).toBe("available");
+  expect(snapshot.informationReview.status).toBe("available");
+  if (snapshot.needsAction.status !== "available") throw new Error("Rent fixture is unavailable");
+  const rows = snapshot.needsAction.items.filter(
+    ({ source }) => source.kind === "rent_expectation",
+  );
+  expect(rows.map(({ source, outstandingMinor }) => [source.id, outstandingMinor])).toEqual([
+    [expectation.id, 60000],
+  ]);
+  const totals = await get<Schema["OutstandingTotalsResponse"]>(
+    request,
+    `/api/money/outstanding-totals?propertyIds=${home.id}`,
+  );
+  expect(totals.balances.overdue).toEqual({ amount: "600.00", count: 1 });
+
+  await page.goto(`/home?${propertyQuery}&fromOn=${today}&throughOn=${today}`);
+  const card = page.locator(".home-rent-balances");
+  const rent = card.getByRole("link", { name: /Record payment/ });
+  await expect(card).toContainText("USD 600.00");
+  const loaded = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/rent-expectations/${expectation.id}`,
+  );
+  await rent.click();
+  const result = await loaded;
+  expect(result.ok(), await result.text()).toBe(true);
+  expect(await result.json()).toMatchObject({
+    id: expectation.id,
+    propertyId: home.id,
+    netExpectedAmountMinor: 85000,
+    receivedAmountMinor: 25000,
+    outstandingAmountMinor: 60000,
+  });
+  await expect(page.getByRole("region", { name: "Rent balance", exact: true })).toContainText(
+    "USD 600.00",
+  );
+
+  await page.locator(".workspace-toolbar").getByRole("link", { name: "← Back to Home" }).click();
+  await expect(rent).toBeVisible();
+  const operating = formatUsd((receipt.amountMinor / 100).toFixed(2));
+  await page
+    .getByRole("region", { name: "Money snapshot", exact: true })
+    .getByRole("link", { name: /View Operating receipts sources/ })
+    .click();
+  const reporting = page.getByRole("region", { name: "Money reporting", exact: true });
+  await expect(reporting.getByRole("status").filter({ hasText: "1 source records" })).toContainText(
+    operating,
+  );
+  await reporting.locator(`a[href="/money?record=receipt&id=${receipt.id}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`record=receipt&id=${receipt.id}`));
+  const allocations = page.getByRole("table", { name: "Rent allocations", exact: true });
+  await expect(
+    allocations.locator(`a[href="/money?record=expectation&id=${expectation.id}"]`),
+  ).toBeVisible();
+  await expect(
+    allocations.locator(`a[href="/money?record=expectation&id=${settled.id}"]`),
+  ).toBeVisible();
+});
+
 test("Home payment uses current allocations and an interrupted response reconciles exactly one receipt", async ({
   page,
   request,
 }) => {
-  const f = await rentFixture(request);
+  const f = await rentFixture(request, 1);
   await page.goto(`/home/collections/needs_action?propertyId=${f.home.id}`);
   const response = await get<Schema["CollectionResponse"]>(
     request,
     `/api/operator/home/items?collection=needs_action&propertyId=${f.home.id}`,
   );
   if (response.result.status !== "available") throw new Error("Unavailable source fixture");
-  const row = response.result.items.find((item) => item.source.kind === "rent_expectation")!;
-  expect(row).toBeTruthy();
-  await page.getByRole("button", { name: new RegExp(row.title) }).click();
-  await page.getByRole("link", { name: "Record payment", exact: true }).click();
+  const row = response.result.items.find((item) => item.source.id === f.expectation.id);
+  expect(row?.source.kind).toBe("rent_expectation");
+  await page
+    .getByRole("link", { name: /Record payment/ })
+    .and(page.locator(`[href="/money?record=expectation&id=${f.expectation.id}"]`))
+    .click();
   await page
     .getByRole("navigation", { name: "Rent ledger actions" })
     .getByRole("button", { name: "Record payment", exact: true })

@@ -15,6 +15,8 @@ class InspectionForm(Contract):
 
 class ObservationForm(Contract):
     existingId: UUID | None = None
+    priorObservationId: UUID | None = None
+    usePriorEvidence: StrictBool = False
     itemName: str | None = Field(None, max_length=160)
     conditionState: (
         Literal["good", "fair", "poor", "damaged", "missing", "not_tested", "not_applicable"] | None

@@ -285,7 +285,7 @@ class FinanceWorkflowTests(unittest.TestCase):
                 space_id,
                 "residential",
                 today,
-                today + timedelta(days=90),
+                today + timedelta(days=getattr(self, "term_duration_days", 90)),
                 today,
                 TermCommand(100_000, "USD", "monthly", 1, 0, getattr(self, "term_clauses", {})),
                 (ParticipantCommand(tenant["id"], "primary_tenant"),),
@@ -2881,6 +2881,44 @@ def test_partial_quotes_and_zero_charge_extension_preserve_coverage():
         fixture.doCleanups()
 
 
+def test_ensure_replays_a_coverage_only_update():
+    fixture = FinanceWorkflowTests()
+    fixture.term_clauses = {"proration_method": "none"}
+    fixture.term_duration_days = 74
+    fixture.setUp()
+    try:
+        lease_id = fixture.lease["id"]
+        term = fixture.lease["terms"][0]
+        last_day = date.fromisoformat(term["endsOn"]) - timedelta(days=1)
+        rent_command(
+            fixture.finance,
+            "synchronize",
+            lease_id,
+            SynchronizeExpectationsCommand(
+                term["id"],
+                last_day.isoformat(),
+                term["effectiveOn"],
+                (last_day - timedelta(days=2)).isoformat(),
+                "Initial partial end",
+                True,
+            ),
+        )
+        key = str(uuid4())
+        update = fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=key)
+        assert update["status"] == "synchronized"
+        assert update["createdCount"] == 0
+        assert len(update["coverageExtensions"]) == 1
+        assert update["coverageExtensions"][0]["periodEndsOn"] == last_day.isoformat()
+        assert fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=key) == update
+        no_op_key = str(uuid4())
+        no_op = fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=no_op_key)
+        assert no_op["status"] == "up_to_date"
+        assert no_op["rentLedgerRevision"] == update["rentLedgerRevision"]
+        assert fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=no_op_key) == no_op
+    finally:
+        fixture.doCleanups()
+
+
 def test_monthly_proration_methods_use_the_documented_partial_amounts():
     snapshot = LeaseTermFinanceSnapshot(
         "term",
@@ -2990,6 +3028,7 @@ def test_lease_scoped_deposit_receipt_auto_creates_account_idempotently_and_roll
         fixture.doCleanups()
 
 
+@fast_backup_encryption()
 def test_fin011_rent_workflow_real_world_gaps_end_to_end():
     from app.modules.finance.infrastructure.command_validation import validate_finance_commands
 
@@ -3030,6 +3069,23 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             expected1 = exp1["expectedAmountMinor"]
 
             # --- Slice 1: Credits & one-off charges ---
+            future = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments",
+                json={
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "adjustmentKind": "credit",
+                    "category": "concession",
+                    "amountMinor": 15000,
+                    "effectiveOn": (today + timedelta(days=1)).isoformat(),
+                    "reason": "Future credit",
+                },
+            )
+            assert future.status_code == 422
+            assert (
+                client.get(f"/api/rent-expectations/{exp1['id']}").json()["outstandingAmountMinor"]
+                == expected1
+            )
             credit_key = str(uuid4())
             credit_payload = {
                 "adjustmentKind": "credit",
@@ -3212,6 +3268,22 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             listed = client.get(f"/api/rent-expectations?leaseId={lease_id}").json()
             assert listed["unappliedCreditMinor"] == 15_000
 
+            early_credit = client.post(
+                f"/api/leases/{lease_id}/rent-credits/apply",
+                json={
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "appliedOn": (today - timedelta(days=1)).isoformat(),
+                    "allocations": [{"expectationId": exp2["id"], "amountMinor": 15_000}],
+                },
+            )
+            assert early_credit.status_code == 409
+            assert "received on or before" in early_credit.text
+            assert (
+                client.get(f"/api/leases/{lease_id}/rent-credits").json()["availableMinor"]
+                == 15_000
+            )
+
             # Apply $150 credit to exp2
             apply_res = client.post(
                 f"/api/leases/{lease_id}/rent-credits/apply",
@@ -3244,6 +3316,58 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
                 },
             )
             assert apply_again.status_code == 409
+
+            # The first insert in this application must roll back when the
+            # only retained receipt was already used for the second period.
+            exp1_charge = client.post(
+                f"/api/rent-expectations/{exp1['id']}/adjustments",
+                json={
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": rev,
+                    "adjustmentKind": "charge",
+                    "category": "other",
+                    "amountMinor": 5000,
+                    "effectiveOn": today.isoformat(),
+                    "reason": "One-off rent charge",
+                },
+            )
+            assert exp1_charge.status_code == 201, exp1_charge.text
+            first, already_applied = sorted((exp1["id"], exp2["id"]))
+            retained = client.post(
+                "/api/rent-receipts",
+                json={
+                    "leaseId": lease_id,
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": exp1_charge.json()["rentLedgerRevision"],
+                    "receivedOn": today.isoformat(),
+                    "amountMinor": 2000,
+                    "currencyCode": "USD",
+                    "paymentMethodKind": "cash",
+                    "allowUnappliedCredit": True,
+                    "allocations": [{"expectationId": already_applied, "amountMinor": 500}],
+                },
+            )
+            assert retained.status_code == 201, retained.text
+            before = client.get(f"/api/rent-expectations/{first}").json()["outstandingAmountMinor"]
+            failed_split = client.post(
+                f"/api/leases/{lease_id}/rent-credits/apply",
+                json={
+                    "idempotencyKey": str(uuid4()),
+                    "expectedRevision": retained.json()["rentLedgerRevision"],
+                    "appliedOn": today.isoformat(),
+                    "allocations": [
+                        {"expectationId": first, "amountMinor": 500},
+                        {"expectationId": already_applied, "amountMinor": 500},
+                    ],
+                },
+            )
+            assert failed_split.status_code == 409
+            assert "already allocated" in failed_split.text
+            current = client.get(f"/api/rent-expectations/{first}").json()
+            assert current["outstandingAmountMinor"] == before
+            stored_receipt = client.get(f"/api/rent-receipts/{retained.json()['id']}").json()
+            assert stored_receipt["unappliedAmountMinor"] == 1500
+            assert len(stored_receipt["allocations"]) == 1
 
             # --- Slice 4 & 5: Recurring add-on charges + Auto-schedule ---
             tenant_id = fixture.lease["participants"][0]["tenantPartyId"]
@@ -3315,9 +3439,10 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             assert exec2.status_code == 200, exec2.text
 
             # Auto-ensure schedule generates rolling periods with itemized recurring charges
+            ensure_key = str(uuid4())
             ensured = client.post(
                 f"/api/leases/{lease2['id']}/rent-expectations/ensure",
-                json={"idempotencyKey": str(uuid4())},
+                json={"idempotencyKey": ensure_key},
             )
             assert ensured.status_code == 200, ensured.text
             assert ensured.json()["status"] == "synchronized"
@@ -3326,6 +3451,13 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             assert first_period["expectedAmountMinor"] == 215_000
             assert first_period["recurringChargesMinor"] == 15_000
             assert len(first_period["chargeBreakdown"]) == 3
+
+            replay = client.post(
+                f"/api/leases/{lease2['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": ensure_key},
+            )
+            assert replay.status_code == 200
+            assert replay.json() == ensured.json()
 
             # Second ensure is a no-op
             ensured2 = client.post(
@@ -3399,6 +3531,705 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             assert ensured_hist.json()["createdCount"] == 0
 
         # Validate full command & audit history (backup/restore invariant)
+        with fixture.finance.unit_of_work.engine.connect() as connection:
+            validate_finance_commands(connection)
+        backups = BackupService(
+            fixture.workspace,
+            AuditRecorder(SQLiteAuditRepository(fixture.workspace.paths.database)),
+            lambda database: AuditRecorder(SQLiteAuditRepository(database)),
+        )
+        root = fixture.workspace.paths.root.parent
+        password = "a sufficiently long backup passphrase"
+        archive = backups.create_backup(password, output_path=root / "fin011.epm-backup")
+        restored_path = root / "restored-fin011"
+        backups.restore(archive.archive_path, password, restored_path)
+        database = restored_path / "database" / "property-management.sqlite"
+        restored = FinanceService(
+            SQLiteFinanceUnitOfWork(
+                database,
+                AuditRecorder(SQLiteAuditRepository(database)),
+                SQLiteLeaseContextReader(),
+                SQLitePortfolioContextReader(),
+                SQLitePartyOperations(database),
+            )
+        )
+        assert restored.receipt(receipt1_id)["reversalKind"] == "nsf_returned"
+        assert restored.expectation(exp1["id"])["creditsMinor"] == 15_000
+        restored_allocation = next(
+            row
+            for row in restored.expectation(exp2["id"])["allocationSummaries"]
+            if row["receiptId"] == over_ok.json()["id"]
+        )
+        assert restored_allocation["appliedOn"] == today.isoformat()
+        assert (
+            restored.command_operation(ensure_key)["operationId"] == ensured.json()["operationId"]
+        )
+
+    finally:
+        fixture.doCleanups()
+
+
+def test_deposit_audit_fixes_recovery_validation_and_file_link_immutability():
+    from app.modules.finance.infrastructure.command_validation import validate_finance_commands
+    from app.modules.operator.application.recovery_schemas import validate_payload
+
+    # 1. Incomplete autosave forms: DeductionForm & CreditForm accept partial amount,
+    #    SettlementCreateForm rejects explicit null deadlineOverrideConfirmed.
+    assert validate_payload("finance.deposit_deduction.create", 1, {"amount": "12."}) == {
+        "amount": "12."
+    }
+    assert validate_payload(
+        "finance.deposit_credit.create", 1, {"amount": "5", "calculatorPrincipal": "2000."}
+    ) == {"amount": "5", "calculatorPrincipal": "2000."}
+    try:
+        validate_payload(
+            "finance.deposit_settlement.create", 1, {"deadlineOverrideConfirmed": None}
+        )
+    except Exception as exc:
+        assert "deadlineOverrideConfirmed" in str(exc) or "Recovery payload" in str(exc)
+    else:
+        raise AssertionError(
+            "Expected SettlementCreateForm to reject null deadlineOverrideConfirmed"
+        )
+
+    # 2. Full recovery save -> prepare_attempt -> dispatch -> reconcile for create_for_lease
+    #    (both receipt and settlement), plus patch_settlement whitespace, overage symmetry,
+    #    post-approval file-link archival block, and complete_settlement confirmed=False block.
+    fixture = FinanceWorkflowTests("test_duplicate_receipt_requires_explicit_transactional_review")
+    fixture.setUp()
+    try:
+        lease_id = fixture.lease["id"]
+        agreed_minor = fixture.lease["terms"][0]["agreedSecurityDepositMinor"]
+        today = date.today().isoformat()
+        with TestClient(create_app(fixture.config)) as client:
+            # 2a. Receipt create_for_lease via OPS recovery + reconcile
+            rec_id = str(uuid4())
+            amount = f"{(agreed_minor or 100_000) / 100:.2f}"
+            overage = (
+                {"overageConfirmed": True, "overageReason": "Initial deposit."}
+                if agreed_minor == 0
+                else {}
+            )
+            receipt_payload = {
+                "leaseId": lease_id,
+                "receivedOn": today,
+                "amount": amount,
+                "currencyCode": "USD",
+                "receivedByKind": "local_operator",
+                "expectedRevision": 0,
+                **overage,
+            }
+            saved = client.put(
+                f"/api/operator/recovery/{rec_id}",
+                json={
+                    "formKey": "finance.deposit_receipt.create_for_lease",
+                    "schemaVersion": 1,
+                    "sourceKind": None,
+                    "sourceId": None,
+                    "payload": receipt_payload,
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert saved.status_code == 200, saved.text
+            attempt_key = str(uuid4())
+            attempt = client.post(
+                f"/api/operator/recovery/{rec_id}/attempt",
+                json={
+                    "attemptKey": attempt_key,
+                    "expectedRevision": saved.json()["revision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert attempt.status_code == 200, attempt.text
+            dispatched = client.post(
+                f"/api/leases/{lease_id}/security-deposit/receipts",
+                json={
+                    "receivedOn": today,
+                    "amount": amount,
+                    "currencyCode": "USD",
+                    "receivedByKind": "local_operator",
+                    "expectedRevision": 0,
+                    "idempotencyKey": attempt_key,
+                    **overage,
+                },
+            )
+            assert dispatched.status_code == 201, dispatched.text
+            reconciled = client.post(
+                f"/api/operator/recovery/{rec_id}/reconcile",
+                json={
+                    "expectedRevision": attempt.json()["revision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert reconciled.status_code == 200, reconciled.text
+            assert reconciled.json()["status"] == "reconciled"
+            account_id = dispatched.json()["accountId"]
+
+            # 2b. Reject overageConfirmed=True when receipts do not exceed agreed deposit.
+            if agreed_minor > 0:
+                acct_rev = client.get(f"/api/security-deposits/{account_id}").json()[
+                    "depositAccountRevision"
+                ]
+                void_r = client.post(
+                    f"/api/security-deposits/{account_id}/receipts/{dispatched.json()['id']}/void",
+                    json={
+                        "confirmed": True,
+                        "reason": "Test overage symmetry",
+                        "expectedRevision": acct_rev,
+                        "idempotencyKey": str(uuid4()),
+                    },
+                )
+                assert void_r.status_code == 200, void_r.text
+                acct_rev = void_r.json()["depositAccountRevision"]
+                bad_overage = client.post(
+                    f"/api/security-deposits/{account_id}/receipts",
+                    json={
+                        "receivedOn": today,
+                        "amount": "10.00",
+                        "currencyCode": "USD",
+                        "receivedByKind": "local_operator",
+                        "overageConfirmed": True,
+                        "overageReason": "Not actually an overage",
+                        "expectedRevision": acct_rev,
+                        "idempotencyKey": str(uuid4()),
+                    },
+                )
+                assert bad_overage.status_code == 409, bad_overage.text
+                # Re-record deposit receipt so settlement has funds
+                re_rec = client.post(
+                    f"/api/security-deposits/{account_id}/receipts",
+                    json={
+                        "receivedOn": today,
+                        "amount": amount,
+                        "currencyCode": "USD",
+                        "receivedByKind": "local_operator",
+                        "expectedRevision": acct_rev,
+                        "idempotencyKey": str(uuid4()),
+                    },
+                )
+                assert re_rec.status_code == 201, re_rec.text
+
+            # 2c. Settlement create, patch whitespace -> None, deduction + file link, approve,
+            #     verify file-link archive & create blocked after approval, and complete(confirmed=False) blocked.
+            acct_rev = client.get(f"/api/security-deposits/{account_id}").json()[
+                "depositAccountRevision"
+            ]
+            settle = client.post(
+                f"/api/security-deposits/{account_id}/settlements",
+                json={
+                    "settlementDueOn": (date.today() + timedelta(days=14)).isoformat(),
+                    "legalRuleReference": "Rule 1",
+                    "reviewNotes": "Initial note",
+                    "eligibilityOverrideConfirmed": True,
+                    "eligibilityOverrideReason": "Testing early settlement",
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert settle.status_code == 201, settle.text
+            settlement_id = settle.json()["id"]
+            acct_rev = settle.json()["depositAccountRevision"]
+
+            patched = client.patch(
+                f"/api/security-deposit-settlements/{settlement_id}",
+                json={
+                    "legalRuleReference": "   ",
+                    "reviewNotes": "   ",
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert patched.status_code == 200, patched.text
+            assert patched.json()["legalRuleReference"] is None
+            assert patched.json()["reviewNotes"] is None
+            acct_rev = patched.json()["depositAccountRevision"]
+
+            ded = client.post(
+                f"/api/security-deposit-settlements/{settlement_id}/deductions",
+                json={
+                    "category": "cleaning",
+                    "amount": "50.00",
+                    "description": "Carpet cleaning",
+                    "rationale": "Stained carpet",
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert ded.status_code == 201, ded.text
+            ded_id = ded.json()["id"]
+            acct_rev = ded.json()["depositAccountRevision"]
+
+            uploaded = client.post(
+                "/api/files",
+                data={
+                    "entity_type": "security_deposit_deduction",
+                    "entity_id": ded_id,
+                    "purpose": "invoice",
+                    "idempotency_key": str(uuid4()),
+                },
+                files={"file": ("invoice.txt", b"cleaning invoice", "text/plain")},
+            )
+            assert uploaded.status_code == 201, uploaded.text
+            settlement_view = client.get(
+                f"/api/security-deposit-settlements/{settlement_id}"
+            ).json()
+            link_id = settlement_view["deductions"][0]["evidence"][0]["linkId"]
+            fp = settlement_view["approvalFingerprint"]
+            approved = client.post(
+                f"/api/security-deposit-settlements/{settlement_id}/approve",
+                json={
+                    "confirmed": True,
+                    "approvalFingerprint": fp,
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert approved.status_code == 200, approved.text
+            acct_rev = approved.json()["depositAccountRevision"]
+
+            # Archiving deduction file link after approval MUST be blocked.
+            archive_blocked = client.post(
+                f"/api/file-links/{link_id}/archive",
+                json={"reason": "Should fail after approval"},
+            )
+            assert archive_blocked.status_code in {400, 409, 422}, archive_blocked.text
+
+            # Completing with confirmed=False MUST be rejected even when refundDue > 0.
+            bad_complete = client.post(
+                f"/api/security-deposit-settlements/{settlement_id}/complete",
+                json={
+                    "confirmed": False,
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert bad_complete.status_code == 409, bad_complete.text
+
+            # Void settlement and verify replacement deadlineState is populated in list_accounts.
+            voided_s = client.post(
+                f"/api/security-deposit-settlements/{settlement_id}/void",
+                json={
+                    "confirmed": True,
+                    "reason": "Need replacement",
+                    "expectedRevision": acct_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert voided_s.status_code == 200, voided_s.text
+            listed = client.get("/api/security-deposits", params={"leaseId": lease_id})
+            assert listed.status_code == 200, listed.text
+            assert listed.json()["items"][0]["deadlineState"] is not None
+
+        with fixture.finance.unit_of_work.engine.connect() as connection:
+            validate_finance_commands(connection)
+    finally:
+        fixture.doCleanups()
+
+    # 3. Settlement create_for_lease via OPS recovery + reconcile (fresh workspace/lease)
+    fixture2 = FinanceWorkflowTests("test_duplicate_receipt_requires_explicit_transactional_review")
+    fixture2.setUp()
+    try:
+        lease_id = fixture2.lease["id"]
+        due_on = (date.today() + timedelta(days=14)).isoformat()
+        with TestClient(create_app(fixture2.config)) as client:
+            rec_id = str(uuid4())
+            settle_payload = {
+                "leaseId": lease_id,
+                "settlementDueOn": due_on,
+                "eligibilityOverrideConfirmed": True,
+                "eligibilityOverrideReason": "Early move-out review",
+                "expectedRevision": 0,
+            }
+            saved = client.put(
+                f"/api/operator/recovery/{rec_id}",
+                json={
+                    "formKey": "finance.deposit_settlement.create_for_lease",
+                    "schemaVersion": 1,
+                    "sourceKind": None,
+                    "sourceId": None,
+                    "payload": settle_payload,
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert saved.status_code == 200, saved.text
+            attempt_key = str(uuid4())
+            attempt = client.post(
+                f"/api/operator/recovery/{rec_id}/attempt",
+                json={
+                    "attemptKey": attempt_key,
+                    "expectedRevision": saved.json()["revision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert attempt.status_code == 200, attempt.text
+            dispatched = client.post(
+                f"/api/leases/{lease_id}/security-deposit/settlements",
+                json={
+                    "settlementDueOn": due_on,
+                    "eligibilityOverrideConfirmed": True,
+                    "eligibilityOverrideReason": "Early move-out review",
+                    "expectedRevision": 0,
+                    "idempotencyKey": attempt_key,
+                },
+            )
+            assert dispatched.status_code == 201, dispatched.text
+            reconciled = client.post(
+                f"/api/operator/recovery/{rec_id}/reconcile",
+                json={
+                    "expectedRevision": attempt.json()["revision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert reconciled.status_code == 200, reconciled.text
+            assert reconciled.json()["status"] == "reconciled"
+    finally:
+        fixture2.doCleanups()
+
+
+def test_fin013_deposit_workflow_real_world_gaps_end_to_end():
+    from app.modules.finance.infrastructure.command_validation import validate_finance_commands
+
+    fixture = FinanceWorkflowTests("test_duplicate_receipt_requires_explicit_transactional_review")
+    fixture.setUp()
+    try:
+        lease_id = fixture.lease["id"]
+        term_id = fixture.lease["terms"][0]["id"]
+        today = date.today().isoformat()
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        due_on = (date.today() + timedelta(days=14)).isoformat()
+
+        with TestClient(create_app(fixture.config)) as client:
+            # --- Slice 1: NSF / returned deposit receipt ---
+            overage = {"overageConfirmed": True, "overageReason": "Initial deposit."}
+            r1 = client.post(
+                f"/api/leases/{lease_id}/security-deposit/receipts",
+                json={
+                    "receivedOn": today,
+                    "amount": "500.00",
+                    "currencyCode": "USD",
+                    "receivedByKind": "local_operator",
+                    **overage,
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert r1.status_code == 201, r1.text
+            account_id = r1.json()["accountId"]
+            rev = r1.json()["depositAccountRevision"]
+
+            bad_nsf = client.post(
+                f"/api/security-deposits/{account_id}/receipts/{r1.json()['id']}/return-nsf",
+                json={
+                    "returnedOn": tomorrow,
+                    "reason": "NSF check",
+                    "confirmed": True,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert bad_nsf.status_code == 422, bad_nsf.text
+
+            nsf = client.post(
+                f"/api/security-deposits/{account_id}/receipts/{r1.json()['id']}/return-nsf",
+                json={
+                    "returnedOn": today,
+                    "reason": "Insufficient funds",
+                    "confirmed": True,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert nsf.status_code == 200, nsf.text
+            assert nsf.json()["reversalKind"] == "nsf_return"
+            assert nsf.json()["returnedOn"] == today
+            rev = nsf.json()["depositAccountRevision"]
+
+            # Replacement receipt ($500.00)
+            r2 = client.post(
+                f"/api/security-deposits/{account_id}/receipts",
+                json={
+                    "receivedOn": today,
+                    "amount": "500.00",
+                    "currencyCode": "USD",
+                    "receivedByKind": "local_operator",
+                    "replacesReceiptId": r1.json()["id"],
+                    **overage,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert r2.status_code == 201, r2.text
+            rev = r2.json()["depositAccountRevision"]
+
+            # --- Slice 2: Rent deduction with applyToLedger=True & void reversal ---
+            term_start = date.fromisoformat(fixture.lease["terms"][0]["effectiveOn"])
+            rent_rev = client.get(f"/api/leases/{lease_id}/rent-ledger").json()[
+                "rentLedgerRevision"
+            ]
+            sync = client.post(
+                f"/api/leases/{lease_id}/rent-expectations/synchronize",
+                json={
+                    "leaseTermId": term_id,
+                    "throughOn": (term_start + timedelta(days=45)).isoformat(),
+                    "scheduleAnchorOn": term_start.isoformat(),
+                    "expectedRevision": rent_rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert sync.status_code == 201, sync.text
+            exp = sync.json()["items"][0]
+            orig_outstanding = exp["outstandingAmountMinor"]
+
+            s1 = client.post(
+                f"/api/security-deposits/{account_id}/settlements",
+                json={
+                    "settlementDueOn": due_on,
+                    "eligibilityOverrideConfirmed": True,
+                    "eligibilityOverrideReason": "Testing FIN-013",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert s1.status_code == 201, s1.text
+            s1_id = s1.json()["id"]
+            rev = s1.json()["depositAccountRevision"]
+
+            d1 = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/deductions",
+                json={
+                    "category": "unpaid_rent",
+                    "amount": "300.00",
+                    "description": "Unpaid rent applied",
+                    "rationale": "Apply held deposit to open rent period",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert d1.status_code == 201, d1.text
+            rev = d1.json()["depositAccountRevision"]
+
+            src = client.post(
+                f"/api/security-deposit-deductions/{d1.json()['id']}/sources",
+                json={
+                    "sourceKind": "rent_expectation",
+                    "sourceId": exp["id"],
+                    "applyToLedger": True,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert src.status_code == 201, src.text
+            assert src.json()["applyToLedger"] is True
+            rev = src.json()["depositAccountRevision"]
+
+            fp1 = client.get(f"/api/security-deposit-settlements/{s1_id}").json()[
+                "approvalFingerprint"
+            ]
+            app1 = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/approve",
+                json={
+                    "confirmed": True,
+                    "approvalFingerprint": fp1,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert app1.status_code == 200, app1.text
+            assert app1.json()["refundDue"] == "200.00"
+            assert app1.json()["tenantOwes"] == "0.00"
+            rev = app1.json()["depositAccountRevision"]
+
+            exp_after_approve = client.get(f"/api/rent-expectations/{exp['id']}").json()
+            assert exp_after_approve["outstandingAmountMinor"] == orig_outstanding - 30_000
+
+            # --- Slice 5: Notice, Dispute & Refund delivery status ---
+            notice = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/notice",
+                json={
+                    "forwardingAddress": "123 Forwarding Ln, Portland OR",
+                    "noticeSentOn": today,
+                    "noticeDeliveryMethod": "certified_mail",
+                    "noticeReference": "USPS-9400-1234",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert notice.status_code == 200, notice.text
+            assert notice.json()["forwardingAddress"] == "123 Forwarding Ln, Portland OR"
+            assert notice.json()["noticeDeliveryMethod"] == "certified_mail"
+            rev = notice.json()["depositAccountRevision"]
+
+            dispute_open = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/dispute",
+                json={
+                    "disputeStatus": "open",
+                    "disputeRecordedOn": today,
+                    "disputeNotes": "Tenant contests rent deduction",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert dispute_open.status_code == 200, dispute_open.text
+            assert dispute_open.json()["disputeStatus"] == "open"
+            rev = dispute_open.json()["depositAccountRevision"]
+
+            queued = client.get("/api/security-deposits", params={"leaseId": lease_id}).json()
+            assert queued["items"][0]["queueStage"] == "needs_review"
+            assert queued["items"][0]["queueReason"] == "open_dispute"
+
+            participant = fixture.lease["participants"][0]["tenantPartyId"]
+            refund = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/refunds",
+                json={
+                    "recipientPartyId": participant,
+                    "paidOn": today,
+                    "amount": "200.00",
+                    "currencyCode": "USD",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert refund.status_code == 201, refund.text
+            assert refund.json()["deliveryStatus"] == "issued"
+            rev = refund.json()["depositAccountRevision"]
+
+            deliv = client.post(
+                f"/api/security-deposits/{account_id}/refunds/{refund.json()['id']}/delivery-status",
+                json={
+                    "deliveryStatus": "returned_unclaimed",
+                    "updatedOn": today,
+                    "notes": "Returned by postal service",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert deliv.status_code == 200, deliv.text
+            assert deliv.json()["deliveryStatus"] == "returned_unclaimed"
+            rev = deliv.json()["depositAccountRevision"]
+
+            # Void refund + void settlement -> verify rent adjustment is atomically reversed!
+            vr = client.post(
+                f"/api/security-deposit-refunds/{refund.json()['id']}/void",
+                json={
+                    "confirmed": True,
+                    "reason": "Re-evaluating settlement",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert vr.status_code == 200, vr.text
+            rev = vr.json()["depositAccountRevision"]
+
+            vs = client.post(
+                f"/api/security-deposit-settlements/{s1_id}/void",
+                json={
+                    "confirmed": True,
+                    "reason": "Switching to deficiency test",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert vs.status_code == 200, vs.text
+            rev = vs.json()["depositAccountRevision"]
+
+            exp_after_void = client.get(f"/api/rent-expectations/{exp['id']}").json()
+            assert exp_after_void["outstandingAmountMinor"] == orig_outstanding
+
+            # --- Slice 3: Deficiency balance (deductions > held deposit) ---
+            s2 = client.post(
+                f"/api/security-deposits/{account_id}/settlements",
+                json={
+                    "settlementDueOn": due_on,
+                    "eligibilityOverrideConfirmed": True,
+                    "eligibilityOverrideReason": "Testing deficiency",
+                    "replacesSettlementId": s1_id,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert s2.status_code == 201, s2.text
+            s2_id = s2.json()["id"]
+            rev = s2.json()["depositAccountRevision"]
+
+            d2 = client.post(
+                f"/api/security-deposit-settlements/{s2_id}/deductions",
+                json={
+                    "category": "damage",
+                    "amount": "700.00",
+                    "description": "Major drywall repair",
+                    "rationale": "Exceeds held $500 deposit",
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert d2.status_code == 201, d2.text
+            rev = d2.json()["depositAccountRevision"]
+
+            up2 = client.post(
+                "/api/files",
+                data={
+                    "entity_type": "security_deposit_deduction",
+                    "entity_id": d2.json()["id"],
+                    "purpose": "invoice",
+                    "idempotency_key": str(uuid4()),
+                },
+                files={"file": ("repair.txt", b"repair invoice", "text/plain")},
+            )
+            assert up2.status_code == 201, up2.text
+
+            fp2 = client.get(f"/api/security-deposit-settlements/{s2_id}").json()[
+                "approvalFingerprint"
+            ]
+            # Without deficiencyAcknowledged=True -> 409
+            blocked_def = client.post(
+                f"/api/security-deposit-settlements/{s2_id}/approve",
+                json={
+                    "confirmed": True,
+                    "approvalFingerprint": fp2,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert blocked_def.status_code == 409, blocked_def.text
+
+            # With deficiencyAcknowledged=True -> 200, refundDue=0.00, tenantOwes=200.00
+            ok_def = client.post(
+                f"/api/security-deposit-settlements/{s2_id}/approve",
+                json={
+                    "confirmed": True,
+                    "deficiencyAcknowledged": True,
+                    "approvalFingerprint": fp2,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert ok_def.status_code == 200, ok_def.text
+            assert ok_def.json()["refundDue"] == "0.00"
+            assert ok_def.json()["tenantOwes"] == "200.00"
+            assert ok_def.json()["deficiencyAcknowledged"] is True
+            rev = ok_def.json()["depositAccountRevision"]
+
+            comp = client.post(
+                f"/api/security-deposit-settlements/{s2_id}/complete",
+                json={
+                    "confirmed": True,
+                    "expectedRevision": rev,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert comp.status_code == 200, comp.text
+            assert comp.json()["status"] == "completed"
+            rev = comp.json()["depositAccountRevision"]
+
+            # --- Slice 4: Sync agreed amount (no-op when unchanged) ---
+            synced = client.post(
+                f"/api/security-deposits/{account_id}/sync-agreed-amount",
+                json={"expectedRevision": rev, "idempotencyKey": str(uuid4())},
+            )
+            assert synced.status_code == 200, synced.text
+
         with fixture.finance.unit_of_work.engine.connect() as connection:
             validate_finance_commands(connection)
     finally:

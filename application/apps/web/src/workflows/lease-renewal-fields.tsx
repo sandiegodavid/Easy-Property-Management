@@ -39,7 +39,19 @@ export function LeaseRenewalFields({
       <Fields
         schema={subset(schema, keys)}
         value={values}
-        onChange={(next) => onChange(record(next))}
+        onChange={(next) => {
+          const changed = record(next);
+          for (const key of keys) {
+            if (
+              key !== "proposedStartsOn" &&
+              (changed[key] === "" || changed[key] === undefined) &&
+              values[key] != null
+            ) {
+              changed[key] = null;
+            }
+          }
+          onChange(changed);
+        }}
         disabled={disabled}
         showChangeControls={false}
       />

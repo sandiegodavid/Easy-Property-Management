@@ -53,6 +53,11 @@ export function InspectionWork({
           <button type="button" onClick={() => void result.refetch()}>
             Retry
           </button>
+          {pages.length > 0 && (
+            <button type="button" onClick={() => setPages([])}>
+              First page
+            </button>
+          )}
         </p>
       )}
       {expanded && result.data?.items.length === 0 && <p>No inspections need attention.</p>}
@@ -63,7 +68,9 @@ export function InspectionWork({
             const href = item.reportId
               ? `/inspections/${item.reportId}`
               : item.kind === "comparison"
-                ? `/leases/${item.leaseId}/inspections#condition-reports`
+                ? scope.canWrite
+                  ? workflowUrl("inspection.comparison.review", item.leaseId)
+                  : `/leases/${item.leaseId}/inspections#condition-reports`
                 : scope.canWrite
                   ? `${workflowUrl("inspection.report.create", item.leaseId)}&reportKind=${item.kind}`
                   : `/leases/${item.leaseId}/inspections#condition-reports`;
@@ -75,11 +82,15 @@ export function InspectionWork({
                 <Link to={href}>
                   {item.action === "review"
                     ? "Review condition comparison"
-                    : item.action === "continue"
-                      ? `Continue ${type} inspection`
-                      : scope.canWrite
-                        ? `Start ${type} inspection`
-                        : `Review ${type} inspection status`}
+                    : item.action === "correct"
+                      ? `Continue ${type} correction`
+                      : item.action === "await_move_out"
+                        ? "Review draft awaiting actual move-out"
+                        : item.action === "continue"
+                          ? `Continue ${type} inspection`
+                          : scope.canWrite
+                            ? `Start ${type} inspection`
+                            : `Review ${type} inspection status`}
                 </Link>
                 {item.date && <time dateTime={item.date}>{formatDate(item.date)}</time>}
               </li>

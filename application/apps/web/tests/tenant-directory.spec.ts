@@ -40,9 +40,7 @@ test("tenant directory focuses on names, archived records and tenant creation", 
   });
   await page.goto("/tenants");
   const directory = page.getByRole("region", { name: "Tenant directory", exact: true });
-  await expect(
-    directory.getByRole("heading", { name: "Find a tenant", exact: true }),
-  ).toBeVisible();
+  await expect(directory.getByRole("heading", { name: "Tenants", exact: true })).toBeVisible();
   await expect(directory.getByRole("button", { name: "Create tenant", exact: true })).toBeVisible();
   await expect(directory.getByText(/One identity|Party revision|multiple roles/)).toHaveCount(0);
   await expect(
@@ -126,7 +124,7 @@ test("tenant search distinguishes retryable failure, no matches and incomplete i
   const search = directory.getByRole("searchbox", { name: "Search tenants", exact: true });
   await search.fill("N");
   await expect(
-    directory.getByRole("heading", { name: "Find a tenant", exact: true }),
+    directory.getByText("Enter at least 2 characters to search by name.", { exact: true }),
   ).toBeVisible();
   await expect(directory.getByRole("heading", { name: "No tenants found" })).toHaveCount(0);
   await directory.getByRole("checkbox", { name: "Include archived tenants" }).check();
@@ -181,10 +179,7 @@ test("browse tenants pages without gaps and preserves browse on return and archi
   });
   await page.goto("/tenants");
   const directory = page.getByRole("region", { name: "Tenant directory", exact: true });
-  const browseHistoryLength = await page.evaluate(() => history.length);
-  await directory.getByRole("button", { name: "Browse tenants", exact: true }).click();
-  await expect(page).toHaveURL(/browse=true/);
-  expect(await page.evaluate(() => history.length)).toBe(browseHistoryLength);
+  await expect(page).toHaveURL(/\/tenants$/);
   const cards = directory.locator(".tenant-directory-card");
   await expect(cards).toHaveCount(20);
   const seen: string[] = [];
@@ -198,6 +193,7 @@ test("browse tenants pages without gaps and preserves browse on return and archi
     if (!(await next.count())) break;
     const before = await cards.first().getAttribute("href");
     await next.click();
+    await expect(cards.first()).toBeVisible();
     await expect(cards.first()).not.toHaveAttribute("href", before!);
   }
   expect(new Set(seen).size).toBe(seen.length);
@@ -206,22 +202,38 @@ test("browse tenants pages without gaps and preserves browse on return and archi
   expect(reads.every((url) => new URL(url).searchParams.get("limit") === "20")).toBe(true);
   expect(details).toHaveLength(0);
   await directory.getByRole("button", { name: "Back to first page", exact: true }).click();
+  const archivedRead = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/operator/tenants" &&
+      url.searchParams.get("includeArchived") === "true" &&
+      !url.searchParams.has("cursor") &&
+      response.ok()
+    );
+  });
   await directory.getByRole("checkbox", { name: "Include archived tenants" }).check();
+  await expect(page).toHaveURL(/archived=true/);
   await expect(page).not.toHaveURL(/cursor=/);
+  const archivedPage = (await (await archivedRead).json()) as {
+    groups: { tenants: { matchingTotal: number } };
+  };
+  const total = archivedPage.groups.tenants.matchingTotal;
+  await expect(directory.getByText(`${total} tenants`, { exact: true })).toBeVisible();
   const included: string[] = [];
-  for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
-    await expect(cards.first()).toBeVisible();
+  for (let offset = 0; offset < total; offset += 20) {
+    await expect(cards).toHaveCount(Math.min(20, total - offset));
     included.push(
       ...(await cards.evaluateAll((entries) =>
         entries.map((entry) => entry.getAttribute("href")!),
       )),
     );
-    const next = directory.getByRole("button", { name: "Next tenants", exact: true });
-    if (!(await next.count())) break;
+    if (offset + 20 >= total) break;
     const before = await cards.first().getAttribute("href");
-    await next.click();
+    await directory.getByRole("button", { name: "Next tenants", exact: true }).click();
+    await expect(cards.first()).toBeVisible();
     await expect(cards.first()).not.toHaveAttribute("href", before!);
   }
+  expect(new Set(included).size).toBe(total);
   expect(included).toContain(`/tenants?identity=${archived.id}`);
   const selected = cards.first();
   const returnUrl = page.url();

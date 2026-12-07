@@ -30,6 +30,7 @@ class ConditionReport:
     finalized_at: str | None
     created_at: str
     updated_at: str
+    abandoned_reason: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return _camel(asdict(self))
@@ -61,6 +62,8 @@ class ConditionObservation:
     completed_at: str | None
     notes: str | None
     sort_order: int
+    prior_observation_id: str | None = None
+    use_prior_evidence: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return _camel(asdict(self))
@@ -91,6 +94,7 @@ class ConditionComparison:
     operator_notes: str | None
     created_at: str
     updated_at: str
+    superseded_at: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return _camel(asdict(self))

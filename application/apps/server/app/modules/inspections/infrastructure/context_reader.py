@@ -24,6 +24,23 @@ class SQLiteInspectionContextReader:
             ).scalars()
         )
 
+    def finalized_report_kinds_by_lease(
+        self, connection: Any, lease_ids: list[str] | set[str] | tuple[str, ...]
+    ) -> dict[str, set[str]]:
+        ids = list(dict.fromkeys(lease_ids))
+        result: dict[str, set[str]] = {lid: set() for lid in ids}
+        if not ids:
+            return result
+        rows = connection.execute(
+            select(ConditionReportModel.lease_id, ConditionReportModel.report_kind).where(
+                ConditionReportModel.lease_id.in_(ids),
+                ConditionReportModel.status == "finalized",
+            )
+        ).all()
+        for lid, kind in rows:
+            result.setdefault(lid, set()).add(kind)
+        return result
+
     def comparison_context(
         self, connection: Any, comparison_id: str
     ) -> Mapping[str, object] | None:
@@ -41,6 +58,7 @@ class SQLiteInspectionContextReader:
                 comparison.c.id,
                 comparison.c.lease_id,
                 comparison.c.comparison_state,
+                comparison.c.superseded_at,
                 pre.c.status.label("pre_status"),
                 post.c.status.label("post_status"),
             )

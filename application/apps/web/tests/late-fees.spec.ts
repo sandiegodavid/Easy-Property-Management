@@ -39,7 +39,7 @@ async function createOverdueLeaseFixture(request: APIRequestContext, monthsBack 
   )
     .toISOString()
     .slice(0, 10);
-  const through = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0))
+  const through = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 0))
     .toISOString()
     .slice(0, 10);
 

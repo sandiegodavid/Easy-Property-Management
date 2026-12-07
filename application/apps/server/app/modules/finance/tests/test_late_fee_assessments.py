@@ -1203,6 +1203,8 @@ class LateFeeAssessmentSlice3Tests(unittest.TestCase):
                         "id": str(uuid4()),
                         "period_starts_on": d_start,
                         "period_ends_on": d_end,
+                        "occurrence_starts_on": d_start,
+                        "occurrence_ends_on": d_end,
                         "due_on": d_start,
                     }
                     conn.execute(insert_sql, row)

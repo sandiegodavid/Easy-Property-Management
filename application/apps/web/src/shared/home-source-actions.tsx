@@ -13,7 +13,7 @@ const actions = {
   review_task: "View",
   record_payment: "Record payment",
   review_late_fee: "Review late fee",
-  review_deposit: "View deposit account",
+  review_deposit: "View security deposit",
   review_issue: "Review issue",
   review_report: "Review report",
   review_concern: reviewConcernLabel,

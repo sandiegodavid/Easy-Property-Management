@@ -1,3 +1,4 @@
+import { tenantLeaseDraftPath } from "./tenant-create";
 import { formatScheduledTime } from "../shared/home-time";
 import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
@@ -67,7 +68,7 @@ function savesItem(key: string) {
     return key === "portfolio.ownerships.replace";
   if (key === "communication.draft.record") return false;
   return (
-    /\.(create|add|record|admit|import|attach|upload|assign|designate|link|patch|edit|update|correct|follow_up)$/.test(
+    /\.(create|create_for_lease|add|record|admit|import|attach|upload|assign|designate|link|patch|edit|update|correct|follow_up)$/.test(
       key,
     ) || key === "lease.term.replace"
   );
@@ -119,7 +120,7 @@ function subject(key: string) {
     ["finance.expense", "Expense"],
     ["finance.rent_receipt", "Rent receipt"],
     ["finance.prepaid_check", "Prepaid check"],
-    ["finance.deposit_account", "Deposit account"],
+    ["finance.deposit_account", "Security deposit"],
     ["finance.deposit_settlement", "Deposit settlement"],
     ["finance.deposit_deduction_source", "Deduction source"],
     ["finance.deposit_deduction", "Settlement deduction"],
@@ -150,7 +151,17 @@ function destination(
     return { to: back, label: "Return to lease signing" };
   if (/^portfolio\.(occupancy|availability)\./.test(form) || form === "portfolio.space.classify")
     return { to: back, label: "Back to property" };
-  if (form === "file.upload") return { to: `/money?file=${id}`, label: "Back to evidence" };
+  if (form === "file.upload") {
+    if (back.startsWith("/leases/")) return { to: back, label: "Back to lease" };
+    if (back.startsWith("/maintenance"))
+      return {
+        to: back,
+        label: back.includes("record=concern")
+          ? "Back to owner concern"
+          : "Back to maintenance issue",
+      };
+    return { to: `/money?file=${id}`, label: "Back to evidence" };
+  }
   if (form === "file.link.archive")
     return {
       to: back,
@@ -194,6 +205,8 @@ function destination(
     return { to: `/leases/${scalar(item.leaseId, source ?? id)}`, label: "Back to lease" };
   if (form.startsWith("inspection.template."))
     return { to: "/leasing?templates=true", label: "Back to inspection templates" };
+  if (form === "inspection.comparison.review")
+    return { to: back, label: "Back to lease inspections" };
   if (form.startsWith("inspection."))
     return {
       to:
@@ -238,6 +251,8 @@ function destination(
           ? "View replacement settlement"
           : "View settlement",
     };
+  if (form === "finance.deposit_deduction_source.add" && back.includes("record=settlement"))
+    return { to: back, label: "Back to settlement" };
   if (/^finance\.deposit_(deduction|credit)\./.test(form) && item.settlementId)
     return {
       to: `/money?record=settlement&id=${scalar(item.settlementId)}${form.startsWith("finance.deposit_deduction.") && !form.endsWith(".delete") ? `#deduction-${scalar(item.id)}` : ""}`,
@@ -248,6 +263,10 @@ function destination(
       to: `/money?record=settlement&id=${scalar(item.authorizedBySettlementId)}`,
       label: "Back to settlement",
     };
+  if (form.startsWith("finance.rent_adjustment."))
+    return { to: "/money?record=expectation&id=" + id, label: "View rent period" };
+  if (form === "finance.rent_credit.apply")
+    return { to: "/money?tab=rent&leaseId=" + source, label: "Back to rent periods" };
   const kind = form.startsWith("owner_rent_report.")
     ? "report"
     : form.startsWith("finance.expense_category.")
@@ -575,6 +594,20 @@ export function SavedCommand({
     queryFn: ({ signal }) => partyNames(resolvablePartyIds, signal),
   });
   const form = definition.formKey;
+  const forwardsInspectionEvidence =
+    [
+      "finance.deposit_settlement.create",
+      "finance.deposit_settlement.create_for_lease",
+      "finance.deposit_deduction.create",
+    ].includes(form) &&
+    ["inspection_observation", "inspection_comparison"].includes(params.get("sourceKind") ?? "") &&
+    Boolean(params.get("sourceId"));
+  const inspectionEvidenceQuery = forwardsInspectionEvidence
+    ? new URLSearchParams({
+        sourceKind: params.get("sourceKind")!,
+        sourceId: params.get("sourceId")!,
+      })
+    : null;
   const savedConversation = form.startsWith("communication.") ? record(result.data) : undefined;
   const conversationId = scalar(savedConversation?.id);
   const conversationDraft = savedConversation?.status === "draft";
@@ -652,10 +685,25 @@ export function SavedCommand({
   const lifecycle = !savesItem(definition.formKey);
   const summary = record(recovery.receipt?.result);
   const target = scalar(summary.targetId ?? summary.resultId ?? summary.id);
+  const savedDestination = destination(form, result.data, target, sourceId, back);
+  if (
+    savedDestination &&
+    inspectionEvidenceQuery &&
+    savedDestination.to.startsWith("/money?record=settlement&")
+  ) {
+    const [path, hash] = savedDestination.to.split("#", 2);
+    savedDestination.to = `${path}&${inspectionEvidenceQuery}${hash ? `#${hash}` : ""}`;
+  }
   const removedConcernAttachment =
     definition.formKey === "file.link.archive" && back.includes("record=concern");
   const concernAttachment =
     definition.formKey === "file.upload" && recovery.payload.entityType === "owner_concern";
+  const rentChangeTitle: Record<string, string> = {
+    "finance.rent_adjustment.create": "Rent adjustment recorded",
+    "finance.rent_adjustment.void": "Rent adjustment voided",
+    "finance.rent_receipt.return_nsf": "Bank return recorded",
+    "finance.rent_credit.apply": "Tenant credit applied",
+  };
   const rentReceipt = definition.formKey === "finance.rent_receipt.create";
   const voidedRentReceiptId =
     definition.formKey === "finance.rent_receipt.void" ? scalar(record(result.data).id) : "";
@@ -729,6 +777,7 @@ export function SavedCommand({
   );
   return (
     <SavedItem
+      focusHeading={Boolean(rentChangeTitle[definition.formKey])}
       title={
         availabilitySaved
           ? "Availability saved"
@@ -745,12 +794,23 @@ export function SavedCommand({
                     ? "Check replaced"
                     : "Check scheduled"
                   : (checkRentConfirmation ??
+                    rentChangeTitle[definition.formKey] ??
                     settlementTitle ??
                     terminationTitle ??
                     depositPaymentTitle[definition.formKey] ??
                     concernTitle[definition.formKey] ??
+                    (definition.formKey === "maintenance.appointment.finish"
+                      ? recovery.payload.cancelled === true
+                        ? "Appointment cancelled"
+                        : "Appointment completed"
+                      : undefined) ??
                     (definition.formKey === "lease.execute"
                       ? "Signed lease recorded"
+                      : undefined) ??
+                    (definition.formKey === "lease.operating_note.record"
+                      ? recovery.payload.supersedesId
+                        ? "Operating note corrected"
+                        : "Operating note recorded"
                       : undefined) ??
                     (definition.formKey === "lease.early_move_out"
                       ? "Early move-out recorded"
@@ -763,6 +823,7 @@ export function SavedCommand({
         savedConversation ||
         availabilitySaved ||
         rentReceipt ||
+        definition.formKey === "finance.rent_credit.apply" ||
         scheduleZone?.pending ||
         scheduleZone?.error
           ? undefined
@@ -804,7 +865,7 @@ export function SavedCommand({
                               : "View prepaid check",
                           }
                         : undefined
-                      : destination(definition.formKey, result.data, target, sourceId, back)
+                      : savedDestination
       }
     >
       {availabilitySaved &&
@@ -888,6 +949,33 @@ export function SavedCommand({
           to retry displaying its details.
         </p>
       )}
+      {definition.formKey === "finance.rent_credit.apply" && result.data !== undefined && (
+        <section aria-label="Credit application">
+          <MoneyFacts
+            value={record(result.data)}
+            fields={["appliedAmountMinor", "appliedOn", "remainingUnappliedCreditMinor"]}
+            labels={{
+              appliedAmountMinor: "Credit applied",
+              appliedOn: "Applied on",
+              remainingUnappliedCreditMinor: "Credit remaining",
+            }}
+          />
+          {Array.from(
+            new Set(
+              (Array.isArray(record(result.data).allocations)
+                ? (record(result.data).allocations as unknown[]).map((row) =>
+                    scalar(record(row).expectationId),
+                  )
+                : []
+              ).filter(Boolean),
+            ),
+          ).map((id, index) => (
+            <p key={id}>
+              <Link to={"/money?record=expectation&id=" + id}>View rent period {index + 1}</Link>
+            </p>
+          ))}
+        </section>
+      )}
       {rentReceipt && result.data !== undefined && (
         <SavedRentReceipt value={result.data} leaseId={sourceId!} />
       )}
@@ -904,12 +992,14 @@ export function SavedCommand({
       {result.data !== undefined && definition.formKey === "finance.deposit_deduction.create" && (
         <p>Return to the deduction to attach a file or link a supporting record before approval.</p>
       )}
-      {result.data !== undefined && definition.formKey === "finance.deposit_settlement.create" && (
-        <p>
-          Open the settlement to add any deductions, credits, or evidence and review the proposed
-          refund before approval.
-        </p>
-      )}
+      {result.data !== undefined &&
+        (definition.formKey === "finance.deposit_settlement.create" ||
+          definition.formKey === "finance.deposit_settlement.create_for_lease") && (
+          <p>
+            Open the settlement to add any deductions, credits, or evidence and review the proposed
+            refund before approval.
+          </p>
+        )}
       {result.data !== undefined && definition.formKey === "finance.deposit_settlement.approve" && (
         <p>
           Open the settlement to check what remains to refund or whether it is ready to complete.
@@ -995,6 +1085,19 @@ export function SavedCommand({
           </div>
         </section>
       )}
+      {result.data !== undefined &&
+        definition.formKey === "maintenance.journal.record" &&
+        scalar(record(result.data).id) && (
+          <p>
+            <Link
+              className="button-link"
+              state={{ returnTo: savedDestination?.to ?? back }}
+              to={`/money?workflow=file.upload&entityType=maintenance_work_journal_entry&entityId=${scalar(record(result.data).id)}&purpose=work_evidence`}
+            >
+              Attach evidence
+            </Link>
+          </p>
+        )}
       {result.data !== undefined && definition.formKey === "finance.expense.create" && (
         <p>
           <Link
@@ -1061,7 +1164,7 @@ export function SavedCommand({
               className="button-link"
               to={`/money?tab=deposits&leaseId=${scalar(record(result.data).id, sourceId ?? target)}`}
             >
-              Review deposit account
+              Review security deposit
             </Link>
             <Link
               className="button-link"
@@ -1073,7 +1176,13 @@ export function SavedCommand({
         )}
       {result.data !== undefined && definition.formKey === "tenant.create" && (
         <div className="lease-detail-actions">
-          <Link className="button-link" to="/leasing?workflow=lease.create">
+          <Link
+            className="button-link"
+            id="saved-tenant-start-lease"
+            resumeFrom={`/tenants?workflow=tenant.create&resume=${recovery.id}`}
+            data-restore-record-focus
+            to={tenantLeaseDraftPath(scalar(record(result.data).id))}
+          >
             Start lease draft
           </Link>
           <Link className="button-link" to="/tenants?workflow=tenant.create">

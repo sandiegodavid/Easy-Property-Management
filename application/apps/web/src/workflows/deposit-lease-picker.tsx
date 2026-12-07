@@ -5,6 +5,7 @@ import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { ParentBackLink } from "../shared/home-navigation";
 import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
 import { usePropertyRecord } from "../shared/use-property-record";
 import { LeaseNamePicker } from "./lease-fields";
@@ -43,7 +44,7 @@ export function DepositLeasePicker() {
     <>
       <ParentBackLink to="/money?tab=deposits">← Back to deposits</ParentBackLink>
       <section className="tidy-form-section" aria-label="Choose lease for deposit">
-        <h2>Set up deposit account</h2>
+        <h2>Select lease for security deposit</h2>
         <div className="tidy-form-grid tidy-form-grid--two-col">
           <div>
             <LeaseNamePicker
@@ -99,7 +100,10 @@ export function DepositLeasePicker() {
             </button>
           </div>
         )}
-        {leases.data?.items.length === 0 && <p>No leases match these selections.</p>}
+        {leases.data &&
+          leases.data.items.filter((lease) =>
+            ["executed", "ended", "terminated"].includes(lease.status),
+          ).length === 0 && <p>No eligible signed leases match these selections.</p>}
         <label>
           Lease (required)
           <select
@@ -112,20 +116,23 @@ export function DepositLeasePicker() {
             }}
           >
             <option value="">Choose by rental and lease dates</option>
-            {leases.data?.items.map((lease) => {
-              const end = leaseLastCoveredOn(lease.contractEndsOn);
-              return (
-                <option key={lease.id} value={lease.id}>
-                  {[
-                    lease.propertyName,
-                    lease.rentalName,
-                    `${formatDate(lease.contractStartsOn)} – ${end ? formatDate(end) : "Month-to-month"}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </option>
-              );
-            })}
+            {leases.data?.items
+              .filter((lease) => ["executed", "ended", "terminated"].includes(lease.status))
+              .map((lease) => {
+                const end = leaseLastCoveredOn(lease.contractEndsOn);
+                return (
+                  <option key={lease.id} value={lease.id}>
+                    {[
+                      lease.propertyName,
+                      lease.rentalName,
+                      `${formatDate(lease.contractStartsOn)} – ${end ? formatDate(end) : "Month-to-month"}`,
+                      leaseStatusLabel(lease.status),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </option>
+                );
+              })}
           </select>
         </label>
         <MoneyResultsPager

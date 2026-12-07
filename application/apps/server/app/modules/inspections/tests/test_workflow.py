@@ -246,6 +246,12 @@ class InspectionWorkflowTests(unittest.TestCase):
                     lambda tx: tx.space(self.space_id).status_revision
                 ),
             )
+        inspection_clock = patch(
+            "app.modules.inspections.application.service._now",
+            return_value=MoveOutDateTime.now(UTC).isoformat(),
+        )
+        inspection_clock.start()
+        self.addCleanup(inspection_clock.stop)
         return inspection_command(
             self.inspections,
             "create",
@@ -406,6 +412,36 @@ class InspectionWorkflowTests(unittest.TestCase):
         self.assertEqual(detail["inspectionWarnings"], [])
         self.assertEqual(detail["status"], "draft")
         self.assertEqual(len(detail["deductions"][0]["sources"]), 2)
+
+        from app.platform.product_migrations import validate_latest_schema
+
+        comparison = comparisons["comparisons"][0]
+        payload = {
+            "pre_observation_id": comparison["preObservationId"],
+            "post_observation_id": comparison["postObservationId"],
+            "comparison_state": comparison["comparisonState"],
+            "operator_notes": comparison["operatorNotes"],
+        }
+        same = inspection_command(self.inspections, "save_comparisons", self.lease["id"], [payload])
+        self.assertEqual(same["comparisons"][0]["id"], comparison["id"])
+        inspection_command(
+            self.inspections,
+            "save_comparisons",
+            self.lease["id"],
+            [{**payload, "comparison_state": "normal_wear", "operator_notes": None}],
+        )
+        inspect = self.inspections.comparison(self.lease["id"])
+        self.assertNotEqual(inspect["comparisons"][0]["id"], comparison["id"])
+        self.assertEqual(inspect["previousComparisons"][0]["id"], comparison["id"])
+        historical = deposits.settlement(settlement["id"])
+        self.assertTrue(
+            any(value.startswith("historical_source:") for value in historical["sourceWarnings"])
+        )
+        validate_latest_schema(self.workspace.paths.database)
+        backup = self.backups.create_backup("inspection evidence backup passphrase")
+        restored = Path(self.temp.name) / "comparison-restore"
+        self.backups.restore(backup.archive_path, "inspection evidence backup passphrase", restored)
+        validate_latest_schema(restored / "database" / "property-management.sqlite")
 
     def test_context_reader_returns_inspection_facts_in_one_query_per_context(self):
         reader = SQLiteInspectionContextReader()

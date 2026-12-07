@@ -69,7 +69,9 @@ Attach case documents from the termination context. History retains proposals an
 5. Record acknowledgments for the participants active on the walkthrough date. Attendance and acknowledgment are separate. Check for responses that need to be recorded again after changes to the report.
 6. Review the finalization checklist. It links to unfinished items, lists pending acknowledgments, and explains occupancy date requirements. Confirm finalization to lock the report.
 
-Use **Correct finalized inspection** to create a correction draft. The original stays available while you work, and the draft shows retained evidence on matching items. Review the changes and finalize the correction to make it the current version.
+Use **Correct finalized inspection** to create a correction draft. The original stays available while you work. In **Edit checklist**, select **Reference files from the original observation** for evidence you want to carry forward. Review and finalize the correction to make it current, or use **Abandon correction** and enter a reason to leave the original current.
+
+You can **Prepare move-out inspection** before the tenant leaves. Finalize after actual move-out is recorded and the walkthrough and observation dates have arrived in the property's time zone. A draft inspection remains readable if the lease is voided.
 
 ## Compare move-in and move-out
 
@@ -77,7 +79,7 @@ Use the lease’s **Inspections** section to start or resume the relevant report
 
 Select **Review condition comparison**. Unique room and item names suggest pairs. Compare conditions, cleanliness, notes and photos side by side, pair ambiguous items, and record your decisions. If a corrected report changes the baseline or the move-out record, review the comparison again. Earlier reviews remain available.
 
-Use a finalized observation or reviewed comparison to open the deposit workflow with that source ready to select. Approving deductions and recording refunds are separate steps in Money. You can also start a maintenance issue or task from an inspection item. To share a finalized report or comparison, preview what to include and print or save it as a PDF. Notes and photos are optional.
+Use a finalized observation or reviewed comparison to open the deposit workflow with that source ready to select. If you prepare a settlement first, open it from the save confirmation to continue with the selected evidence. Earlier comparison evidence remains linked to the review it came from. Approving deductions and recording refunds are separate steps in Money. From an observation, open an existing issue or task when one is shown, or create follow-up work linked to that observation. To share a finalized report or comparison, preview what to include and print or save it as a PDF. Notes, correction reasons, and photos are optional.
 
 ## Documents and archived evidence
 

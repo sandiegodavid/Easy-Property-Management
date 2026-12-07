@@ -22,10 +22,11 @@ async function fixture(
   office = false,
   fixedTerm = false,
   termClauses: Record<string, unknown> = {},
+  propertyName = "Slice52 home",
 ) {
   await post(request, "/__test__/lease-clock", { days: 0 });
   const property = await post<Schemas["PropertyMutationResponse"]>(request, "/api/properties", {
-    displayName: `Slice52 home ${crypto.randomUUID()}`,
+    displayName: `${propertyName} ${crypto.randomUUID()}`,
     addressLine1: "10 Maple Street",
     city: "Portland",
     region: "OR",
@@ -603,7 +604,7 @@ test("rent periods page independently by status and restore the focused suite ca
   });
   await schedule(request, { ...f, lease: secondLease, through });
   await page.setViewportSize({ width: 390, height: 700 });
-  await page.goto(`/money?rentPage=${f.property.id}%3D1`);
+  await page.goto(`/money?tab=rent&propertyId=${f.property.id}&rentPage=${f.property.id}%3D1`);
   const group = page.getByRole("region", { name: f.property.displayName, exact: true });
   const overdue = group.getByRole("region", { name: "Overdue", exact: true });
   const upcoming = group.getByRole("region", { name: "Upcoming", exact: true });
@@ -746,8 +747,10 @@ test("Money groups the current page by named properties with one batch lookup", 
   page,
   request,
 }) => {
-  const first = await fixture(request),
-    second = await fixture(request);
+  // Keep the two grouping fixtures on the first alphabetically paged Rent
+  // results even when prior tests have left other properties in the workspace.
+  const first = await fixture(request, 0, false, false, {}, "A grouping property"),
+    second = await fixture(request, 0, false, false, {}, "B grouping property");
   for (const f of [first, second]) {
     const synced = await schedule(request, f);
     await expense(request, f);
@@ -769,7 +772,7 @@ test("Money groups the current page by named properties with one batch lookup", 
     if (path === "/api/money/property-contexts") lookups.push(entry.url());
     if (/^\/api\/(properties|leases)\/[^/]+$/.test(path)) individualReads.push(entry.url());
   });
-  for (const tab of ["rent", "expenses", "receipts"]) {
+  for (const tab of ["rent", "expenses"]) {
     await page.goto(`/money?tab=${tab}`);
     for (const f of [first, second]) {
       const group = page.getByRole("region", { name: f.property.displayName, exact: true });
@@ -783,14 +786,14 @@ test("Money groups the current page by named properties with one batch lookup", 
     }
     const names = await page.locator(".money-property-group-heading h3").allTextContents();
     expect(names).toEqual([...names].sort((left, right) => left.localeCompare(right)));
-    expect(lookups).toHaveLength(["rent", "expenses", "receipts"].indexOf(tab) + 1);
+    expect(lookups).toHaveLength(tab === "rent" ? 0 : 1);
     expect(individualReads).toHaveLength(0);
   }
   await page.goto("/money?tab=categories");
   await expect(
     page.getByRole("heading", { name: "Shared expense categories", exact: true }),
   ).toBeVisible();
-  expect(lookups).toHaveLength(3);
+  expect(lookups).toHaveLength(1);
 });
 
 test("Money follows a ledger cursor only when the operator requests the next results", async ({
@@ -1827,7 +1830,7 @@ for (const method of [
       `/money?workflow=finance.rent_receipt.create&target=${f.lease.id}&child=${synced.items[0].id}`,
     );
     await expect(page.getByLabel("Payment method kind (required)")).toHaveValue("");
-    const guidance = page.getByText("Use a masked reference such as Check •••• 9182.");
+    const guidance = page.getByText(/Use .* masking with up to 4 trailing digits/);
     await expect(guidance).not.toBeVisible();
     await page.getByLabel("Received on (required)").fill(f.today);
     await page.getByLabel("Payment method kind (required)").selectOption(method);
@@ -1954,6 +1957,146 @@ test("prior actual method remains editable and replacement keeps its own origina
   });
 });
 
+test("a lost rent adjustment response reconciles the original save once", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const {
+    items: [period],
+  } = await schedule(request, f);
+  await page.goto(`/money?record=expectation&id=${period.id}`);
+  await page.getByRole("button", { name: "Record rent adjustment", exact: true }).click();
+  await page.getByLabel("Amount (USD)", { exact: true }).fill("25.00");
+  await page.getByLabel(/Category/).selectOption("concession");
+  await page.getByLabel(/Reason/).fill("One-time concession");
+  await expect(page.getByText(/After adjustment:/)).toContainText("USD 975.00");
+  let calls = 0;
+  await page.route(`**/api/rent-expectations/${period.id}/adjustments`, async (route) => {
+    calls++;
+    const response = await route.fetch();
+    expect(response.ok(), await response.text()).toBe(true);
+    await route.abort("failed");
+  });
+  await page.getByRole("button", { name: "Record rent adjustment", exact: true }).click();
+  await page
+    .getByRole("region", { name: "Submission needs checking", exact: true })
+    .getByRole("button", { name: "Check submission", exact: true })
+    .click();
+  await expect(page.getByRole("heading", { name: "Rent adjustment recorded" })).toBeFocused();
+  expect(calls).toBe(1);
+  const current = await get<Schemas["ExpectationResponse"]>(
+    request,
+    `/api/rent-expectations/${period.id}`,
+  );
+  expect(current.adjustments).toHaveLength(1);
+  expect(current.outstandingAmountMinor).toBe(period.outstandingAmountMinor - 2500);
+});
+
+test("credit-only receipt is saved and available when the lease rent list is filtered", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const {
+    items: [period],
+  } = await schedule(request, f);
+  await page.goto(`/money?workflow=finance.rent_receipt.create&target=${f.lease.id}`);
+  await page.getByLabel("Payment method kind (required)").selectOption("cash");
+  await page
+    .getByRole("region", { name: "Payment received", exact: true })
+    .getByLabel("Amount (USD)", { exact: true })
+    .fill("125");
+  await page.getByRole("checkbox", { name: /tenant credit/i }).check();
+  await save(page, "Record rent receipt");
+  await expect(page.getByText(/USD 125.00 kept as tenant credit/)).toBeVisible();
+  await page.goto(`/money?tab=rent&leaseId=${f.lease.id}&settlement=paid`);
+  const credit = page.getByRole("region", { name: "Tenant unapplied credit" });
+  await expect(credit).toContainText("USD 125.00");
+  await credit.getByRole("link", { name: "Apply tenant credit" }).click();
+  await expect(page.getByRole("region", { name: "Tenant credit review" })).toContainText(
+    "USD 125.00",
+  );
+  await page.getByRole("button", { name: "Add rent period", exact: true }).click();
+  await page.getByRole("combobox", { name: "Rent period 1", exact: true }).selectOption(period.id);
+  await page.getByLabel("Credit amount 1 (USD)", { exact: true }).fill("50");
+  await expect(page.getByRole("region", { name: "Tenant credit review" })).toContainText(
+    "Credit left: USD 75.00",
+  );
+  await save(page, "Apply tenant credit");
+  await expect(page.getByRole("heading", { name: "Tenant credit applied" })).toBeVisible();
+  const current = await get<Schemas["ExpectationResponse"]>(
+    request,
+    `/api/rent-expectations/${period.id}`,
+  );
+  expect(current.outstandingAmountMinor).toBe(period.outstandingAmountMinor - 5000);
+  expect(current.allocationSummaries[0]).toMatchObject({ receivedOn: f.today, appliedOn: f.today });
+});
+
+test("schedule update is deliberate and retries the original committed result", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  let firstKey = "";
+  const keys: string[] = [];
+  await page.route(`**/api/leases/${f.lease.id}/rent-expectations/ensure`, async (route) => {
+    const body = route.request().postDataJSON() as Schemas["EnsureScheduleInput"];
+    keys.push(body.idempotencyKey);
+    if (keys.length === 1) {
+      firstKey = keys[0];
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort("failed");
+    } else await route.continue();
+  });
+  await page.goto(`/money?tab=rent&leaseId=${f.lease.id}`);
+  await expect(page.getByRole("button", { name: "Update rent schedule" })).toBeVisible();
+  expect(keys).toEqual([]);
+  await page.getByRole("button", { name: "Update rent schedule" }).click();
+  await expect(page.getByRole("alert")).toContainText("could not be confirmed");
+  await page.getByRole("button", { name: "Retry rent schedule update" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Rent schedule updated" })).toBeVisible();
+  expect(keys).toEqual([firstKey, firstKey]);
+});
+
+test("a bank return reopens rent and appears in the allocation history", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  const synced = await schedule(request, f);
+  const period = synced.items[0];
+  const receipt = await post<
+    Schemas["app__modules__finance__api__router__ReceiptMutationResponse"]
+  >(request, "/api/rent-receipts", {
+    leaseId: f.lease.id,
+    expectedRevision: synced.rentLedgerRevision,
+    idempotencyKey: crypto.randomUUID(),
+    receivedOn: f.today,
+    amountMinor: 25000,
+    currencyCode: "USD",
+    paymentMethodKind: "bank_transfer",
+    allocations: [{ expectationId: period.id, amountMinor: 25000 }],
+  });
+  await page.goto(`/money?record=receipt&id=${receipt.id}`);
+  await page.getByRole("button", { name: "Record bank return", exact: true }).click();
+  await expect(page.getByLabel(/Bank return date/)).toHaveValue(f.today);
+  await page.getByLabel(/Reason/).fill("Bank returned this transfer");
+  await page
+    .getByRole("checkbox", { name: "I confirm the bank returned this payment unpaid" })
+    .check();
+  await save(page, "Record bank return");
+  await expect(page.getByRole("heading", { name: "Bank return recorded" })).toBeVisible();
+  await page.goto(`/money?record=expectation&id=${period.id}`);
+  await page.getByText("Payment and timing history", { exact: true }).click();
+  await expect(page.getByText(/Returned \(NSF\)/)).toBeVisible();
+  const current = await get<Schemas["ExpectationResponse"]>(
+    request,
+    `/api/rent-expectations/${period.id}`,
+  );
+  expect(current.outstandingAmountMinor).toBe(period.outstandingAmountMinor);
+});
+
 test("receipt totals prevent unmatched money and allocate one payment across two rent periods", async ({
   page,
   request,
@@ -2040,9 +2183,9 @@ test("receipt totals prevent unmatched money and allocate one payment across two
   });
   await expect(paymentStatus.locator("option")).toHaveText([
     "Any",
-    "Paid",
-    "Partially paid",
     "Unpaid",
+    "Partially paid",
+    "Paid",
     "Voided",
   ]);
   await paymentStatus.selectOption({ label: "Voided" });
@@ -2528,7 +2671,7 @@ for (const mode of ["existing", "create"] as const)
       await page.getByLabel("Amount minor (required)").fill("40000");
     }
     await page.getByLabel("Review note (required)").fill("Verified exact payment evidence");
-    await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+    await page.getByRole("checkbox", { name: /I confirm/i }).check();
     await save(page, "Verify owner rent report");
     const final = await get<Schemas["OwnerRentReportResponse"]>(
       request,

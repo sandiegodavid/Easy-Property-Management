@@ -248,7 +248,7 @@ Use the same provider-neutral setup for a hosted LLM. For local inference, quali
 
 ## Persistence, commit, and recovery
 
-UR-004/005 own experimental batch/snapshot/decision/outcome contracts, source regions/cell references, extraction-plan revisions, candidate identities, field lineage, coverage decisions, and links to governed runs. Do not reuse DATA-owned tables or require DATA services. Shared infrastructure can be reused through existing application protocols without changing another backlog’s scope. Store one current greenfield schema, with versioned interpretation contracts; do not add legacy migration compatibility.
+UR-004/005 own experimental batch/snapshot/decision/outcome contracts, source regions/cell references, extraction-plan revisions, candidate identities, field lineage, coverage decisions, and links to governed runs. Do not reuse DATA-owned tables or require DATA services. Shared infrastructure can be reused through existing application protocols without changing another backlog’s scope. Persisted changes must use supported versioned migrations under the [project lifecycle policy](../../PROJECT_LIFECYCLE.md), with versioned interpretation contracts.
 
 Confirmation binds the immutable snapshot digest, extraction/decision revisions, approved operation-set digest, and relevant validated domain state. Recheck identities, active categories, relationship eligibility, and required source/domain revisions at commit. A mismatch blocks the affected operation and requires refreshed review; it never silently substitutes another record.
 

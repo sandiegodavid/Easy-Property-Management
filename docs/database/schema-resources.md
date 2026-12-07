@@ -15,7 +15,7 @@ not executable resources and must not be used as fallbacks.
 
 | Resource set / configuration | Revision namespace | Delivery / connection owner |
 | --- | --- | --- |
-| Existing `sqlite-migrations/`, `application/alembic.ini` | Existing business revision | Domain-owned business runner, including [lease late-fee tables](../modules/late-fees.md#persistence-and-commands), [FIN-011 rent adjustments & recurring charges](../active/RENT_WORKFLOW_REAL_WORLD_GAPS_DESIGN.md), and [Conversation draft discard checks](../modules/communications.md#draft-discard-lifecycle) |
+| Existing `sqlite-migrations/`, `application/alembic.ini` | Existing business revision | Domain-owned business runner, including [lease late-fee tables](../modules/late-fees.md#persistence-and-commands), [FIN-011 rent adjustments & recurring charges](../modules/finance.md#rent-adjustments-recurring-add-ons-rolling-generation-unapplied-credit-and-nsf-fin-011), [FIN-013 deposit extensions](../modules/finance.md#security-deposits), [Conversation draft discard checks](../modules/communications.md#draft-discard-lifecycle), and [Inspection history and evidence](../modules/inspections.md#inspection-history-and-evidence) |
 | [admin-migrations/alembic.ini](../../application/database/admin-migrations/alembic.ini) | `admin_` | H02 complete Pilot 0 structural baseline/FK closure and protected deployment metadata; H03/H04 own identity/provisioning population/behavior, H05 protection observations |
 | [admin-recovery-migrations/alembic.ini](../../application/database/admin-recovery-migrations/alembic.ini) | `admin_recovery_` | H05 Admin recovery service, independent of main Admin startup |
 | [host-inventory-migrations/alembic.ini](../../application/database/host-inventory-migrations/alembic.ini) | `host_inventory_` | H02 restricted host agent only |
@@ -63,7 +63,7 @@ Fixture version rows are not proof of matching.
 | Missing/incomplete owning resources | Fail `schema_resources_unavailable` before file/engine/transaction creation; never fall back to business, old inline DDL, a cache or another store. |
 | New private destination | Validate protected canonical path/ownership, exclusively reserve a fresh file and run the complete owning baseline with foreign keys/constraints. Validate exact store/revision/structure before reporting schema-ready. No automatic identity or access grant. |
 | Already matching store | Validate exact owning store, revision and resource-derived structure read-only; return already initialized without baseline replay, revision stamping or business-row changes. Validate deployment identity separately through the owning application initializer. |
-| Wrong store, revision or structure | Fail closed, leave bytes intact, no upgrade/migration/relabel/reset; greenfield initialization is not deployed-data migration. A version row alone is insufficient. |
+| Wrong store, revision or structure | Fail closed and leave bytes intact. Do not relabel or reset. Existing stores require their owning, explicitly invoked migration path; initialization is not a substitute for migration. A version row alone is insufficient. |
 | Interrupted initialization / empty or partial file | Never automatically adopt, stamp or overwrite. Fail closed and retain evidence; explicit owner-reviewed cleanup may prepare a genuinely new destination for a new initialization attempt. |
 | Baseline or commit failure | Do not report ready. Roll back owning transactional work; preserve the failed reservation/partial state for explicit inspection if cleanup cannot be proven. No automatic retry against a partial file or another store. |
 | Caller-owned connection | Use only the explicitly owned store/transaction, do not commit/close another owner's connection; reject cross-store attachments. Actual rollback/constraint proofs belong to the owning runner. |
@@ -143,8 +143,10 @@ Shipping declared unavailable resource sets does not establish readiness or qual
 
 Shared discovery, transaction, file-safety and packaging rules above apply to every
 set. Each set owns its INI, environment and revisions; no default database URL is
-supplied. Revision IDs are limited to 32 characters. Keep one current greenfield
-baseline per implemented store, without compatibility revisions or downgrade paths.
+supplied. Revision IDs are limited to 32 characters. New stores initialize from their
+current baseline; changes to supported stores use forward revisions and the upgrade
+gates in the [project lifecycle policy](../PROJECT_LIFECYCLE.md). Do not add downgrade
+paths unless an owning design establishes and validates one.
 
 ### Main Admin
 

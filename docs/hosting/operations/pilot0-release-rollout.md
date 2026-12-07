@@ -302,43 +302,15 @@ The wizard streams `application/scripts/pilot0_release_cleanup.py` over IAP SSH 
 - **Never removes** running containers or their images, the active Admin `MANIFEST` image (`/opt/epm/h0312/run_identity.py`), the latest or operator-referenced `qualified_releases` catalog entries in `admin.sqlite`, the offline-build `python:*` base image, core `/opt/epm` runtime directories or anything referenced by `systemd`, `/etc/epm`, symlinks, or running processes, or any `/srv/epm/data` workspace/control/backup data.
 - Supports explicit `--keep` rollback image retention and requires typed `DELETE` confirmation for bulk image or `/opt/epm` directory removal.
 
-## 7. December 2, 2026 Host Cleanup Record
+### Retained Host Dependencies & Cleanup Precautions
 
-This records what was removed from `epm-h02-host` on December 2, 2026 (Pacific). Sizes are measured changes in filesystem free space. The root disk and the separate `/srv/epm/data` disk are reported separately. Off-host pruning reclaimed storage in R2.
-
-| Cleanup | Filesystem | Space reclaimed |
-| --- | --- | ---: |
-| Retired release images, stopped containers, staging and build cache | Root | About 9 GB |
-| Disabled Cloud CLI revision and obsolete quota test directories | Root | 588 MiB |
-| Cached Ops Agent package | Root | 111.3 MiB |
-| Old release staging, qualification payloads and APT archives under `/var` | Root | 672.6 MiB |
-| Synthetic fixtures under `/srv/epm/data/qualification` | Data disk | 2.15 GiB |
-| `/usr` and `/opt` inspections | Root | 0 bytes |
-
-### Removed files and directories
-
-| Area | Paths and artifacts removed |
-| --- | --- |
-| Retired releases | 17 stopped Operator containers, 27 unused Pilot 0 Operator and Admin image tags, unused Docker build cache, and 30 retired Demo A build directories and archives under `/tmp/epm-demo-a-*`. |
-| Local rollback copies | Eight `active.bak-*` trees in the Demo A, Demo C and WWJDF workspace directories under `/srv/epm/data/workspace/`. The Demo C and WWJDF copies of `active/database/property-management.sqlite.pre-lease-form`. The old Admin catalog snapshot directory `/var/backups/epm-release-catalog/wwjdf-support-7q_rud9b`. |
-| Obsolete scripts | Ten dated `run_identity.py` backup or pre-release copies under `/opt/epm/h0312/` and `/opt/epm/pilot0/launch_operator.py.before-assigned-image-20261125`. The live scripts remained in place. |
-| Cloud CLI | Disabled revision `521` was removed with `snap remove google-cloud-cli --revision=521`. The leftover cache link to the same snap inode under `/var/lib/snapd/cache/` was removed after the revision was deregistered. |
-| Quota laboratory | Eight unmounted `/var/lib/epm-quota-qualification-*` directories containing sparse `shared.ext4` images and lab fixtures. |
-| APT downloads | `/var/cache/apt/archives/google-cloud-ops-agent_2.73.0~ubuntu24.04_amd64.deb` was removed first. A later `apt-get clean` cleared the remaining downloaded packages in `/var/cache/apt/archives/`. The installed Ops Agent stayed active. |
-| Host-agent staging | `/var/tmp/epm-h0311-r3/{admin.oci.tar,operator.oci.tar,host-agent.tar.gz,agent-bundle,agent-runtime}`. The other staging records and logs remained in place. |
-| Old qualification archives | `/var/tmp/h02-{source,capacity-source,acceptance-source}-*.tar` and `/var/tmp/h02-current-5-agent.tar.gz`, 12 files in total. |
-| Service qualification | The `tools/` and `application/` payloads in `/var/lib/epm-service-qualification-gi8jbebz/` and `/var/lib/epm-service-qualification-jsec9jjp/`. Both `result.json` files and service logs were retained. |
-| Data-volume qualification | Synthetic `workspace/`, `control/`, `scratch/` and `image/` payloads, where present, from five `h02-capacity-*`, six `h04-sizing-*` and two `epm-quota-qualification-*` runs under `/srv/epm/data/qualification/`. Capacity progress files, profiles and logs were retained. The directory dropped from 2.16 GiB to 4.7 MiB. |
-
-Twenty older off-host recovery points and 389 unreferenced encrypted chunks were also pruned. The latest point for each Operator workspace and Admin control was verified after deletion. Admin retained three withdrawn release records for audit and offered the latest Operator release as its only qualified choice. [Cohort rollout and recovery verification](../../ui/live-interaction-test-results-2026-12-02-cohort-rollout.md#cleanup)
-
-### Retained and why
+When inspecting or pruning files on `epm-h02-host` outside the automated wizard, keep these dependencies intact:
 
 | Area | Retained dependency |
 | --- | --- |
-| Snap | Cloud CLI revision `525` was active. Revision `519` and the older `core24` and `snapd` revisions remained referenced by `/var/lib/snapd/seed/seed.yaml`. |
-| `/usr` | `libllvm18` supports the installed BPF tools. `libllvm19` supports the tooling for the running GCP kernel. Only the running kernel was installed and APT offered zero automatic removals. |
-| `/opt` | `/opt/epm/h0311-agent` is still referenced by the installed `/opt/epm/h0312/qualify_source.py`, `qualify_email.py` and `qualify_operator_email.py` scripts. The active Host Agent, source inspector, Ops Agent, pinned Python and Docker build dependencies were retained. |
-| Runtime and provisioning | The active Operator and Admin images, pinned Docker installation packages in `/var/cache/epm-host/`, host journals and qualification evidence were retained. |
+| Snap | Keep the active `google-cloud-cli` revision plus any `core24` / `snapd` / CLI revisions still referenced by `/var/lib/snapd/seed/seed.yaml`. |
+| `/usr` | Keep `libllvm*` packages supporting installed BPF tools and the running GCP kernel; use `apt` rather than manual file removal. |
+| `/opt` | Keep `/opt/epm/h0311-agent` (referenced by `/opt/epm/h0312/qualify_source.py`, `qualify_email.py`, and `qualify_operator_email.py`), the active Host Agent, source inspector, Ops Agent, and pinned Python/Docker build dependencies. |
+| Runtime & provisioning | Keep active Operator and Admin images, pinned Docker installation packages in `/var/cache/epm-host/`, host journals, and retained qualification evidence. |
 
-For future cleanup, measure allocated blocks with `du -x` and verify the before-and-after filesystem figures with `df -B1`. Scan the root disk and the data volume separately. Before removing a candidate, recheck running processes, Docker bindings, loop devices, mount namespaces, symlinks and service configuration. Use package-manager removal for package-owned artifacts and verify live services afterward.
+Measure allocated blocks with `du -x` and verify before-and-after filesystem figures with `df -B1`, scanning the root disk and `/srv/epm/data` separately. Before removing any candidate, recheck running processes, Docker bindings, loop devices, mount namespaces, symlinks, and service configuration. Use package-manager removal for package-owned artifacts, prune off-host recovery points only after verifying the latest point for each Operator workspace and Admin control, and verify live services afterward.

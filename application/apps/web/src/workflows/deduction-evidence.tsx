@@ -17,6 +17,7 @@ type EvidenceChoicePage = { items: { id: string; name: string }[]; nextCursor?: 
 const sourceKinds = {
   expense: "Paid expense",
   rent_expectation: "Rent period",
+  late_fee_assessment: "Unpaid late fee",
   inspection_observation: "Inspection observation",
   inspection_comparison: "Inspection comparison",
 } satisfies Record<SourceKind, string>;
@@ -29,6 +30,7 @@ export function sourceReviewKey(values: Record<string, unknown>) {
     values.historicalConfirmed,
     values.historicalReason,
     values.duplicateUseConfirmed,
+    values.applyToLedger,
   ]);
 }
 
@@ -62,6 +64,8 @@ export function DeductionEvidenceStatus({ deduction }: { deduction: Record<strin
         const reviewed = scalar(source.reviewedAmount);
         const current = scalar(source.currentAmount);
         const isRent = source.sourceKind === "rent_expectation";
+        const isLateFee = source.sourceKind === "late_fee_assessment";
+        const appStatus = scalar(source.applicationStatus);
         return (
           <div key={scalar(source.id)}>
             <p>
@@ -70,10 +74,23 @@ export function DeductionEvidenceStatus({ deduction }: { deduction: Record<strin
               ) : (
                 scalar(source.sourceSummary)
               )}
+              {appStatus === "applied" && (
+                <>
+                  {" "}
+                  <span className="record-pill">Applied to ledger</span>
+                </>
+              )}
+              {appStatus === "reversed" && (
+                <>
+                  {" "}
+                  <span className="record-pill">Ledger credit reversed</span>
+                </>
+              )}
             </p>
             <p>
               Deduction {formatUsd(scalar(deduction.amount))} ·{" "}
-              {isRent ? "Rent still due" : "Current net expense"} {formatUsd(current)}
+              {isRent ? "Rent still due" : isLateFee ? "Late fee still due" : "Current net expense"}{" "}
+              {formatUsd(current)}
               {reviewed && reviewed !== current && ` (was ${formatUsd(reviewed)} when linked)`}
             </p>
             {(reviewed && reviewed !== current) || Number(current) < Number(deduction.amount) ? (
@@ -84,18 +101,21 @@ export function DeductionEvidenceStatus({ deduction }: { deduction: Record<strin
       })}
       {issues.length > 0 && (
         <ul>
-          {issues.map((issue, index) => (
-            <li key={`${issue.code}-${index}`}>
-              <strong>
-                {issue.code === "missing"
-                  ? "Missing evidence"
-                  : issue.code === "source_ineligible"
-                    ? "Ineligible evidence"
-                    : "Unavailable evidence"}
-              </strong>
-              {issue.label ? ` · ${issue.label}` : ""}. {issue.message}
-            </li>
-          ))}
+          {issues.map((issue, index) => {
+            const detail = issue.label?.trim();
+            return (
+              <li key={`${issue.code}-${index}`}>
+                <strong>
+                  {issue.code === "missing"
+                    ? "Missing evidence"
+                    : issue.code === "source_ineligible"
+                      ? "Ineligible evidence"
+                      : "Unavailable evidence"}
+                </strong>
+                {detail && detail !== "." ? ` · ${detail}` : ""}. {issue.message}
+              </li>
+            );
+          })}
         </ul>
       )}
     </>
@@ -197,6 +217,21 @@ export function DeductionSourceFields({
             ]
               .filter(Boolean)
               .join(" · "),
+          })),
+        };
+      }
+      if (sourceKind === "late_fee_assessment") {
+        const page = readResult(
+          await api.GET("/api/leases/{lease_id}/late-fee-assessments", {
+            signal,
+            params: { path: { lease_id: leaseId }, query: { cursor: pageParam, pageSize: 25 } },
+          }),
+        );
+        return {
+          nextCursor: page.nextCursor,
+          items: page.items.map((item) => ({
+            id: item.id,
+            name: `Late fee ${formatDate(item.asOfDate)} · ${item.voidedAt ? "Voided" : `Still due ${formatUsd(cents(item.remainingBalanceMinor))}`}`,
           })),
         };
       }
@@ -359,7 +394,10 @@ export function DeductionSourceFields({
                 : "Historical source — confirmation and reason required"}
             </p>
             {reviewed.outstandingAmount !== null && (
-              <p>Outstanding rent: {formatUsd(reviewed.outstandingAmount)}</p>
+              <p>
+                {sourceKind === "late_fee_assessment" ? "Outstanding late fee" : "Outstanding rent"}
+                : {formatUsd(reviewed.outstandingAmount)}
+              </p>
             )}
             {reviewed.netExpenseAmount != null && (
               <p>Net expense after recorded refunds: {formatUsd(reviewed.netExpenseAmount)}</p>
@@ -375,11 +413,19 @@ export function DeductionSourceFields({
                   ...(sourceKind === "expense" && {
                     duplicateUseConfirmed: properties.duplicateUseConfirmed,
                   }),
+                  ...((sourceKind === "rent_expectation" || sourceKind === "late_fee_assessment") &&
+                    properties.applyToLedger && {
+                      applyToLedger: properties.applyToLedger,
+                    }),
                 },
               }}
               value={values}
               disabled={locked}
               showChangeControls={false}
+              fieldLabels={{
+                applyToLedger:
+                  "Apply this deduction to clear the linked balance upon settlement approval",
+              }}
               onChange={(value) => {
                 onConfirm(undefined);
                 onChange(record(value));

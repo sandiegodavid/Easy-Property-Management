@@ -94,6 +94,16 @@ class MaintenanceService:
                 raise MaintenanceConflictError(
                     "Issue requires active property and space.", "archived_context"
                 )
+            if command.inspection_observation_id:
+                source = tx.inspection_observation(command.inspection_observation_id)
+                if (
+                    not source
+                    or source["status"] != "finalized"
+                    or source["space_id"] != command.space_id
+                ):
+                    raise MaintenanceError(
+                        "Choose the finalized inspection observation for this rental."
+                    )
             reporter = self._validated_reporter(
                 tx,
                 command.reporter,
@@ -107,6 +117,7 @@ class MaintenanceService:
                 "revision": 1,
                 "property_id": command.property_id,
                 "space_id": command.space_id,
+                "inspection_observation_id": command.inspection_observation_id,
                 "summary": command.summary,
                 "description": command.description,
                 "category": command.category,
@@ -213,7 +224,7 @@ class MaintenanceService:
                 maintenance_text(
                     values["reporter_correction_reason"], "reporterCorrectionReason", 1000
                 )
-            IssueCreate(
+            validated = IssueCreate(
                 old["property_id"],
                 old["space_id"],
                 updated["summary"],
@@ -225,6 +236,13 @@ class MaintenanceService:
                 ReporterAttribution(
                     old["reporter_role"], old["reporter_subject_kind"], old["reporter_party_id"]
                 ),
+            )
+            updated.update(
+                summary=validated.summary,
+                description=validated.description,
+                category=validated.category,
+                category_detail=validated.category_detail,
+                priority=validated.priority,
             )
             if not reporter_changed and all(old[k] == updated[k] for k in allowed):
                 return self._detail(tx, issue_id)
@@ -317,6 +335,7 @@ class MaintenanceService:
         reason=None,
         confirmed=None,
         *,
+        end_open_assignment: bool = False,
         idempotency_key: str,
         expected_revision: int,
         transaction: MaintenanceTransaction | None = None,
@@ -338,14 +357,36 @@ class MaintenanceService:
                 raise MaintenanceConflictError("Issue cannot transition.")
             if action == "reopen" and old["status"] not in {"resolved", "cancelled"}:
                 raise MaintenanceConflictError("Issue cannot be reopened.")
-            if action == "resolve" and any(
+            if action in {"resolve", "cancel"} and any(
                 x["status"] == "scheduled" and x["starts_at_utc"] > _stamp()
                 for x in tx.appointments_for_issue(issue_id)
             ):
+                verb = "resolving" if action == "resolve" else "cancelling"
                 raise MaintenanceConflictError(
-                    "This issue still has an upcoming scheduled appointment. Complete or cancel it before resolving the issue.",
+                    f"This issue still has an upcoming scheduled appointment. Complete or cancel it before {verb} the issue.",
                     "scheduled_appointment",
                 )
+            correlation = str(uuid4())
+            if action in {"resolve", "cancel"} and end_open_assignment:
+                current_assignment = tx.current_assignment(issue_id)
+                if current_assignment is not None:
+                    ended = {
+                        **current_assignment,
+                        "ended_at": _stamp(),
+                        "end_reason": reason,
+                    }
+                    tx.replace_assignment(current_assignment["id"], ended)
+                    self._audit(
+                        tx,
+                        "maintenance_assignment",
+                        current_assignment["id"],
+                        "ended",
+                        _dict(current_assignment),
+                        _dict(ended),
+                        "assignment_ended",
+                        narrative=reason,
+                        correlation_id=correlation,
+                    )
             new = {
                 **old,
                 "status": {
@@ -387,21 +428,25 @@ class MaintenanceService:
                 _dict(new),
                 "issue_" + action,
                 narrative=reason,
+                correlation_id=correlation,
             )
             return self._detail(tx, issue_id)
 
+        payload = {
+            "issue_id": issue_id,
+            "action": action,
+            "reason": reason,
+            "confirmed": confirmed,
+        }
+        if action in {"resolve", "cancel"} and end_open_assignment:
+            payload["end_open_assignment"] = True
         return execute_command(
             self.unit_of_work,
             op,
             action="transition",
             target_kind="issue",
             target_id=issue_id,
-            payload={
-                "issue_id": issue_id,
-                "action": action,
-                "reason": reason,
-                "confirmed": confirmed,
-            },
+            payload=payload,
             idempotency_key=idempotency_key,
             expected_revision=expected_revision,
             transaction=transaction,
@@ -430,16 +475,24 @@ class MaintenanceService:
                 raise MaintenanceConflictError(
                     "Appointment requires an active issue context.", "archived_context"
                 )
+            assignment_id, provider_party_id = self._validated_appointment_links(
+                tx, issue_id, command.assignment_id, command.provider_party_id
+            )
             now = _stamp()
             item = {
                 "id": str(uuid4()),
                 "issue_id": issue_id,
+                "assignment_id": assignment_id,
+                "provider_party_id": provider_party_id,
                 "starts_at_utc": command.starts_at_utc,
                 "ends_at_utc": command.ends_at_utc,
                 "scheduled_timezone": command.scheduled_timezone
                 or context["property"]["time_zone"],
                 "purpose": command.purpose,
                 "instructions": command.instructions,
+                "entry_notice_sent_at": command.entry_notice_sent_at,
+                "entry_notice_method": command.entry_notice_method,
+                "entry_notice_notes": command.entry_notice_notes,
                 "status": "scheduled",
                 "completed_at": None,
                 "outcome_note": None,
@@ -658,23 +711,36 @@ class MaintenanceService:
                 and maintenance_text(reschedule_reason, "rescheduleReason", 1000) is None
             ):
                 raise MaintenanceError("Rescheduling requires a reason.")
+            assignment_id, provider_party_id = self._validated_appointment_links(
+                tx, old["issue_id"], command.assignment_id, command.provider_party_id
+            )
             updated = {
                 **old,
+                "assignment_id": assignment_id,
+                "provider_party_id": provider_party_id,
                 "starts_at_utc": command.starts_at_utc,
                 "ends_at_utc": command.ends_at_utc,
                 "scheduled_timezone": command.scheduled_timezone or old["scheduled_timezone"],
                 "purpose": command.purpose,
                 "instructions": command.instructions,
+                "entry_notice_sent_at": command.entry_notice_sent_at,
+                "entry_notice_method": command.entry_notice_method,
+                "entry_notice_notes": command.entry_notice_notes,
                 "updated_at": _stamp(),
             }
             if all(
                 updated[k] == old[k]
                 for k in (
+                    "assignment_id",
+                    "provider_party_id",
                     "starts_at_utc",
                     "ends_at_utc",
                     "scheduled_timezone",
                     "purpose",
                     "instructions",
+                    "entry_notice_sent_at",
+                    "entry_notice_method",
+                    "entry_notice_notes",
                 )
             ):
                 return _dict(old)
@@ -886,10 +952,10 @@ class MaintenanceService:
                 if (
                     old["issue_id"] != issue_id
                     or old["provider_party_id"] != command.provider_party_id
-                    or not old["withdrawn_at"]
+                    or not (old["withdrawn_at"] or old["declined_at"])
                 ):
                     raise MaintenanceConflictError(
-                        "Replacement must target a withdrawn quote for the same issue and provider."
+                        "Replacement must target a withdrawn or declined quote for the same issue and provider."
                     )
                 if tx.quote_replacement(command.replaces_quote_id):
                     raise MaintenanceConflictError(
@@ -913,6 +979,8 @@ class MaintenanceService:
                 "replaces_quote_id": command.replaces_quote_id,
                 "withdrawn_at": None,
                 "withdrawal_reason": None,
+                "declined_at": None,
+                "decline_reason": None,
                 "idempotency_key": idempotency_key,
                 "request_fingerprint": fp,
                 "created_at": now,
@@ -953,6 +1021,8 @@ class MaintenanceService:
             old = self._require(tx.quote, quote_id, "Quote")
             if old["withdrawn_at"]:
                 raise MaintenanceConflictError("Quote is already withdrawn.", "quote_withdrawn")
+            if old["declined_at"]:
+                raise MaintenanceConflictError("Quote is already declined.", "quote_declined")
             current = tx.current_assignment(old["issue_id"])
             if current and current["quote_id"] == quote_id:
                 raise MaintenanceConflictError(
@@ -977,6 +1047,58 @@ class MaintenanceService:
             self.unit_of_work,
             op,
             action="withdraw_quote",
+            target_kind="quote",
+            target_id=quote_id,
+            payload={"quote_id": quote_id, "reason": reason, "confirmed": confirmed},
+            idempotency_key=idempotency_key,
+            expected_revision=expected_revision,
+            transaction=transaction,
+        )
+
+    def decline_quote(
+        self,
+        quote_id,
+        reason,
+        confirmed,
+        *,
+        idempotency_key: str,
+        expected_revision: int,
+        transaction: MaintenanceTransaction | None = None,
+    ):
+        def op(tx):
+            nonlocal reason
+            if type(confirmed) is not bool or not confirmed:
+                raise MaintenanceError("Explicit confirmation is required.")
+            reason = maintenance_text(reason, "declineReason", 1000, required=True)
+            old = self._require(tx.quote, quote_id, "Quote")
+            if old["withdrawn_at"]:
+                raise MaintenanceConflictError("Quote is already withdrawn.", "quote_withdrawn")
+            if old["declined_at"]:
+                raise MaintenanceConflictError("Quote is already declined.", "quote_declined")
+            current = tx.current_assignment(old["issue_id"])
+            if current and current["quote_id"] == quote_id:
+                raise MaintenanceConflictError(
+                    "End or replace the current assignment before declining its quote.",
+                    "quote_assigned",
+                )
+            new = {**old, "declined_at": _stamp(), "decline_reason": reason}
+            tx.replace_quote(quote_id, new)
+            self._audit(
+                tx,
+                "maintenance_quote",
+                quote_id,
+                "declined",
+                _dict(old),
+                _dict(new),
+                "quote_declined",
+                narrative=reason,
+            )
+            return _dict(new)
+
+        return execute_command(
+            self.unit_of_work,
+            op,
+            action="decline_quote",
             target_kind="quote",
             target_id=quote_id,
             payload={"quote_id": quote_id, "reason": reason, "confirmed": confirmed},
@@ -1028,6 +1150,7 @@ class MaintenanceService:
                     quote["issue_id"] != issue_id
                     or quote["provider_party_id"] != command.provider_party_id
                     or quote["withdrawn_at"]
+                    or quote["declined_at"]
                     or (quote["valid_through"] and quote["valid_through"] < today)
                 ):
                     raise MaintenanceConflictError(
@@ -1268,11 +1391,15 @@ class MaintenanceService:
         has_linked_expense=None,
         expense_id=None,
         has_active_task=None,
+        search=None,
+        sort_by="priority",
         cursor=None,
         page_size=100,
     ):
         if not isinstance(page_size, int) or not 1 <= page_size <= 500:
             raise MaintenanceError("pageSize must be between 1 and 500.")
+        if sort_by not in {"priority", "reported_newest", "reported_oldest", "updated_newest"}:
+            raise MaintenanceError("sortBy is invalid.")
         for item, name in ((property_id, "propertyId"), (space_id, "spaceId")):
             if item is not None:
                 uuid(item, name)
@@ -1330,6 +1457,8 @@ class MaintenanceService:
                 has_linked_expense=has_linked_expense,
                 expense_id=expense_id,
                 has_active_task=has_active_task,
+                search=search,
+                sort_by=sort_by,
                 cursor=cursor,
                 limit=page_size + 1,
             )
@@ -1337,9 +1466,17 @@ class MaintenanceService:
             next_cursor = None
             if len(records) > page_size:
                 tail = page[-1]
-                next_cursor = f"{tail['priority']}|{tail['reported_at_utc']}|{tail['id']}"
+                if sort_by in {"reported_newest", "reported_oldest"}:
+                    next_cursor = f"{sort_by}|{tail['reported_at_utc']}|{tail['id']}"
+                elif sort_by == "updated_newest":
+                    next_cursor = f"{sort_by}|{tail['updated_at']}|{tail['id']}"
+                else:
+                    next_cursor = f"{tail['priority']}|{tail['reported_at_utc']}|{tail['id']}"
             elif resume_cursor is not None:
-                next_cursor = "|".join(resume_cursor)
+                if sort_by == "priority":
+                    next_cursor = "|".join(resume_cursor)
+                else:
+                    next_cursor = f"{sort_by}|{'|'.join(resume_cursor)}"
             projection = tx.projection([row["id"] for row in page], include_detail=False)
             return {
                 "items": [self._summary(projection[row["id"]]) for row in page],
@@ -1406,6 +1543,27 @@ class MaintenanceService:
         if provider["party_archived_at"] or provider["archived_at"]:
             raise MaintenanceConflictError("Provider must be active.", "archived_provider")
         return provider
+
+    def _validated_appointment_links(self, tx, issue_id, assignment_id, provider_party_id):
+        if assignment_id is not None:
+            assignment = self._require(tx.assignment, assignment_id, "Assignment")
+            if assignment["issue_id"] != issue_id:
+                raise MaintenanceConflictError(
+                    "Appointment assignment does not belong to this issue.", "invalid_assignment"
+                )
+            if (
+                provider_party_id is not None
+                and provider_party_id != assignment["provider_party_id"]
+            ):
+                raise MaintenanceConflictError(
+                    "Appointment provider must match the linked assignment provider.",
+                    "provider_mismatch",
+                )
+            provider_party_id = assignment["provider_party_id"]
+        elif provider_party_id is not None:
+            if tx.provider_context(provider_party_id) is None:
+                raise MaintenanceNotFoundError("Provider profile was not found.")
+        return assignment_id, provider_party_id
 
     def _validated_reporter(self, tx, reporter, property_id, space_id, reported_at_utc, time_zone):
         reported_on = (
@@ -1594,6 +1752,7 @@ class MaintenanceService:
             }
             for item in projection["links"]
         ]
+        result["costSummary"] = self._cost_summary(projection)
         result["tasks"] = [_camel_mapping(item) for item in projection["tasks"]]
         result["reporter"] = self._reporter_view(issue, projection["party_states"])
         result["communications"] = [
@@ -1621,6 +1780,17 @@ class MaintenanceService:
                 for item in projection["appointments"]
             )
             + sum(len(projection["cost_files"].get(item["id"], [])) for item in projection["costs"])
+            + sum(
+                len(projection["quote_files"].get(item["id"], [])) for item in projection["quotes"]
+            )
+            + sum(
+                len(projection["assignment_files"].get(item["id"], []))
+                for item in projection["assignments"]
+            )
+            + sum(
+                len(projection["journal_files"].get(item["id"], []))
+                for item in projection["journals"]
+            )
         )
         current_assignment = next(
             (item for item in projection["assignments"] if item["ended_at"] is None), None
@@ -1660,11 +1830,58 @@ class MaintenanceService:
                 1 for link in projection["links"] if link["archived_at"] is None
             ),
             "activeQuoteCount": sum(
-                1 for quote in projection["quotes"] if quote["withdrawn_at"] is None
+                1
+                for quote in projection["quotes"]
+                if quote["withdrawn_at"] is None and quote["declined_at"] is None
             ),
             "currentAssignmentProviderSnapshot": None
             if current_assignment is None
             else current_assignment["provider_display_name_snapshot"],
+        }
+
+    def _cost_summary(self, projection):
+        active_costs = [item for item in projection["costs"] if item["voided_at"] is None]
+        estimates = sorted(
+            [item for item in active_costs if item["context_kind"] == "operator_estimate"],
+            key=lambda item: (item["observed_on"], item["created_at"], item["id"]),
+        )
+        work_reported = sorted(
+            [item for item in active_costs if item["context_kind"] == "work_reported"],
+            key=lambda item: (item["observed_on"], item["created_at"], item["id"]),
+        )
+        latest_estimate = estimates[-1]["amount_minor"] if estimates else None
+        latest_work_reported = work_reported[-1]["amount_minor"] if work_reported else None
+        quotes_by_id = {item["id"]: item for item in projection["quotes"]}
+        assignments = projection["assignments"]
+        accepted_assignment = next(
+            (item for item in assignments if item["ended_at"] is None and item["quote_id"]),
+            next((item for item in assignments if item["quote_id"]), None),
+        )
+        accepted_quote = (
+            quotes_by_id[accepted_assignment["quote_id"]]["amount_minor"]
+            if accepted_assignment and accepted_assignment["quote_id"] in quotes_by_id
+            else None
+        )
+        linked_expenses_minor = 0
+        for link in projection["links"]:
+            if link["archived_at"] is not None:
+                continue
+            expense = projection["expenses"].get(link["expense_id"])
+            if expense and expense.get("lifecycle_status") != "voided":
+                linked_expenses_minor += expense["net_amount_minor"]
+        baseline = accepted_quote if accepted_quote is not None else latest_estimate
+        variance = (
+            linked_expenses_minor - baseline
+            if linked_expenses_minor > 0 and baseline is not None
+            else None
+        )
+        return {
+            "latestEstimateMinor": latest_estimate,
+            "latestWorkReportedMinor": latest_work_reported,
+            "acceptedQuoteMinor": accepted_quote,
+            "linkedExpensesMinor": linked_expenses_minor,
+            "varianceMinor": variance,
+            "currencyCode": "USD",
         }
 
     def _provider_state(self, item, states):

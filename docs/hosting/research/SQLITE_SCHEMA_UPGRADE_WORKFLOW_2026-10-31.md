@@ -7,7 +7,7 @@ Revised November 25, 2026. Design decisions accepted for future release qualific
 
 ## 1. When an upgrade path becomes necessary
 
-During greenfield development EPM keeps one latest schema per store. Once Pilot 0 holds real customer records, subsequent releases must preserve those stores and every accepted write. The October C6 incident illustrates why the first protected release matters. Two builds shipped different audit constraints under the same Alembic revision. A version comparison could not identify which schema a workspace actually contained.
+Historical context: the initial releases were developed against one latest schema per store. EPM is now brownfield; future releases must preserve supported stores and every accepted write through qualified forward migrations. The October C6 incident illustrates why schema identity matters. Two builds shipped different audit constraints under the same Alembic revision. A version comparison could not identify which schema a workspace actually contained. Current requirements are in the [project lifecycle policy](../../PROJECT_LIFECYCLE.md).
 
 ## 2. Existing implementation boundary
 

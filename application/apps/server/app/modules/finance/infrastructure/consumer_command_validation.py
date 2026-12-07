@@ -114,11 +114,13 @@ def _deposit(receipt, response, events):
     action = receipt["action"]
     kind = (
         "account"
-        if action == "create_account"
+        if action in {"create_account", "sync_agreed_amount"}
         else "receipt"
-        if action in {"record_receipt", "void_receipt"}
+        if action in {"record_receipt", "void_receipt", "return_nsf_receipt"}
         else "refund"
-        if action in {"record_refund", "void_refund"}
+        if action in {"record_refund", "void_refund", "update_refund_delivery"}
+        else "transfer"
+        if action == "carry_over_deposit"
         else "deduction_source"
         if action in {"add_deduction_source", "delete_deduction_source"}
         else "deduction"
@@ -134,6 +136,7 @@ def _deposit(receipt, response, events):
             "account": api.DepositMutationResponse,
             "receipt": api.ReceiptMutationResponse,
             "refund": api.RefundMutationResponse,
+            "transfer": api.TransferMutationResponse,
             "deduction_source": api.DeductionSourceMutationResponse,
             "deduction": api.DeductionLineMutationResponse,
             "credit": api.CreditMutationResponse,
@@ -148,8 +151,18 @@ def _deposit(receipt, response, events):
     audit_action = (
         "draft_created"
         if action == "create_settlement"
+        else "returned_nsf"
+        if action == "return_nsf_receipt"
+        else "agreed_amount_synced"
+        if action == "sync_agreed_amount"
+        else "notice_recorded"
+        if action == "record_settlement_notice"
+        else "dispute_updated"
+        if action == "record_settlement_dispute"
+        else "delivery_updated"
+        if action == "update_refund_delivery"
         else "created"
-        if action.startswith(("create_", "add_"))
+        if action.startswith(("create_", "add_", "carry_over_"))
         else "recorded"
         if action.startswith("record_")
         else "voided"
@@ -167,7 +180,11 @@ def _deposit(receipt, response, events):
     children = [event for event in events if event not in primary]
     if len(primary) != int(receipt["effective"]):
         raise ValueError("Deposit command has contradictory primary events.")
-    allowed = {"approve_settlement": "snapshotted", "delete_deduction": "deleted"}.get(action)
+    allowed = {
+        "approve_settlement": "snapshotted",
+        "delete_deduction": "deleted",
+        "void_settlement": "reversed",
+    }.get(action)
     if action == "create_settlement" and "leaseId" in response:
         expected = {
             (f"security_deposit_{kind}", row["id"])

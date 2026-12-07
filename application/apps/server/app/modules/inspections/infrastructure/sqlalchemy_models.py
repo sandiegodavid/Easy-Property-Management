@@ -23,9 +23,14 @@ class ConditionReportModel(LocalBase):
     finalized_at: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    abandoned_reason: Mapped[str | None] = mapped_column(String)
     __table_args__ = (
         CheckConstraint("report_kind IN ('pre_move_in','post_move_out')"),
-        CheckConstraint("status IN ('draft','finalized','superseded')"),
+        CheckConstraint("status IN ('draft','finalized','superseded','abandoned')"),
+        CheckConstraint("(status = 'abandoned') = (abandoned_reason IS NOT NULL)"),
+        CheckConstraint(
+            "abandoned_reason IS NULL OR (supersedes_report_id IS NOT NULL AND length(trim(abandoned_reason)) > 0)"
+        ),
         CheckConstraint("tenant_presence IN ('present','not_present','declined','not_recorded')"),
         CheckConstraint(
             "(supersedes_report_id IS NULL AND correction_reason IS NULL) OR (supersedes_report_id IS NOT NULL AND length(trim(correction_reason)) > 0)"
@@ -72,7 +77,12 @@ class ConditionObservationModel(LocalBase):
     completed_at: Mapped[str | None] = mapped_column(String)
     notes: Mapped[str | None] = mapped_column(String)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    prior_observation_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("condition_observations.id")
+    )
+    use_prior_evidence: Mapped[bool] = mapped_column(Boolean, nullable=False)
     __table_args__ = (
+        CheckConstraint("use_prior_evidence = 0 OR prior_observation_id IS NOT NULL"),
         CheckConstraint(
             "condition_state IN ('good','fair','poor','damaged','missing','not_tested','not_applicable')"
         ),
@@ -134,6 +144,7 @@ class ConditionComparisonModel(LocalBase):
     operator_notes: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
+    superseded_at: Mapped[str | None] = mapped_column(String)
     __table_args__ = (
         CheckConstraint(
             "comparison_state IN ('unchanged','improved','normal_wear','possible_tenant_damage','maintenance_needed','not_comparable')"
@@ -149,7 +160,7 @@ class ConditionComparisonModel(LocalBase):
             "post_report_id",
             "pre_observation_id",
             unique=True,
-            sqlite_where=pre_observation_id.is_not(None),
+            sqlite_where=pre_observation_id.is_not(None) & superseded_at.is_(None),
         ),
         Index(
             "condition_comparisons_post_once_per_pair",
@@ -157,7 +168,7 @@ class ConditionComparisonModel(LocalBase):
             "post_report_id",
             "post_observation_id",
             unique=True,
-            sqlite_where=post_observation_id.is_not(None),
+            sqlite_where=post_observation_id.is_not(None) & superseded_at.is_(None),
         ),
     )
 

@@ -657,12 +657,15 @@ for op_id, op in selected:
     if stale.exists():
         stale.unlink()
     # IMPORTANT: Never pass --health-cmd; inherit exec-form HEALTHCHECK from Dockerfile.operator.
+    shared_env = Path("/etc/epm/pilot0-operators/shared.env")
+    env_args = ["--env-file", str(shared_env)] if shared_env.is_file() else []
     subprocess.run([
         "docker", "run", "-d", "--name", ctr_name, "--restart", "unless-stopped",
         "--pull", "never", "--user", f"{CENTRAL_UID}:{CENTRAL_UID}",
         "--network", net_name, "--ip", op_ip,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
+        *env_args,
         "--mount", f"type=bind,source={op_dir},target=/control,readonly",
         "--mount", f"type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace",
         "--mount", f"type=bind,source=/srv/epm/data/control/{op_id},target=/data/control",

@@ -153,6 +153,7 @@ ISSUE_ENDINGS = {
     "void_cost": ("cost_context", "context_id"),
     "archive_expense_link": ("expense_link", "link_id"),
     "withdraw_quote": ("quote", "quote_id"),
+    "decline_quote": ("quote", "quote_id"),
     "end_assignment": ("assignment", "assignment_id"),
 }
 
@@ -211,7 +212,7 @@ def issue_core_payload(action, source_id, values):
             "issue_id": source_id,
             "title": values.get("title"),
             "notes": values.get("notes"),
-            "priority": values.get("priority", "normal"),
+            "priority": values.get("priority") or "normal",
             "due_at_utc": values.get("due_at_utc"),
             "due_timezone": values.get("due_timezone"),
         }
@@ -219,9 +220,11 @@ def issue_core_payload(action, source_id, values):
         result = {
             "issue_id": source_id,
             "action": action,
-            "reason": values.get("reason"),
-            "confirmed": values.get("confirmed"),
+            "reason": None if action in {"start", "return_to_open"} else values.get("reason"),
+            "confirmed": None if action in {"start", "return_to_open"} else values.get("confirmed"),
         }
+        if action in {"resolve", "cancel"} and values.get("end_open_assignment") is True:
+            result["end_open_assignment"] = True
         action = "transition"
     return "issue", source_id, result
 
@@ -328,6 +331,7 @@ def require_complete_form(form_key, payload):
         "maintenance.cost.void": ("targetId", "reason", "confirmed"),
         "maintenance.expense.archive": ("targetId", "reason", "confirmed"),
         "maintenance.quote.withdraw": ("targetId", "reason", "confirmed"),
+        "maintenance.quote.decline": ("targetId", "reason", "confirmed"),
         "maintenance.assignment.end": ("targetId", "reason", "confirmed"),
         "maintenance.expense.link": ("expenseId",),
         "maintenance.follow_up.create": ("title",),
@@ -362,7 +366,6 @@ def require_complete_form(form_key, payload):
         "lease.void": ("confirmed", "expectedSpaceRevision"),
         "lease.correct_start_date": (
             "contractStartsOn",
-            "occupancyStartsOn",
             "reason",
             "expectedSpaceRevision",
         ),
@@ -392,11 +395,21 @@ def require_complete_form(form_key, payload):
             "reason",
             "confirmed",
         ),
+        "finance.rent_adjustment.create": (
+            "expectationId",
+            "adjustmentKind",
+            "category",
+            "amountMinor",
+            "effectiveOn",
+            "reason",
+        ),
+        "finance.rent_adjustment.void": ("adjustmentId", "confirmed", "voidReason"),
+        "finance.rent_receipt.return_nsf": ("receiptId", "confirmed", "returnedOn", "reason"),
+        "finance.rent_credit.apply": ("appliedOn", "allocations"),
         "finance.rent_receipt.create": (
             "receivedOn",
             "amountMinor",
             "currencyCode",
-            "allocations",
             "paymentMethodKind",
         ),
         "finance.rent_receipt.void": ("receiptId", "confirmed", "voidReason"),
@@ -472,21 +485,51 @@ def require_complete_form(form_key, payload):
             raise OperatorError("Check the confirmation box before continuing.")
         if _missing_required_value(form_key, field, payload):
             raise OperatorError("Fill in all required fields before saving.")
-    if form_key == "finance.rent_receipt.create":
-        allocations = payload.get("allocations") or ()
-        if not 1 <= len(allocations) <= MAX_FINANCE_RECEIPT_ALLOCATIONS or any(
-            not item.get("expectationId") or type(item.get("amountMinor")) is not int
-            for item in allocations
-        ):
-            raise OperatorError("Complete each receipt allocation before starting an attempt.")
-        if payload.get("duplicateConfirmed") and not (payload.get("duplicateReason") or "").strip():
-            raise OperatorError("Provide a reason for confirming a possible duplicate.")
+    _require_rent_payment_form(form_key, payload)
+    _require_maintenance_form(form_key, payload)
     if form_key in {"finance.late_fee_receipt.create", "finance.combined_receipt.create"}:
         _require_late_fee_receipt_form(form_key, payload)
     if form_key == "lease.create" and payload.get("expectedRevision") != 0:
         raise OperatorError("Lease creation requires revision zero.")
     if form_key == "communication.create" and revision(payload) != 0:
         raise OperatorError("Communication creation requires source revision zero.")
+
+
+def _require_maintenance_form(form_key, payload):
+    if form_key == "maintenance.expense.link" and payload.get("replacesLinkId"):
+        if payload.get("confirmed") is not True:
+            raise OperatorError("Check the confirmation box before continuing.")
+    if form_key == "maintenance.appointment.finish" and payload.get("cancelled") is True:
+        if _missing_required_value(form_key, "reason", payload):
+            raise OperatorError("Fill in all required fields before saving.")
+    if form_key == "maintenance.follow_up.create":
+        has_due_at = not _missing_required_value(form_key, "dueAtUtc", payload)
+        has_due_tz = not _missing_required_value(form_key, "dueTimezone", payload)
+        if has_due_at != has_due_tz:
+            raise OperatorError("Due date and timezone must both be provided or both omitted.")
+
+
+def _require_rent_payment_form(form_key, payload):
+    if form_key == "finance.rent_credit.apply":
+        if not all(
+            item.get("expectationId") and type(item.get("amountMinor")) is int
+            for item in payload["allocations"]
+        ):
+            raise OperatorError("Complete each credit allocation before starting an attempt.")
+    if form_key == "finance.rent_receipt.create":
+        allocations = payload.get("allocations") or ()
+        allow_credit = payload.get("allowUnappliedCredit") is True
+        if (
+            (not allow_credit and not 1 <= len(allocations) <= MAX_FINANCE_RECEIPT_ALLOCATIONS)
+            or len(allocations) > MAX_FINANCE_RECEIPT_ALLOCATIONS
+            or any(
+                not item.get("expectationId") or type(item.get("amountMinor")) is not int
+                for item in allocations
+            )
+        ):
+            raise OperatorError("Complete each receipt allocation before starting an attempt.")
+        if payload.get("duplicateConfirmed") and not (payload.get("duplicateReason") or "").strip():
+            raise OperatorError("Provide a reason for confirming a possible duplicate.")
 
 
 def _require_allocations(items, id_field: str, error_message: str) -> None:
@@ -604,6 +647,7 @@ def compose_command_forms(tasks, communications, issues, portfolio):
                 "maintenance.expense.archive": "archive_expense_link",
                 "maintenance.quote.create": "create_quote",
                 "maintenance.quote.withdraw": "withdraw_quote",
+                "maintenance.quote.decline": "decline_quote",
                 "maintenance.assignment.create": "create_assignment",
                 "maintenance.assignment.end": "end_assignment",
                 "maintenance.follow_up.create": "create_follow_up",
@@ -683,6 +727,10 @@ def compose_command_forms(tasks, communications, issues, portfolio):
                 "finance.rent_expectation.synchronize": "synchronize_expectations",
                 "finance.rent_expectation.void": "void_expectation",
                 "finance.rent_expectation.timeliness_review": "review_timeliness",
+                "finance.rent_adjustment.create": "create_adjustment",
+                "finance.rent_adjustment.void": "void_adjustment",
+                "finance.rent_receipt.return_nsf": "return_nsf",
+                "finance.rent_credit.apply": "apply_credit",
                 "finance.rent_receipt.create": "record_receipt",
                 "finance.rent_receipt.void": "void_receipt",
                 "finance.prepaid_check.create": "create_prepaid_check",

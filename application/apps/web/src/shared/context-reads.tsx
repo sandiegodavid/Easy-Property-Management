@@ -38,7 +38,11 @@ type Kind = "property" | "owner";
 type Section = Exclude<Schema["OverviewResponse"]["sections"][string], { kind: "spaces" }>;
 type SectionKind = Section["kind"];
 const ownerOverviewSections = new Set<SectionKind>(["tasks", "concerns", "coverage"]);
-const propertyOverviewSections = new Set<SectionKind>(["relationships", ...ownerOverviewSections]);
+const propertyOverviewSections = new Set<SectionKind>([
+  "relationships",
+  "maintenance",
+  ...ownerOverviewSections,
+]);
 type Scope = "current" | "former" | "all" | "scheduled";
 type RentalUnit = Pick<
   Schema["SpaceStatusResponse"],
@@ -1314,7 +1318,7 @@ function PropertyLeases({
                       ? formatDate(leaseLastCoveredOn(lease.contractEndsOn)!)
                       : "ongoing"}
                   </p>
-                  {lease.actualMoveOutOn && <p>Move-out: {lease.actualMoveOutOn}</p>}
+                  {lease.actualMoveOutOn && <p>Move-out: {formatDate(lease.actualMoveOutOn)}</p>}
                   <LeaseTenants lease={lease} showLink={false} />
                 </li>
               ))}
@@ -1736,9 +1740,23 @@ function SectionContents({
                         )}
                       </>
                     )}
+                    {"occupancyStartsOn" in item && (
+                      <Link to={`/leases/${item.id}`}>
+                        {label(item.leaseKind)} lease · {formatDate(item.contractStartsOn)}
+                        {item.contractEndsOn
+                          ? ` – ${formatDate(leaseLastCoveredOn(item.contractEndsOn)!)}`
+                          : " · Month-to-month"}
+                      </Link>
+                    )}
                   </h4>
                   <div className="record-badges">
-                    {"status" in item && <span className="record-pill">{label(item.status)}</span>}
+                    {"status" in item && (
+                      <span className="record-pill">
+                        {"occupancyStartsOn" in item
+                          ? leaseStatusLabel(item.status)
+                          : label(item.status)}
+                      </span>
+                    )}
                     {"relationshipState" in item && (
                       <span className="record-pill">{label(item.relationshipState)}</span>
                     )}
@@ -1769,11 +1787,13 @@ function SectionContents({
                       </div>
                       <div>
                         <dt>Occupancy from</dt>
-                        <dd>{item.occupancyStartsOn}</dd>
+                        <dd>{formatDate(item.occupancyStartsOn)}</dd>
                       </div>
                       <div>
                         <dt>Move-out</dt>
-                        <dd>{item.actualMoveOutOn ?? "Not recorded"}</dd>
+                        <dd>
+                          {item.actualMoveOutOn ? formatDate(item.actualMoveOutOn) : "Not recorded"}
+                        </dd>
                       </div>
                     </dl>
                     <LeaseTenants lease={item} />

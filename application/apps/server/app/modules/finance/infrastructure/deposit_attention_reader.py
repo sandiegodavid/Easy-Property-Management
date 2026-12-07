@@ -38,6 +38,7 @@ TITLES = {
     "received_overage": "Review deposit overage",
     "record_refund": "Record deposit refund",
     "complete_settlement": "Complete deposit settlement",
+    "open_dispute": "Review disputed deposit settlement",
 }
 
 

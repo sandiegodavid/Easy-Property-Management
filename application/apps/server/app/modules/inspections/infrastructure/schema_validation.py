@@ -181,6 +181,7 @@ def validate_inspection_commands(connection):
                 "report.areas": "report",
                 "report.acknowledge": "report",
                 "report.finalize": "report",
+                "report.abandon": "report",
                 "comparison.review": "lease",
                 "evidence.attach": "observation",
                 "template.create": "template",
@@ -223,6 +224,10 @@ def validate_inspection_commands(connection):
                 if row["action"] == "report.create":
                     created_reports.add(result["id"])
                     required_events.append(("condition_report", result["id"], "created"))
+                elif row["action"] == "report.abandon":
+                    if result["status"] != "abandoned":
+                        raise ValueError("Invalid abandonment result")
+                    required_events.append(("condition_report", result["id"], "abandoned"))
                 elif row["action"] == "report.finalize":
                     if result["status"] != "finalized":
                         raise ValueError("Invalid finalization result")

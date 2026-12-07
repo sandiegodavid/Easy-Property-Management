@@ -114,7 +114,7 @@ export function RentPaymentLookup({
           Record status
           <select name="recordStatus" defaultValue="active">
             <option value="active">Active payments</option>
-            <option value="voided">Voided payments</option>
+            <option value="voided">Voided and returned payments</option>
           </select>
         </label>
         <div className="money-filter-actions">
@@ -156,7 +156,14 @@ export function RentPaymentLookup({
                 </Link>
                 <strong>{formatUsd(cents(item.amountMinor))}</strong>
                 <span>{name ?? "Property name unavailable"}</span>
-                {item.voidedAt && <span className="record-pill">Voided</span>}
+                {item.voidedAt && (
+                  <span className="record-pill">
+                    {item.reversalKind === "nsf_returned"
+                      ? "Returned (NSF)" +
+                        (item.returnedOn ? " " + formatDate(item.returnedOn) : "")
+                      : "Voided"}
+                  </span>
+                )}
               </li>
             );
           })}

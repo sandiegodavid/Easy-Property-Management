@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, desc, exists, func, select
+from sqlalchemy import and_, asc, case, desc, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.audit.application.recorder import AuditRecorder
@@ -233,7 +233,14 @@ class SQLiteMaintenanceTransaction:
         self._replace("appointment", item_id, values)
 
     def insert_cost_context(self, values):
-        self._insert("cost", values)
+        try:
+            self._insert("cost", values)
+        except IntegrityError as error:
+            if "maintenance_cost_contexts.replaces_cost_context_id" in str(error.orig):
+                raise MaintenanceConflictError(
+                    "Cost context already has a replacement.", "cost_replaced"
+                ) from error
+            raise
 
     def replace_cost_context(self, item_id, values):
         self._replace("cost", item_id, values)
@@ -300,6 +307,13 @@ class SQLiteMaintenanceTransaction:
             .first()
         )
         return None if row is None else dict(row)
+
+    def inspection_observation(self, observation_id):
+        from app.modules.inspections.infrastructure.context_reader import (
+            SQLiteInspectionContextReader,
+        )
+
+        return SQLiteInspectionContextReader().observation_context(self.connection, observation_id)
 
     def issue_context(self, property_id, space_id):
         context = self.portfolio.context_for_property_space(self.connection, property_id, space_id)
@@ -565,6 +579,8 @@ class SQLiteMaintenanceTransaction:
         has_linked_expense=None,
         expense_id=None,
         has_active_task=None,
+        search=None,
+        sort_by="priority",
         cursor=None,
         limit=101,
     ):
@@ -584,6 +600,21 @@ class SQLiteMaintenanceTransaction:
                 conditions.append(column == value)
         if statuses is not None:
             conditions.append(MaintenanceIssueModel.status.in_(statuses))
+        if search:
+            term = search.strip().lower()
+            if term:
+                conditions.append(
+                    or_(
+                        func.lower(MaintenanceIssueModel.summary).contains(term),
+                        func.lower(MaintenanceIssueModel.description).contains(term),
+                        func.lower(
+                            func.coalesce(MaintenanceIssueModel.category_detail, "")
+                        ).contains(term),
+                        func.lower(MaintenanceIssueModel.reporter_display_name_snapshot).contains(
+                            term
+                        ),
+                    )
+                )
         if reported_from:
             conditions.append(MaintenanceIssueModel.reported_at_utc >= reported_from)
         if reported_to:
@@ -636,6 +667,7 @@ class SQLiteMaintenanceTransaction:
                 select(MaintenanceQuoteModel.id).where(
                     MaintenanceQuoteModel.issue_id == MaintenanceIssueModel.id,
                     MaintenanceQuoteModel.withdrawn_at.is_(None),
+                    MaintenanceQuoteModel.declined_at.is_(None),
                 )
             )
             conditions.append(quote if has_active_quote else ~quote)
@@ -649,24 +681,7 @@ class SQLiteMaintenanceTransaction:
                 )
             )
             conditions.append(assignment if has_current_assignment else ~assignment)
-        if cursor:
-            priority_value, reported, item_id = cursor
-            # Cursor retains the exact stable tuple used by this ordered projection.
-            rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}[priority_value]
-            rank_expr = __import__("sqlalchemy").case(
-                {"urgent": 4, "high": 3, "normal": 2, "low": 1},
-                value=MaintenanceIssueModel.priority,
-            )
-            conditions.append(
-                (rank_expr < rank)
-                | and_(rank_expr == rank, MaintenanceIssueModel.reported_at_utc < reported)
-                | and_(
-                    rank_expr == rank,
-                    MaintenanceIssueModel.reported_at_utc == reported,
-                    MaintenanceIssueModel.id < item_id,
-                )
-            )
-        rank_expr = __import__("sqlalchemy").case(
+        rank_expr = case(
             {"urgent": 4, "high": 3, "normal": 2, "low": 1}, value=MaintenanceIssueModel.priority
         )
         # Cross-module predicates are evaluated in bounded database chunks.
@@ -683,26 +698,69 @@ class SQLiteMaintenanceTransaction:
         def candidate_rows(after):
             candidate_conditions = list(conditions)
             if after:
-                priority_value, reported, item_id = after
-                rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}[priority_value]
-                candidate_conditions.append(
-                    (rank_expr < rank)
-                    | and_(rank_expr == rank, MaintenanceIssueModel.reported_at_utc < reported)
-                    | and_(
-                        rank_expr == rank,
-                        MaintenanceIssueModel.reported_at_utc == reported,
-                        MaintenanceIssueModel.id < item_id,
+                if sort_by == "reported_newest":
+                    reported, item_id = after
+                    candidate_conditions.append(
+                        (MaintenanceIssueModel.reported_at_utc < reported)
+                        | and_(
+                            MaintenanceIssueModel.reported_at_utc == reported,
+                            MaintenanceIssueModel.id < item_id,
+                        )
                     )
-                )
+                elif sort_by == "reported_oldest":
+                    reported, item_id = after
+                    candidate_conditions.append(
+                        (MaintenanceIssueModel.reported_at_utc > reported)
+                        | and_(
+                            MaintenanceIssueModel.reported_at_utc == reported,
+                            MaintenanceIssueModel.id > item_id,
+                        )
+                    )
+                elif sort_by == "updated_newest":
+                    updated, item_id = after
+                    candidate_conditions.append(
+                        (MaintenanceIssueModel.updated_at < updated)
+                        | and_(
+                            MaintenanceIssueModel.updated_at == updated,
+                            MaintenanceIssueModel.id < item_id,
+                        )
+                    )
+                else:
+                    priority_value, reported, item_id = after
+                    rank = {"urgent": 4, "high": 3, "normal": 2, "low": 1}[priority_value]
+                    candidate_conditions.append(
+                        (rank_expr < rank)
+                        | and_(rank_expr == rank, MaintenanceIssueModel.reported_at_utc < reported)
+                        | and_(
+                            rank_expr == rank,
+                            MaintenanceIssueModel.reported_at_utc == reported,
+                            MaintenanceIssueModel.id < item_id,
+                        )
+                    )
+            order = {
+                "reported_newest": (
+                    desc(MaintenanceIssueModel.reported_at_utc),
+                    desc(MaintenanceIssueModel.id),
+                ),
+                "reported_oldest": (
+                    asc(MaintenanceIssueModel.reported_at_utc),
+                    asc(MaintenanceIssueModel.id),
+                ),
+                "updated_newest": (
+                    desc(MaintenanceIssueModel.updated_at),
+                    desc(MaintenanceIssueModel.id),
+                ),
+                "priority": (
+                    desc(rank_expr),
+                    desc(MaintenanceIssueModel.reported_at_utc),
+                    desc(MaintenanceIssueModel.id),
+                ),
+            }[sort_by]
             return [
                 dict(row)
                 for row in self.connection.execute(
                     query.where(*candidate_conditions)
-                    .order_by(
-                        desc(rank_expr),
-                        desc(MaintenanceIssueModel.reported_at_utc),
-                        desc(MaintenanceIssueModel.id),
-                    )
+                    .order_by(*order)
                     .limit(chunk_size if dynamic_filter else limit)
                 ).mappings()
             ]
@@ -715,7 +773,12 @@ class SQLiteMaintenanceTransaction:
             candidate_count = len(rows)
             scanned += len(rows)
             last = rows[-1]
-            scan_cursor = (last["priority"], last["reported_at_utc"], last["id"])
+            if sort_by in {"reported_newest", "reported_oldest"}:
+                scan_cursor = (last["reported_at_utc"], last["id"])
+            elif sort_by == "updated_newest":
+                scan_cursor = (last["updated_at"], last["id"])
+            else:
+                scan_cursor = (last["priority"], last["reported_at_utc"], last["id"])
             identifiers = [row["id"] for row in rows]
             if has_evidence is not None and self.files:
                 evidence_ids = self.files.active_linked_entity_ids(
@@ -737,22 +800,50 @@ class SQLiteMaintenanceTransaction:
                         ).where(MaintenanceCostContextModel.issue_id.in_(identifiers))
                     ).mappings()
                 ]
+                quotes = [
+                    dict(row)
+                    for row in self.connection.execute(
+                        select(MaintenanceQuoteModel.id, MaintenanceQuoteModel.issue_id).where(
+                            MaintenanceQuoteModel.issue_id.in_(identifiers)
+                        )
+                    ).mappings()
+                ]
+                assignments = [
+                    dict(row)
+                    for row in self.connection.execute(
+                        select(
+                            MaintenanceAssignmentModel.id, MaintenanceAssignmentModel.issue_id
+                        ).where(MaintenanceAssignmentModel.issue_id.in_(identifiers))
+                    ).mappings()
+                ]
+                journals = [
+                    dict(row)
+                    for row in self.connection.execute(
+                        select(
+                            MaintenanceWorkJournalEntryModel.id,
+                            MaintenanceWorkJournalEntryModel.issue_id,
+                        ).where(MaintenanceWorkJournalEntryModel.issue_id.in_(identifiers))
+                    ).mappings()
+                ]
                 appointment_by_id = {item["id"]: item["issue_id"] for item in appointments}
                 cost_by_id = {item["id"]: item["issue_id"] for item in costs}
-                evidence_ids.update(
-                    appointment_by_id[item]
-                    for item in self.files.active_linked_entity_ids(
-                        self.connection, "maintenance_appointment", list(appointment_by_id)
+                quote_by_id = {item["id"]: item["issue_id"] for item in quotes}
+                assignment_by_id = {item["id"]: item["issue_id"] for item in assignments}
+                journal_by_id = {item["id"]: item["issue_id"] for item in journals}
+                for entity_type, owner_map in (
+                    ("maintenance_appointment", appointment_by_id),
+                    ("maintenance_cost_context", cost_by_id),
+                    ("maintenance_quote", quote_by_id),
+                    ("maintenance_assignment", assignment_by_id),
+                    ("maintenance_work_journal_entry", journal_by_id),
+                ):
+                    evidence_ids.update(
+                        owner_map[item]
+                        for item in self.files.active_linked_entity_ids(
+                            self.connection, entity_type, list(owner_map)
+                        )
+                        if item in owner_map
                     )
-                    if item in appointment_by_id
-                )
-                evidence_ids.update(
-                    cost_by_id[item]
-                    for item in self.files.active_linked_entity_ids(
-                        self.connection, "maintenance_cost_context", list(cost_by_id)
-                    )
-                    if item in cost_by_id
-                )
                 rows = [row for row in rows if (row["id"] in evidence_ids) == has_evidence]
             if has_active_task is not None:
                 active_ids = self.tasks.active_related_entity_ids(
@@ -863,12 +954,14 @@ class SQLiteMaintenanceTransaction:
                 MaintenanceQuoteModel.id,
                 MaintenanceQuoteModel.issue_id,
                 MaintenanceQuoteModel.withdrawn_at,
+                MaintenanceQuoteModel.declined_at,
             )
             if not include_detail
             else (MaintenanceQuoteModel,)
         )
         assignment_columns = (
             (
+                MaintenanceAssignmentModel.id,
                 MaintenanceAssignmentModel.issue_id,
                 MaintenanceAssignmentModel.provider_display_name_snapshot,
                 MaintenanceAssignmentModel.ended_at,
@@ -960,7 +1053,6 @@ class SQLiteMaintenanceTransaction:
                     item["effective_kind"] == "work_completed"
                     and item["operator_verified"]
                     and item["outcome_status"] == "completed"
-                    and summary["actual_work_completed"] is None
                 ):
                     summary["actual_work_completed"] = item
             if self.files:
@@ -1082,6 +1174,18 @@ class SQLiteMaintenanceTransaction:
             if include_detail
             else {}
         )
+        summary_journal_ids = (
+            {issue_id: [] for issue_id in issues} if include_detail or not self.files else None
+        )
+        if summary_journal_ids is None:
+            summary_journal_ids = {issue_id: [] for issue_id in issues}
+            for row in self.connection.execute(
+                select(
+                    MaintenanceWorkJournalEntryModel.id,
+                    MaintenanceWorkJournalEntryModel.issue_id,
+                ).where(MaintenanceWorkJournalEntryModel.issue_id.in_(issue_ids))
+            ).mappings():
+                summary_journal_ids[row["issue_id"]].append(row["id"])
         evidence_counts = (
             {}
             if include_detail or not self.files
@@ -1094,6 +1198,15 @@ class SQLiteMaintenanceTransaction:
                     ],
                     "maintenance_cost_context": [
                         row["id"] for values in costs.values() for row in values
+                    ],
+                    "maintenance_quote": [
+                        row["id"] for values in quotes.values() for row in values
+                    ],
+                    "maintenance_assignment": [
+                        row["id"] for values in assignments.values() for row in values
+                    ],
+                    "maintenance_work_journal_entry": [
+                        entry_id for values in summary_journal_ids.values() for entry_id in values
                     ],
                 },
             )
@@ -1143,6 +1256,12 @@ class SQLiteMaintenanceTransaction:
                     for entity_type, item_id in [("maintenance_issue", issue_id)]
                     + [("maintenance_appointment", item["id"]) for item in appointments[issue_id]]
                     + [("maintenance_cost_context", item["id"]) for item in costs[issue_id]]
+                    + [("maintenance_quote", item["id"]) for item in quotes[issue_id]]
+                    + [("maintenance_assignment", item["id"]) for item in assignments[issue_id]]
+                    + [
+                        ("maintenance_work_journal_entry", entry_id)
+                        for entry_id in summary_journal_ids[issue_id]
+                    ]
                 ),
                 "communications": communications.get(issue_id, []),
             }

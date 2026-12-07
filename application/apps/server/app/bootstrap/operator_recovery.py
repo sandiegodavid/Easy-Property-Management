@@ -21,6 +21,7 @@ from app.modules.maintenance.domain.models import (
 from app.modules.maintenance.application.commands import command_fingerprint as issue_fingerprint
 from app.bootstrap.operator_intake_commands import intake_form_state
 from app.bootstrap.operator_inspection_commands import inspection_form_state
+from app.modules.inspections.infrastructure.context_reader import SQLiteInspectionContextReader
 from app.bootstrap.operator_identity_commands import identity_form_state
 from app.bootstrap.operator_provider_commands import provider_form_state
 from app.bootstrap.operator_ai_commands import ai_form_state
@@ -77,9 +78,18 @@ class OperatorRecoveryReferences:
         location_state = self._location_state(connection, payload)
         if location_state != "available":
             return location_state
+        return self._standalone_context_state(connection, payload)
+
+    def _standalone_context_state(self, connection, payload):
         reporter = payload.get("reporter") or {}
         if reporter.get("partyId") and self.parties.party(connection, reporter["partyId"]) is None:
             return "source_missing"
+        if payload.get("inspectionObservationId"):
+            observation = SQLiteInspectionContextReader().observation_context(
+                connection, payload["inspectionObservationId"]
+            )
+            if observation is None or observation["status"] != "finalized":
+                return "source_unavailable"
         return self._context_state(connection, payload)
 
     def _command_state(self, connection, value, payload):
@@ -115,6 +125,8 @@ class OperatorRecoveryReferences:
             return creation_fingerprint(TaskCreateCommand.from_mapping(payload))
         if form_key == "maintenance.issue.create":
             values = snake_values(payload)
+            if values.get("priority") is None:
+                values["priority"] = "normal"
             values["reporter"] = command(
                 ReporterAttribution, snake_values(values.get("reporter") or {})
             )
@@ -228,9 +240,16 @@ class OperatorRecoveryReferences:
     def _context_state(self, connection, payload):
         try:
             if payload.get("relatedEntityType") and payload.get("relatedEntityId"):
-                self.contexts.validate_link(
-                    connection, payload["relatedEntityType"], payload["relatedEntityId"]
-                )
+                if payload["relatedEntityType"] == "condition_observation":
+                    observation = SQLiteInspectionContextReader().observation_context(
+                        connection, payload["relatedEntityId"]
+                    )
+                    if observation is None or observation["status"] != "finalized":
+                        return "source_unavailable"
+                else:
+                    self.contexts.validate_link(
+                        connection, payload["relatedEntityType"], payload["relatedEntityId"]
+                    )
             for participant in payload.get("participants") or ():
                 if participant.get("partyId"):
                     self.contexts.participant_snapshot(
@@ -378,6 +397,30 @@ def command_lifecycle(binding, status):
         ("maintenance_issue", "return_to_open"): {"in_progress"},
         ("maintenance_issue", "record"): {"open", "in_progress", "resolved", "cancelled"},
         ("maintenance_issue", "correct_reporter"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "link_expense"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "archive_expense_link"): {
+            "open",
+            "in_progress",
+            "resolved",
+            "cancelled",
+        },
+        ("maintenance_issue", "create_cost"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "void_cost"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "finish_appointment"): {
+            "open",
+            "in_progress",
+            "resolved",
+            "cancelled",
+        },
+        ("maintenance_issue", "update_appointment"): {
+            "open",
+            "in_progress",
+            "resolved",
+            "cancelled",
+        },
+        ("maintenance_issue", "end_assignment"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "withdraw_quote"): {"open", "in_progress", "resolved", "cancelled"},
+        ("maintenance_issue", "decline_quote"): {"open", "in_progress", "resolved", "cancelled"},
         ("lease", "patch"): {"draft"},
         ("lease", "replace_initial_term"): {"draft"},
         ("lease", "record_operating_note"): {"executed"},
@@ -421,6 +464,7 @@ def ordinary_related_command_state(connection, binding, source_id, payload):
         "void_cost": ("cost_context", "targetId"),
         "archive_expense_link": ("expense_link", "targetId"),
         "withdraw_quote": ("quote", "targetId"),
+        "decline_quote": ("quote", "targetId"),
         "end_assignment": ("assignment", "targetId"),
         "acknowledge": ("reminder", "reminderId"),
         "dismiss": ("reminder", "reminderId"),

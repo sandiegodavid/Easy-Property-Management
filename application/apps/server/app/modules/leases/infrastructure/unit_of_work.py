@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_, select, tuple_
+from sqlalchemy import and_, case, column, exists, func, or_, select, table, tuple_
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -130,13 +130,14 @@ class SQLiteLeaseUnitOfWork:
         tenant_party_id=None,
         space_id=None,
         review_due_through=None,
+        review_due_as_of=None,
     ):
         model = LeaseModel
         review_on, review_label = lease_review_date(
             model.__table__, self.portfolio_operations.occupancy_period_relation()
         )
         filters = []
-        if review_due_through is not None:
+        if review_due_through is not None and review_due_as_of is None:
             filters.extend((model.status == "executed", review_on <= review_due_through))
         if status is not None:
             filters.append(model.status == status)
@@ -155,6 +156,33 @@ class SQLiteLeaseUnitOfWork:
         if space_id is not None:
             filters.append(model.space_id == space_id)
         with self.engine.begin() as connection:
+            if review_due_as_of is not None:
+                executed_spaces = (
+                    connection.execute(
+                        select(model.space_id).where(model.status == "executed").distinct()
+                    )
+                    .scalars()
+                    .all()
+                )
+                zones = (
+                    self.portfolio_operations.space_time_zones(connection, executed_spaces)
+                    if executed_spaces
+                    else {}
+                )
+                utc_cutoff = (
+                    review_due_as_of.astimezone(UTC).date() + timedelta(days=30)
+                ).isoformat()
+                cutoffs = {
+                    sid: (
+                        review_due_as_of.astimezone(ZoneInfo(zones.get(sid) or "UTC")).date()
+                        + timedelta(days=30)
+                    ).isoformat()
+                    for sid in executed_spaces
+                }
+                cutoff_expr = (
+                    case(cutoffs, value=model.space_id, else_=utc_cutoff) if cutoffs else utc_cutoff
+                )
+                filters.extend((model.status == "executed", review_on <= cutoff_expr))
             marker = connection.execute(
                 select(
                     func.count(),
@@ -196,6 +224,19 @@ class SQLiteLeaseUnitOfWork:
                 .limit(1)
                 .scalar_subquery()
             )
+            occupancy = self.portfolio_operations.occupancy_period_relation()
+            occupancy_ends_on = (
+                select(occupancy.c.ends_on)
+                .where(
+                    occupancy.c.source_kind == "lease",
+                    occupancy.c.source_id == model.id,
+                    occupancy.c.record_state == "valid",
+                    occupancy.c.occupancy_status == "occupied",
+                )
+                .order_by(occupancy.c.starts_on.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
             query = select(
                 model.id,
                 model.space_id,
@@ -205,6 +246,7 @@ class SQLiteLeaseUnitOfWork:
                 model.contract_ends_on,
                 model.lease_revision,
                 model.occupancy_starts_on,
+                occupancy_ends_on.label("occupancy_ends_on"),
                 primary_party.label("primary_party_id"),
                 review_on.label("review_on"),
                 review_label.label("review_label"),
@@ -288,10 +330,14 @@ class SQLiteLeaseUnitOfWork:
                 .scalars()
                 .all()
             )
-            return [
-                _view_record(session, lease, file_link_reader=self._file_link_reader)
-                for lease in leases
-            ]
+            return _lease_snapshots_batched(
+                session.connection(),
+                [
+                    Lease(**{name: getattr(row, name) for name in Lease.__dataclass_fields__})
+                    for row in leases
+                ],
+                file_link_reader=self._file_link_reader,
+            )
 
     def termination_case_view(self, case_id):
         with Session(self.engine) as session:
@@ -304,14 +350,70 @@ class SQLiteLeaseUnitOfWork:
 
     def termination_case_views(self, lease_id):
         with Session(self.engine) as session:
-            items = session.execute(
-                select(LeaseTerminationCaseModel)
-                .where(LeaseTerminationCaseModel.lease_id == lease_id)
-                .order_by(LeaseTerminationCaseModel.created_at, LeaseTerminationCaseModel.id)
-            ).scalars()
+            items = (
+                session.execute(
+                    select(LeaseTerminationCaseModel)
+                    .where(LeaseTerminationCaseModel.lease_id == lease_id)
+                    .order_by(LeaseTerminationCaseModel.created_at, LeaseTerminationCaseModel.id)
+                )
+                .scalars()
+                .all()
+            )
+            if not items:
+                return []
+            parent = session.get(LeaseModel, lease_id)
+            lease_revision = parent.lease_revision if parent is not None else 0
+            cases = [
+                LeaseTerminationCase(
+                    **{
+                        name: getattr(row, name)
+                        for name in LeaseTerminationCase.__dataclass_fields__
+                    }
+                )
+                for row in items
+            ]
+            case_ids = [case.id for case in cases]
+            connection = session.connection()
+            proposals_by_case: dict[str, list[LeaseTerminationProposal]] = {
+                cid: [] for cid in case_ids
+            }
+            for row in (
+                connection.execute(
+                    LeaseTerminationProposalModel.__table__.select()
+                    .where(LeaseTerminationProposalModel.termination_case_id.in_(case_ids))
+                    .order_by(
+                        LeaseTerminationProposalModel.termination_case_id,
+                        LeaseTerminationProposalModel.proposal_version,
+                    )
+                )
+                .mappings()
+                .all()
+            ):
+                proposal = LeaseTerminationProposal(**dict(row))
+                proposals_by_case[proposal.termination_case_id].append(proposal)
+            if self._file_link_reader is not None and hasattr(
+                self._file_link_reader, "active_entities_files_summary"
+            ):
+                files_by_case = self._file_link_reader.active_entities_files_summary(
+                    connection, "lease_termination_case", case_ids
+                )
+            elif self._file_link_reader is not None:
+                files_by_case = {
+                    cid: self._file_link_reader.active_entity_files_summary(
+                        connection, "lease_termination_case", cid
+                    )
+                    for cid in case_ids
+                }
+            else:
+                files_by_case = {cid: [] for cid in case_ids}
             return [
-                _termination_record(session, item, file_link_reader=self._file_link_reader)
-                for item in items
+                (
+                    case,
+                    proposals_by_case.get(case.id, []),
+                    files_by_case.get(case.id, []),
+                    lease_revision,
+                )
+                for case in cases
             ]
 
     def file_link_target_exists(self, connection, entity_type: str, entity_id: str) -> bool:
@@ -331,6 +433,29 @@ class SQLiteLeaseUnitOfWork:
             return {}
         with self.engine.connect() as connection:
             return self.portfolio_operations.space_time_zones(connection, space_ids)
+
+    def lease_occupancy_ends(self, lease_ids: Collection[str]) -> dict[str, str | None]:
+        if not lease_ids:
+            return {}
+        with self.engine.connect() as connection:
+            return _lease_occupancy_ends(
+                connection, self.portfolio_operations.occupancy_period_relation(), lease_ids
+            )
+
+    def finalized_inspection_report_kinds_by_lease(
+        self, lease_ids: Collection[str]
+    ) -> dict[str, set[str]]:
+        if not lease_ids:
+            return {}
+        with self.engine.connect() as connection:
+            if hasattr(self.inspection_context_reader, "finalized_report_kinds_by_lease"):
+                return self.inspection_context_reader.finalized_report_kinds_by_lease(
+                    connection, list(lease_ids)
+                )
+            return {
+                lid: self.inspection_context_reader.finalized_report_kinds(connection, lid)
+                for lid in lease_ids
+            }
 
 
 class _Transaction:
@@ -514,6 +639,13 @@ class _Transaction:
     def occupancy_periods(self, space_id):
         return self.portfolio_operations.occupancy_periods(self.connection, space_id)
 
+    def lease_occupancy_ends(self, lease_ids):
+        if not lease_ids:
+            return {}
+        return _lease_occupancy_ends(
+            self.connection, self.portfolio_operations.occupancy_period_relation(), lease_ids
+        )
+
     def finalized_inspection_report_kinds(self, lease_id):
         return self.inspection_context_reader.finalized_report_kinds(self.connection, lease_id)
 
@@ -695,11 +827,71 @@ class _Transaction:
         self.recorder.record_change(self.connection.connection.driver_connection, **change)
 
 
+_OCCUPANCY_PERIODS = table(
+    "space_occupancy_periods",
+    column("id"),
+    column("space_id"),
+    column("source_kind"),
+    column("source_id"),
+    column("record_state"),
+    column("occupancy_status"),
+    column("starts_on"),
+    column("ends_on"),
+)
+
+
+def _lease_occupancy_ends(connection, occupancy, lease_ids) -> dict[str, str | None]:
+    rows = connection.execute(
+        select(occupancy.c.source_id, occupancy.c.ends_on)
+        .where(
+            occupancy.c.source_kind == "lease",
+            occupancy.c.source_id.in_(lease_ids),
+            occupancy.c.record_state == "valid",
+            occupancy.c.occupancy_status == "occupied",
+        )
+        .order_by(occupancy.c.starts_on)
+    ).all()
+    return {source_id: ends_on for source_id, ends_on in rows}
+
+
+def _handed_off_ends_subquery(lease_table):
+    owned = _OCCUPANCY_PERIODS.alias("owned_occ")
+    successor = _OCCUPANCY_PERIODS.alias("successor_occ")
+    return (
+        select(owned.c.ends_on)
+        .where(
+            owned.c.space_id == lease_table.c.space_id,
+            owned.c.source_kind == "lease",
+            owned.c.source_id == lease_table.c.id,
+            owned.c.record_state == "valid",
+            owned.c.occupancy_status == "occupied",
+            owned.c.ends_on.is_not(None),
+            exists(
+                select(1).where(
+                    successor.c.space_id == owned.c.space_id,
+                    successor.c.source_kind == "lease",
+                    successor.c.source_id != owned.c.source_id,
+                    successor.c.record_state == "valid",
+                    successor.c.occupancy_status == "occupied",
+                    successor.c.starts_on == owned.c.ends_on,
+                )
+            ),
+        )
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
 class SQLiteLeaseRentalArchiveGuard:
     def signed_leases(self, connection, space_ids: list[str]) -> dict[str, list[str]]:
+        handed_off_end = _handed_off_ends_subquery(LeaseModel.__table__)
         rows = connection.execute(
             select(LeaseModel.space_id, LeaseModel.id)
-            .where(LeaseModel.space_id.in_(space_ids), LeaseModel.status == "executed")
+            .where(
+                LeaseModel.space_id.in_(space_ids),
+                LeaseModel.status == "executed",
+                handed_off_end.is_(None),
+            )
             .order_by(LeaseModel.contract_starts_on, LeaseModel.id)
         )
         result: dict[str, list[str]] = {}
@@ -709,49 +901,73 @@ class SQLiteLeaseRentalArchiveGuard:
 
 
 class SQLiteLeaseParticipationGuard:
-    def __init__(self, space_time_zones=None) -> None:
-        self._space_time_zones = space_time_zones
+    def __init__(self, rental_labels=None) -> None:
+        self._rental_labels = rental_labels
 
-    def has_open_participation(self, connection, party_id, today=None):
-        if today is not None:
-            query = (
-                select(LeaseParticipantModel.id)
-                .join(LeaseModel, LeaseModel.id == LeaseParticipantModel.lease_id)
-                .where(
-                    LeaseParticipantModel.tenant_party_id == party_id,
-                    LeaseModel.status == "executed",
-                    (
-                        LeaseParticipantModel.ends_on.is_(None)
-                        | (LeaseParticipantModel.ends_on > today)
-                    ),
-                )
-                .limit(1)
-            )
-            return connection.execute(query).first() is not None
+    def open_participation(self, connection, party_id):
+        handed_off_end = _handed_off_ends_subquery(LeaseModel.__table__)
         rows = connection.execute(
-            select(LeaseParticipantModel.ends_on, LeaseModel.space_id)
+            select(
+                LeaseParticipantModel.id,
+                LeaseParticipantModel.lease_id,
+                LeaseParticipantModel.starts_on,
+                LeaseParticipantModel.ends_on,
+                LeaseModel.space_id,
+                handed_off_end.label("handed_off_ends_on"),
+            )
             .join(LeaseModel, LeaseModel.id == LeaseParticipantModel.lease_id)
             .where(
                 LeaseParticipantModel.tenant_party_id == party_id,
                 LeaseModel.status == "executed",
             )
+            .order_by(LeaseParticipantModel.starts_on, LeaseParticipantModel.id)
         ).all()
         if not rows:
-            return False
-        if any(ends_on is None for ends_on, _ in rows):
-            return True
-        zones = (
-            self._space_time_zones(connection, {space_id for _, space_id in rows})
-            if self._space_time_zones is not None
-            else {}
-        )
-        return any(
-            ends_on
-            > datetime.now(ZoneInfo(zones[space_id]) if space_id in zones else UTC)
+            return []
+        space_ids = {row.space_id for row in rows}
+        labels = self._rental_labels(connection, space_ids) if self._rental_labels else {}
+        now = datetime.now(UTC)
+        today_by_space = {
+            space_id: now.astimezone(
+                ZoneInfo(labels[space_id].time_zone)
+                if space_id in labels and labels[space_id].time_zone
+                else UTC
+            )
             .date()
             .isoformat()
-            for ends_on, space_id in rows
-        )
+            for space_id in space_ids
+        }
+        result = []
+        for row in rows:
+            effective_end = row.ends_on
+            if row.handed_off_ends_on is not None:
+                effective_end = (
+                    min(effective_end, row.handed_off_ends_on)
+                    if effective_end is not None
+                    else row.handed_off_ends_on
+                )
+            if effective_end is None or effective_end > today_by_space[row.space_id]:
+                result.append(
+                    {
+                        "participantId": row.id,
+                        "leaseId": row.lease_id,
+                        "startsOn": row.starts_on,
+                        **(
+                            {
+                                "propertyName": labels[row.space_id].property_name,
+                                "rentalName": labels[row.space_id].rental_name,
+                            }
+                            if row.space_id in labels
+                            else {}
+                        ),
+                        "status": (
+                            "scheduled"
+                            if row.starts_on > today_by_space[row.space_id]
+                            else "current"
+                        ),
+                    }
+                )
+        return result
 
 
 def _mapped(connection, model, record_id, domain):
@@ -794,6 +1010,64 @@ def _attach_recurring_charges(connection, terms: list[LeaseTerm]) -> list[LeaseT
         data["prorate"] = bool(data["prorate"])
         grouped[data["lease_term_id"]].append(LeaseTermRecurringCharge(**data))
     return [replace(term, recurring_charges=tuple(grouped.get(term.id, ()))) for term in terms]
+
+
+def _lease_snapshots_batched(connection, leases: list[Lease], *, file_link_reader=None):
+    if not leases:
+        return []
+    lease_ids = [lease.id for lease in leases]
+    all_terms = _attach_recurring_charges(
+        connection,
+        _mapped_many(
+            connection,
+            LeaseTermModel,
+            LeaseTerm,
+            LeaseTermModel.lease_id.in_(lease_ids),
+            LeaseTermModel.effective_on,
+        ),
+    )
+    terms_by_lease: dict[str, list[LeaseTerm]] = {lid: [] for lid in lease_ids}
+    for term in all_terms:
+        terms_by_lease[term.lease_id].append(term)
+    participants_by_lease: dict[str, list[LeaseParticipant]] = {lid: [] for lid in lease_ids}
+    for participant in _mapped_many(
+        connection,
+        LeaseParticipantModel,
+        LeaseParticipant,
+        LeaseParticipantModel.lease_id.in_(lease_ids),
+        LeaseParticipantModel.created_at,
+    ):
+        participants_by_lease[participant.lease_id].append(participant)
+    renewals_by_lease: dict[str, list[LeaseRenewalOption]] = {lid: [] for lid in lease_ids}
+    for renewal in _mapped_many(
+        connection,
+        LeaseRenewalOptionModel,
+        LeaseRenewalOption,
+        LeaseRenewalOptionModel.lease_id.in_(lease_ids),
+        LeaseRenewalOptionModel.created_at,
+    ):
+        renewals_by_lease[renewal.lease_id].append(renewal)
+    if file_link_reader is not None and hasattr(file_link_reader, "active_entities_files_summary"):
+        files_by_lease = file_link_reader.active_entities_files_summary(
+            connection, "lease", lease_ids
+        )
+    elif file_link_reader is not None:
+        files_by_lease = {
+            lid: file_link_reader.active_entity_files_summary(connection, "lease", lid)
+            for lid in lease_ids
+        }
+    else:
+        files_by_lease = {lid: [] for lid in lease_ids}
+    return [
+        (
+            lease,
+            terms_by_lease[lease.id],
+            participants_by_lease[lease.id],
+            renewals_by_lease[lease.id],
+            files_by_lease.get(lease.id, []),
+        )
+        for lease in leases
+    ]
 
 
 def _lease_snapshot(connection, lease: Lease, *, file_link_reader=None):

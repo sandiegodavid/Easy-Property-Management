@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
-import { ParentBackLink } from "../shared/home-navigation";
+import { formatDate } from "../shared/presentation";
+import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
-import { record, scalar, workflows, type RequestSchema } from "@epm/contracts/workflows";
+import { record, workflows, type RequestSchema } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader } from "./command";
 import { Fields, type Choices } from "./fields";
@@ -12,6 +13,7 @@ import { OwnerContactFields } from "./owner-contact-fields";
 import { useSaveCompletion } from "./saved-command";
 import { readResult } from "./reads";
 import { ContactList, IdentityDetail } from "./identity-detail";
+import { tenantNameWarning } from "./tenant-create";
 import { TenantDirectory } from "./tenant-directory";
 
 export function TenantCreateFields({
@@ -182,6 +184,19 @@ export function IdentityWorkspace() {
       return readResult(response);
     },
   });
+  const archiveReadiness = useQuery({
+    queryKey: scope.key("tenant-archive-readiness", sourceId),
+    enabled: !!sourceId && definition?.formKey === "tenant.archive",
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/tenants/{party_id}/archive-readiness", {
+          signal,
+          params: { path: { party_id: sourceId! } },
+        }),
+      ),
+  });
+  const archiveBlockers = archiveReadiness.data?.leaseParticipation ?? [];
   if (definition && !/^(party|tenant)\./.test(definition.formKey))
     return <p role="alert">Unsupported identity workflow.</p>;
   if (sourceId && party.isPending) return <p role="status">Loading identity…</p>;
@@ -344,9 +359,40 @@ export function IdentityWorkspace() {
             {archivingTenant && (
               <div className="space-archive-notice">
                 <p>
-                  Archiving hides this tenant from active tenant searches while preserving their
-                  leases, payments, and communication history.
+                  Archiving removes the tenant role from active tenant searches. The shared
+                  identity, leases, payments, and communication history remain available.
                 </p>
+                {archiveReadiness.isPending && <p role="status">Checking lease participation…</p>}
+                {archiveReadiness.isError && (
+                  <p role="alert">
+                    Could not check lease participation.{" "}
+                    <button type="button" onClick={() => void archiveReadiness.refetch()}>
+                      Retry lease check
+                    </button>
+                  </p>
+                )}
+                {archiveBlockers.length > 0 && (
+                  <>
+                    <p>
+                      This tenant has current or scheduled lease participation. Review it before
+                      archiving.
+                    </p>
+                    <ul>
+                      {archiveBlockers.map((item) => (
+                        <li key={item.participantId}>
+                          {item.status === "current" ? "Current" : "Scheduled"} participation from{" "}
+                          {formatDate(item.startsOn)}{" "}
+                          {[item.propertyName, item.rentalName].filter(Boolean).join(" · ")}{" "}
+                          <Link
+                            to={`/leases/${item.leaseId}#lease-participant-${item.participantId}`}
+                          >
+                            View lease participation
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               </div>
             )}
             {restoringTenant && (
@@ -363,6 +409,16 @@ export function IdentityWorkspace() {
           onSaved={onSaved}
           definition={commandDefinition}
           submitLabel={makingPrimary ? "Make primary" : undefined}
+          submitBlockedReason={
+            archivingTenant
+              ? () =>
+                  archiveReadiness.isFetching || !archiveReadiness.isSuccess
+                    ? "Check lease participation before archiving."
+                    : archiveBlockers.length
+                      ? "Review current or scheduled lease participation before archiving."
+                      : undefined
+              : undefined
+          }
           sourceId={target}
           childId={child}
           revision={revision}
@@ -397,25 +453,9 @@ export function IdentityWorkspace() {
               ? async (values) => {
                   const idProblem = officialIdProblem(values.officialIds);
                   if (idProblem) throw new Error(idProblem);
-                  const name = scalar(values.displayName, "").trim();
-                  if (!name || values.confirmedNewParty === true) {
-                    setDuplicateWarning(undefined);
-                    return;
-                  }
-                  const matches = readResult(
-                    await api.GET("/api/parties/selection", {
-                      params: { query: { search: name, limit: 5 } },
-                    }),
-                  );
-                  const exact = matches.items.find(
-                    (item) => item.displayName.trim().toLowerCase() === name.toLowerCase(),
-                  );
-                  if (exact) {
-                    const message = `An existing contact named "${exact.displayName}" already exists. Confirm below if you want to create a separate tenant.`;
-                    setDuplicateWarning(message);
-                    throw new Error(message);
-                  }
-                  setDuplicateWarning(undefined);
+                  const warning = await tenantNameWarning(values);
+                  setDuplicateWarning(warning);
+                  if (warning) throw new Error(warning);
                 }
               : definition.formKey === "tenant.profile.patch"
                 ? (values) => {

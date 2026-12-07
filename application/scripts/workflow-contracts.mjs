@@ -134,6 +134,7 @@ export const workflowDefinitions = [
     ["cost.void", "Void cost context", "cost-contexts", "context_id", "void"],
     ["expense.archive", "Archive expense association", "expense-links", "link_id", "archive"],
     ["quote.withdraw", "Withdraw quote", "quotes", "quote_id", "withdraw"],
+    ["quote.decline", "Decline quote", "quotes", "quote_id", "decline"],
     ["assignment.end", "End provider assignment", "assignments", "assignment_id", "end"],
   ].map(([key, title, segment, parameter, action]) => [
     `maintenance.${key}`,
@@ -177,6 +178,40 @@ export const workflowDefinitions = [
     "Synchronize rent schedule",
     "post",
     "/api/leases/{lease_id}/rent-expectations/synchronize",
+    "lease",
+  ],
+  [
+    "finance.rent_adjustment.create",
+    "Record rent adjustment",
+    "post",
+    "/api/rent-expectations/{expectation_id}/adjustments",
+    "lease",
+    null,
+    "expectationId",
+  ],
+  [
+    "finance.rent_adjustment.void",
+    "Void rent adjustment",
+    "post",
+    "/api/rent-adjustments/{adjustment_id}/void",
+    "lease",
+    null,
+    "adjustmentId",
+  ],
+  [
+    "finance.rent_receipt.return_nsf",
+    "Record bank return",
+    "post",
+    "/api/rent-receipts/{receipt_id}/return-nsf",
+    "lease",
+    null,
+    "receiptId",
+  ],
+  [
+    "finance.rent_credit.apply",
+    "Apply tenant credit",
+    "post",
+    "/api/leases/{lease_id}/rent-credits/apply",
     "lease",
   ],
   [
@@ -1089,7 +1124,7 @@ export function workflowContracts(openapi) {
           if (definition.formKey === "lease.renewal.update")
             definition.schema.properties = Object.fromEntries(
               Object.entries(definition.schema.properties).filter(
-                ([key]) => !["status", "decidedOn"].includes(key),
+                ([key]) => !["status", "decidedOn", "correctDecision"].includes(key),
               ),
             );
           if (definition.formKey === "lease.renewal.decide") {
@@ -1098,6 +1133,7 @@ export function workflowContracts(openapi) {
                 [
                   "status",
                   "decidedOn",
+                  "correctDecision",
                   "notes",
                   "expectedLeaseRevision",
                   "idempotencyKey",

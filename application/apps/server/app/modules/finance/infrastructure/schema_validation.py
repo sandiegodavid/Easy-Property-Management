@@ -39,6 +39,7 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositRefundModel,
     SecurityDepositSettlementModel,
     SecurityDepositSettlementReceiptModel,
+    SecurityDepositTransferModel,
 )
 from app.modules.finance.infrastructure.command_models import (
     FinanceCommandOperationModel,
@@ -74,6 +75,7 @@ MODELS = (
     SecurityDepositDeductionSourceModel,
     SecurityDepositCreditModel,
     SecurityDepositRefundModel,
+    SecurityDepositTransferModel,
     LateFeePolicyVersionModel,
     LateFeeAssessmentModel,
     LateFeeWaiverModel,
@@ -383,7 +385,7 @@ def validate_finance_data(connection):
                     SELECT SUM(deduction.amount_minor) FROM security_deposit_deductions deduction
                     WHERE deduction.settlement_id = settlement.id
                 ), 0)
-                OR settlement.refund_due_minor != settlement.receipt_total_minor + settlement.credit_total_minor - settlement.deduction_total_minor
+                OR settlement.refund_due_minor - settlement.tenant_owes_minor != settlement.receipt_total_minor + settlement.credit_total_minor - settlement.deduction_total_minor
             ) LIMIT 1""",
         """SELECT 1 FROM security_deposit_settlements settlement
             WHERE settlement.status = 'completed' AND settlement.refund_due_minor != COALESCE((
@@ -395,6 +397,7 @@ def validate_finance_data(connection):
                OR (source.source_kind = 'expense' AND NOT EXISTS (SELECT 1 FROM expenses target WHERE target.id = source.source_id))
                OR (source.source_kind = 'inspection_comparison' AND NOT EXISTS (SELECT 1 FROM condition_comparisons target WHERE target.id = source.source_id))
                OR (source.source_kind = 'inspection_observation' AND NOT EXISTS (SELECT 1 FROM condition_observations target WHERE target.id = source.source_id))
+               OR (source.source_kind = 'late_fee_assessment' AND NOT EXISTS (SELECT 1 FROM late_fee_assessments target WHERE target.id = source.source_id))
             LIMIT 1""",
         """SELECT 1
             FROM security_deposit_deductions deduction
@@ -426,6 +429,10 @@ def validate_finance_data(connection):
                         JOIN condition_reports pre_report ON pre_report.id = comparison.pre_report_id
                         JOIN condition_reports post_report ON post_report.id = comparison.post_report_id
                         WHERE comparison.id = source.source_id AND comparison.lease_id = account.lease_id
+                    )) OR
+                    (source.source_kind = 'late_fee_assessment' AND EXISTS (
+                        SELECT 1 FROM late_fee_assessments assessment
+                        WHERE assessment.id = source.source_id AND assessment.lease_id = account.lease_id
                     ))
                 )
               )
@@ -443,8 +450,8 @@ def validate_finance_data(connection):
             JOIN security_deposit_deductions deduction ON deduction.id = source.deduction_id
             JOIN security_deposit_settlements settlement ON settlement.id = deduction.settlement_id
             WHERE settlement.approved_at IS NOT NULL
-              AND ((source.source_kind = 'rent_expectation' AND source.outstanding_amount_minor IS NULL)
-                OR (source.source_kind != 'rent_expectation' AND source.outstanding_amount_minor IS NOT NULL))
+              AND ((source.source_kind IN ('rent_expectation', 'late_fee_assessment') AND source.outstanding_amount_minor IS NULL)
+                OR (source.source_kind NOT IN ('rent_expectation', 'late_fee_assessment') AND source.outstanding_amount_minor IS NOT NULL))
             LIMIT 1""",
         """SELECT 1
             FROM security_deposit_deduction_sources source

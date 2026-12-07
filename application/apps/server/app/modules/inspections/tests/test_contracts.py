@@ -55,6 +55,9 @@ class _Transaction:
     def lease(self, item_id):
         return self.lease_data if item_id == "lease" else None
 
+    def space_time_zone(self, space_id):
+        return "America/Los_Angeles"
+
     def termination_accepted(self, lease_id):
         return False
 
@@ -227,7 +230,7 @@ class InspectionContractTests(unittest.TestCase):
             "create",
             "lease",
             report_kind="pre_move_in",
-            walkthrough_on="2099-01-01",
+            walkthrough_on="2000-01-01",
             conducted_by="Operator",
             areas=checklist,
         )
@@ -237,7 +240,7 @@ class InspectionContractTests(unittest.TestCase):
                 "create",
                 "lease",
                 report_kind="pre_move_in",
-                walkthrough_on="2099-01-01",
+                walkthrough_on="2000-01-01",
                 conducted_by="Operator",
                 areas=checklist,
             )
@@ -248,7 +251,7 @@ class InspectionContractTests(unittest.TestCase):
                 "create",
                 "lease",
                 report_kind="pre_move_in",
-                walkthrough_on="2099-01-01",
+                walkthrough_on="2000-01-01",
                 conducted_by="Operator",
                 areas=checklist,
             )

@@ -108,7 +108,7 @@ class RentExpectationAdjustmentModel(LocalBase):
     __table_args__ = (
         CheckConstraint("adjustment_kind IN ('credit', 'charge')"),
         CheckConstraint(
-            "category IN ('concession', 'repair_credit', 'habitability_credit', 'utility_pass_through', 'nsf_fee', 'other')"
+            "category IN ('concession', 'repair_credit', 'habitability_credit', 'utility_pass_through', 'nsf_fee', 'deposit_applied', 'other')"
         ),
         CheckConstraint("typeof(amount_minor) = 'integer' AND amount_minor > 0"),
         CheckConstraint("length(trim(reason)) BETWEEN 1 AND 500"),
@@ -496,6 +496,8 @@ class SecurityDepositReceiptModel(LocalBase):
     )
     voided_at: Mapped[str | None] = mapped_column(String)
     void_reason: Mapped[str | None] = mapped_column(String)
+    reversal_kind: Mapped[str | None] = mapped_column(String)
+    returned_on: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("length(request_fingerprint) = 64"),
@@ -517,7 +519,7 @@ class SecurityDepositReceiptModel(LocalBase):
         CheckConstraint("notes IS NULL OR length(trim(notes)) BETWEEN 1 AND 4000"),
         CheckConstraint("replaces_receipt_id IS NULL OR replaces_receipt_id != id"),
         CheckConstraint(
-            "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000)"
+            "(voided_at IS NULL AND void_reason IS NULL AND reversal_kind IS NULL AND returned_on IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000 AND ((reversal_kind IS NULL AND returned_on IS NULL) OR (reversal_kind = 'void' AND returned_on IS NULL) OR (reversal_kind = 'nsf_return' AND returned_on IS NOT NULL AND returned_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND returned_on >= '1900-01-01' AND date(returned_on, '+0 days') = returned_on)))"
         ),
         Index("security_deposit_receipts_account_date", "account_id", "received_on", "id"),
         Index(
@@ -554,6 +556,16 @@ class SecurityDepositSettlementModel(LocalBase):
     credit_total_minor: Mapped[int | None] = mapped_column(Integer)
     deduction_total_minor: Mapped[int | None] = mapped_column(Integer)
     refund_due_minor: Mapped[int | None] = mapped_column(Integer)
+    tenant_owes_minor: Mapped[int | None] = mapped_column(Integer)
+    deficiency_acknowledged: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    forwarding_address: Mapped[str | None] = mapped_column(String)
+    notice_sent_on: Mapped[str | None] = mapped_column(String)
+    notice_delivery_method: Mapped[str | None] = mapped_column(String)
+    notice_reference: Mapped[str | None] = mapped_column(String)
+    dispute_status: Mapped[str] = mapped_column(String, nullable=False, default="none")
+    dispute_recorded_on: Mapped[str | None] = mapped_column(String)
+    dispute_notes: Mapped[str | None] = mapped_column(String)
+    dispute_resolved_on: Mapped[str | None] = mapped_column(String)
     replaces_settlement_id: Mapped[str | None] = mapped_column(
         ForeignKey("security_deposit_settlements.id"), unique=True
     )
@@ -572,11 +584,32 @@ class SecurityDepositSettlementModel(LocalBase):
             "legal_rule_reference IS NULL OR length(trim(legal_rule_reference)) BETWEEN 1 AND 500"
         ),
         CheckConstraint("review_notes IS NULL OR length(trim(review_notes)) BETWEEN 1 AND 4000"),
+        CheckConstraint("deficiency_acknowledged IN (0, 1)"),
         CheckConstraint(
-            "(status = 'draft' AND receipt_total_minor IS NULL AND credit_total_minor IS NULL AND deduction_total_minor IS NULL AND refund_due_minor IS NULL AND approved_at IS NULL AND completed_at IS NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'approved' AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL AND approved_at IS NOT NULL AND completed_at IS NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'completed' AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL AND approved_at IS NOT NULL AND completed_at IS NOT NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'voided' AND voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000 AND ((approved_at IS NULL AND completed_at IS NULL AND receipt_total_minor IS NULL AND credit_total_minor IS NULL AND deduction_total_minor IS NULL AND refund_due_minor IS NULL) OR (approved_at IS NOT NULL AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL)))"
+            "forwarding_address IS NULL OR length(trim(forwarding_address)) BETWEEN 1 AND 500"
         ),
         CheckConstraint(
-            "receipt_total_minor IS NULL OR (typeof(receipt_total_minor) = 'integer' AND typeof(credit_total_minor) = 'integer' AND typeof(deduction_total_minor) = 'integer' AND typeof(refund_due_minor) = 'integer' AND receipt_total_minor BETWEEN 0 AND 9999999999 AND credit_total_minor BETWEEN 0 AND 9999999999 AND deduction_total_minor BETWEEN 0 AND 9999999999 AND refund_due_minor = receipt_total_minor + credit_total_minor - deduction_total_minor AND refund_due_minor BETWEEN 0 AND 9999999999)"
+            "notice_sent_on IS NULL OR (notice_sent_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND notice_sent_on >= '1900-01-01' AND date(notice_sent_on, '+0 days') = notice_sent_on)"
+        ),
+        CheckConstraint(
+            "notice_delivery_method IS NULL OR notice_delivery_method IN ('mail', 'certified_mail', 'email', 'hand_delivered', 'portal', 'other')"
+        ),
+        CheckConstraint(
+            "notice_reference IS NULL OR length(trim(notice_reference)) BETWEEN 1 AND 200"
+        ),
+        CheckConstraint("dispute_status IN ('none', 'open', 'resolved')"),
+        CheckConstraint(
+            "dispute_recorded_on IS NULL OR (dispute_recorded_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND dispute_recorded_on >= '1900-01-01' AND date(dispute_recorded_on, '+0 days') = dispute_recorded_on)"
+        ),
+        CheckConstraint("dispute_notes IS NULL OR length(trim(dispute_notes)) BETWEEN 1 AND 2000"),
+        CheckConstraint(
+            "dispute_resolved_on IS NULL OR (dispute_resolved_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND dispute_resolved_on >= '1900-01-01' AND date(dispute_resolved_on, '+0 days') = dispute_resolved_on)"
+        ),
+        CheckConstraint(
+            "(status = 'draft' AND receipt_total_minor IS NULL AND credit_total_minor IS NULL AND deduction_total_minor IS NULL AND refund_due_minor IS NULL AND tenant_owes_minor IS NULL AND approved_at IS NULL AND completed_at IS NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'approved' AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL AND tenant_owes_minor IS NOT NULL AND approved_at IS NOT NULL AND completed_at IS NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'completed' AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL AND tenant_owes_minor IS NOT NULL AND approved_at IS NOT NULL AND completed_at IS NOT NULL AND voided_at IS NULL AND void_reason IS NULL) OR (status = 'voided' AND voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000 AND ((approved_at IS NULL AND completed_at IS NULL AND receipt_total_minor IS NULL AND credit_total_minor IS NULL AND deduction_total_minor IS NULL AND refund_due_minor IS NULL AND tenant_owes_minor IS NULL) OR (approved_at IS NOT NULL AND receipt_total_minor IS NOT NULL AND credit_total_minor IS NOT NULL AND deduction_total_minor IS NOT NULL AND refund_due_minor IS NOT NULL AND tenant_owes_minor IS NOT NULL)))"
+        ),
+        CheckConstraint(
+            "receipt_total_minor IS NULL OR (typeof(receipt_total_minor) = 'integer' AND typeof(credit_total_minor) = 'integer' AND typeof(deduction_total_minor) = 'integer' AND typeof(refund_due_minor) = 'integer' AND typeof(tenant_owes_minor) = 'integer' AND receipt_total_minor BETWEEN 0 AND 9999999999 AND credit_total_minor BETWEEN 0 AND 9999999999 AND deduction_total_minor BETWEEN 0 AND 9999999999 AND refund_due_minor BETWEEN 0 AND 9999999999 AND tenant_owes_minor BETWEEN 0 AND 9999999999 AND (refund_due_minor = 0 OR tenant_owes_minor = 0) AND refund_due_minor - tenant_owes_minor = receipt_total_minor + credit_total_minor - deduction_total_minor)"
         ),
         Index(
             "security_deposit_settlements_one_current",
@@ -639,16 +672,29 @@ class SecurityDepositDeductionSourceModel(LocalBase):
     historical_confirmed: Mapped[bool] = mapped_column(Integer, nullable=False)
     historical_reason: Mapped[str | None] = mapped_column(String)
     duplicate_use_confirmed: Mapped[bool] = mapped_column(Integer, nullable=False)
+    apply_to_ledger: Mapped[bool] = mapped_column(Integer, nullable=False, default=0)
+    application_status: Mapped[str] = mapped_column(
+        String, nullable=False, default="not_applicable"
+    )
+    applied_rent_adjustment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("rent_expectation_adjustments.id")
+    )
+    applied_late_fee_receipt_id: Mapped[str | None] = mapped_column(
+        ForeignKey("late_fee_receipts.id")
+    )
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint(
-            "source_kind IN ('inspection_comparison', 'inspection_observation', 'rent_expectation', 'expense')"
+            "source_kind IN ('inspection_comparison', 'inspection_observation', 'rent_expectation', 'expense', 'late_fee_assessment')"
         ),
         CheckConstraint("length(trim(source_summary)) BETWEEN 1 AND 4000"),
         CheckConstraint(
             "outstanding_amount_minor IS NULL OR (typeof(outstanding_amount_minor) = 'integer' AND outstanding_amount_minor >= 0)"
         ),
-        CheckConstraint("historical_confirmed IN (0, 1) AND duplicate_use_confirmed IN (0, 1)"),
+        CheckConstraint(
+            "historical_confirmed IN (0, 1) AND duplicate_use_confirmed IN (0, 1) AND apply_to_ledger IN (0, 1)"
+        ),
+        CheckConstraint("application_status IN ('not_applicable', 'applied', 'reversed')"),
         CheckConstraint(
             "(historical_confirmed = 0 AND historical_reason IS NULL) OR (historical_confirmed = 1 AND historical_reason IS NOT NULL AND length(trim(historical_reason)) BETWEEN 1 AND 1000)"
         ),
@@ -720,6 +766,9 @@ class SecurityDepositRefundModel(LocalBase):
     )
     voided_at: Mapped[str | None] = mapped_column(String)
     void_reason: Mapped[str | None] = mapped_column(String)
+    delivery_status: Mapped[str] = mapped_column(String, nullable=False, default="issued")
+    delivery_status_updated_on: Mapped[str | None] = mapped_column(String)
+    delivery_status_notes: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("length(request_fingerprint) = 64"),
@@ -740,10 +789,57 @@ class SecurityDepositRefundModel(LocalBase):
         CheckConstraint(
             "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000)"
         ),
+        CheckConstraint(
+            "delivery_status IN ('issued', 'cleared', 'returned_unclaimed', 'escheated')"
+        ),
+        CheckConstraint(
+            "delivery_status_updated_on IS NULL OR (delivery_status_updated_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND delivery_status_updated_on >= '1900-01-01' AND date(delivery_status_updated_on, '+0 days') = delivery_status_updated_on)"
+        ),
+        CheckConstraint(
+            "delivery_status_notes IS NULL OR length(trim(delivery_status_notes)) BETWEEN 1 AND 1000"
+        ),
         Index("security_deposit_refunds_account_paid", "account_id", "paid_on", "id"),
         Index(
             "security_deposit_refunds_lifecycle_paid", "voided_at", "paid_on", "account_id", "id"
         ),
+    )
+
+
+class SecurityDepositTransferModel(LocalBase):
+    __tablename__ = "security_deposit_transfers"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    from_account_id: Mapped[str] = mapped_column(
+        ForeignKey("security_deposit_accounts.id"), nullable=False
+    )
+    to_account_id: Mapped[str] = mapped_column(
+        ForeignKey("security_deposit_accounts.id"), nullable=False
+    )
+    from_lease_id: Mapped[str] = mapped_column(ForeignKey("leases.id"), nullable=False)
+    to_lease_id: Mapped[str] = mapped_column(ForeignKey("leases.id"), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency_code: Mapped[str] = mapped_column(String, nullable=False)
+    transferred_on: Mapped[str] = mapped_column(String, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String)
+    voided_at: Mapped[str | None] = mapped_column(String)
+    void_reason: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)
+    __table_args__ = (
+        CheckConstraint("from_account_id != to_account_id"),
+        CheckConstraint("from_lease_id != to_lease_id"),
+        CheckConstraint(
+            "typeof(amount_minor) = 'integer' AND amount_minor BETWEEN 1 AND 9999999999"
+        ),
+        CheckConstraint("currency_code = 'USD'"),
+        CheckConstraint(
+            "transferred_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND transferred_on >= '1900-01-01' AND date(transferred_on, '+0 days') = transferred_on"
+        ),
+        CheckConstraint("notes IS NULL OR length(trim(notes)) BETWEEN 1 AND 1000"),
+        CheckConstraint(
+            "(voided_at IS NULL AND void_reason IS NULL) OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) BETWEEN 1 AND 1000)"
+        ),
+        Index("security_deposit_transfers_from", "from_account_id", "transferred_on"),
+        Index("security_deposit_transfers_to", "to_account_id", "transferred_on"),
     )
 
 

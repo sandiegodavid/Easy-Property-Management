@@ -1,3 +1,4 @@
+import { useRelatedRecordMeta } from "./task-related-record";
 import { ZonedDateTimeInput } from "../shared/zoned-date-time";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -100,7 +101,7 @@ async function source(
       for (const key of ["appointments", "quotes", "assignments", "costContexts", "expenseLinks"])
         result.children.push(...workChildren(result.value, key));
       result.choices.quoteId = workChildren(result.value, "quotes")
-        .filter((item) => !item.withdrawnAt)
+        .filter((item) => !item.withdrawnAt && !item.declinedAt)
         .map((item) => ({
           id: scalar(item.id),
           label: `${scalar(item.providerDisplayNameSnapshot)} · ${scalar(item.label)}`,
@@ -113,7 +114,7 @@ async function source(
         .filter((item) => !item.endedAt)
         .map((item) => ({ id: scalar(item.id), label: scalar(item.providerDisplayNameSnapshot) }));
       result.choices.replacesQuoteId = workChildren(result.value, "quotes")
-        .filter((item) => !!item.withdrawnAt)
+        .filter((item) => !!item.withdrawnAt || !!item.declinedAt)
         .map((item) => ({
           id: scalar(item.id),
           label: `${scalar(item.providerDisplayNameSnapshot)} · ${scalar(item.label)}`,
@@ -266,9 +267,12 @@ export function WorkCommand() {
   const reminderId = child ?? scalar(saved.data?.payload.reminderId);
   const providerChoices = useQuery({
     queryKey: scope.key("maintenance-provider-choices"),
-    enabled: ["maintenance.quote.create", "maintenance.assignment.create"].includes(
-      definition?.formKey ?? "",
-    ),
+    enabled: [
+      "maintenance.quote.create",
+      "maintenance.assignment.create",
+      "maintenance.appointment.create",
+      "maintenance.appointment.update",
+    ].includes(definition?.formKey ?? ""),
     retry: false,
     queryFn: async ({ signal }) => {
       const page = readResult(
@@ -289,6 +293,12 @@ export function WorkCommand() {
       }));
     },
   });
+  const observationSource =
+    params.get("observation") ??
+    (params.get("relatedEntityType") === "condition_observation"
+      ? params.get("relatedEntityId")
+      : null);
+  const inspectionSource = useRelatedRecordMeta("condition_observation", observationSource ?? "");
   const loaded = useQuery({
     queryKey: scope.key(
       "work-command-source",
@@ -300,6 +310,8 @@ export function WorkCommand() {
       params.get("ownerId"),
     ),
     enabled: !!definition,
+    staleTime: 0,
+    gcTime: 0,
     queryFn: ({ signal }) =>
       source(
         definition!,
@@ -317,7 +329,21 @@ export function WorkCommand() {
     )
   )
     return <p role="alert">Unknown work command.</p>;
-  if (loaded.isPending) return <p role="status">Loading command context…</p>;
+  if (
+    loaded.isPending ||
+    (!completed && loaded.isFetching && !loaded.isFetchedAfterMount) ||
+    (observationSource && inspectionSource.isPending)
+  )
+    return <p role="status">Loading command context…</p>;
+  if (observationSource && inspectionSource.isError)
+    return (
+      <p role="alert">
+        The inspection observation is unavailable.{" "}
+        <button type="button" onClick={() => void inspectionSource.refetch()}>
+          Retry inspection
+        </button>
+      </p>
+    );
   if (priorConcern.isEnabled && priorConcern.isPending)
     return <p role="status">Loading retained concern context…</p>;
 
@@ -401,6 +427,12 @@ export function WorkCommand() {
     initial = {
       priority: "normal",
       isAllDay: false,
+      ...(!resume && inspectionSource.data
+        ? {
+            title: `Follow up on ${inspectionSource.data.observationName}`.slice(0, 240),
+            relatedLabel: inspectionSource.data.label.slice(0, 255),
+          }
+        : {}),
       ...(!resume && params.get("relatedEntityType")
         ? { relatedEntityType: params.get("relatedEntityType") }
         : {}),
@@ -417,9 +449,16 @@ export function WorkCommand() {
     initial = {
       priority: "normal",
       reporter: { role: "manager", subjectKind: "local_operator" },
-      ...(inspectionProperty
-        ? { propertyId: inspectionProperty.id, spaceId: inspectionSpace }
-        : {}),
+      ...(!resume && inspectionSource.data
+        ? {
+            propertyId: inspectionSource.data.propertyId,
+            spaceId: inspectionSource.data.spaceId,
+            inspectionObservationId: observationSource,
+            summary: `Inspection: ${inspectionSource.data.observationName}`.slice(0, 240),
+          }
+        : inspectionProperty
+          ? { propertyId: inspectionProperty.id, spaceId: inspectionSpace }
+          : {}),
     };
   }
   if (definition.formKey === "owner_concern.create") {
@@ -531,20 +570,40 @@ export function WorkCommand() {
       }
     }
   }
-  if (definition.formKey === "maintenance.cost.create" && params.has("replacesCostContextId")) {
-    const previous = context.children.find(
-      (item) => item.id === params.get("replacesCostContextId"),
-    );
-    if (!previous?.voidedAt)
-      return <p role="alert">Select a voided cost context from this issue.</p>;
-    for (const key of ["contextKind", "label", "observedOn", "sourceNote"])
-      initial[key] = previous[key] ?? undefined;
-    initial.replacesCostContextId = previous.id;
+  if (definition.formKey === "maintenance.cost.create") {
+    if (!resume) {
+      const tz = scalar(record(context.value.property).timeZone, "") || undefined;
+      try {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: tz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        }).formatToParts(new Date());
+        initial.observedOn = ["year", "month", "day"]
+          .map((part) => parts.find((item) => item.type === part)?.value)
+          .join("-");
+      } catch {
+        initial.observedOn = new Date().toISOString().slice(0, 10);
+      }
+    }
+    if (params.has("replacesCostContextId")) {
+      const previous = context.children.find(
+        (item) => item.id === params.get("replacesCostContextId"),
+      );
+      if (!previous?.voidedAt)
+        return <p role="alert">Select a voided cost context from this issue.</p>;
+      for (const key of ["contextKind", "label", "observedOn", "sourceNote"])
+        initial[key] = previous[key] ?? undefined;
+      initial.replacesCostContextId = previous.id;
+    }
   }
   if (definition.formKey === "maintenance.quote.create" && params.has("replacesQuoteId")) {
     const previous = context.children.find((item) => item.id === params.get("replacesQuoteId"));
-    if (!previous?.withdrawnAt)
-      return <p role="alert">Select a withdrawn quote from this issue for replacement.</p>;
+    if (!previous?.withdrawnAt && !previous?.declinedAt)
+      return (
+        <p role="alert">Select a withdrawn or declined quote from this issue for replacement.</p>
+      );
     for (const key of [
       "providerPartyId",
       "label",
@@ -557,13 +616,6 @@ export function WorkCommand() {
     ])
       initial[key] = previous[key] ?? undefined;
     initial.replacesQuoteId = previous.id;
-  }
-  if (
-    ["maintenance.issue.resolve", "maintenance.issue.cancel", "maintenance.issue.reopen"].includes(
-      definition.formKey,
-    )
-  ) {
-    initial.confirmed = true;
   }
   if (definition.formKey === "maintenance.assignment.create") {
     for (const key of ["quoteId", "providerPartyId"])
@@ -582,10 +634,18 @@ export function WorkCommand() {
     const current = context.children.find((item) => item.id === child);
     if (current)
       initial = Object.fromEntries(
-        ["startsAtUtc", "endsAtUtc", "scheduledTimezone", "purpose", "instructions"].map((key) => [
-          key,
-          current[key],
-        ]),
+        [
+          "assignmentId",
+          "providerPartyId",
+          "startsAtUtc",
+          "endsAtUtc",
+          "scheduledTimezone",
+          "purpose",
+          "instructions",
+          "entryNoticeSentAt",
+          "entryNoticeMethod",
+          "entryNoticeNotes",
+        ].map((key) => [key, current[key]]),
       );
   }
   const contextualParty = workChildren(context.value, "participants").map((item) => ({
@@ -599,28 +659,44 @@ export function WorkCommand() {
           params.get("entityType") === "rent_expectation"
         ? params.get("entityId")
         : null;
+  const leaseParent =
+    definition.formKey === "task.create" && params.get("relatedEntityType") === "lease"
+      ? params.get("relatedEntityId")
+      : definition.formKey === "communication.create" && params.get("entityType") === "lease"
+        ? params.get("entityId")
+        : null;
+  const partyParent =
+    definition.formKey === "task.create" && params.get("relatedEntityType") === "party"
+      ? params.get("relatedEntityId")
+      : definition.formKey === "communication.create" && params.get("entityType") === "party"
+        ? params.get("entityId")
+        : null;
   const inspectionParent = params.get("inspection");
   const parentTarget = inspectionParent
-    ? `/inspections/${encodeURIComponent(inspectionParent)}`
+    ? (inspectionSource.data?.url ?? `/inspections/${encodeURIComponent(inspectionParent)}`)
     : rentPeriod
       ? `/money?record=expectation&id=${encodeURIComponent(rentPeriod)}`
-      : definition.formKey === "communication.create" && communicationIssue.data
-        ? workUrl("issue", communicationIssue.data.id)
-        : communicationConcern.data
-          ? workUrl("concern", scalar(communicationConcern.data.id))
-          : target
-            ? workUrl(sourceKind(definition), target)
-            : definition.formKey.startsWith("task.")
-              ? "/tasks"
-              : definition.formKey.startsWith("communication.")
-                ? "/conversations"
-                : definition.formKey === "owner_concern.create" && params.get("ownerId")
-                  ? `/owners/${params.get("ownerId")}/overview`
-                  : definition.formKey === "owner_concern.create" && params.get("propertyId")
-                    ? `/properties/${params.get("propertyId")}/overview`
-                    : definition.formKey === "owner_concern.create"
-                      ? "/maintenance?tab=concerns"
-                      : "/maintenance";
+      : leaseParent
+        ? `/leases/${encodeURIComponent(leaseParent)}`
+        : partyParent
+          ? `/tenants?identity=${encodeURIComponent(partyParent)}`
+          : definition.formKey === "communication.create" && communicationIssue.data
+            ? workUrl("issue", communicationIssue.data.id)
+            : communicationConcern.data
+              ? workUrl("concern", scalar(communicationConcern.data.id))
+              : target
+                ? workUrl(sourceKind(definition), target)
+                : definition.formKey.startsWith("task.")
+                  ? "/tasks"
+                  : definition.formKey.startsWith("communication.")
+                    ? "/conversations"
+                    : definition.formKey === "owner_concern.create" && params.get("ownerId")
+                      ? `/owners/${params.get("ownerId")}/overview`
+                      : definition.formKey === "owner_concern.create" && params.get("propertyId")
+                        ? `/properties/${params.get("propertyId")}/overview`
+                        : definition.formKey === "owner_concern.create"
+                          ? "/maintenance?tab=concerns"
+                          : "/maintenance";
   const choices = {
     ...context.choices,
     ...(providerChoices.isEnabled
@@ -650,12 +726,16 @@ export function WorkCommand() {
           ? scalar(context.value.summary)
           : "";
   const upcomingAppointments =
-    definition.formKey === "maintenance.issue.resolve"
+    definition.formKey === "maintenance.issue.resolve" ||
+    definition.formKey === "maintenance.issue.cancel"
       ? workChildren(context.value, "appointments").filter(
           (item) =>
             scalar(item.status) === "scheduled" && Date.parse(scalar(item.startsAtUtc)) > nowMs,
         )
       : [];
+  const hasOpenAssignment = workChildren(context.value, "assignments").some(
+    (item) => !item.endedAt,
+  );
   const resolveChoicesForValues = (values: Record<string, unknown>): Choices =>
     context.properties
       ? {
@@ -680,7 +760,10 @@ export function WorkCommand() {
           : undefined
       }
     >
-      {!(completed && definition.formKey === "task.delete") && (
+      {!(
+        completed &&
+        (definition.formKey === "task.delete" || definition.formKey.startsWith("maintenance."))
+      ) && (
         <ParentBackLink to={parentTarget}>
           {inspectionParent
             ? "← Back to inspection"
@@ -804,25 +887,41 @@ export function WorkCommand() {
                     canReopenConcern
                       ? "This concern is closed. Reopen it before adding a follow-up task."
                       : "This concern is closed and can no longer accept follow-up tasks."
-                : definition.formKey === "maintenance.expense.link"
-                  ? (values) =>
-                      values.replacesLinkId && values.confirmed !== true
-                        ? "Confirm that you want to transfer this expense link."
+                : definition.formKey === "maintenance.appointment.update"
+                  ? (values) => {
+                      const startsChanged =
+                        scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc);
+                      const endsChanged = scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc);
+                      return (startsChanged || endsChanged) &&
+                        !scalar(values.rescheduleReason).trim()
+                        ? "Enter a reschedule reason when changing appointment times."
+                        : undefined;
+                    }
+                  : definition.formKey === "maintenance.issue.resolve" ||
+                      definition.formKey === "maintenance.issue.cancel"
+                    ? () =>
+                        upcomingAppointments.length > 0
+                          ? `Complete or cancel the upcoming scheduled appointment before ${definition.formKey === "maintenance.issue.resolve" ? "resolving" : "cancelling"} this issue.`
+                          : undefined
+                    : definition.formKey === "maintenance.expense.link"
+                      ? (values) =>
+                          values.replacesLinkId && values.confirmed !== true
+                            ? "Confirm that you want to transfer this expense link."
+                            : undefined
+                      : definition.formKey === "owner_concern.create"
+                        ? (values) => {
+                            if (
+                              values.replacesConcernId &&
+                              (!priorConcern.data ||
+                                priorConcern.data.status !== "dismissed" ||
+                                record(priorConcern.data.successor).id)
+                            )
+                              return "The prior concern is unavailable for correction. Review its latest record.";
+                            if (values.replacesConcernId && !scalar(values.correctionReason).trim())
+                              return "Enter a reason for correcting the concern.";
+                            return concernProblem(values);
+                          }
                         : undefined
-                  : definition.formKey === "owner_concern.create"
-                    ? (values) => {
-                        if (
-                          values.replacesConcernId &&
-                          (!priorConcern.data ||
-                            priorConcern.data.status !== "dismissed" ||
-                            record(priorConcern.data.successor).id)
-                        )
-                          return "The prior concern is unavailable for correction. Review its latest record.";
-                        if (values.replacesConcernId && !scalar(values.correctionReason).trim())
-                          return "Enter a reason for correcting the concern.";
-                        return concernProblem(values);
-                      }
-                    : undefined
           }
           canSubmit={(values) =>
             definition.formKey === "maintenance.appointment.create" ||
@@ -832,7 +931,8 @@ export function WorkCommand() {
                   scalar(values.endsAtUtc) &&
                   Date.parse(scalar(values.endsAtUtc)) <= Date.parse(scalar(values.startsAtUtc))
                 )
-              : definition.formKey === "maintenance.issue.resolve"
+              : definition.formKey === "maintenance.issue.resolve" ||
+                  definition.formKey === "maintenance.issue.cancel"
                 ? upcomingAppointments.length === 0
                 : definition.formKey === "owner_concern.create"
                   ? !concernProblem(values)
@@ -893,7 +993,8 @@ export function WorkCommand() {
                             .filter(
                               (quote) =>
                                 quote.providerPartyId === values.providerPartyId &&
-                                !quote.withdrawnAt,
+                                !quote.withdrawnAt &&
+                                !quote.declinedAt,
                             )
                             .map((quote) => ({
                               id: scalar(quote.id),
@@ -1050,8 +1151,8 @@ export function WorkCommand() {
                                   "maintenance.assignment.end",
                                   "maintenance.cost.void",
                                   "maintenance.quote.withdraw",
+                                  "maintenance.quote.decline",
                                   "maintenance.expense.archive",
-                                  "maintenance.follow_up.create",
                                 ].includes(definition.formKey)
                               ? (values, locked, onChange) => {
                                   const notices: Record<string, string> = {
@@ -1065,10 +1166,26 @@ export function WorkCommand() {
                                       "Voiding removes this cost note from active totals while retaining it in history.",
                                     "maintenance.quote.withdraw":
                                       "Withdrawing marks this quote inactive while preserving it for reference.",
+                                    "maintenance.quote.decline":
+                                      "Declining records that this quote was not selected while preserving it for reference.",
                                     "maintenance.expense.archive":
                                       "Unlinking removes the association from this issue; the paid expense remains in Money.",
                                   };
                                   const notice = notices[definition.formKey];
+                                  const transitionSchema =
+                                    [
+                                      "maintenance.issue.resolve",
+                                      "maintenance.issue.cancel",
+                                    ].includes(definition.formKey) && !hasOpenAssignment
+                                      ? {
+                                          ...definition.schema,
+                                          properties: Object.fromEntries(
+                                            Object.entries(
+                                              definition.schema.properties ?? {},
+                                            ).filter(([key]) => key !== "endOpenAssignment"),
+                                          ),
+                                        }
+                                      : definition.schema;
                                   return (
                                     <div className="tidy-form-sections">
                                       <section
@@ -1081,12 +1198,16 @@ export function WorkCommand() {
                                           </div>
                                         )}
                                         <Fields
-                                          schema={definition.schema}
+                                          schema={transitionSchema}
                                           value={values}
                                           disabled={locked}
                                           onChange={(next) => onChange(record(next))}
                                           choices={choices}
                                           showChangeControls={false}
+                                          fieldLabels={{
+                                            endOpenAssignment:
+                                              "Also end the current provider assignment",
+                                          }}
                                         />
                                       </section>
                                     </div>
@@ -1241,16 +1362,33 @@ export function WorkCommand() {
                                       </div>
                                     );
                                   }
-                                : definition.formKey === "maintenance.expense.link"
-                                  ? (values, locked, onChange) => (
-                                      <IssueExpensePicker
-                                        issue={context.value}
-                                        values={values}
-                                        disabled={locked}
-                                        onChange={onChange}
-                                      />
-                                    )
-                                  : undefined
+                                : definition.formKey === "maintenance.appointment.update"
+                                  ? (values) => {
+                                      const startsChanged =
+                                        scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc);
+                                      const endsChanged =
+                                        scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc);
+                                      return (startsChanged || endsChanged) &&
+                                        !scalar(values.rescheduleReason).trim()
+                                        ? "Enter a reschedule reason when changing appointment times."
+                                        : undefined;
+                                    }
+                                  : definition.formKey === "maintenance.issue.resolve" ||
+                                      definition.formKey === "maintenance.issue.cancel"
+                                    ? () =>
+                                        upcomingAppointments.length > 0
+                                          ? `Complete or cancel the upcoming scheduled appointment before ${definition.formKey === "maintenance.issue.resolve" ? "resolving" : "cancelling"} this issue.`
+                                          : undefined
+                                    : definition.formKey === "maintenance.expense.link"
+                                      ? (values, locked, onChange) => (
+                                          <IssueExpensePicker
+                                            issue={context.value}
+                                            values={values}
+                                            disabled={locked}
+                                            onChange={onChange}
+                                          />
+                                        )
+                                      : undefined
           }
           choicesForValues={resolveChoicesForValues}
           renderContext={(values, locked, onChange, openProviderSetup) =>

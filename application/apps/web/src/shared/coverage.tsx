@@ -169,6 +169,7 @@ function OccupancyResolution({
   unitName: string;
   unitsLabel: string;
 }) {
+  const { scope } = useWorkspace();
   const missingLeasing = current.causes.includes("availability_unknown");
   const unknownOccupancy =
     space.currentOccupancy.occupancyStatus === "unknown" &&
@@ -187,16 +188,22 @@ function OccupancyResolution({
   let guidance = `Review the current records in the property’s ${unitsLabel} tab. Lease-owned occupancy must be changed through its lease; conflicting records need review before changes.`;
 
   if (onlyLeasingMissing) {
-    label = "Set availability";
-    targetUrl = `/properties?workflow=portfolio.availability.change&target=${space.id}`;
+    label = scope.canWrite ? "Set availability" : "View occupancy and availability";
+    targetUrl = scope.canWrite
+      ? `/properties?workflow=portfolio.availability.change&target=${space.id}`
+      : `/properties/${space.propertyId}/units#rental-${space.id}`;
     guidance = `Choose whether this ${unitName} is not available, available now, or available from a future date.`;
   } else if (onlyOccupancyMissing) {
-    label = "Set occupancy";
-    targetUrl = `/properties?workflow=portfolio.space.classify&target=${space.id}&axis=occupancy`;
+    label = scope.canWrite ? "Set occupancy" : "View occupancy and availability";
+    targetUrl = scope.canWrite
+      ? `/properties?workflow=portfolio.space.classify&target=${space.id}&axis=occupancy`
+      : `/properties/${space.propertyId}/units#rental-${space.id}`;
     guidance = `Record whether this ${unitName} is occupied or vacant.`;
   } else if (classifyBoth) {
-    label = "Set occupancy and availability";
-    targetUrl = `/properties?workflow=portfolio.space.classify&target=${space.id}`;
+    label = scope.canWrite ? "Set occupancy and availability" : "View occupancy and availability";
+    targetUrl = scope.canWrite
+      ? `/properties?workflow=portfolio.space.classify&target=${space.id}`
+      : `/properties/${space.propertyId}/units#rental-${space.id}`;
     guidance = `Record whether this ${unitName} is occupied or vacant and choose its availability.`;
   }
 
@@ -281,11 +288,14 @@ function CoverageResolution({
       </p>
     );
   const action = coverageMoneyAction(target.section, current.leaseId, current.causes);
+  const actionRequiresWrite = action.to.includes("workflow=");
   return (
     <>
-      <Link className="information-review-primary" to={action.to}>
-        {action.label}
-      </Link>
+      {(!actionRequiresWrite || scope.canWrite) && (
+        <Link className="information-review-primary" to={action.to}>
+          {action.label}
+        </Link>
+      )}
       <Link to={`/leases/${current.leaseId}`}>Review lease and terms</Link>
     </>
   );

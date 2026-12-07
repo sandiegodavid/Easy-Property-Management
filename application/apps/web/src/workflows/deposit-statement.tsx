@@ -62,7 +62,6 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
     draftTotals?.proposed !== undefined && refunded !== undefined
       ? draftTotals.proposed - refunded
       : remaining;
-  const proposed = draftTotals?.proposed === undefined ? undefined : cents(draftTotals.proposed);
   const leaseEnd = leaseLastCoveredOn(scalar(settlement.leaseEndsOn) || null);
   const versionDate = scalar(settlement.approvedAt || settlement.updatedAt);
   const activityAsOf = scalar(settlement.accountActivityAsOf);
@@ -139,6 +138,24 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             <dt>Settlement deadline</dt>
             <dd>{formatDate(scalar(settlement.settlementDueOn))}</dd>
           </div>
+          {!!settlement.forwardingAddress && (
+            <div>
+              <dt>Forwarding address</dt>
+              <dd>{scalar(settlement.forwardingAddress)}</dd>
+            </div>
+          )}
+          {!!settlement.noticeSentOn && (
+            <div>
+              <dt>Notice sent</dt>
+              <dd>
+                {formatDate(scalar(settlement.noticeSentOn))}
+                {settlement.noticeDeliveryMethod
+                  ? ` · ${label(scalar(settlement.noticeDeliveryMethod).replaceAll("_", " "))}`
+                  : ""}
+                {settlement.noticeReference ? ` · ${scalar(settlement.noticeReference)}` : ""}
+              </dd>
+            </div>
+          )}
         </dl>
         <h4>
           {draft
@@ -148,17 +165,30 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
               : "Voided before approval"}
         </h4>
         <MoneyFacts
-          value={{ ...settlement, proposed }}
+          value={{
+            ...settlement,
+            proposed:
+              draftTotals?.proposedRefund === undefined
+                ? undefined
+                : cents(draftTotals.proposedRefund),
+            tenantOwesDisplay:
+              draft && (draftTotals?.tenantOwes ?? 0n) > 0n
+                ? cents(draftTotals!.tenantOwes!)
+                : !draft && scalar(settlement.tenantOwes) && settlement.tenantOwes !== "0.00"
+                  ? scalar(settlement.tenantOwes)
+                  : undefined,
+          }}
           fields={
             draft
-              ? ["proposedReceiptTotal", "proposed"]
-              : ["receiptTotal", "creditTotal", "deductionTotal", "refundDue"]
+              ? ["proposedReceiptTotal", "proposed", "tenantOwesDisplay"]
+              : ["receiptTotal", "creditTotal", "deductionTotal", "refundDue", "tenantOwesDisplay"]
           }
           labels={{
             proposedReceiptTotal: "Deposit received",
             proposed: "Proposed refund",
             receiptTotal: "Deposit received",
             refundDue: "Approved refund",
+            tenantOwesDisplay: "Balance owed by tenant",
           }}
         />
         {lines("includedReceipts").length > 0 && (
@@ -210,8 +240,8 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
             </section>
           );
         })}
-        <section aria-label="Deposit account activity">
-          <h4>Deposit account activity</h4>
+        <section aria-label="Security deposit activity">
+          <h4>Security deposit activity</h4>
           {activityAsOf && (
             <p>
               As of <time dateTime={activityAsOf}>{formatScheduledTime(activityAsOf, zone)}</time>
@@ -230,7 +260,7 @@ export function DepositStatement({ settlement }: { settlement: Record<string, un
               }}
             />
           )}
-          <h5>Recorded refunds across this account</h5>
+          <h5>Recorded refunds for this security deposit</h5>
           {refunds.length === 0 && <p>No refunds recorded.</p>}
           {refunds.map((refund) => (
             <div key={scalar(refund.id)}>

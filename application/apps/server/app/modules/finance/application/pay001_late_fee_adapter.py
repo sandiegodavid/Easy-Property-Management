@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from json import loads
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
@@ -359,6 +360,10 @@ def apply_provider_payment_outcome_in_transaction(
     fee_allocs: list[LateFeeReceiptAllocationCommand] = []
     unapplied: list[UnappliedProcessorFundsException] = []
 
+    zone = tx.lease_time_zone(command.lease_id)
+    if zone is None:
+        raise FinanceConflictError("Receipt lease property is unavailable.")
+    today = instant.astimezone(ZoneInfo(zone)).date().isoformat()
     for target in command.allocations:
         if target.charge_kind == "rent_expectation":
             expectation = tx.expectation(target.target_id)
@@ -376,7 +381,9 @@ def apply_provider_payment_outcome_in_transaction(
                     )
                 )
                 continue
-            credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+            credits_minor, charges_minor = tx.active_adjustment_totals(
+                expectation.id, through_on=today
+            )
             net_expected = max(0, expectation.expected_amount_minor + charges_minor - credits_minor)
             remaining = max(0, net_expected - tx.allocated_amount(expectation.id))
             apply_minor = min(target.amount_minor, remaining)

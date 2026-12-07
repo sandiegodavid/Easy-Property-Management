@@ -12,6 +12,9 @@ class MaintenanceIssueModel(LocalBase):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     property_id: Mapped[str] = mapped_column(ForeignKey("properties.id"), nullable=False)
     space_id: Mapped[str | None] = mapped_column(ForeignKey("spaces.id"))
+    inspection_observation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("condition_observations.id"), index=True
+    )
     summary: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str] = mapped_column(String, nullable=False)
     category: Mapped[str] = mapped_column(String, nullable=False)
@@ -113,11 +116,16 @@ class MaintenanceAppointmentModel(LocalBase):
     __tablename__ = "maintenance_appointments"
     id: Mapped[str] = mapped_column(String, primary_key=True)
     issue_id: Mapped[str] = mapped_column(ForeignKey("maintenance_issues.id"), nullable=False)
+    assignment_id: Mapped[str | None] = mapped_column(ForeignKey("maintenance_assignments.id"))
+    provider_party_id: Mapped[str | None] = mapped_column(ForeignKey("parties.id"))
     starts_at_utc: Mapped[str] = mapped_column(String, nullable=False)
     ends_at_utc: Mapped[str | None] = mapped_column(String, nullable=True)
     scheduled_timezone: Mapped[str] = mapped_column(String, nullable=False)
     purpose: Mapped[str] = mapped_column(String, nullable=False)
     instructions: Mapped[str | None] = mapped_column(String)
+    entry_notice_sent_at: Mapped[str | None] = mapped_column(String)
+    entry_notice_method: Mapped[str | None] = mapped_column(String)
+    entry_notice_notes: Mapped[str | None] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, nullable=False)
     completed_at: Mapped[str | None] = mapped_column(String)
     outcome_note: Mapped[str | None] = mapped_column(String)
@@ -129,6 +137,10 @@ class MaintenanceAppointmentModel(LocalBase):
     updated_at: Mapped[str] = mapped_column(String, nullable=False)
     __table_args__ = (
         CheckConstraint("ends_at_utc IS NULL OR ends_at_utc > starts_at_utc"),
+        CheckConstraint(
+            "entry_notice_method IS NULL OR entry_notice_method IN ('email','sms','phone','written','in_person','portal','other')"
+        ),
+        CheckConstraint("entry_notice_method IS NULL OR entry_notice_sent_at IS NOT NULL"),
         CheckConstraint("status IN ('scheduled','completed','cancelled')"),
         CheckConstraint(
             "(status='scheduled' AND completed_at IS NULL AND outcome_note IS NULL AND cancelled_at IS NULL AND cancellation_reason IS NULL) OR (status='completed' AND completed_at IS NOT NULL AND cancelled_at IS NULL AND cancellation_reason IS NULL) OR (status='cancelled' AND completed_at IS NULL AND outcome_note IS NULL AND cancelled_at IS NOT NULL AND cancellation_reason IS NOT NULL)"
@@ -221,6 +233,8 @@ class MaintenanceQuoteModel(LocalBase):
     )
     withdrawn_at: Mapped[str | None] = mapped_column(String)
     withdrawal_reason: Mapped[str | None] = mapped_column(String)
+    declined_at: Mapped[str | None] = mapped_column(String)
+    decline_reason: Mapped[str | None] = mapped_column(String)
     idempotency_key: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     request_fingerprint: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[str] = mapped_column(String, nullable=False)
@@ -238,6 +252,10 @@ class MaintenanceQuoteModel(LocalBase):
         CheckConstraint(
             "(withdrawn_at IS NULL AND withdrawal_reason IS NULL) OR (withdrawn_at IS NOT NULL AND withdrawal_reason IS NOT NULL)"
         ),
+        CheckConstraint(
+            "(declined_at IS NULL AND decline_reason IS NULL) OR (declined_at IS NOT NULL AND decline_reason IS NOT NULL)"
+        ),
+        CheckConstraint("NOT (withdrawn_at IS NOT NULL AND declined_at IS NOT NULL)"),
         Index("maintenance_quotes_issue", "issue_id", "withdrawn_at", "received_on"),
         Index("maintenance_quotes_provider", "provider_party_id", "created_at"),
     )

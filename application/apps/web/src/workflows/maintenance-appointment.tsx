@@ -71,6 +71,16 @@ export function MaintenanceAppointment({
           <strong>Instructions:</strong> {scalar(item.instructions)}
         </p>
       )}
+      {!!item.entryNoticeSentAt && (
+        <p>
+          <strong>Tenant entry notice:</strong>{" "}
+          {formatScheduledTime(scalar(item.entryNoticeSentAt), zone)}
+          {item.entryNoticeMethod
+            ? ` · ${scalar(item.entryNoticeMethod).replaceAll("_", " ")}`
+            : ""}
+          {item.entryNoticeNotes ? ` — ${scalar(item.entryNoticeNotes)}` : ""}
+        </p>
+      )}
       {!!item.outcomeNote && (
         <p>
           <strong>Outcome:</strong> {scalar(item.outcomeNote)}

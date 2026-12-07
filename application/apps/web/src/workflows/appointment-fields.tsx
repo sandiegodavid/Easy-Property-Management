@@ -2,7 +2,7 @@ import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { TimeZoneSelect, ZonedDateTimeInput } from "../shared/zoned-date-time";
 import { useDefaultTimeZone } from "../shared/form-time-zone";
 import { formatAppointmentRange } from "./maintenance-appointment";
-import { Fields } from "./fields";
+import { Fields, type Choices } from "./fields";
 
 const DURATION_PRESETS = [
   { label: "+30 min", minutes: 30 },
@@ -15,11 +15,15 @@ export function AppointmentFields({
   value,
   onChange,
   disabled,
+  choices = {},
+  rescheduleRequired = false,
 }: {
   schema: RequestSchema;
   value: Record<string, unknown>;
   onChange: (value: unknown) => void;
   disabled: boolean;
+  choices?: Choices;
+  rescheduleRequired?: boolean;
 }) {
   const defaultZone = useDefaultTimeZone();
   const zone = scalar(value.scheduledTimezone) || defaultZone;
@@ -28,6 +32,12 @@ export function AppointmentFields({
   const startMs = startsAtUtc ? Date.parse(startsAtUtc) : Number.NaN;
   const endMs = endsAtUtc ? Date.parse(endsAtUtc) : Number.NaN;
   const endBeforeStart = !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs <= startMs;
+  const hasEntryNotice = Boolean(
+    value.entryNoticeSentAt || value.entryNoticeMethod || value.entryNoticeNotes,
+  );
+  const hasProviderLink = Boolean(value.assignmentId || value.providerPartyId);
+  const detailRequired = new Set(schema.required ?? []);
+  if (rescheduleRequired) detailRequired.add("rescheduleReason");
 
   function applyDuration(minutes: number) {
     if (Number.isNaN(startMs)) return;
@@ -100,18 +110,75 @@ export function AppointmentFields({
         <Fields
           schema={{
             ...schema,
+            required: [...detailRequired],
             properties: Object.fromEntries(
-              Object.entries(schema.properties ?? {}).filter(
-                ([key]) => !["startsAtUtc", "endsAtUtc", "scheduledTimezone"].includes(key),
+              Object.entries(schema.properties ?? {}).filter(([key]) =>
+                ["purpose", "instructions", "rescheduleReason"].includes(key),
               ),
             ),
           }}
           value={value}
+          choices={choices}
           disabled={disabled}
           showChangeControls={false}
           onChange={(next) => onChange(record(next))}
         />
       </section>
+      <details className="tidy-form-section" open={hasProviderLink || hasEntryNotice}>
+        <summary>Provider link &amp; tenant entry notice (optional)</summary>
+        <div className="tidy-form-grid">
+          <Fields
+            schema={{
+              ...schema,
+              properties: Object.fromEntries(
+                Object.entries(schema.properties ?? {}).filter(([key]) =>
+                  ["assignmentId", "providerPartyId"].includes(key),
+                ),
+              ),
+            }}
+            value={value}
+            choices={choices}
+            disabled={disabled}
+            showChangeControls={false}
+            fieldLabels={{
+              assignmentId: "Provider assignment",
+              providerPartyId: "Provider",
+            }}
+            onChange={(next) => onChange(record(next))}
+          />
+          <ZonedDateTimeInput
+            label="Entry notice sent at"
+            value={scalar(value.entryNoticeSentAt)}
+            timeZone={zone}
+            disabled={disabled}
+            onChange={(next) =>
+              onChange({
+                ...value,
+                entryNoticeSentAt: next || null,
+                ...(next ? {} : { entryNoticeMethod: null }),
+              })
+            }
+          />
+          <Fields
+            schema={{
+              ...schema,
+              properties: Object.fromEntries(
+                Object.entries(schema.properties ?? {}).filter(([key]) =>
+                  ["entryNoticeMethod", "entryNoticeNotes"].includes(key),
+                ),
+              ),
+            }}
+            value={value}
+            disabled={disabled}
+            showChangeControls={false}
+            fieldLabels={{
+              entryNoticeMethod: "Entry notice method",
+              entryNoticeNotes: "Entry notice notes",
+            }}
+            onChange={(next) => onChange(record(next))}
+          />
+        </div>
+      </details>
     </div>
   );
 }

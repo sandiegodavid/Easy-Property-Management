@@ -48,8 +48,24 @@ export function MaintenanceContext({
 }
 
 export function MaintenanceFilters() {
+  const { scope } = useWorkspace();
   const [params] = useSearchParams();
+  const propertyId = params.get("propertyId") ?? "";
+  const selectedProperty = useQuery({
+    queryKey: scope.key("maintenance-filter-property-spaces", propertyId),
+    enabled: !!propertyId,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties/{property_id}", {
+          signal,
+          params: { path: { property_id: propertyId } },
+        }),
+      ),
+  });
+  const spaces = selectedProperty.data?.spaces ?? [];
   const hasActiveFilters = [
+    "search",
+    "sortBy",
     "propertyId",
     "status",
     "category",
@@ -68,6 +84,39 @@ export function MaintenanceFilters() {
   ].some((key) => Boolean(params.get(key)));
   return (
     <>
+      <label>
+        Search
+        <input
+          type="search"
+          name="search"
+          maxLength={200}
+          placeholder="Summary, description, reporter…"
+          defaultValue={params.get("search") ?? ""}
+        />
+      </label>
+      <label>
+        Sort by
+        <select name="sortBy" defaultValue={params.get("sortBy") ?? "priority"}>
+          <option value="priority">Priority (default)</option>
+          <option value="reported_newest">Newest reported</option>
+          <option value="reported_oldest">Oldest reported</option>
+          <option value="updated_newest">Recently updated</option>
+        </select>
+      </label>
+      {propertyId && spaces.length > 0 && (
+        <label>
+          Rental
+          <select name="spaceId" defaultValue={params.get("spaceId") ?? ""}>
+            <option value="">All rentals</option>
+            {spaces.map((space) => (
+              <option key={space.id} value={space.id}>
+                {space.displayName}
+                {space.status === "archived" ? " · Archived" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label>
         Issue category
         <select name="category" defaultValue={params.get("category") ?? ""}>
@@ -101,10 +150,11 @@ export function MaintenanceFilters() {
           ))}
         </select>
       </label>
-      {["spaceId", "reporterPartyId"].map((key) => (
-        <input key={key} type="hidden" name={key} value={params.get(key) ?? ""} />
-      ))}
-      {(params.has("spaceId") || params.has("reporterPartyId")) && (
+      {(!propertyId || spaces.length === 0) && (
+        <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
+      )}
+      <input type="hidden" name="reporterPartyId" value={params.get("reporterPartyId") ?? ""} />
+      {((!propertyId && params.has("spaceId")) || params.has("reporterPartyId")) && (
         <p className="maintenance-date-hint">
           Limited to the selected {params.has("spaceId") ? "home, unit or suite" : "reporter"}
           {params.has("spaceId") && params.has("reporterPartyId") ? " and reporter" : ""}. Use Clear

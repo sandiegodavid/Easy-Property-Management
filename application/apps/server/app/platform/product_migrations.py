@@ -193,6 +193,7 @@ def validate_latest_schema(database_path: Path) -> None:
                 "security_deposit_deduction_sources",
                 "security_deposit_credits",
                 "security_deposit_refunds",
+                "security_deposit_transfers",
                 "late_fee_policy_versions",
                 "late_fee_assessments",
                 "late_fee_waivers",

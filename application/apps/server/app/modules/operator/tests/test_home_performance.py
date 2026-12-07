@@ -262,7 +262,12 @@ def test_complete_http_budgets_and_latency_at_one_ten_fifty_properties(context, 
             record_property(
                 f"home_performance_{property_count}_properties", json.dumps(measurements)
             )
-    assert budgets[0] == budgets[1] == budgets[2]
+    # Optional label hydration depends on which rows fit in the initial previews.
+    # It can add one batch read as more than one property contributes.
+    one, ten, fifty = budgets
+    assert ten == fifty
+    assert one[1:] == ten[1:]
+    assert 0 <= ten[0] - one[0] <= 1
 
 
 def test_property_local_midnight_reclassifies_http_counts_and_rows_together(context):

@@ -2520,6 +2520,444 @@ class LeaseTerminationTests(unittest.TestCase):
         directory = self.service.directory_page(identity=("test",), space_id=space_b)["items"]
         self.assertEqual(directory[0]["primaryPartyId"], second_tenant)
 
+    def test_batch1_correct_start_date_recovery_restart_and_audit_operating_note(self) -> None:
+        from app.bootstrap.operator_lease_commands import lease_request
+
+        earlier = (date.today() - timedelta(days=15)).isoformat()
+        key = str(uuid4())
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            cur = client.get(f"/api/leases/{self.lease['id']}").json()
+            sp = client.get(f"/api/spaces/{self.space_id}/status").json()
+            expected_fp = lease_request(
+                "correct_start_date",
+                self.lease["id"],
+                {
+                    "expectedRevision": cur["leaseRevision"],
+                    "expectedSpaceRevision": sp["revision"],
+                    "contractStartsOn": earlier,
+                    "occupancyStartsOn": None,
+                    "reason": "Correct start date with restart check",
+                },
+                key,
+            )
+            corrected = client.post(
+                f"/api/leases/{self.lease['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": earlier,
+                    "reason": "Correct start date with restart check",
+                    "expectedRevision": sp["revision"],
+                    "expectedLeaseRevision": cur["leaseRevision"],
+                    "idempotencyKey": key,
+                },
+            )
+            self.assertEqual(corrected.status_code, 200, corrected.text)
+            op_id = corrected.json()["operationId"]
+            op_resp = client.get(f"/api/leases/operations/{op_id}")
+            self.assertEqual(op_resp.status_code, 200, op_resp.text)
+            self.assertEqual(op_resp.json()["action"], "correct_start_date")
+            self.assertEqual(op_resp.json()["requestFingerprint"], expected_fp)
+
+            # No-op start date correction does not increment leaseRevision.
+            after_corr = corrected.json()
+            sp_after = client.get(f"/api/spaces/{self.space_id}/status").json()
+            noop = client.post(
+                f"/api/leases/{self.lease['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": earlier,
+                    "occupancyStartsOn": earlier,
+                    "reason": "No-op correction",
+                    "expectedRevision": sp_after["revision"],
+                    "expectedLeaseRevision": after_corr["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(noop.status_code, 200, noop.text)
+            self.assertEqual(noop.json()["leaseRevision"], after_corr["leaseRevision"])
+
+            # Recording an operating note keeps Audit API healthy (L-05).
+            note = client.post(
+                f"/api/leases/{self.lease['id']}/operating-notes",
+                json={
+                    "category": "insurance",
+                    "effectiveOn": date.today().isoformat(),
+                    "note": "Verified renter insurance certificate.",
+                    "expectedLeaseRevision": after_corr["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(note.status_code, 200, note.text)
+            events = client.get("/api/audit/events")
+            self.assertEqual(events.status_code, 200, events.text)
+            payload = events.json()
+            rows = payload["events"] if isinstance(payload, dict) else payload
+            self.assertTrue(any(item["entityType"] == "lease_operating_note" for item in rows))
+
+            # ensure_rent_schedule works on a fixed-term lease without TypeError (L-03).
+            ensure = client.post(
+                f"/api/leases/{self.lease['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            self.assertEqual(ensure.status_code, 200, ensure.text)
+
+        # Reopening the workspace after correct_start_date passes full startup validation.
+        with TestClient(create_app(self.workspace.config.config_path)) as reopened:
+            boot = reopened.get("/api/operator/bootstrap")
+            self.assertEqual(boot.status_code, 200, boot.text)
+            self.assertEqual(boot.json()["state"], "ready", boot.text)
+
+    def test_void_same_day_superseded_occupancy_restores_vacancy_and_initial_period(self) -> None:
+        today = date.today()
+        # Scenario A: Back-to-back turnover on today. Lease A ends on today -> Lease B starts today -> void B.
+        prop_turnover = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Turnover House",
+                "201 Oak St",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_turnover = self.portfolio.get_property(prop_turnover.id)["spaces"][0]["id"]
+        lease_a = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_turnover,
+                "residential",
+                today - timedelta(days=30),
+                today,
+                today - timedelta(days=30),
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        lease_command(
+            self.service,
+            "execute",
+            lease_a["id"],
+            executed_on=today - timedelta(days=30),
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        lease_command(
+            self.service,
+            "end",
+            lease_a["id"],
+            actual_move_out_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        lease_b = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_turnover,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(210_000, "USD", "monthly", 1, 210_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        lease_command(
+            self.service,
+            "execute",
+            lease_b["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        lease_command(
+            self.service,
+            "void",
+            lease_b["id"],
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        status_turnover = self.portfolio.get_space_status(space_turnover)
+        self.assertEqual(status_turnover["currentOccupancy"]["occupancyStatus"], "vacant")
+
+        # Replacement lease C can now be executed cleanly on the restored vacancy.
+        lease_c = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_turnover,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(215_000, "USD", "monthly", 1, 215_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        executed_c = lease_command(
+            self.service,
+            "execute",
+            lease_c["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=status_turnover["revision"],
+        )
+        self.assertEqual(executed_c["status"], "executed")
+
+        # Scenario B: Initial space period created today -> Lease starts today -> void restores initial period.
+        prop_initial = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Initial House",
+                "202 Oak St",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_initial = self.portfolio.get_property(prop_initial.id)["spaces"][0]["id"]
+        lease_d = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_initial,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(190_000, "USD", "monthly", 1, 190_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        lease_command(
+            self.service,
+            "execute",
+            lease_d["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_initial)["revision"],
+        )
+        lease_command(
+            self.service,
+            "void",
+            lease_d["id"],
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_initial)["revision"],
+        )
+        status_initial = self.portfolio.get_space_status(space_initial)
+        self.assertIn(status_initial["currentOccupancy"]["occupancyStatus"], {"unknown", "vacant"})
+        lease_e = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_initial,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(195_000, "USD", "monthly", 1, 195_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        executed_e = lease_command(
+            self.service,
+            "execute",
+            lease_e["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=status_initial["revision"],
+        )
+        self.assertEqual(executed_e["status"], "executed")
+
+        # Fixed-term lease starting today exercises _rent_boundary in ensure_rent_schedule (L-03).
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            ensure_today = client.post(
+                f"/api/leases/{executed_e['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            self.assertEqual(ensure_today.status_code, 200, ensure_today.text)
+            self.assertGreater(ensure_today.json()["createdCount"], 0)
+
+    def test_batch2_continuous_renewal_future_void_deposit_and_api_errors(self):
+        today = date.today()
+        # 1. Continuous renewal: non-ambiguous coverage, termination blocked, archive unblocked after exit.
+        _, renewal_cmd = self._exercise_renewal()
+        original_id = self.lease["id"]
+        successor = lease_command(self.service, "create", renewal_cmd)
+        lease_command(
+            self.service,
+            "execute",
+            successor["id"],
+            executed_on=today,
+            confirmed=True,
+            **self._timeline_kwargs(),
+        )
+        with self.assertRaisesRegex(LeaseConflictError, "A signed successor"):
+            lease_command(
+                self.service,
+                "create_termination_case",
+                original_id,
+                TerminationCaseCommand(
+                    "mutual",
+                    today,
+                    date.fromisoformat(renewal_cmd.occupancy_starts_on) - timedelta(days=1),
+                    date.fromisoformat(renewal_cmd.occupancy_starts_on) - timedelta(days=1),
+                ),
+            )
+        from app.modules.leases.infrastructure.coverage_reader import SQLiteLeaseCoverageReader
+        from app.modules.leases.infrastructure.unit_of_work import SQLiteLeaseRentalArchiveGuard
+
+        reader = SQLiteLeaseCoverageReader()
+        with self.service.unit_of_work.engine.connect() as conn:
+            ctx = reader.relevant_context(conn, self.space_id, today.isoformat())
+            self.assertIsNotNone(ctx)
+            self.assertEqual(ctx["lease_id"], original_id)
+            self.assertFalse(ctx["ambiguous"])
+            signed_map = SQLiteLeaseRentalArchiveGuard().signed_leases(conn, [self.space_id])
+            self.assertEqual(signed_map.get(self.space_id), [successor["id"]])
+
+        # 2. Future lease void blocked by rent expectations and API errors return 400/404 (not 500).
+        prop_future = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Future Void House",
+                "303 Pine St",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        future_space = self.portfolio.get_property(prop_future.id)["spaces"][0]["id"]
+        future_start = today + timedelta(days=20)
+        future_draft = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                future_space,
+                "residential",
+                future_start,
+                future_start + timedelta(days=365),
+                future_start,
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            # Deposit account on draft lease rejected (L-10).
+            draft_dep = client.post(
+                f"/api/leases/{future_draft['id']}/security-deposit",
+                json={
+                    "leaseTermId": future_draft["terms"][0]["id"],
+                    "expectedRevision": 0,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(draft_dep.status_code, 409, draft_dep.text)
+
+            # Invalid participantDates=[] patch & invalid renewal dates return 400 (L-12).
+            bad_patch = client.patch(
+                f"/api/leases/{future_draft['id']}",
+                json={
+                    "participantDates": [],
+                    "expectedLeaseRevision": future_draft["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(bad_patch.status_code, 400, bad_patch.text)
+
+            # Missing operating note / missing lease operating notes return 404 (L-12).
+            missing_notes = client.get(f"/api/leases/{uuid4()}/operating-notes")
+            self.assertEqual(missing_notes.status_code, 404, missing_notes.text)
+            missing_note = client.get(f"/api/leases/{future_draft['id']}/operating-notes/{uuid4()}")
+            self.assertEqual(missing_note.status_code, 404, missing_note.text)
+
+            # Execute future lease and ensure rent schedule -> void must be blocked (L-07).
+            future_exec = lease_command(
+                self.service,
+                "execute",
+                future_draft["id"],
+                executed_on=today,
+                confirmed=True,
+                expected_revision=self.portfolio.get_space_status(future_space)["revision"],
+            )
+            bad_renewal = client.post(
+                f"/api/leases/{future_exec['id']}/renewal-options",
+                json={
+                    "proposedStartsOn": future_start.isoformat(),
+                    "proposedEndsOn": future_start.isoformat(),
+                    "expectedLeaseRevision": future_exec["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(bad_renewal.status_code, 400, bad_renewal.text)
+            ensure_future = client.post(
+                f"/api/leases/{future_exec['id']}/rent-expectations/ensure",
+                json={"idempotencyKey": str(uuid4())},
+            )
+            self.assertEqual(ensure_future.status_code, 200, ensure_future.text)
+            readiness = client.get(f"/api/leases/{future_exec['id']}/action-readiness")
+            self.assertEqual(readiness.status_code, 200)
+            self.assertIsNotNone(readiness.json()["voidBlocker"])
+            self.assertIn("rent", readiness.json()["voidBlockerSources"])
+            void_res = client.post(
+                f"/api/leases/{future_exec['id']}/void",
+                json={
+                    "confirmed": True,
+                    "expectedRevision": self.portfolio.get_space_status(future_space)["revision"],
+                    "expectedLeaseRevision": future_exec["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(void_res.status_code, 409, void_res.text)
+            self.assertIn("payments or finalized inspections", void_res.text)
+
+    def test_batch4_list_leases_bounded_queries_no_n_plus_one(self):
+        from sqlalchemy import event
+
+        today = date.today()
+
+        # Measure query count with 1 lease vs 6 leases — must be identical (constant bounded queries).
+        def count_list_selects() -> int:
+            selects: list[str] = []
+
+            def listener(_conn, _cursor, statement, _params, _ctx, _many):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    selects.append(statement)
+
+            event.listen(self.service.unit_of_work.engine, "before_cursor_execute", listener)
+            try:
+                self.service.list()
+            finally:
+                event.remove(self.service.unit_of_work.engine, "before_cursor_execute", listener)
+            return len(selects)
+
+        before_count = count_list_selects()
+        for offset in range(5):
+            lease_command(
+                self.service,
+                "create",
+                LeaseCreateCommand(
+                    self.space_id,
+                    "residential",
+                    today + timedelta(days=30 * (offset + 1)),
+                    today + timedelta(days=30 * (offset + 1) + 365),
+                    today + timedelta(days=30 * (offset + 1)),
+                    TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                    (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+                ),
+            )
+        after_count = count_list_selects()
+        self.assertEqual(before_count, after_count)
+        self.assertLessEqual(after_count, 10)
+
 
 if __name__ == "__main__":
     unittest.main()

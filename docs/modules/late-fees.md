@@ -284,8 +284,6 @@ implements source contracts for [PAY-001](../active/PAY-001_DESIGN.md):
 
 ## Verification
 
-See the [December 4 workflow verification](../ui/late-fee-workflow-verification-2026-12-04.md) and [proposed follow-up](../active/late-fee-workflow-follow-up.md) for current Operator UI coverage and gaps.
-
 Run the [Finance test suites](../../application/apps/server/app/modules/finance/tests)
 for policy, preview, assessment, receipt/reporting and portal/payment contracts.
 Cover all formulas and cents, property-zone boundaries, stale inputs, duplicate

@@ -111,12 +111,17 @@ class CreditInput(CommandInput):
 
 class DeductionSourceInput(CommandInput):
     sourceKind: Literal[
-        "inspection_comparison", "inspection_observation", "rent_expectation", "expense"
+        "inspection_comparison",
+        "inspection_observation",
+        "rent_expectation",
+        "expense",
+        "late_fee_assessment",
     ]
     sourceId: UUID
     historicalConfirmed: StrictBool = False
     historicalReason: str | None = Field(None, max_length=1000)
     duplicateUseConfirmed: StrictBool = False
+    applyToLedger: StrictBool = False
 
 
 class RefundInput(CommandInput):
@@ -142,6 +147,43 @@ class ConfirmInput(CommandInput):
 
 class SettlementApprovalInput(ConfirmInput):
     approvalFingerprint: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    deficiencyAcknowledged: StrictBool = False
+
+
+class ReturnNsfReceiptInput(CommandInput):
+    confirmed: StrictBool
+    returnedOn: date
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class CarryOverDepositInput(CommandInput):
+    fromLeaseId: UUID
+    amount: str = Field(pattern=r"^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$")
+    transferredOn: date
+    notes: str | None = Field(None, max_length=1000)
+    confirmed: StrictBool
+
+
+class SettlementNoticeInput(CommandInput):
+    forwardingAddress: str | None = Field(None, max_length=500)
+    noticeSentOn: date | None = None
+    noticeDeliveryMethod: (
+        Literal["mail", "certified_mail", "email", "hand_delivered", "portal", "other"] | None
+    ) = None
+    noticeReference: str | None = Field(None, max_length=200)
+
+
+class SettlementDisputeInput(CommandInput):
+    disputeStatus: Literal["none", "open", "resolved"]
+    disputeRecordedOn: date | None = None
+    disputeNotes: str | None = Field(None, max_length=2000)
+    disputeResolvedOn: date | None = None
+
+
+class RefundDeliveryInput(CommandInput):
+    deliveryStatus: Literal["issued", "cleared", "returned_unclaimed", "escheated"]
+    updatedOn: date | None = None
+    notes: str | None = Field(None, max_length=1000)
 
 
 class LeaseReceiptInput(ReceiptInput):
@@ -179,6 +221,8 @@ class DepositResponse(Contract):
     currencyCode: Literal["USD"]
     activeReceivedAmount: str
     activeRefundedAmount: str
+    transferredInAmount: str = "0.00"
+    transferredOutAmount: str = "0.00"
     varianceAmount: str
     settlementId: UUID | None = None
     replacementSourceSettlementId: UUID | None = None
@@ -230,6 +274,7 @@ class DepositDirectoryItem(DepositResponse):
         "received_overage",
         "record_payment",
         "view_account",
+        "open_dispute",
     ]
     queueAmount: str | None
 
@@ -258,6 +303,8 @@ class ReceiptResponse(Contract):
     replacedByReceiptId: UUID | None = None
     voidedAt: AwareDatetime | None
     voidReason: str | None
+    reversalKind: Literal["void", "nsf_return"] | None = None
+    returnedOn: date | None = None
     createdAt: AwareDatetime
     lifecycleStatus: Literal["active", "voided"]
 
@@ -286,7 +333,11 @@ class DeductionSourceRecord(Contract):
     id: UUID
     deductionId: UUID
     sourceKind: Literal[
-        "inspection_comparison", "inspection_observation", "rent_expectation", "expense"
+        "inspection_comparison",
+        "inspection_observation",
+        "rent_expectation",
+        "expense",
+        "late_fee_assessment",
     ]
     sourceId: UUID
     sourceSummary: str
@@ -294,6 +345,10 @@ class DeductionSourceRecord(Contract):
     historicalConfirmed: bool
     historicalReason: str | None
     duplicateUseConfirmed: bool
+    applyToLedger: bool = False
+    applicationStatus: Literal["not_applicable", "applied", "reversed"] = "not_applicable"
+    appliedRentAdjustmentId: UUID | None = None
+    appliedLateFeeReceiptId: UUID | None = None
     createdAt: AwareDatetime
 
 
@@ -305,7 +360,11 @@ class DeductionSourceResponse(DeductionSourceRecord):
 
 class DeductionSourcePreviewResponse(Contract):
     sourceKind: Literal[
-        "inspection_comparison", "inspection_observation", "rent_expectation", "expense"
+        "inspection_comparison",
+        "inspection_observation",
+        "rent_expectation",
+        "expense",
+        "late_fee_assessment",
     ]
     sourceId: UUID
     sourceSummary: str
@@ -378,6 +437,9 @@ class RefundResponse(Contract):
     replacedByRefundId: UUID | None = None
     voidedAt: AwareDatetime | None
     voidReason: str | None
+    deliveryStatus: Literal["issued", "cleared", "returned_unclaimed", "escheated"] = "issued"
+    deliveryStatusUpdatedOn: date | None = None
+    deliveryStatusNotes: str | None = None
     createdAt: AwareDatetime
     lifecycleStatus: Literal["active", "voided"]
 
@@ -408,6 +470,18 @@ class SettlementRecord(Contract):
     creditTotal: str | None
     deductionTotal: str | None
     refundDue: str | None
+    tenantOwes: str | None = None
+    deficiencyAcknowledged: bool = False
+    forwardingAddress: str | None = None
+    noticeSentOn: date | None = None
+    noticeDeliveryMethod: (
+        Literal["mail", "certified_mail", "email", "hand_delivered", "portal", "other"] | None
+    ) = None
+    noticeReference: str | None = None
+    disputeStatus: Literal["none", "open", "resolved"] = "none"
+    disputeRecordedOn: date | None = None
+    disputeNotes: str | None = None
+    disputeResolvedOn: date | None = None
     replacesSettlementId: UUID | None
     replacedBySettlementId: UUID | None
     approvedAt: AwareDatetime | None
@@ -491,6 +565,27 @@ class DeductionSourceMutationResponse(DeductionSourceResponse):
 
 
 class RefundMutationResponse(RefundResponse):
+    depositAccountRevision: StrictInt
+    operationId: UUID
+
+
+class TransferResponse(Contract):
+    id: UUID
+    fromAccountId: UUID
+    toAccountId: UUID
+    fromLeaseId: UUID
+    toLeaseId: UUID
+    idempotencyKey: UUID
+    amount: str
+    currencyCode: Literal["USD"]
+    transferredOn: date
+    notes: str | None
+    voidedAt: AwareDatetime | None
+    voidReason: str | None
+    createdAt: AwareDatetime
+
+
+class TransferMutationResponse(TransferResponse):
     depositAccountRevision: StrictInt
     operationId: UUID
 
@@ -636,7 +731,11 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
     def source_preview(
         account_id: UUID,
         sourceKind: Literal[
-            "inspection_comparison", "inspection_observation", "rent_expectation", "expense"
+            "inspection_comparison",
+            "inspection_observation",
+            "rent_expectation",
+            "expense",
+            "late_fee_assessment",
         ],
         sourceId: UUID,
     ):
@@ -856,6 +955,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
                 historical_confirmed=data.historicalConfirmed,
                 historical_reason=data.historicalReason,
                 duplicate_use_confirmed=data.duplicateUseConfirmed,
+                apply_to_ledger=data.applyToLedger,
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
             )
@@ -985,6 +1085,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
                 str(settlement_id),
                 data.confirmed,
                 zero_dollar_closure_confirmed=data.zeroDollarClosureConfirmed,
+                deficiency_acknowledged=data.deficiencyAcknowledged,
                 approval_fingerprint=data.approvalFingerprint,
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
@@ -998,6 +1099,12 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
     )
     def complete(settlement_id: UUID, data: ConfirmInput):
         ready(True)
+        if not data.confirmed:
+            return invoke(
+                lambda: (_ for _ in ()).throw(
+                    FinanceConflictError("Settlement completion requires confirmation.")
+                )
+            )
         return invoke(
             lambda: service.complete_settlement(
                 str(settlement_id),
@@ -1077,5 +1184,131 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
     def detail(settlement_id: UUID):
         ready()
         return invoke(lambda: service.settlement(str(settlement_id)))
+
+    @router.post(
+        "/api/security-deposits/{account_id}/receipts/{receipt_id}/return-nsf",
+        response_model=ReceiptMutationResponse,
+        operation_id="returnNsfSecurityDepositReceipt",
+    )
+    def return_nsf_receipt(account_id: UUID, receipt_id: UUID, data: ReturnNsfReceiptInput):
+        _ = account_id
+        ready(True)
+        return invoke(
+            lambda: service.return_nsf_receipt(
+                str(receipt_id),
+                returned_on=data.returnedOn.isoformat(),
+                reason=data.reason,
+                confirmed=data.confirmed,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/leases/{lease_id}/security-deposit/carry-over",
+        response_model=TransferMutationResponse,
+        status_code=201,
+        operation_id="carryOverSecurityDeposit",
+    )
+    def carry_over(lease_id: UUID, data: CarryOverDepositInput):
+        ready(True)
+        amount_minor = int(data.amount.replace(".", ""))
+        return invoke(
+            lambda: service.carry_over_deposit(
+                str(lease_id),
+                from_lease_id=str(data.fromLeaseId),
+                amount_minor=amount_minor,
+                transferred_on=data.transferredOn.isoformat(),
+                notes=data.notes,
+                confirmed=data.confirmed,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/security-deposits/{account_id}/sync-agreed-amount",
+        response_model=DepositMutationResponse,
+        operation_id="syncSecurityDepositAgreedAmount",
+    )
+    def sync_agreed_amount(account_id: UUID, data: CommandInput):
+        ready(True)
+        return invoke(
+            lambda: service.sync_agreed_amount(
+                str(account_id),
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.get(
+        "/api/security-deposits/{account_id}/transfers",
+        response_model=list[TransferResponse],
+        operation_id="listSecurityDepositTransfers",
+    )
+    def list_transfers(account_id: UUID):
+        ready()
+        return invoke(lambda: service.transfers(str(account_id)))
+
+    @router.post(
+        "/api/security-deposit-settlements/{settlement_id}/notice",
+        response_model=SettlementMutationResult,
+        operation_id="recordSecurityDepositSettlementNotice",
+    )
+    def record_notice(settlement_id: UUID, data: SettlementNoticeInput):
+        ready(True)
+        return invoke(
+            lambda: service.record_settlement_notice(
+                str(settlement_id),
+                forwarding_address=data.forwardingAddress,
+                notice_sent_on=data.noticeSentOn.isoformat() if data.noticeSentOn else None,
+                notice_delivery_method=data.noticeDeliveryMethod,
+                notice_reference=data.noticeReference,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/security-deposit-settlements/{settlement_id}/dispute",
+        response_model=SettlementMutationResult,
+        operation_id="recordSecurityDepositSettlementDispute",
+    )
+    def record_dispute(settlement_id: UUID, data: SettlementDisputeInput):
+        ready(True)
+        return invoke(
+            lambda: service.record_settlement_dispute(
+                str(settlement_id),
+                dispute_status=data.disputeStatus,
+                dispute_recorded_on=data.disputeRecordedOn.isoformat()
+                if data.disputeRecordedOn
+                else None,
+                dispute_notes=data.disputeNotes,
+                dispute_resolved_on=data.disputeResolvedOn.isoformat()
+                if data.disputeResolvedOn
+                else None,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
+
+    @router.post(
+        "/api/security-deposits/{account_id}/refunds/{refund_id}/delivery-status",
+        response_model=RefundMutationResponse,
+        operation_id="updateSecurityDepositRefundDelivery",
+    )
+    def update_refund_delivery(account_id: UUID, refund_id: UUID, data: RefundDeliveryInput):
+        _ = account_id
+        ready(True)
+        return invoke(
+            lambda: service.update_refund_delivery(
+                str(refund_id),
+                delivery_status=data.deliveryStatus,
+                updated_on=data.updatedOn.isoformat() if data.updatedOn else None,
+                notes=data.notes,
+                expected_revision=data.expectedRevision,
+                idempotency_key=str(data.idempotencyKey),
+            )
+        )
 
     return router

@@ -65,6 +65,9 @@ export function useInspectionParticipants(leaseId: string) {
 export function inspectionBlocked(facts: InspectionReadiness) {
   return (
     !facts.draft ||
+    facts.leaseVoided ||
+    facts.walkthroughInFuture ||
+    facts.futureObservationIds.length > 0 ||
     facts.moveOutMissing ||
     !facts.hasObservations ||
     !!facts.incompleteObservationIds.length ||
@@ -81,6 +84,7 @@ export function InspectionFinalizationSummary({
   report: InspectionReport;
   query: ReturnType<typeof useInspectionReadiness>;
 }) {
+  const { scope } = useWorkspace();
   const participants = useInspectionParticipants(report.leaseId);
   const facts = query.data;
   if (query.isPending) return <p role="status">Checking finalization requirements…</p>;
@@ -94,9 +98,13 @@ export function InspectionFinalizationSummary({
       </p>
     );
 
+  if (facts.leaseVoided) return <p>This lease was voided. The inspection is read-only.</p>;
+
   return (
     <section className="record-detail-panel" aria-label="Inspection progress">
-      <h3>Before finalizing</h3>
+      <h3 id="inspection-final-review" tabIndex={-1}>
+        Before finalizing
+      </h3>
       {facts.boundaryOn && (
         <p>
           {report.reportKind === "pre_move_in" ? "Move-in" : "Actual move-out"}{" "}
@@ -108,6 +116,12 @@ export function InspectionFinalizationSummary({
           <Link to={`/leases/${report.leaseId}#move-out`}>Record actual move-out</Link> before
           finalizing.
         </p>
+      )}
+      {facts.walkthroughInFuture && (
+        <p>The planned walkthrough date is in the future. Edit the report after the visit.</p>
+      )}
+      {!!facts.futureObservationIds.length && (
+        <p>Update future observation dates before finalizing.</p>
       )}
       {facts.timingReasonRequired && <p>A reason is required for this walkthrough date.</p>}
       {!facts.hasObservations && <p>Add at least one observation.</p>}
@@ -136,11 +150,13 @@ export function InspectionFinalizationSummary({
       )}
       {(facts.pendingParticipantIds.length > 0 || facts.participantScopeChanged) && (
         <>
-          <p>
-            <Link to={`/inspections?workflow=inspection.report.acknowledge&target=${report.id}`}>
-              Review pending acknowledgments
-            </Link>
-          </p>
+          {scope.canWrite && (
+            <p>
+              <Link to={`/leasing?workflow=inspection.report.acknowledge&target=${report.id}`}>
+                Review pending acknowledgments
+              </Link>
+            </p>
+          )}
           <ul>
             {facts.pendingParticipantIds.map((id) => {
               const person = participants.data?.get(id);

@@ -4,7 +4,7 @@
 
 The operator's data lives in one configurable external folder, outside the Git checkout. The non-secret manifest carries stable workspace identity/version. SQLite is under `database/`; retained files are under `files/`; exports/backups have separate locations. Machine-local configuration points to the workspace; opening never silently initializes a replacement empty database.
 
-Initialization/open checks paths, private permissions, exact current schema, retained records and runtime writer ownership. The latest greenfield baseline is the only accepted schema/format; legacy upgrade/adoption compatibility is not provided. A server-lifetime writer lock and runtime readiness protect writes. Reopen/restore changes runtime epoch so old continuations cannot cross runtime boundaries.
+Initialization/open checks paths, private permissions, exact current schema, retained records and runtime writer ownership. New workspaces initialize at the latest schema; supported existing workspaces advance through explicit migrations under the [brownfield migration policy](../PROJECT_LIFECYCLE.md). A server-lifetime writer lock and runtime readiness protect writes. Reopen/restore changes runtime epoch so old continuations cannot cross runtime boundaries.
 
 ## Portable recovery
 

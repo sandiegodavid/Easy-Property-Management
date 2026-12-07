@@ -53,6 +53,7 @@ ADJUSTMENT_CATEGORIES = frozenset(
         "habitability_credit",
         "utility_pass_through",
         "nsf_fee",
+        "deposit_applied",
         "other",
     }
 )

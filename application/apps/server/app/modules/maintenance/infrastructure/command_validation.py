@@ -33,6 +33,7 @@ COMMAND_TARGETS = {
     "void_cost": "cost_context",
     "archive_expense_link": "expense_link",
     "withdraw_quote": "quote",
+    "decline_quote": "quote",
     "end_assignment": "assignment",
 }
 

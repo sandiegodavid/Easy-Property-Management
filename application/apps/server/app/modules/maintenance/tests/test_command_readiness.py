@@ -1066,6 +1066,7 @@ def test_api_required_metadata_receipt_and_conflict_schema(context):
             ): "archiveMaintenanceExpenseLink",
             ("post", "/api/maintenance-issues/{issue_id}/quotes"): "createMaintenanceQuote",
             ("post", "/api/maintenance-quotes/{quote_id}/withdraw"): "withdrawMaintenanceQuote",
+            ("post", "/api/maintenance-quotes/{quote_id}/decline"): "declineMaintenanceQuote",
             (
                 "post",
                 "/api/maintenance-issues/{issue_id}/assignments",

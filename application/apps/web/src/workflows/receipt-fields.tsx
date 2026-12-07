@@ -17,8 +17,10 @@ export type ReceiptPeriods = components["schemas"]["ExpectationPageResponse"];
 
 /** Parse dollars exactly; never round extra decimal places or use float multiplication. */
 export function dollarCents(text: string): number | undefined {
-  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(text.trim())) return;
-  const [whole, fraction = ""] = text.trim().replaceAll(",", "").split(".");
+  const trimmed = text.trim();
+  if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(trimmed)) return;
+  const normalized = trimmed.startsWith(".") ? `0${trimmed}` : trimmed;
+  const [whole, fraction = ""] = normalized.replaceAll(",", "").split(".");
   const amount = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
   return amount <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(amount) : undefined;
 }

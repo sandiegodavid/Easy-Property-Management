@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { LeaseRentCredit, RentScheduleCheck } from "./rent-readiness";
+import { useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { FileDownload } from "../shared/file-download";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
@@ -386,8 +387,10 @@ function RentCard({ item }: { item: Record<string, unknown> }) {
           </Link>
         </h4>
         <span className="money-record-status" data-status={status}>
-          {rentPaymentStatuses.find(({ value }) => value === status)?.label ??
-            status.replaceAll("_", " ").replace(/^./, (character) => character.toUpperCase())}
+          {item.settledByCredit === true
+            ? "Covered by credits"
+            : (rentPaymentStatuses.find(({ value }) => value === status)?.label ??
+              status.replaceAll("_", " ").replace(/^./, (character) => character.toUpperCase()))}
         </span>
       </header>
       {suiteName && <p className="money-record-date">{suiteName}</p>}
@@ -634,13 +637,8 @@ function MoneyDirectory({
   tab: Exclude<(typeof tabs)[number], "reporting" | "late_fees" | "deposits">;
 }) {
   const { scope } = useWorkspace();
-  const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [filterReset, setFilterReset] = useState(0);
-  const ensuredLeaseRef = useRef<string | null>(null);
-  const [needsTrackingStart, setNeedsTrackingStart] = useState(false);
-  const [applyingCredit, setApplyingCredit] = useState(false);
-  const [creditError, setCreditError] = useState<string | null>(null);
   const readParams = new URLSearchParams(params);
   readParams.delete("rentPage");
   readParams.delete("checkPages");
@@ -846,14 +844,15 @@ function MoneyDirectory({
     retry: false,
     queryFn: async ({ signal }) =>
       Promise.all(
-        leaseRentTermIds.map(async (termId) =>
-          readResult(
+        leaseRentTermIds.map(async (termId) => ({
+          termId,
+          ...readResult(
             await api.GET("/api/leases/{lease_id}/rent-coverage", {
               signal,
               params: { path: { lease_id: leaseId! }, query: { leaseTermId: termId } },
             }),
           ),
-        ),
+        })),
       ),
   });
   const showSynchronizeRent =
@@ -887,84 +886,6 @@ function MoneyDirectory({
   };
   const items = rentByProperty ? [] : (result.data?.items ?? []).map(record);
 
-  useEffect(() => {
-    if (tab !== "rent" || !leaseId || !scope.canWrite) return;
-    if (ensuredLeaseRef.current === leaseId) return;
-    ensuredLeaseRef.current = leaseId;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = readResult(
-          await api.POST("/api/leases/{lease_id}/rent-expectations/ensure", {
-            params: { path: { lease_id: leaseId } },
-            body: { idempotencyKey: crypto.randomUUID() },
-          }),
-        );
-        if (cancelled) return;
-        setNeedsTrackingStart(Boolean(res.needsTrackingStart));
-        if (res.createdCount > 0) {
-          await queryClient.invalidateQueries();
-        }
-      } catch {
-        // Non-fatal: manual "Adjust rent schedule" remains available.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, leaseId, scope.canWrite, queryClient]);
-
-  const unappliedCreditMinor =
-    tab === "rent" && leaseId ? Number(result.data?.unappliedCreditMinor ?? 0) : 0;
-  const openLeasePeriods =
-    tab === "rent" && leaseId
-      ? items
-          .filter((item) => !item.voidedAt && Number(item.outstandingAmountMinor ?? 0) > 0)
-          .sort((a, b) => scalar(a.dueOn).localeCompare(scalar(b.dueOn)))
-      : [];
-
-  async function handleApplyUnappliedCredit() {
-    if (!leaseId || unappliedCreditMinor <= 0 || !openLeasePeriods.length) return;
-    setApplyingCredit(true);
-    setCreditError(null);
-    try {
-      let remaining = unappliedCreditMinor;
-      const allocations: { expectationId: string; amountMinor: number }[] = [];
-      for (const period of openLeasePeriods) {
-        if (remaining <= 0) break;
-        const due = Number(period.outstandingAmountMinor ?? 0);
-        const take = Math.min(remaining, due);
-        if (take > 0) {
-          allocations.push({ expectationId: scalar(period.id), amountMinor: take });
-          remaining -= take;
-        }
-      }
-      if (!allocations.length) return;
-      const rev = readResult(
-        await api.GET("/api/leases/{lease_id}/rent-ledger", {
-          params: { path: { lease_id: leaseId } },
-        }),
-      );
-      const now = new Date();
-      const appliedOn = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-      readResult(
-        await api.POST("/api/leases/{lease_id}/rent-credits/apply", {
-          params: { path: { lease_id: leaseId } },
-          body: {
-            appliedOn,
-            allocations,
-            expectedRevision: rev.rentLedgerRevision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-        }),
-      );
-      await queryClient.invalidateQueries();
-    } catch (err) {
-      setCreditError(err instanceof Error ? err.message : "Could not apply tenant credit.");
-    } finally {
-      setApplyingCredit(false);
-    }
-  }
   const propertyIds = [
     ...new Set(
       items.flatMap((item) => {
@@ -1273,31 +1194,11 @@ function MoneyDirectory({
           {result.data?.nextCursor && <p>More scheduled check results are available.</p>}
         </>
       )}
-      {tab === "rent" && leaseId && needsTrackingStart && (
-        <section className="record-detail-panel" aria-label="Existing lease rent tracking">
-          <p>
-            <strong>Existing lease:</strong> Choose when to start tracking rent so past months
-            aren&apos;t generated unexpectedly. Use <strong>Adjust rent schedule</strong> above to
-            pick your tracking start date.
-          </p>
-        </section>
-      )}
-      {tab === "rent" && leaseId && unappliedCreditMinor > 0 && (
-        <section className="record-detail-panel" aria-label="Tenant unapplied credit">
-          <div className="record-title-line">
-            <strong>Tenant credit available: {formatUsd(cents(unappliedCreditMinor))}</strong>
-            {openLeasePeriods.length > 0 && scope.canWrite && (
-              <button
-                type="button"
-                disabled={applyingCredit}
-                onClick={() => void handleApplyUnappliedCredit()}
-              >
-                {applyingCredit ? "Applying credit…" : "Apply credit to open rent"}
-              </button>
-            )}
-          </div>
-          {creditError && <p role="alert">{creditError}</p>}
-        </section>
+      {tab === "rent" && leaseId && (
+        <>
+          <RentScheduleCheck leaseId={leaseId} />
+          <LeaseRentCredit leaseId={leaseId} />
+        </>
       )}
       {orderedGroups.map(([groupId, records]) => (
         <section

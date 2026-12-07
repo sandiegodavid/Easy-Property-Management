@@ -46,7 +46,7 @@ Quoted earliest-start and estimated-finish dates exist in current `QuoteCreate` 
 
 ## Browser workflow boundary
 
-Appointment create/reschedule forms put the editable start picker first, with an optional end picker and a shared IANA-zone dropdown. UTC instants and the selected scheduled zone are saved together. `ends_at_utc` is nullable in the current greenfield model/baseline; exact-schema validation derives from the same model. A supplied end must follow the start. Start-only appointments use their start as the outcome-review boundary, not a fabricated duration. Receipts, issue revisions, contextual audit, and backup/restore preserve null ends and the scheduled zone.
+Appointment create/reschedule forms put the editable start picker first, with an optional end picker and a shared IANA-zone dropdown. UTC instants and the selected scheduled zone are saved together. `ends_at_utc` is nullable in the current model/baseline; exact-schema validation derives from the same model. A supplied end must follow the start. Start-only appointments use their start as the outcome-review boundary, not a fabricated duration. Receipts, issue revisions, contextual audit, and backup/restore preserve null ends and the scheduled zone. Future persisted changes follow the [brownfield migration policy](../PROJECT_LIFECYCLE.md).
 
 Focused proof: `schedule-pickers.spec.ts` covers typed pickers, time-zone conversion, null end creation/clearing, rescheduling, Task deadlines and daylight-saving gaps/repeated hours. Maintenance model/attention/workflow tests cover invalid intervals/zones, start-only Home membership, and encrypted portability; existing command-readiness tests retain retry/rollback and query-budget checks.
 

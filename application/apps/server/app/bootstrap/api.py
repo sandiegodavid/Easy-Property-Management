@@ -141,7 +141,7 @@ from app.modules.maintenance.application.work_journal_service import WorkJournal
 from app.modules.maintenance.domain.audit_policy import MAINTENANCE_ACTIVITY_POLICY
 from app.modules.maintenance.infrastructure.unit_of_work import SQLiteMaintenanceUnitOfWork
 from app.modules.operator.api.product_feedback import (
-    HostedFeedback,
+    configured_feedback_form_url,
     configured_invite_request_url,
     product_feedback_router,
 )
@@ -422,7 +422,7 @@ def create_app(  # noqa: C901, PLR0915
         SQLiteTenantUnitOfWork(
             service.paths.database,
             recorder,
-            SQLiteLeaseParticipationGuard(portfolio_lease_operations.space_time_zones),
+            SQLiteLeaseParticipationGuard(portfolio_lease_operations.rental_labels),
             party_operations,
             party_reads,
         ),
@@ -717,6 +717,7 @@ def create_app(  # noqa: C901, PLR0915
             ("finance_command_operation", 1): FINANCE_COMMAND_ACTIVITY_POLICY,
             ("finance_command_scope", 1): FINANCE_COMMAND_ACTIVITY_POLICY,
             ("lease_term", 1): DEFAULT_SNAPSHOT_POLICY,
+            ("lease_operating_note", 1): DEFAULT_SNAPSHOT_POLICY,
             ("lease_participant", 1): DEFAULT_SNAPSHOT_POLICY,
             ("lease_renewal_option", 1): DEFAULT_SNAPSHOT_POLICY,
             ("lease_termination_case", 1): DEFAULT_SNAPSHOT_POLICY,
@@ -888,18 +889,13 @@ def create_app(  # noqa: C901, PLR0915
         )
     )
     app.include_router(build_expense_router(expenses, runtime, files))
+    hosted_business_enabled = (
+        operator_identity_inputs is not None and operator_identity_inputs.business is not None
+    )
     app.include_router(
         product_feedback_router(
-            HostedFeedback.configured(operator_identity_inputs.support_contact)
-            if operator_identity_inputs is not None
-            and operator_identity_inputs.business is not None
-            else None,
-            invite_request_url=(
-                configured_invite_request_url()
-                if operator_identity_inputs is not None
-                and operator_identity_inputs.business is not None
-                else None
-            ),
+            feedback_form_url=configured_feedback_form_url() if hosted_business_enabled else None,
+            invite_request_url=configured_invite_request_url() if hosted_business_enabled else None,
         )
     )
     app.include_router(build_deposit_router(deposits, runtime))

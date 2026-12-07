@@ -1,6 +1,34 @@
 {
   "components": {
     "schemas": {
+      "AbandonCorrectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "reason"
+        ],
+        "title": "AbandonCorrectionRequest",
+        "type": "object"
+      },
       "AccountInput": {
         "additionalProperties": false,
         "properties": {
@@ -672,6 +700,11 @@
             "title": "Amountminor",
             "type": "integer"
           },
+          "appliedAsCredit": {
+            "default": false,
+            "title": "Appliedascredit",
+            "type": "boolean"
+          },
           "appliedOn": {
             "anyOf": [
               {
@@ -868,6 +901,18 @@
       "AppointmentCommandResponse": {
         "additionalProperties": false,
         "properties": {
+          "assignmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignmentid"
+          },
           "cancellationReason": {
             "anyOf": [
               {
@@ -920,6 +965,49 @@
             ],
             "title": "Endsatutc"
           },
+          "entryNoticeMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "sms",
+                  "phone",
+                  "written",
+                  "in_person",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticemethod"
+          },
+          "entryNoticeNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticenotes"
+          },
+          "entryNoticeSentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticesentat"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -956,6 +1044,18 @@
               }
             ],
             "title": "Outcomenote"
+          },
+          "providerPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerpartyid"
           },
           "purpose": {
             "title": "Purpose",
@@ -1052,6 +1152,18 @@
       "AppointmentInput": {
         "additionalProperties": false,
         "properties": {
+          "assignmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignmentid"
+          },
           "endsAtUtc": {
             "anyOf": [
               {
@@ -1063,6 +1175,50 @@
               }
             ],
             "title": "Endsatutc"
+          },
+          "entryNoticeMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "sms",
+                  "phone",
+                  "written",
+                  "in_person",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticemethod"
+          },
+          "entryNoticeNotes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticenotes"
+          },
+          "entryNoticeSentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticesentat"
           },
           "expectedRevision": {
             "minimum": 0.0,
@@ -1085,6 +1241,18 @@
               }
             ],
             "title": "Instructions"
+          },
+          "providerPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerpartyid"
           },
           "purpose": {
             "maxLength": 500,
@@ -1122,6 +1290,18 @@
       "AppointmentPatch": {
         "additionalProperties": false,
         "properties": {
+          "assignmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignmentid"
+          },
           "endsAtUtc": {
             "anyOf": [
               {
@@ -1133,6 +1313,50 @@
               }
             ],
             "title": "Endsatutc"
+          },
+          "entryNoticeMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "sms",
+                  "phone",
+                  "written",
+                  "in_person",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticemethod"
+          },
+          "entryNoticeNotes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticenotes"
+          },
+          "entryNoticeSentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticesentat"
           },
           "expectedRevision": {
             "minimum": 0.0,
@@ -1155,6 +1379,18 @@
               }
             ],
             "title": "Instructions"
+          },
+          "providerPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerpartyid"
           },
           "purpose": {
             "maxLength": 500,
@@ -3080,6 +3316,62 @@
         "title": "Capture",
         "type": "object"
       },
+      "CarryOverDepositInput": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(?:0|[1-9][0-9]{0,7})\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "fromLeaseId": {
+            "format": "uuid",
+            "title": "Fromleaseid",
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "transferredOn": {
+            "format": "date",
+            "title": "Transferredon",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "fromLeaseId",
+          "amount",
+          "transferredOn",
+          "confirmed"
+        ],
+        "title": "CarryOverDepositInput",
+        "type": "object"
+      },
       "CategoryAssignmentInput": {
         "additionalProperties": false,
         "properties": {
@@ -4939,6 +5231,20 @@
             "title": "Operationid",
             "type": "string"
           },
+          "reportPair": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Reportpair",
+            "type": "array"
+          },
           "revision": {
             "minimum": 0.0,
             "title": "Revision",
@@ -4947,6 +5253,7 @@
         },
         "required": [
           "comparisons",
+          "reportPair",
           "revision",
           "operationId"
         ],
@@ -5080,6 +5387,18 @@
             "title": "Prereportid",
             "type": "string"
           },
+          "supersededAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersededat"
+          },
           "updatedAt": {
             "format": "date-time",
             "title": "Updatedat",
@@ -5096,7 +5415,8 @@
           "comparisonState",
           "operatorNotes",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "supersededAt"
         ],
         "title": "ComparisonItemResponse",
         "type": "object"
@@ -5140,6 +5460,13 @@
             "title": "Comparisons",
             "type": "array"
           },
+          "historicalReports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportResponse"
+            },
+            "title": "Historicalreports",
+            "type": "array"
+          },
           "postReport": {
             "anyOf": [
               {
@@ -5171,6 +5498,10 @@
             "title": "Requiresfreshreview",
             "type": "boolean"
           },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "boolean"
+          },
           "revision": {
             "minimum": 0.0,
             "title": "Revision",
@@ -5182,7 +5513,9 @@
           "preReport",
           "postReport",
           "comparisons",
-          "requiresFreshReview"
+          "requiresFreshReview",
+          "reviewed",
+          "historicalReports"
         ],
         "title": "ComparisonResponse",
         "type": "object"
@@ -9275,6 +9608,68 @@
         "title": "CostInput",
         "type": "object"
       },
+      "CostSummaryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptedQuoteMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acceptedquoteminor"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "default": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "latestEstimateMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestestimateminor"
+          },
+          "latestWorkReportedMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latestworkreportedminor"
+          },
+          "linkedExpensesMinor": {
+            "default": 0,
+            "title": "Linkedexpensesminor",
+            "type": "integer"
+          },
+          "varianceMinor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Varianceminor"
+          }
+        },
+        "title": "CostSummaryResponse",
+        "type": "object"
+      },
       "CoveragePreview": {
         "additionalProperties": false,
         "properties": {
@@ -10801,6 +11196,41 @@
         "title": "CreditResponse",
         "type": "object"
       },
+      "CreditSourceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "availableMinor": {
+            "title": "Availableminor",
+            "type": "integer"
+          },
+          "expectationIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Expectationids",
+            "type": "array"
+          },
+          "receiptId": {
+            "format": "uuid",
+            "title": "Receiptid",
+            "type": "string"
+          },
+          "receivedOn": {
+            "format": "date",
+            "title": "Receivedon",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receiptId",
+          "receivedOn",
+          "availableMinor",
+          "expectationIds"
+        ],
+        "title": "CreditSourceResponse",
+        "type": "object"
+      },
       "CurrentSourceResponse": {
         "additionalProperties": false,
         "properties": {
@@ -11297,6 +11727,11 @@
       "DeductionSourceInput": {
         "additionalProperties": false,
         "properties": {
+          "applyToLedger": {
+            "default": false,
+            "title": "Applytoledger",
+            "type": "boolean"
+          },
           "duplicateUseConfirmed": {
             "default": false,
             "title": "Duplicateuseconfirmed",
@@ -11339,7 +11774,8 @@
               "inspection_comparison",
               "inspection_observation",
               "rent_expectation",
-              "expense"
+              "expense",
+              "late_fee_assessment"
             ],
             "title": "Sourcekind",
             "type": "string"
@@ -11357,6 +11793,45 @@
       "DeductionSourceMutationResponse": {
         "additionalProperties": false,
         "properties": {
+          "applicationStatus": {
+            "default": "not_applicable",
+            "enum": [
+              "not_applicable",
+              "applied",
+              "reversed"
+            ],
+            "title": "Applicationstatus",
+            "type": "string"
+          },
+          "appliedLateFeeReceiptId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedlatefeereceiptid"
+          },
+          "appliedRentAdjustmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedrentadjustmentid"
+          },
+          "applyToLedger": {
+            "default": false,
+            "title": "Applytoledger",
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "title": "Createdat",
@@ -11454,7 +11929,8 @@
               "inspection_comparison",
               "inspection_observation",
               "rent_expectation",
-              "expense"
+              "expense",
+              "late_fee_assessment"
             ],
             "title": "Sourcekind",
             "type": "string"
@@ -11520,7 +11996,8 @@
               "inspection_comparison",
               "inspection_observation",
               "rent_expectation",
-              "expense"
+              "expense",
+              "late_fee_assessment"
             ],
             "title": "Sourcekind",
             "type": "string"
@@ -11543,6 +12020,45 @@
       "DeductionSourceRecord": {
         "additionalProperties": false,
         "properties": {
+          "applicationStatus": {
+            "default": "not_applicable",
+            "enum": [
+              "not_applicable",
+              "applied",
+              "reversed"
+            ],
+            "title": "Applicationstatus",
+            "type": "string"
+          },
+          "appliedLateFeeReceiptId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedlatefeereceiptid"
+          },
+          "appliedRentAdjustmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedrentadjustmentid"
+          },
+          "applyToLedger": {
+            "default": false,
+            "title": "Applytoledger",
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "title": "Createdat",
@@ -11598,7 +12114,8 @@
               "inspection_comparison",
               "inspection_observation",
               "rent_expectation",
-              "expense"
+              "expense",
+              "late_fee_assessment"
             ],
             "title": "Sourcekind",
             "type": "string"
@@ -11626,6 +12143,45 @@
       "DeductionSourceResponse": {
         "additionalProperties": false,
         "properties": {
+          "applicationStatus": {
+            "default": "not_applicable",
+            "enum": [
+              "not_applicable",
+              "applied",
+              "reversed"
+            ],
+            "title": "Applicationstatus",
+            "type": "string"
+          },
+          "appliedLateFeeReceiptId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedlatefeereceiptid"
+          },
+          "appliedRentAdjustmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedrentadjustmentid"
+          },
+          "applyToLedger": {
+            "default": false,
+            "title": "Applytoledger",
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "title": "Createdat",
@@ -11714,7 +12270,8 @@
               "inspection_comparison",
               "inspection_observation",
               "rent_expectation",
-              "expense"
+              "expense",
+              "late_fee_assessment"
             ],
             "title": "Sourcekind",
             "type": "string"
@@ -12157,7 +12714,8 @@
               "prepare_settlement",
               "received_overage",
               "record_payment",
-              "view_account"
+              "view_account",
+              "open_dispute"
             ],
             "title": "Queuereason",
             "type": "string"
@@ -12254,6 +12812,16 @@
               }
             ],
             "title": "Suggestedsettlementdueon"
+          },
+          "transferredInAmount": {
+            "default": "0.00",
+            "title": "Transferredinamount",
+            "type": "string"
+          },
+          "transferredOutAmount": {
+            "default": "0.00",
+            "title": "Transferredoutamount",
+            "type": "string"
           },
           "unresolvedBalance": {
             "title": "Unresolvedbalance",
@@ -12544,6 +13112,16 @@
               }
             ],
             "title": "Suggestedsettlementdueon"
+          },
+          "transferredInAmount": {
+            "default": "0.00",
+            "title": "Transferredinamount",
+            "type": "string"
+          },
+          "transferredOutAmount": {
+            "default": "0.00",
+            "title": "Transferredoutamount",
+            "type": "string"
           },
           "unresolvedBalance": {
             "title": "Unresolvedbalance",
@@ -12875,6 +13453,33 @@
             ],
             "title": "Replacesreceiptid"
           },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "reversalKind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "void",
+                  "nsf_return"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversalkind"
+          },
           "voidReason": {
             "anyOf": [
               {
@@ -13115,6 +13720,16 @@
               }
             ],
             "title": "Suggestedsettlementdueon"
+          },
+          "transferredInAmount": {
+            "default": "0.00",
+            "title": "Transferredinamount",
+            "type": "string"
+          },
+          "transferredOutAmount": {
+            "default": "0.00",
+            "title": "Transferredoutamount",
+            "type": "string"
           },
           "unresolvedBalance": {
             "title": "Unresolvedbalance",
@@ -13398,6 +14013,18 @@
       "DetailedAppointmentResponse": {
         "additionalProperties": false,
         "properties": {
+          "assignmentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignmentid"
+          },
           "cancellationReason": {
             "anyOf": [
               {
@@ -13450,6 +14077,49 @@
             ],
             "title": "Endsatutc"
           },
+          "entryNoticeMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "sms",
+                  "phone",
+                  "written",
+                  "in_person",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticemethod"
+          },
+          "entryNoticeNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticenotes"
+          },
+          "entryNoticeSentAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entrynoticesentat"
+          },
           "files": {
             "default": [],
             "items": {
@@ -13489,6 +14159,18 @@
               }
             ],
             "title": "Outcomenote"
+          },
+          "providerPartyId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerpartyid"
           },
           "purpose": {
             "title": "Purpose",
@@ -14937,6 +15619,13 @@
       "EnsureScheduleResponse": {
         "additionalProperties": false,
         "properties": {
+          "coverageExtensions": {
+            "items": {
+              "$ref": "#/components/schemas/RentCoverageExtensionResponse"
+            },
+            "title": "Coverageextensions",
+            "type": "array"
+          },
           "createdCount": {
             "minimum": 0.0,
             "title": "Createdcount",
@@ -14957,6 +15646,11 @@
           "needsTrackingStart": {
             "title": "Needstrackingstart",
             "type": "boolean"
+          },
+          "operationId": {
+            "format": "uuid",
+            "title": "Operationid",
+            "type": "string"
           },
           "rentLedgerRevision": {
             "minimum": 0.0,
@@ -14980,7 +15674,8 @@
           "status",
           "needsTrackingStart",
           "createdCount",
-          "rentLedgerRevision"
+          "rentLedgerRevision",
+          "operationId"
         ],
         "title": "EnsureScheduleResponse",
         "type": "object"
@@ -15653,6 +16348,23 @@
             "title": "Amountminor",
             "type": "integer"
           },
+          "appliedAsCredit": {
+            "default": false,
+            "title": "Appliedascredit",
+            "type": "boolean"
+          },
+          "appliedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedon"
+          },
           "paymentMethodKind": {
             "anyOf": [
               {
@@ -15681,6 +16393,29 @@
             "format": "date",
             "title": "Receivedon",
             "type": "string"
+          },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "reversalKind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversalkind"
           }
         },
         "required": [
@@ -15978,6 +16713,11 @@
             "format": "date",
             "title": "Scheduleanchoron",
             "type": "string"
+          },
+          "settledByCredit": {
+            "default": false,
+            "title": "Settledbycredit",
+            "type": "boolean"
           },
           "settlementStatus": {
             "anyOf": [
@@ -16401,6 +17141,11 @@
             "format": "date",
             "title": "Scheduleanchoron",
             "type": "string"
+          },
+          "settledByCredit": {
+            "default": false,
+            "title": "Settledbycredit",
+            "type": "boolean"
           },
           "settlementStatus": {
             "anyOf": [
@@ -18154,9 +18899,16 @@
       },
       "FeedbackAvailability": {
         "properties": {
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
+          "feedbackFormUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedbackformurl"
           },
           "inviteRequestUrl": {
             "anyOf": [
@@ -18170,147 +18922,7 @@
             "title": "Inviterequesturl"
           }
         },
-        "required": [
-          "enabled"
-        ],
         "title": "FeedbackAvailability",
-        "type": "object"
-      },
-      "FeedbackInput": {
-        "additionalProperties": false,
-        "properties": {
-          "category": {
-            "enum": [
-              "issue",
-              "improvement",
-              "other"
-            ],
-            "title": "Category",
-            "type": "string"
-          },
-          "message": {
-            "maxLength": 4000,
-            "minLength": 1,
-            "title": "Message",
-            "type": "string"
-          },
-          "pageUrl": {
-            "anyOf": [
-              {
-                "maxLength": 2000,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pageurl"
-          },
-          "replyEmail": {
-            "anyOf": [
-              {
-                "maxLength": 254,
-                "minLength": 3,
-                "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replyemail"
-          },
-          "screenshots": {
-            "items": {
-              "$ref": "#/components/schemas/FeedbackScreenshot"
-            },
-            "maxItems": 3,
-            "title": "Screenshots",
-            "type": "array"
-          },
-          "section": {
-            "anyOf": [
-              {
-                "enum": [
-                  "home",
-                  "properties",
-                  "owners",
-                  "renters",
-                  "leasing",
-                  "money",
-                  "maintenance",
-                  "providers",
-                  "tasks",
-                  "conversations",
-                  "settings",
-                  "search"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Section"
-          },
-          "submissionId": {
-            "format": "uuid",
-            "title": "Submissionid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "submissionId",
-          "category",
-          "message"
-        ],
-        "title": "FeedbackInput",
-        "type": "object"
-      },
-      "FeedbackReceipt": {
-        "properties": {
-          "feedbackId": {
-            "title": "Feedbackid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "feedbackId"
-        ],
-        "title": "FeedbackReceipt",
-        "type": "object"
-      },
-      "FeedbackScreenshot": {
-        "additionalProperties": false,
-        "properties": {
-          "contentType": {
-            "enum": [
-              "image/png",
-              "image/jpeg",
-              "image/webp"
-            ],
-            "title": "Contenttype",
-            "type": "string"
-          },
-          "data": {
-            "maxLength": 2800000,
-            "minLength": 1,
-            "title": "Data",
-            "type": "string"
-          },
-          "filename": {
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Filename",
-            "type": "string"
-          }
-        },
-        "required": [
-          "filename",
-          "contentType",
-          "data"
-        ],
-        "title": "FeedbackScreenshot",
         "type": "object"
       },
       "FileArchiveResponse": {
@@ -18945,6 +19557,14 @@
             "title": "Draft",
             "type": "boolean"
           },
+          "futureObservationIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Futureobservationids",
+            "type": "array"
+          },
           "hasObservations": {
             "title": "Hasobservations",
             "type": "boolean"
@@ -18956,6 +19576,10 @@
             },
             "title": "Incompleteobservationids",
             "type": "array"
+          },
+          "leaseVoided": {
+            "title": "Leasevoided",
+            "type": "boolean"
           },
           "moveOutMissing": {
             "title": "Moveoutmissing",
@@ -18984,6 +19608,10 @@
           "timingReasonRequired": {
             "title": "Timingreasonrequired",
             "type": "boolean"
+          },
+          "walkthroughInFuture": {
+            "title": "Walkthroughinfuture",
+            "type": "boolean"
           }
         },
         "required": [
@@ -18991,13 +19619,16 @@
           "moveOutMissing",
           "timingReasonRequired",
           "hasObservations",
+          "walkthroughInFuture",
+          "futureObservationIds",
           "incompleteObservationIds",
           "pendingParticipantIds",
           "activeParticipantIds",
           "recordedParticipantIds",
           "participantScopeChanged",
           "conflictingFinalizedReport",
-          "draft"
+          "draft",
+          "leaseVoided"
         ],
         "title": "FinalizationReadinessResponse",
         "type": "object"
@@ -20493,7 +21124,9 @@
             "enum": [
               "continue",
               "start",
-              "review"
+              "review",
+              "correct",
+              "await_move_out"
             ],
             "title": "Action",
             "type": "string"
@@ -21084,6 +21717,9 @@
             "title": "Costcontexts",
             "type": "array"
           },
+          "costSummary": {
+            "$ref": "#/components/schemas/CostSummaryResponse"
+          },
           "createdAt": {
             "format": "date-time",
             "title": "Createdat",
@@ -21111,6 +21747,18 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "inspectionObservationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inspectionobservationid"
           },
           "operationId": {
             "format": "uuid",
@@ -21260,6 +21908,7 @@
           "appointments",
           "costContexts",
           "expenseLinks",
+          "costSummary",
           "tasks",
           "communications"
         ],
@@ -21312,6 +21961,18 @@
             "format": "uuid",
             "title": "Idempotencykey",
             "type": "string"
+          },
+          "inspectionObservationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inspectionobservationid"
           },
           "priority": {
             "default": "normal",
@@ -21691,6 +22352,9 @@
             "title": "Costcontexts",
             "type": "array"
           },
+          "costSummary": {
+            "$ref": "#/components/schemas/CostSummaryResponse"
+          },
           "createdAt": {
             "format": "date-time",
             "title": "Createdat",
@@ -21718,6 +22382,18 @@
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "inspectionObservationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inspectionobservationid"
           },
           "priority": {
             "title": "Priority",
@@ -21861,6 +22537,7 @@
           "appointments",
           "costContexts",
           "expenseLinks",
+          "costSummary",
           "tasks",
           "communications"
         ],
@@ -22134,6 +22811,44 @@
           "linkedExpenseCount"
         ],
         "title": "IssueSummaryResponse",
+        "type": "object"
+      },
+      "IssueTransitionReason": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "endOpenAssignment": {
+            "default": false,
+            "title": "Endopenassignment",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "confirmed",
+          "reason"
+        ],
+        "title": "IssueTransitionReason",
         "type": "object"
       },
       "JsonValue": {},
@@ -25097,7 +25812,8 @@
                 "rent",
                 "deposit",
                 "inspections",
-                "termination"
+                "termination",
+                "renewal"
               ],
               "type": "string"
             },
@@ -26430,6 +27146,7 @@
               "ended",
               "early_move_out",
               "correct_move_out",
+              "correct_start_date",
               "terminated",
               "void",
               "add_renewal_option",
@@ -29390,6 +30107,23 @@
               }
             ],
             "title": "Observedon"
+          },
+          "priorObservationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priorobservationid"
+          },
+          "usePriorEvidence": {
+            "default": false,
+            "title": "Usepriorevidence",
+            "type": "boolean"
           }
         },
         "required": [
@@ -29486,9 +30220,55 @@
             "title": "Observedon",
             "type": "string"
           },
+          "openIssueId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openissueid"
+          },
+          "openTaskId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opentaskid"
+          },
+          "priorFiles": {
+            "items": {
+              "$ref": "#/components/schemas/app__modules__inspections__api__router__EvidenceResponse"
+            },
+            "title": "Priorfiles",
+            "type": "array"
+          },
+          "priorObservationId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priorobservationid"
+          },
           "sortOrder": {
             "title": "Sortorder",
             "type": "integer"
+          },
+          "usePriorEvidence": {
+            "title": "Usepriorevidence",
+            "type": "boolean"
           }
         },
         "required": [
@@ -29503,7 +30283,12 @@
           "completedAt",
           "notes",
           "sortOrder",
-          "files"
+          "files",
+          "priorObservationId",
+          "usePriorEvidence",
+          "priorFiles",
+          "openIssueId",
+          "openTaskId"
         ],
         "title": "ObservationResponse",
         "type": "object"
@@ -30950,6 +31735,23 @@
             "exclusiveMinimum": 0.0,
             "title": "Amountminor",
             "type": "integer"
+          },
+          "appliedAsCredit": {
+            "default": false,
+            "title": "Appliedascredit",
+            "type": "boolean"
+          },
+          "appliedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appliedon"
           },
           "createdAt": {
             "format": "date-time",
@@ -36429,6 +37231,29 @@
             ],
             "title": "Currentproviderprofilestate"
           },
+          "declineReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinereason"
+          },
+          "declinedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinedat"
+          },
           "earliestWorkStartOn": {
             "anyOf": [
               {
@@ -36628,6 +37453,29 @@
               }
             ],
             "title": "Currentproviderprofilestate"
+          },
+          "declineReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinereason"
+          },
+          "declinedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinedat"
           },
           "documentCount": {
             "title": "Documentcount",
@@ -36958,6 +37806,29 @@
               }
             ],
             "title": "Currentproviderprofilestate"
+          },
+          "declineReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinereason"
+          },
+          "declinedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declinedat"
           },
           "earliestWorkStartOn": {
             "anyOf": [
@@ -37955,6 +38826,7 @@
               "maintenance.expense.archive",
               "maintenance.quote.create",
               "maintenance.quote.withdraw",
+              "maintenance.quote.decline",
               "maintenance.assignment.create",
               "maintenance.assignment.end",
               "maintenance.follow_up.create",
@@ -37991,6 +38863,10 @@
               "finance.rent_expectation.synchronize",
               "finance.rent_expectation.void",
               "finance.rent_expectation.timeliness_review",
+              "finance.rent_adjustment.create",
+              "finance.rent_adjustment.void",
+              "finance.rent_receipt.return_nsf",
+              "finance.rent_credit.apply",
               "finance.rent_receipt.create",
               "finance.rent_receipt.void",
               "finance.prepaid_check.create",
@@ -38225,6 +39101,7 @@
               "maintenance.expense.archive",
               "maintenance.quote.create",
               "maintenance.quote.withdraw",
+              "maintenance.quote.decline",
               "maintenance.assignment.create",
               "maintenance.assignment.end",
               "maintenance.follow_up.create",
@@ -38261,6 +39138,10 @@
               "finance.rent_expectation.synchronize",
               "finance.rent_expectation.void",
               "finance.rent_expectation.timeliness_review",
+              "finance.rent_adjustment.create",
+              "finance.rent_adjustment.void",
+              "finance.rent_receipt.return_nsf",
+              "finance.rent_credit.apply",
               "finance.rent_receipt.create",
               "finance.rent_receipt.void",
               "finance.prepaid_check.create",
@@ -39261,6 +40142,62 @@
         "title": "ReferenceResponse",
         "type": "object"
       },
+      "RefundDeliveryInput": {
+        "additionalProperties": false,
+        "properties": {
+          "deliveryStatus": {
+            "enum": [
+              "issued",
+              "cleared",
+              "returned_unclaimed",
+              "escheated"
+            ],
+            "title": "Deliverystatus",
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "updatedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updatedon"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "deliveryStatus"
+        ],
+        "title": "RefundDeliveryInput",
+        "type": "object"
+      },
       "RegisteredActionResponse": {
         "additionalProperties": false,
         "properties": {
@@ -40009,6 +40946,7 @@
               "habitability_credit",
               "utility_pass_through",
               "nsf_fee",
+              "deposit_applied",
               "other"
             ],
             "title": "Category",
@@ -40082,6 +41020,7 @@
               "habitability_credit",
               "utility_pass_through",
               "nsf_fee",
+              "deposit_applied",
               "other"
             ],
             "title": "Category",
@@ -40359,6 +41298,40 @@
         "title": "RentCoverageResponse",
         "type": "object"
       },
+      "RentCreditSummaryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "availableMinor": {
+            "title": "Availableminor",
+            "type": "integer"
+          },
+          "nextSourceOffset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextsourceoffset"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CreditSourceResponse"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "availableMinor",
+          "nextSourceOffset",
+          "sources"
+        ],
+        "title": "RentCreditSummaryResponse",
+        "type": "object"
+      },
       "RentPrepaidCheckSummary": {
         "additionalProperties": false,
         "properties": {
@@ -40633,6 +41606,17 @@
       "ReportCommandResponse": {
         "additionalProperties": false,
         "properties": {
+          "abandonedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Abandonedreason"
+          },
           "acknowledgmentComplete": {
             "title": "Acknowledgmentcomplete",
             "type": "boolean"
@@ -40728,7 +41712,8 @@
             "enum": [
               "draft",
               "finalized",
-              "superseded"
+              "superseded",
+              "abandoned"
             ],
             "title": "Status",
             "type": "string"
@@ -40783,6 +41768,7 @@
           "spaceId",
           "reportKind",
           "status",
+          "abandonedReason",
           "walkthroughOn",
           "conductedBy",
           "tenantPresence",
@@ -41028,6 +42014,17 @@
       "ReportResponse": {
         "additionalProperties": false,
         "properties": {
+          "abandonedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Abandonedreason"
+          },
           "acknowledgmentComplete": {
             "title": "Acknowledgmentcomplete",
             "type": "boolean"
@@ -41118,7 +42115,8 @@
             "enum": [
               "draft",
               "finalized",
-              "superseded"
+              "superseded",
+              "abandoned"
             ],
             "title": "Status",
             "type": "string"
@@ -41173,6 +42171,7 @@
           "spaceId",
           "reportKind",
           "status",
+          "abandonedReason",
           "walkthroughOn",
           "conductedBy",
           "tenantPresence",
@@ -41815,6 +42814,45 @@
           "reason"
         ],
         "title": "ReturnNsfInput",
+        "type": "object"
+      },
+      "ReturnNsfReceiptInput": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "returnedOn": {
+            "format": "date",
+            "title": "Returnedon",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "confirmed",
+          "returnedOn",
+          "reason"
+        ],
+        "title": "ReturnNsfReceiptInput",
         "type": "object"
       },
       "ReviewDecisionResponse": {
@@ -43454,6 +44492,11 @@
             "title": "Confirmed",
             "type": "boolean"
           },
+          "deficiencyAcknowledged": {
+            "default": false,
+            "title": "Deficiencyacknowledged",
+            "type": "boolean"
+          },
           "expectedRevision": {
             "minimum": 0.0,
             "title": "Expectedrevision",
@@ -43563,9 +44606,59 @@
             "title": "Deductions",
             "type": "array"
           },
+          "deficiencyAcknowledged": {
+            "default": false,
+            "title": "Deficiencyacknowledged",
+            "type": "boolean"
+          },
           "depositAccountRevision": {
             "title": "Depositaccountrevision",
             "type": "integer"
+          },
+          "disputeNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputenotes"
+          },
+          "disputeRecordedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputerecordedon"
+          },
+          "disputeResolvedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputeresolvedon"
+          },
+          "disputeStatus": {
+            "default": "none",
+            "enum": [
+              "none",
+              "open",
+              "resolved"
+            ],
+            "title": "Disputestatus",
+            "type": "string"
           },
           "eligibilityOverrideReason": {
             "anyOf": [
@@ -43584,6 +44677,17 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "forwardingAddress": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forwardingaddress"
           },
           "id": {
             "format": "uuid",
@@ -43607,6 +44711,48 @@
               }
             ],
             "title": "Legalrulereference"
+          },
+          "noticeDeliveryMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mail",
+                  "certified_mail",
+                  "email",
+                  "hand_delivered",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticedeliverymethod"
+          },
+          "noticeReference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticereference"
+          },
+          "noticeSentOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticesenton"
           },
           "operationId": {
             "format": "uuid",
@@ -43698,6 +44844,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "tenantOwes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenantowes"
           },
           "unsettledReceiptAmount": {
             "title": "Unsettledreceiptamount",
@@ -43841,6 +44998,73 @@
           "evidence"
         ],
         "title": "SettlementDeductionRecord",
+        "type": "object"
+      },
+      "SettlementDisputeInput": {
+        "additionalProperties": false,
+        "properties": {
+          "disputeNotes": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputenotes"
+          },
+          "disputeRecordedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputerecordedon"
+          },
+          "disputeResolvedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputeresolvedon"
+          },
+          "disputeStatus": {
+            "enum": [
+              "none",
+              "open",
+              "resolved"
+            ],
+            "title": "Disputestatus",
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey",
+          "disputeStatus"
+        ],
+        "title": "SettlementDisputeInput",
         "type": "object"
       },
       "SettlementInput": {
@@ -44102,9 +45326,59 @@
             "title": "Deductions",
             "type": "array"
           },
+          "deficiencyAcknowledged": {
+            "default": false,
+            "title": "Deficiencyacknowledged",
+            "type": "boolean"
+          },
           "depositAccountRevision": {
             "title": "Depositaccountrevision",
             "type": "integer"
+          },
+          "disputeNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputenotes"
+          },
+          "disputeRecordedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputerecordedon"
+          },
+          "disputeResolvedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputeresolvedon"
+          },
+          "disputeStatus": {
+            "default": "none",
+            "enum": [
+              "none",
+              "open",
+              "resolved"
+            ],
+            "title": "Disputestatus",
+            "type": "string"
           },
           "eligibilityOverrideReason": {
             "anyOf": [
@@ -44123,6 +45397,17 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "forwardingAddress": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forwardingaddress"
           },
           "id": {
             "format": "uuid",
@@ -44183,6 +45468,48 @@
               }
             ],
             "title": "Legalrulereference"
+          },
+          "noticeDeliveryMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mail",
+                  "certified_mail",
+                  "email",
+                  "hand_delivered",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticedeliverymethod"
+          },
+          "noticeReference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticereference"
+          },
+          "noticeSentOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticesenton"
           },
           "operationId": {
             "format": "uuid",
@@ -44317,6 +45644,17 @@
             "title": "Status",
             "type": "string"
           },
+          "tenantOwes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenantowes"
+          },
           "unsettledReceiptAmount": {
             "title": "Unsettledreceiptamount",
             "type": "string"
@@ -44393,6 +45731,82 @@
           "receiptsOutsideApproval"
         ],
         "title": "SettlementMutationResponse",
+        "type": "object"
+      },
+      "SettlementNoticeInput": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "minimum": 0.0,
+            "title": "Expectedrevision",
+            "type": "integer"
+          },
+          "forwardingAddress": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forwardingaddress"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "noticeDeliveryMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mail",
+                  "certified_mail",
+                  "email",
+                  "hand_delivered",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticedeliverymethod"
+          },
+          "noticeReference": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticereference"
+          },
+          "noticeSentOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticesenton"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "idempotencyKey"
+        ],
+        "title": "SettlementNoticeInput",
         "type": "object"
       },
       "SettlementPatchInput": {
@@ -44639,6 +46053,56 @@
             "title": "Deductions",
             "type": "array"
           },
+          "deficiencyAcknowledged": {
+            "default": false,
+            "title": "Deficiencyacknowledged",
+            "type": "boolean"
+          },
+          "disputeNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputenotes"
+          },
+          "disputeRecordedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputerecordedon"
+          },
+          "disputeResolvedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disputeresolvedon"
+          },
+          "disputeStatus": {
+            "default": "none",
+            "enum": [
+              "none",
+              "open",
+              "resolved"
+            ],
+            "title": "Disputestatus",
+            "type": "string"
+          },
           "eligibilityOverrideReason": {
             "anyOf": [
               {
@@ -44656,6 +46120,17 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "forwardingAddress": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forwardingaddress"
           },
           "id": {
             "format": "uuid",
@@ -44716,6 +46191,48 @@
               }
             ],
             "title": "Legalrulereference"
+          },
+          "noticeDeliveryMethod": {
+            "anyOf": [
+              {
+                "enum": [
+                  "mail",
+                  "certified_mail",
+                  "email",
+                  "hand_delivered",
+                  "portal",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticedeliverymethod"
+          },
+          "noticeReference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticereference"
+          },
+          "noticeSentOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticesenton"
           },
           "propertyName": {
             "title": "Propertyname",
@@ -44844,6 +46361,17 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "tenantOwes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenantowes"
           },
           "unsettledReceiptAmount": {
             "title": "Unsettledreceiptamount",
@@ -49039,6 +50567,81 @@
         "title": "TemporalFact",
         "type": "object"
       },
+      "TenantArchiveParticipation": {
+        "additionalProperties": false,
+        "properties": {
+          "leaseId": {
+            "format": "uuid",
+            "title": "Leaseid",
+            "type": "string"
+          },
+          "participantId": {
+            "format": "uuid",
+            "title": "Participantid",
+            "type": "string"
+          },
+          "propertyName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Propertyname"
+          },
+          "rentalName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rentalname"
+          },
+          "startsOn": {
+            "format": "date",
+            "title": "Startson",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "current",
+              "scheduled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "participantId",
+          "leaseId",
+          "startsOn",
+          "status"
+        ],
+        "title": "TenantArchiveParticipation",
+        "type": "object"
+      },
+      "TenantArchiveReadinessResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "leaseParticipation": {
+            "items": {
+              "$ref": "#/components/schemas/TenantArchiveParticipation"
+            },
+            "title": "Leaseparticipation",
+            "type": "array"
+          }
+        },
+        "required": [
+          "leaseParticipation"
+        ],
+        "title": "TenantArchiveReadinessResponse",
+        "type": "object"
+      },
       "TenantCreateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -51083,6 +52686,227 @@
           "createdAt"
         ],
         "title": "TimelinessReviewResponse",
+        "type": "object"
+      },
+      "TransferMutationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "depositAccountRevision": {
+            "title": "Depositaccountrevision",
+            "type": "integer"
+          },
+          "fromAccountId": {
+            "format": "uuid",
+            "title": "Fromaccountid",
+            "type": "string"
+          },
+          "fromLeaseId": {
+            "format": "uuid",
+            "title": "Fromleaseid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "operationId": {
+            "format": "uuid",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "toAccountId": {
+            "format": "uuid",
+            "title": "Toaccountid",
+            "type": "string"
+          },
+          "toLeaseId": {
+            "format": "uuid",
+            "title": "Toleaseid",
+            "type": "string"
+          },
+          "transferredOn": {
+            "format": "date",
+            "title": "Transferredon",
+            "type": "string"
+          },
+          "voidReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidreason"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "fromAccountId",
+          "toAccountId",
+          "fromLeaseId",
+          "toLeaseId",
+          "idempotencyKey",
+          "amount",
+          "currencyCode",
+          "transferredOn",
+          "notes",
+          "voidedAt",
+          "voidReason",
+          "createdAt",
+          "depositAccountRevision",
+          "operationId"
+        ],
+        "title": "TransferMutationResponse",
+        "type": "object"
+      },
+      "TransferResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "title": "Createdat",
+            "type": "string"
+          },
+          "currencyCode": {
+            "const": "USD",
+            "title": "Currencycode",
+            "type": "string"
+          },
+          "fromAccountId": {
+            "format": "uuid",
+            "title": "Fromaccountid",
+            "type": "string"
+          },
+          "fromLeaseId": {
+            "format": "uuid",
+            "title": "Fromleaseid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "toAccountId": {
+            "format": "uuid",
+            "title": "Toaccountid",
+            "type": "string"
+          },
+          "toLeaseId": {
+            "format": "uuid",
+            "title": "Toleaseid",
+            "type": "string"
+          },
+          "transferredOn": {
+            "format": "date",
+            "title": "Transferredon",
+            "type": "string"
+          },
+          "voidReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidreason"
+          },
+          "voidedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voidedat"
+          }
+        },
+        "required": [
+          "id",
+          "fromAccountId",
+          "toAccountId",
+          "fromLeaseId",
+          "toLeaseId",
+          "idempotencyKey",
+          "amount",
+          "currencyCode",
+          "transferredOn",
+          "notes",
+          "voidedAt",
+          "voidReason",
+          "createdAt"
+        ],
+        "title": "TransferResponse",
         "type": "object"
       },
       "TransitionRequest": {
@@ -53853,6 +55677,33 @@
             ],
             "title": "Replacesreceiptid"
           },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "reversalKind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "void",
+                  "nsf_return"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversalkind"
+          },
           "voidReason": {
             "anyOf": [
               {
@@ -54046,6 +55897,33 @@
               }
             ],
             "title": "Replacesreceiptid"
+          },
+          "returnedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returnedon"
+          },
+          "reversalKind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "void",
+                  "nsf_return"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversalkind"
           },
           "voidReason": {
             "anyOf": [
@@ -54241,6 +56119,40 @@
             "title": "Currencycode",
             "type": "string"
           },
+          "deliveryStatus": {
+            "default": "issued",
+            "enum": [
+              "issued",
+              "cleared",
+              "returned_unclaimed",
+              "escheated"
+            ],
+            "title": "Deliverystatus",
+            "type": "string"
+          },
+          "deliveryStatusNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliverystatusnotes"
+          },
+          "deliveryStatusUpdatedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliverystatusupdatedon"
+          },
           "depositAccountRevision": {
             "title": "Depositaccountrevision",
             "type": "integer"
@@ -54413,6 +56325,40 @@
             "const": "USD",
             "title": "Currencycode",
             "type": "string"
+          },
+          "deliveryStatus": {
+            "default": "issued",
+            "enum": [
+              "issued",
+              "cleared",
+              "returned_unclaimed",
+              "escheated"
+            ],
+            "title": "Deliverystatus",
+            "type": "string"
+          },
+          "deliveryStatusNotes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliverystatusnotes"
+          },
+          "deliveryStatusUpdatedOn": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliverystatusupdatedon"
           },
           "id": {
             "format": "uuid",
@@ -55507,6 +57453,7 @@
           "action": {
             "enum": [
               "synchronize_expectations",
+              "ensure_rent_schedule",
               "record_receipt",
               "void_receipt",
               "return_nsf",
@@ -61154,6 +63101,18 @@
     "/api/condition-checklist-templates": {
       "get": {
         "operationId": "listConditionChecklistTemplates",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "includeArchived",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Includearchived",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -61188,6 +63147,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Templates",
@@ -61666,6 +63635,79 @@
           }
         },
         "summary": "Patch Report",
+        "tags": [
+          "inspections"
+        ]
+      }
+    },
+    "/api/condition-reports/{report_id}/abandon-correction": {
+      "post": {
+        "operationId": "abandonInspectionCorrection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AbandonCorrectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportCommandResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectionConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Abandon Correction",
         "tags": [
           "inspections"
         ]
@@ -69154,6 +71196,80 @@
         ]
       }
     },
+    "/api/leases/{lease_id}/rent-credits": {
+      "get": {
+        "operationId": "getRentCreditSummary",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceOffset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Sourceoffset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RentCreditSummaryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rent Credit Summary",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/leases/{lease_id}/rent-credits/apply": {
       "post": {
         "operationId": "applyRentCredit",
@@ -69701,6 +71817,79 @@
           }
         },
         "summary": "Create",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
+    "/api/leases/{lease_id}/security-deposit/carry-over": {
+      "post": {
+        "operationId": "carryOverSecurityDeposit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Lease Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CarryOverDepositInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Carry Over",
         "tags": [
           "security deposits"
         ]
@@ -71025,6 +73214,39 @@
           },
           {
             "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortBy",
+            "required": false,
+            "schema": {
+              "default": "priority",
+              "enum": [
+                "priority",
+                "reported_newest",
+                "reported_oldest",
+                "updated_newest"
+              ],
+              "title": "Sortby",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -71458,7 +73680,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/IssueTransitionReason"
               }
             }
           },
@@ -71886,7 +74108,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/IssueTransitionReason"
               }
             }
           },
@@ -72032,7 +74254,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/IssueTransitionReason"
               }
             }
           },
@@ -72399,6 +74621,79 @@
           }
         },
         "summary": "Record Work",
+        "tags": [
+          "maintenance"
+        ]
+      }
+    },
+    "/api/maintenance-quotes/{quote_id}/decline": {
+      "post": {
+        "operationId": "declineMaintenanceQuote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "quote_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Quote Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Reason"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteCommandResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decline Quote",
         "tags": [
           "maintenance"
         ]
@@ -73733,55 +76028,6 @@
           }
         },
         "summary": "Availability",
-        "tags": [
-          "operator"
-        ]
-      },
-      "post": {
-        "operationId": "submitOperatorFeedback",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FeedbackInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FeedbackReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TransportErrorResponse"
-                }
-              }
-            },
-            "description": "Local transport rejected."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Submit",
         "tags": [
           "operator"
         ]
@@ -83928,6 +86174,69 @@
         ]
       }
     },
+    "/api/rent-adjustments/{adjustment_id}": {
+      "get": {
+        "operationId": "readRentAdjustment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "adjustment_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Adjustment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RentAdjustmentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinanceConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Adjustment",
+        "tags": [
+          "finance"
+        ]
+      }
+    },
     "/api/rent-adjustments/{adjustment_id}/void": {
       "post": {
         "operationId": "voidRentAdjustment",
@@ -86142,6 +88451,168 @@
         ]
       }
     },
+    "/api/security-deposit-settlements/{settlement_id}/dispute": {
+      "post": {
+        "operationId": "recordSecurityDepositSettlementDispute",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "settlement_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Settlement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettlementDisputeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SettlementMutationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SettlementCommandReceipt"
+                    }
+                  ],
+                  "title": "Response Recordsecuritydepositsettlementdispute"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Dispute",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
+    "/api/security-deposit-settlements/{settlement_id}/notice": {
+      "post": {
+        "operationId": "recordSecurityDepositSettlementNotice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "settlement_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Settlement Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettlementNoticeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SettlementMutationResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SettlementCommandReceipt"
+                    }
+                  ],
+                  "title": "Response Recordsecuritydepositsettlementnotice"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Notice",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
     "/api/security-deposit-settlements/{settlement_id}/refunds": {
       "post": {
         "operationId": "recordSecurityDepositRefund",
@@ -86634,7 +89105,8 @@
                 "inspection_comparison",
                 "inspection_observation",
                 "rent_expectation",
-                "expense"
+                "expense",
+                "late_fee_assessment"
               ],
               "title": "Sourcekind",
               "type": "string"
@@ -86837,6 +89309,89 @@
         ]
       }
     },
+    "/api/security-deposits/{account_id}/receipts/{receipt_id}/return-nsf": {
+      "post": {
+        "operationId": "returnNsfSecurityDepositReceipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "receipt_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Receipt Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnNsfReceiptInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__modules__finance__api__deposit_router__ReceiptMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Return Nsf Receipt",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
     "/api/security-deposits/{account_id}/refunds": {
       "get": {
         "operationId": "listSecurityDepositRefunds",
@@ -86899,6 +89454,89 @@
           }
         },
         "summary": "Refund History",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
+    "/api/security-deposits/{account_id}/refunds/{refund_id}/delivery-status": {
+      "post": {
+        "operationId": "updateSecurityDepositRefundDelivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "refund_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Refund Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundDeliveryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__modules__finance__api__deposit_router__RefundMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Refund Delivery",
         "tags": [
           "security deposits"
         ]
@@ -86980,6 +89618,146 @@
           }
         },
         "summary": "Settlement",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
+    "/api/security-deposits/{account_id}/sync-agreed-amount": {
+      "post": {
+        "operationId": "syncSecurityDepositAgreedAmount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositMutationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sync Agreed Amount",
+        "tags": [
+          "security deposits"
+        ]
+      }
+    },
+    "/api/security-deposits/{account_id}/transfers": {
+      "get": {
+        "operationId": "listSecurityDepositTransfers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TransferResponse"
+                  },
+                  "title": "Response Listsecuritydeposittransfers",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepositConflictResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Transfers",
         "tags": [
           "security deposits"
         ]
@@ -90325,6 +93103,59 @@
           }
         },
         "summary": "Archive",
+        "tags": [
+          "tenants"
+        ]
+      }
+    },
+    "/api/tenants/{party_id}/archive-readiness": {
+      "get": {
+        "operationId": "get_tenant_archive_readiness",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "party_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Party Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantArchiveReadinessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Archive Readiness",
         "tags": [
           "tenants"
         ]

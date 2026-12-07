@@ -1,16 +1,18 @@
 // Product-owned Google Apps Script builder for the Pilot 0 Invite Request Form.
 // Run createInviteRequestForm() once under the product support Google account.
 
-const FORM_TITLE = "Easy Property Management — Request a Pilot 0 Invite";
+const FORM_TITLE =
+  "Stedana — property management for small portfolios and their owners — Request a Pilot 0 Invite";
 const FORM_DESCRIPTION = [
-  "Request an invitation to Easy Property Management (Pilot 0).",
+  "Request an invitation to Stedana — property management for small portfolios and their owners (Pilot 0).",
   "",
   "Pilot 0 disclosure: Free, invitation-only, best-effort service with a 24-hour",
   "nightly backup objective, platform-managed encryption keys, and no SLA.",
   "Spaces are admitted as host capacity allows.",
 ].join("\n");
 
-const SHEET_TITLE = "EPM Pilot 0 Invite Requests";
+const SHEET_TITLE =
+  "Stedana — property management for small portfolios and their owners — Pilot 0 Invite Requests";
 
 function createInviteRequestForm() {
   const settings = PropertiesService.getScriptProperties();
@@ -107,7 +109,8 @@ function onInviteRequestSubmit() {
 
   MailApp.sendEmail({
     to,
-    subject: "New Pilot 0 invite request",
-    body: `A new Pilot 0 invite request was submitted.\n\nReview it in the private response Sheet:\nhttps://docs.google.com/spreadsheets/d/${sheetId}/edit`,
+    subject:
+      "New Stedana — property management for small portfolios and their owners Pilot 0 invite request",
+    body: `A new Pilot 0 invite request was submitted for Stedana — property management for small portfolios and their owners.\n\nReview it in the private response Sheet:\nhttps://docs.google.com/spreadsheets/d/${sheetId}/edit`,
   });
 }

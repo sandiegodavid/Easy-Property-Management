@@ -132,7 +132,7 @@ Add a `payments` module with domain/application/infrastructure/api layers, sourc
 | Financial mapping | Unique payment-to-receipt lineage, allocation/adoption proof, fee expense link, return/refund correction links, gross/fee/net and payout references. |
 | Help and notifications | Scoped case and append-only replies, internal/public visibility, status; outbox event/template/recipient/dedupe key, delivery attempts/results. No source financial authority. |
 
-Retain operation records and financial mappings in portable business data; keep usable authentication, secrets and execution authority outside it. Exported processor references are inert until explicit reauthorization/reconciliation. Use the latest greenfield schema and retained validation; no migration compatibility project is introduced.
+Retain operation records and financial mappings in portable business data; keep usable authentication, secrets and execution authority outside it. Exported processor references are inert until explicit reauthorization/reconciliation. Persisted schema changes require a supported data-preserving migration and retained validation under the [project lifecycle policy](../PROJECT_LIFECYCLE.md).
 
 ### API boundary
 

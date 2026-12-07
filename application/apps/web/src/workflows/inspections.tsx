@@ -29,6 +29,7 @@ import {
 } from "./inspection-review";
 import {
   InspectionComparisonFields,
+  comparisonErrors,
   InspectionFinalizeFields,
   InspectionLeaseBanner,
   InspectionReportFields,
@@ -45,6 +46,7 @@ const reportStatusLabels: Record<Report["status"], string> = {
   draft: "Draft",
   finalized: "Finalized",
   superseded: "Superseded",
+  abandoned: "Correction abandoned",
 };
 
 export function useLeaseInspectionReports(leaseId: string | undefined) {
@@ -89,7 +91,9 @@ export function InspectionList({ lease }: { lease: Lease }) {
                   );
                   const completed = finalized.find((report) => report.reportKind === kind);
                   const canStart =
-                    kind === "pre_move_in" ? lease.status === "executed" : !!lease.actualMoveOutOn;
+                    kind === "pre_move_in"
+                      ? lease.status === "executed"
+                      : lease.status === "executed" || !!lease.actualMoveOutOn;
                   return (
                     <section
                       key={kind}
@@ -112,7 +116,9 @@ export function InspectionList({ lease }: { lease: Lease }) {
                           className="button-link"
                           to={`${workflowUrl("inspection.report.create", lease.id)}&reportKind=${kind}`}
                         >
-                          Start {title.toLowerCase()} inspection
+                          {kind === "post_move_out" && !lease.actualMoveOutOn
+                            ? "Prepare move-out inspection"
+                            : `Start ${title.toLowerCase()} inspection`}
                         </Link>
                       ) : (
                         <p>
@@ -185,10 +191,21 @@ function TemplateDirectory() {
   const [applies, setApplies] = useState("");
   const [includeArchived, setIncludeArchived] = useState(false);
   const templates = useQuery({
-    queryKey: scope.key("inspection-templates"),
+    queryKey: scope.key("inspection-templates", includeArchived),
     queryFn: async ({ signal }) =>
-      readResult(await api.GET("/api/condition-checklist-templates", { signal })),
+      readResult(
+        await api.GET("/api/condition-checklist-templates", {
+          signal,
+          params: { query: { includeArchived } },
+        }),
+      ),
   });
+  function matchesTemplate(item: Template) {
+    return (
+      (!applies || item.applicability === applies) &&
+      item.displayName.toLowerCase().includes(search.trim().toLowerCase())
+    );
+  }
   return (
     <section aria-label="Inspection templates">
       <ParentBackLink to="/leasing">← Back to Leasing</ParentBackLink>
@@ -233,14 +250,11 @@ function TemplateDirectory() {
           </button>
         </p>
       )}
-      {templates.data?.length === 0 && <p>No inspection templates recorded.</p>}
+      {templates.data && !templates.data.some(matchesTemplate) && (
+        <p>No matching inspection templates.</p>
+      )}
       {templates.data
-        ?.filter(
-          (item) =>
-            (includeArchived || !item.archivedAt) &&
-            (!applies || item.applicability === applies) &&
-            item.displayName.toLowerCase().includes(search.trim().toLowerCase()),
-        )
+        ?.filter(matchesTemplate)
         .sort(
           (left, right) =>
             Number(Boolean(left.archivedAt)) - Number(Boolean(right.archivedAt)) ||
@@ -312,6 +326,78 @@ function TemplateDirectory() {
   );
 }
 
+function AbandonCorrection({ report }: { report: Report }) {
+  const { scope } = useWorkspace();
+  const client = useQueryClient();
+  const [reason, setReason] = useState("");
+  const [attempt, setAttempt] = useState<{ reason: string; key: string; revision: number } | null>(
+    null,
+  );
+  const abandon = useMutation({
+    mutationFn: async () => {
+      const original = attempt ?? {
+        reason: reason.trim(),
+        key: crypto.randomUUID(),
+        revision: report.revision,
+      };
+      setAttempt(original);
+      const response = await api.POST("/api/condition-reports/{report_id}/abandon-correction", {
+        params: { path: { report_id: report.id } },
+        body: {
+          reason: original.reason,
+          idempotencyKey: original.key,
+          expectedRevision: original.revision,
+        },
+      });
+      if (!response.data && response.response.status < 500) {
+        setAttempt(null);
+        void client.invalidateQueries({ queryKey: scope.key("inspection-record", report.id) });
+      }
+      return readResult(response);
+    },
+    onSuccess: (saved) => {
+      setAttempt(null);
+      client.setQueryData<Report>(scope.key("inspection-record", report.id), (current) =>
+        current && current.revision > saved.revision ? current : saved,
+      );
+      void client.invalidateQueries({ queryKey: scope.key("inspection-list", report.leaseId) });
+    },
+  });
+  const files = report.areas
+    .flatMap((area) => area.observations)
+    .reduce((count, item) => count + item.files.length, 0);
+  return (
+    <details className="record-detail-section">
+      <summary>Abandon correction</summary>
+      <p>
+        The original report stays current. This correction and its {files} attached{" "}
+        {files === 1 ? "file" : "files"} remain in inspection history.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          abandon.mutate();
+        }}
+      >
+        <label>
+          Reason for abandoning this correction
+          <textarea
+            required
+            maxLength={1000}
+            value={reason}
+            disabled={abandon.isPending || !!attempt}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {abandon.error && <p role="alert">{abandon.error.message}</p>}
+        <button type="submit" disabled={abandon.isPending || !reason.trim()}>
+          Confirm abandon correction
+        </button>
+      </form>
+    </details>
+  );
+}
+
 function ReportRecord({ id }: { id: string }) {
   const { scope } = useWorkspace();
   const report = useQuery({
@@ -365,18 +451,28 @@ function ReportRecord({ id }: { id: string }) {
       </>
     );
   const item = report.data;
-  const successor = lineage.data?.reports.find((row) => row.supersedesReportId === item.id);
+  const successor = lineage.data?.reports.find(
+    (row) => row.supersedesReportId === item.id && row.status !== "abandoned",
+  );
   const observations = item.areas.flatMap((area) => area.observations);
-  const chosenArea =
-    selectedRoom ??
-    item.areas.find((area) =>
-      area.observations.some((observation) => observation.id === selectedObservation),
-    )?.id;
+  const validRoom = !selectedRoom || item.areas.some((area) => area.id === selectedRoom);
+  const validObservation =
+    !selectedObservation || observations.some((entry) => entry.id === selectedObservation);
+  const staleSelection = !validRoom || !validObservation;
+  const chosenArea = staleSelection
+    ? undefined
+    : (selectedRoom ??
+      item.areas.find((area) =>
+        area.observations.some((observation) => observation.id === selectedObservation),
+      )?.id);
   const visible = item.areas.filter((area) => !chosenArea || area.id === chosenArea);
   const visibleObservations = visible
     .flatMap((area) => area.observations)
     .filter((observation) => !unfinishedOnly || !observation.isCompleted);
-  const finalizationAvailable = readiness.data && !inspectionBlocked(readiness.data);
+  const editable = Boolean(
+    readiness.data?.draft && !readiness.data.leaseVoided && !readiness.isError,
+  );
+  const finalizationAvailable = editable && readiness.data && !inspectionBlocked(readiness.data);
   function navigateRoom(areaId: string, observationId?: string) {
     const next = new URLSearchParams(params);
     if (areaId) next.set("room", areaId);
@@ -404,6 +500,7 @@ function ReportRecord({ id }: { id: string }) {
           "generalNotes",
           "timingExceptionReason",
           "correctionReason",
+          "abandonedReason",
           "finalizedAt",
         ]}
       />
@@ -413,7 +510,7 @@ function ReportRecord({ id }: { id: string }) {
         collapsible={false}
         target={id}
         keys={
-          item.status === "draft"
+          item.status === "draft" && editable
             ? [
                 "inspection.report.patch",
                 "inspection.report.areas.replace",
@@ -435,6 +532,7 @@ function ReportRecord({ id }: { id: string }) {
         }}
         title="Report actions"
       />
+      {editable && scope.canWrite && item.supersedesReportId && <AbandonCorrection report={item} />}
       {item.supersedesReportId && (
         <Link to={`/inspections/${item.supersedesReportId}`}>
           Prior report and correction history
@@ -447,7 +545,7 @@ function ReportRecord({ id }: { id: string }) {
           </Link>
         </p>
       )}
-      {item.status !== "draft" && (
+      {["finalized", "superseded"].includes(item.status) && (
         <InspectionPrint report={item} participants={participants.data} />
       )}
       {item.areas.length > 0 && item.status === "draft" && (
@@ -484,6 +582,17 @@ function ReportRecord({ id }: { id: string }) {
           </div>
         </section>
       )}
+      {staleSelection && (
+        <p role="status">That room or observation is no longer available. Showing all rooms.</p>
+      )}
+      {!item.areas.length && <p>Add a room and observation using Edit checklist.</p>}
+      {!!item.areas.length && !visibleObservations.length && (
+        <p role="status">
+          {unfinishedOnly
+            ? "No unfinished observations here. Review another room or check the finalization steps."
+            : "There are no observations in this room. Use Edit checklist to add one."}
+        </p>
+      )}
       {visible.map((area) => (
         <article className="record-detail-block" key={area.id}>
           <h3>{area.displayName}</h3>
@@ -495,14 +604,12 @@ function ReportRecord({ id }: { id: string }) {
                 <InspectionObservationCard
                   key={observation.id}
                   report={item}
+                  editable={editable}
                   observation={observation}
                   predecessor={predecessor.data?.areas
-                    .find((prior) => prior.normalizedName === area.normalizedName)
-                    ?.observations.find(
-                      (prior) => prior.normalizedName === observation.normalizedName,
-                    )}
+                    .flatMap((prior) => prior.observations)
+                    .find((prior) => prior.id === observation.priorObservationId)}
                   predecessorId={predecessorId ?? undefined}
-                  spaceId={item.spaceId}
                   onNext={(() => {
                     const position = observations.findIndex(
                       (record) => record.id === observation.id,
@@ -520,7 +627,11 @@ function ReportRecord({ id }: { id: string }) {
                             document.getElementById(`observation-${next.id}`)?.focus();
                           });
                         }
-                      : undefined;
+                      : observation.isCompleted
+                        ? undefined
+                        : () => {
+                            document.getElementById("inspection-final-review")?.focus();
+                          };
                   })()}
                 />
               ))}
@@ -559,14 +670,14 @@ function InspectionObservationCard({
   onNext,
   predecessor,
   predecessorId,
-  spaceId,
+  editable,
 }: {
   report: Report;
   observation: Observation;
   onNext?: () => void;
   predecessor?: Observation;
   predecessorId?: string;
-  spaceId: string;
+  editable: boolean;
 }) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
@@ -574,7 +685,23 @@ function InspectionObservationCard({
     components["schemas"]["ObservationPatchRequest"],
     "expectedRevision" | "idempotencyKey"
   >;
-  type Draft = { revision: number; values: ObservationChanges; key?: string };
+  type ChangeKey = keyof ObservationChanges;
+  type Draft = {
+    revision: number;
+    base: ObservationChanges;
+    values: ObservationChanges;
+    conflicts?: ChangeKey[];
+    key?: string;
+  };
+  function snapshot(item: Observation): ObservationChanges {
+    return {
+      conditionState: item.conditionState,
+      cleanlinessState: item.cleanlinessState,
+      observedOn: item.observedOn,
+      notes: item.notes,
+      isCompleted: item.isCompleted,
+    };
+  }
   const storageKey = `inspection-observation:${scope.workspaceId}:${observation.id}`;
   const [draft, setDraft] = useState<Draft | null>(() => {
     if (report.status !== "draft" || !scope.canWrite) return null;
@@ -589,7 +716,7 @@ function InspectionObservationCard({
   const [feedback, setFeedback] = useState("");
   const step = useRef(false);
   const field = useRef<HTMLSelectElement>(null);
-  const state = draft?.values;
+  const state = draft ? { ...draft.base, ...draft.values } : undefined;
 
   function store(next: Draft | null) {
     if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
@@ -598,7 +725,11 @@ function InspectionObservationCard({
   }
 
   function showSaved(updated: Report) {
-    queryClient.setQueryData(scope.key("inspection-record", report.id), updated);
+    const key = scope.key("inspection-record", report.id);
+    queryClient.setQueryData<Report>(key, (current) =>
+      current && current.revision > updated.revision ? current : updated,
+    );
+    void queryClient.invalidateQueries({ queryKey: key });
     void queryClient.invalidateQueries({ queryKey: scope.key("inspection-readiness", report.id) });
     store(null);
     setFeedback("Observation saved.");
@@ -616,8 +747,7 @@ function InspectionObservationCard({
           ...attempt.values,
         },
       });
-      if (response.response.status < 500 && !response.data)
-        store({ revision: attempt.revision, values: attempt.values });
+      if (response.response.status < 500 && !response.data) store({ ...attempt, key: undefined });
       return readResult(response);
     },
     onSuccess: showSaved,
@@ -628,6 +758,7 @@ function InspectionObservationCard({
     setRetryOriginal(false);
     setFeedback("");
     const attempt = {
+      base: draft?.base ?? snapshot(observation),
       values,
       revision: draft?.revision ?? report.revision,
       key: draft?.key ?? crypto.randomUUID(),
@@ -659,7 +790,20 @@ function InspectionObservationCard({
         }),
       );
       queryClient.setQueryData(scope.key("inspection-record", report.id), updated);
-      if (draft) store({ ...draft, revision: updated.revision });
+      if (draft) {
+        const item = updated.areas
+          .flatMap((area) => area.observations)
+          .find((entry) => entry.id === observation.id);
+        if (!item) {
+          setFeedback("This observation was removed. Review the checklist before continuing.");
+          return;
+        }
+        const base = snapshot(item);
+        const conflicts = (Object.keys(draft.values) as ChangeKey[]).filter(
+          (key) => base[key] !== draft.base[key] && base[key] !== draft.values[key],
+        );
+        store({ ...draft, base, revision: updated.revision, conflicts });
+      }
       patch.reset();
       setFeedback("Review your retained edits against the latest observation before saving.");
     } catch {
@@ -677,23 +821,30 @@ function InspectionObservationCard({
   function openEdit() {
     store({
       revision: report.revision,
-      values: {
-        conditionState: observation.conditionState,
-        cleanlinessState: observation.cleanlinessState,
-        observedOn: observation.observedOn,
-        notes: observation.notes,
-        isCompleted: observation.isCompleted,
-      },
+      base: snapshot(observation),
+      values: {},
     });
     patch.reset();
     setFeedback("");
   }
 
   function change(values: ObservationChanges) {
-    if (draft && !draft.key) store({ ...draft, values: { ...draft.values, ...values } });
+    if (!draft || draft.key) return;
+    const changes = { ...draft.values, ...values };
+    for (const key of Object.keys(changes) as ChangeKey[]) {
+      if (changes[key] === draft.base[key]) delete changes[key];
+    }
+    store({ ...draft, values: changes });
   }
 
-  const isDraft = report.status === "draft" && scope.canWrite;
+  function resolveConflict(key: ChangeKey, useMine: boolean) {
+    if (!draft) return;
+    const values = { ...draft.values };
+    if (!useMine) delete values[key];
+    store({ ...draft, values, conflicts: draft.conflicts?.filter((field) => field !== key) });
+  }
+
+  const isDraft = editable && scope.canWrite;
 
   return (
     <section
@@ -711,7 +862,7 @@ function InspectionObservationCard({
           className="observation-edit-form"
           onSubmit={(event) => {
             event.preventDefault();
-            submit(state);
+            if (!draft.conflicts?.length) submit(draft.values);
           }}
         >
           <div className="observation-edit-grid">
@@ -778,19 +929,34 @@ function InspectionObservationCard({
             />
             Completed
           </label>
+          {draft.conflicts?.map((key) => (
+            <fieldset key={key}>
+              <legend>Both edits changed {label(key).toLowerCase()}</legend>
+              <p>Current: {String(draft.base[key] ?? "Blank")}</p>
+              <p>Your edit: {String(draft.values[key] ?? "Blank")}</p>
+              <button type="button" onClick={() => resolveConflict(key, false)}>
+                Use current value
+              </button>
+              <button type="button" onClick={() => resolveConflict(key, true)}>
+                Keep my edit
+              </button>
+            </fieldset>
+          ))}
           {patch.error && <p role="alert">{patch.error.message}</p>}
           <div className="observation-card-actions">
             <button
               type="submit"
-              disabled={patch.isPending || Boolean(draft.key && !retryOriginal)}
+              disabled={
+                patch.isPending || Boolean(draft.key && !retryOriginal) || !!draft.conflicts?.length
+              }
             >
               {patch.isPending ? "Saving…" : draft.key ? "Retry original save" : "Save"}
             </button>
             {onNext && !draft.key && (
               <button
                 type="button"
-                disabled={patch.isPending}
-                onClick={() => submit({ ...state, isCompleted: true }, true)}
+                disabled={patch.isPending || !!draft.conflicts?.length}
+                onClick={() => submit({ ...draft.values, isCompleted: true }, true)}
               >
                 Save and next
               </button>
@@ -858,6 +1024,21 @@ function InspectionObservationCard({
             View original observation
             {predecessor.files.length > 0 && ` · ${predecessor.files.length} files`}
           </Link>
+          {observation.priorFiles.length > 0 && (
+            <ul aria-label="Referenced evidence from the original observation">
+              {observation.priorFiles.map((file) => (
+                <li key={file.id}>
+                  {file.available ? (
+                    <FileDownload fileId={file.id} name={file.originalName}>
+                      Download {file.originalName}
+                    </FileDownload>
+                  ) : (
+                    `${file.originalName} · Unavailable`
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </details>
       )}
       {report.status === "finalized" && scope.canWrite && (
@@ -867,16 +1048,28 @@ function InspectionObservationCard({
             id={observation.id}
             kind="inspection_observation"
           />
-          <Link
-            to={`/maintenance?workflow=maintenance.issue.create&spaceId=${spaceId}&inspection=${report.id}`}
-          >
-            Report a maintenance issue
-          </Link>
-          <Link
-            to={`/tasks?workflow=task.create&relatedEntityType=space&relatedEntityId=${spaceId}&inspection=${report.id}`}
-          >
-            Add follow-up task
-          </Link>
+          {observation.openIssueId ? (
+            <Link to={`/maintenance?record=issue&id=${observation.openIssueId}`}>
+              View open maintenance issue
+            </Link>
+          ) : (
+            <Link
+              to={`/maintenance?workflow=maintenance.issue.create&inspection=${report.id}&observation=${observation.id}`}
+            >
+              Report a maintenance issue
+            </Link>
+          )}
+          {observation.openTaskId ? (
+            <Link to={`/tasks?record=task&id=${observation.openTaskId}`}>
+              View open follow-up task
+            </Link>
+          ) : (
+            <Link
+              to={`/tasks?workflow=task.create&relatedEntityType=condition_observation&relatedEntityId=${observation.id}&inspection=${report.id}`}
+            >
+              Add follow-up task
+            </Link>
+          )}
         </div>
       )}
       {feedback && <p role="status">{feedback}</p>}
@@ -892,7 +1085,7 @@ function InspectionObservationCard({
             <span>Content unavailable; opening disabled.</span>
           )}
           <InspectionPhoto file={file} />
-          {report.status === "draft" &&
+          {isDraft &&
             file.links
               .filter((link) => link.entityId === observation.id && !link.archivedAt)
               .map((link) => (
@@ -1006,7 +1199,13 @@ function areasForReport(report: Report, retainIds = false) {
     displayName: area.displayName,
     notes: area.notes,
     observations: area.observations.map((o) => ({
-      ...(retainIds ? { existingId: o.id } : {}),
+      ...(retainIds
+        ? {
+            existingId: o.id,
+            priorObservationId: o.priorObservationId,
+            usePriorEvidence: o.usePriorEvidence,
+          }
+        : { priorObservationId: o.id }),
       itemName: o.itemName,
       conditionState: o.conditionState,
       cleanlinessState: o.cleanlinessState,
@@ -1229,9 +1428,7 @@ function InspectionCommand() {
       return { lease, space };
     },
   });
-  const finalization = useInspectionReadiness(
-    definition.formKey === "inspection.report.finalize" ? source.data?.report : undefined,
-  );
+  const finalization = useInspectionReadiness(source.data?.report);
   if (!definition.formKey.startsWith("inspection."))
     return <p role="alert">Unsupported inspection workflow.</p>;
   if (definition.sourceKind && !target)
@@ -1265,6 +1462,14 @@ function InspectionCommand() {
       </>
     );
   const item = source.data;
+  if (item.report?.status === "draft" && finalization.data?.leaseVoided) {
+    return (
+      <>
+        <ParentBackLink to={item.returnTo} />
+        <p role="alert">This lease was voided. The inspection is read-only.</p>
+      </>
+    );
+  }
   const kind = params.get("reportKind");
   const copied = templates.data?.find((entry) => entry.id === params.get("copy"));
   const initial =
@@ -1363,7 +1568,18 @@ function InspectionCommand() {
                   (!finalization.data.timingReasonRequired ||
                     scalar(values.timingExceptionReason).trim()),
                 )
-            : undefined
+            : definition.formKey === "inspection.comparison.review"
+              ? (values) =>
+                  Boolean(
+                    item.comparison?.preReport &&
+                    item.comparison.postReport &&
+                    !comparisonErrors(values).some(Boolean),
+                  )
+              : definition.formKey === "inspection.report.create"
+                ? (values) =>
+                    !values.templateId ||
+                    choices.templateId.some((choice) => choice.id === values.templateId)
+                : undefined
         }
         renderFields={
           definition.formKey === "inspection.report.create" ||
@@ -1376,6 +1592,11 @@ function InspectionCommand() {
                   onChange={onChange}
                   choices={choices}
                   isCreate={definition.formKey === "inspection.report.create"}
+                  lockReportKind={
+                    definition.formKey === "inspection.report.create" &&
+                    kind === "post_move_out" &&
+                    ["ended", "terminated"].includes(rental.data?.lease.status ?? "")
+                  }
                   templateItems={templates.data}
                 />
               )
@@ -1399,7 +1620,11 @@ function InspectionCommand() {
                       choices={choices}
                       disabled={disabled}
                       showChangeControls={false}
-                      renderField={({ key }) => (key === "existingId" ? null : undefined)}
+                      renderField={({ key }) =>
+                        ["existingId", "priorObservationId", "usePriorEvidence"].includes(key)
+                          ? null
+                          : undefined
+                      }
                     />
                   )
                 : definition.formKey === "inspection.report.finalize"
@@ -1431,7 +1656,11 @@ function InspectionCommand() {
                             onChange={(next) => onChange(record(next))}
                             disabled={disabled}
                             showChangeControls={false}
-                            renderField={({ key }) => (key === "existingId" ? null : undefined)}
+                            renderField={({ key }) =>
+                              ["existingId", "priorObservationId", "usePriorEvidence"].includes(key)
+                                ? null
+                                : undefined
+                            }
                           />
                         )
                       : undefined

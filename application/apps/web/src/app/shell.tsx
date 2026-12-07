@@ -59,7 +59,7 @@ import { readResult } from "../workflows/reads";
 import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { hostedMode } from "./hosted-session-state";
-import { feedbackSection, ProductFeedback, useFeedbackAvailability } from "./product-feedback";
+import { useFeedbackAvailability } from "./product-feedback";
 
 function NavigationIcon({ kind }: { kind: (typeof destinations)[number]["icon"] }) {
   const paths = {
@@ -188,7 +188,7 @@ function LeasingPage() {
     params.has("templates") ? (
     <InspectionWorkspace key={params.toString()} />
   ) : (
-    <LeasingWorkspace key={params.toString()} />
+    <LeasingWorkspace />
   );
 }
 
@@ -524,19 +524,10 @@ function Layout() {
             <NavigationIcon kind="settings" />
             Settings
           </NavLink>
-          {feedback.data?.enabled && (
-            <NavLink
-              to="/settings/feedback"
-              state={{
-                feedbackFrom: feedbackSection(location.pathname),
-                feedbackUrl:
-                  location.pathname === "/settings/feedback"
-                    ? undefined
-                    : `${window.location.origin}${location.pathname}${location.search}`,
-              }}
-            >
+          {feedback.data?.feedbackFormUrl && (
+            <a href={feedback.data.feedbackFormUrl} target="_blank" rel="noopener noreferrer">
               Send feedback
-            </NavLink>
+            </a>
           )}
           {feedback.data?.inviteRequestUrl && (
             <a href={feedback.data.inviteRequestUrl} target="_blank" rel="noopener noreferrer">
@@ -646,7 +637,6 @@ export function ApplicationShell() {
                 {item.id === "settings" && (
                   <>
                     <Route index element={<PreferenceSettings />} />
-                    <Route path="feedback" element={<ProductFeedback />} />
                     <Route path="recovery" element={<RecoveryPage />} />
                     {["appearance", "navigation"].map((section) => (
                       <Route key={section} path={section} element={<PreferenceSettings />} />

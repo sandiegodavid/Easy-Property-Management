@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import event, text
 
+from app.bootstrap.api import create_app
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
 from app.modules.finance.infrastructure.money_context_reader import SQLiteMoneyContextReader
 from app.modules.finance.tests import test_money_summary as fixtures
@@ -16,10 +17,15 @@ from app.modules.portfolio.infrastructure.location_relations import SQLitePortfo
 from app.platform.sqlite_engine import create_sqlite_engine
 from app.modules.finance.infrastructure.attention_reader import SQLiteRentAttentionReader
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
-from app.modules.finance.domain.models import PrepaidCheckCommand, SynchronizeExpectationsCommand
+from app.modules.finance.domain.models import (
+    PrepaidCheckCommand,
+    RentAdjustmentCommand,
+    SynchronizeExpectationsCommand,
+)
 from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
 from app.modules.finance.tests.commands import prepaid_command, rent_command
 from app.platform.attention_reads import AttentionWindow
+from app.platform.testing_client import LocalApiClient
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from uuid import uuid4
 from dataclasses import replace
@@ -99,6 +105,57 @@ def sources():
     yield fixture, reader, engine
     engine.dispose()
     fixture.doCleanups()
+
+
+def test_home_http_snapshot_reconciles_adjusted_rent_and_receipt_sources(sources):
+    fixture, _, _ = sources
+    lease_id = fixture.lease["id"]
+    original = fixture.finance.list_expectations(lease_id=lease_id)["items"][0]
+    adjusted = rent_command(
+        fixture.finance,
+        "create_adjustment",
+        original["id"],
+        RentAdjustmentCommand("credit", "concession", 15000, "2026-01-15", "Rent concession"),
+    )
+    app = create_app(fixture.workspace.config.config_path)
+    app.state.operator_home_service.now = lambda: NOW
+    app.state.money_summary_reader.now = lambda: NOW
+
+    with LocalApiClient(app) as client:
+        snapshot = client.get(
+            "/api/operator/home",
+            params={
+                "propertyId": fixture.property_id,
+                "fromOn": fixture.query.from_on,
+                "throughOn": fixture.query.through_on,
+            },
+        )
+        assert snapshot.status_code == 200, snapshot.text
+        result = snapshot.json()
+        assert result["informationReview"]["status"] == "available"
+        assert result["money"]["status"] == "available"
+        row = next(
+            row for row in result["needsAction"]["items"] if row["source"]["id"] == adjusted["id"]
+        )
+        assert row["nextAction"]["target"]["source"]["id"] == original["id"]
+        detail = client.get(f"/api/rent-expectations/{original['id']}")
+        assert detail.status_code == 200, detail.text
+        assert row["outstandingMinor"] == detail.json()["outstandingAmountMinor"] == 25000
+        money = result["money"]
+        cash = client.get(
+            "/api/money/sources",
+            params={
+                "propertyIds": fixture.property_id,
+                "fromOn": money["fromOn"],
+                "throughOn": money["throughOn"],
+                "propertyState": "all",
+                "sourceRevision": money["capture"]["sourceRevision"],
+                "metric": "rentReceived",
+            },
+        )
+        assert cash.status_code == 200, cash.text
+        assert cash.json()["total"] == "1200.00"
+        assert [item["sourceId"] for item in cash.json()["items"]] == [fixture.receipt["id"]]
 
 
 def test_home_reuses_exact_finance_metrics_drilldowns_and_caller_transaction(sources):

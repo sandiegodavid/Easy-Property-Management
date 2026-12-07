@@ -2,8 +2,9 @@
 
 from collections import defaultdict
 from dataclasses import asdict
+from uuid import uuid4
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.modules.files.application.errors import FileError
@@ -16,6 +17,11 @@ from app.modules.finance.infrastructure.command_operations import SQLiteFinanceC
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
+    LateFeeAssessmentModel,
+    LateFeeReceiptAllocationModel,
+    LateFeeReceiptModel,
+    LateFeeWaiverModel,
+    RentExpectationAdjustmentModel,
     RentExpectationModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
@@ -27,6 +33,7 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositRefundModel,
     SecurityDepositSettlementModel,
     SecurityDepositSettlementReceiptModel,
+    SecurityDepositTransferModel,
 )
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
@@ -37,6 +44,7 @@ _MODELS = {
     "deduction": SecurityDepositDeductionModel,
     "credit": SecurityDepositCreditModel,
     "refund": SecurityDepositRefundModel,
+    "transfer": SecurityDepositTransferModel,
 }
 
 
@@ -214,6 +222,7 @@ class _Transaction:
             "refund_due_minor",
             "eligibility_override_reason",
             "deadline_override_reason",
+            "dispute_status",
         )
         query = select(
             account,
@@ -429,12 +438,33 @@ class _Transaction:
                     ).items()
                 )
         expense_users = defaultdict(set)
-        for rows in self._rows_by(
-            source_model, "source_id", sorted(ids_by_kind["expense"])
-        ).values():
-            for row in rows:
-                if row["source_kind"] == "expense":
-                    expense_users[row["source_id"]].add(row["deduction_id"])
+        expense_ids = sorted(ids_by_kind["expense"])
+        for offset in range(0, len(expense_ids), 500):
+            statement = (
+                select(
+                    SecurityDepositDeductionSourceModel.source_id,
+                    SecurityDepositDeductionSourceModel.deduction_id,
+                )
+                .join(
+                    SecurityDepositDeductionModel,
+                    SecurityDepositDeductionModel.id
+                    == SecurityDepositDeductionSourceModel.deduction_id,
+                )
+                .join(
+                    SecurityDepositSettlementModel,
+                    SecurityDepositSettlementModel.id
+                    == SecurityDepositDeductionModel.settlement_id,
+                )
+                .where(
+                    SecurityDepositDeductionSourceModel.source_kind == "expense",
+                    SecurityDepositDeductionSourceModel.source_id.in_(
+                        expense_ids[offset : offset + 500]
+                    ),
+                    SecurityDepositSettlementModel.status != "voided",
+                )
+            )
+            for row in self.connection.execute(statement).mappings():
+                expense_users[row["source_id"]].add(row["deduction_id"])
         files = {}
         for offset in range(0, len(deduction_ids), 500):
             files.update(
@@ -473,6 +503,7 @@ class _Transaction:
             expectation = RentExpectationModel.__table__
             allocation = RentReceiptAllocationModel.__table__
             receipt = RentReceiptModel.__table__
+            adjustment = RentExpectationAdjustmentModel.__table__
             received = (
                 select(func.coalesce(func.sum(allocation.c.amount_minor), 0))
                 .join(receipt, receipt.c.id == allocation.c.receipt_id)
@@ -482,17 +513,41 @@ class _Transaction:
                 .correlate(expectation)
                 .scalar_subquery()
             )
-            rows = self.connection.execute(
-                select(expectation, received.label("received")).where(
-                    expectation.c.id.in_(source_ids)
+            net_adjustments = (
+                select(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    adjustment.c.adjustment_kind == "charge",
+                                    adjustment.c.amount_minor,
+                                ),
+                                else_=-adjustment.c.amount_minor,
+                            )
+                        ),
+                        0,
+                    )
                 )
+                .where(
+                    adjustment.c.expectation_id == expectation.c.id,
+                    adjustment.c.voided_at.is_(None),
+                )
+                .correlate(expectation)
+                .scalar_subquery()
+            )
+            rows = self.connection.execute(
+                select(
+                    expectation,
+                    received.label("received"),
+                    net_adjustments.label("net_adjustments"),
+                ).where(expectation.c.id.in_(source_ids))
             ).mappings()
             return {
                 row["id"]: {
                     "leaseId": row["lease_id"],
                     "summary": f"Rent expectation due {row['due_on']}",
                     "outstandingAmountMinor": max(
-                        0, row["expected_amount_minor"] - row["received"]
+                        0, row["expected_amount_minor"] + row["net_adjustments"] - row["received"]
                     ),
                     "active": row["voided_at"] is None,
                 }
@@ -530,7 +585,8 @@ class _Transaction:
                 key: {
                     "leaseId": row["lease_id"],
                     "summary": f"Inspection comparison {row['comparison_state']}",
-                    "active": row["pre_status"] == "finalized"
+                    "active": row["superseded_at"] is None
+                    and row["pre_status"] == "finalized"
                     and row["post_status"] == "finalized",
                 }
                 for key, row in rows.items()
@@ -547,15 +603,174 @@ class _Transaction:
                 }
                 for key, row in rows.items()
             }
+        if source_kind == "late_fee_assessment":
+            assessment = LateFeeAssessmentModel.__table__
+            waiver = LateFeeWaiverModel.__table__
+            alloc = LateFeeReceiptAllocationModel.__table__
+            lf_receipt = LateFeeReceiptModel.__table__
+            waived = (
+                select(func.coalesce(func.sum(waiver.c.waived_amount_minor), 0))
+                .where(waiver.c.assessment_id == assessment.c.id)
+                .correlate(assessment)
+                .scalar_subquery()
+            )
+            paid = (
+                select(func.coalesce(func.sum(alloc.c.amount_minor), 0))
+                .join(lf_receipt, lf_receipt.c.id == alloc.c.receipt_id)
+                .where(
+                    alloc.c.assessment_id == assessment.c.id,
+                    lf_receipt.c.voided_at.is_(None),
+                )
+                .correlate(assessment)
+                .scalar_subquery()
+            )
+            rows = self.connection.execute(
+                select(assessment, waived.label("waived"), paid.label("paid")).where(
+                    assessment.c.id.in_(source_ids)
+                )
+            ).mappings()
+            return {
+                row["id"]: {
+                    "leaseId": row["lease_id"],
+                    "summary": f"Late fee assessed {row['as_of_date']}",
+                    "outstandingAmountMinor": max(
+                        0, row["assessed_amount_minor"] - row["waived"] - row["paid"]
+                    ),
+                    "active": row["voided_at"] is None,
+                }
+                for row in rows
+            }
         return {}
+
+    def apply_rent_deduction_credit(
+        self, *, lease_id, expectation_id, amount_minor, effective_on, reason, stamp
+    ):
+        adjustment_id = str(uuid4())
+        self.connection.execute(
+            RentExpectationAdjustmentModel.__table__.insert().values(
+                id=adjustment_id,
+                lease_id=lease_id,
+                expectation_id=expectation_id,
+                adjustment_kind="credit",
+                category="deposit_applied",
+                amount_minor=amount_minor,
+                effective_on=effective_on,
+                reason=reason,
+                notes=None,
+                voided_at=None,
+                void_reason=None,
+                created_at=stamp,
+            )
+        )
+        return adjustment_id
+
+    def reverse_rent_deduction_credit(self, adjustment_id, *, stamp, reason):
+        self.connection.execute(
+            RentExpectationAdjustmentModel.__table__.update()
+            .where(
+                RentExpectationAdjustmentModel.id == adjustment_id,
+                RentExpectationAdjustmentModel.voided_at.is_(None),
+            )
+            .values(voided_at=stamp, void_reason=reason)
+        )
+
+    def apply_late_fee_deduction_receipt(
+        self, *, lease_id, assessment_id, amount_minor, received_on, idempotency_key, stamp
+    ):
+        receipt_id = str(uuid4())
+        self.connection.execute(
+            LateFeeReceiptModel.__table__.insert().values(
+                id=receipt_id,
+                lease_id=lease_id,
+                idempotency_key=idempotency_key,
+                payment_batch_id=None,
+                received_on=received_on,
+                amount_minor=amount_minor,
+                currency_code="USD",
+                payment_method_kind="other",
+                payment_method_label="Security deposit deduction",
+                masked_reference=None,
+                other_payment_method_note="Applied from security deposit settlement",
+                received_by_party_id=None,
+                replaces_receipt_id=None,
+                notes="Applied from security deposit settlement",
+                voided_at=None,
+                void_reason=None,
+                created_at=stamp,
+            )
+        )
+        self.connection.execute(
+            LateFeeReceiptAllocationModel.__table__.insert().values(
+                id=str(uuid4()),
+                receipt_id=receipt_id,
+                assessment_id=assessment_id,
+                amount_minor=amount_minor,
+                created_at=stamp,
+            )
+        )
+        return receipt_id
+
+    def reverse_late_fee_deduction_receipt(self, receipt_id, *, stamp, reason):
+        self.connection.execute(
+            LateFeeReceiptModel.__table__.update()
+            .where(
+                LateFeeReceiptModel.id == receipt_id,
+                LateFeeReceiptModel.voided_at.is_(None),
+            )
+            .values(voided_at=stamp, void_reason=reason)
+        )
+
+    def transfers_for_account(self, account_id, *, active_only=True):
+        t = SecurityDepositTransferModel.__table__
+        filters = [(t.c.from_account_id == account_id) | (t.c.to_account_id == account_id)]
+        if active_only:
+            filters.append(t.c.voided_at.is_(None))
+        rows = self.connection.execute(
+            select(t).where(*filters).order_by(t.c.transferred_on.desc(), t.c.id.desc())
+        ).mappings()
+        return [dict(row) for row in rows]
+
+    def transfer_totals(self, account_ids):
+        if not account_ids:
+            return {}, {}
+        t = SecurityDepositTransferModel.__table__
+        in_totals = defaultdict(int)
+        out_totals = defaultdict(int)
+        for offset in range(0, len(account_ids), 500):
+            batch = account_ids[offset : offset + 500]
+            for row in self.connection.execute(
+                select(t.c.to_account_id, func.coalesce(func.sum(t.c.amount_minor), 0))
+                .where(t.c.to_account_id.in_(batch), t.c.voided_at.is_(None))
+                .group_by(t.c.to_account_id)
+            ):
+                in_totals[row[0]] += row[1]
+            for row in self.connection.execute(
+                select(t.c.from_account_id, func.coalesce(func.sum(t.c.amount_minor), 0))
+                .where(t.c.from_account_id.in_(batch), t.c.voided_at.is_(None))
+                .group_by(t.c.from_account_id)
+            ):
+                out_totals[row[0]] += row[1]
+        return in_totals, out_totals
 
     def expense_source_used_elsewhere(self, expense_id, deduction_id):
         return (
             self.connection.execute(
-                select(SecurityDepositDeductionSourceModel.id).where(
+                select(SecurityDepositDeductionSourceModel.id)
+                .join(
+                    SecurityDepositDeductionModel,
+                    SecurityDepositDeductionModel.id
+                    == SecurityDepositDeductionSourceModel.deduction_id,
+                )
+                .join(
+                    SecurityDepositSettlementModel,
+                    SecurityDepositSettlementModel.id
+                    == SecurityDepositDeductionModel.settlement_id,
+                )
+                .where(
                     SecurityDepositDeductionSourceModel.source_kind == "expense",
                     SecurityDepositDeductionSourceModel.source_id == expense_id,
                     SecurityDepositDeductionSourceModel.deduction_id != deduction_id,
+                    SecurityDepositSettlementModel.status != "voided",
                 )
             ).first()
             is not None

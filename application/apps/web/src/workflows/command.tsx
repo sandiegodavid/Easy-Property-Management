@@ -85,6 +85,7 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "maintenance.journal.record":
     "Record what happened, when it happened, and who reported it. You can attach evidence after saving.",
   "maintenance.quote.withdraw": "Withdraw an offer that is no longer valid.",
+  "maintenance.quote.decline": "Decline an offer that was not selected.",
   "communication.create": "Log a conversation that took place outside the app.",
   "communication.patch":
     "Save your changes to the draft. To add it to conversation history, use Record conversation from the draft’s page.",
@@ -152,9 +153,9 @@ const workflowIntroductions: Partial<Record<Workflow["formKey"], string>> = {
   "lease.create":
     "Use the dates in the lease agreement. Leave Lease ends on blank for an open-ended lease.",
   "lease.participant.add":
-    "Enter the dates this tenant participates in the lease. The end date is the first day they are no longer a participant.",
+    "Enter the dates this tenant participates in the lease. Leave blank to match the lease dates.",
   "lease.participant.update":
-    "The participation end date is the first day the tenant is no longer a participant.",
+    "Update participation dates or notes. Leave Ends on blank to match the lease end.",
   "lease.participant.remove":
     "Remove a tenant added in error. To keep their participation history, edit their end date instead.",
   "lease.execute":
@@ -1352,23 +1353,25 @@ function CommandEditor({
                     ? "Cancel issue"
                     : definition.formKey === "maintenance.quote.withdraw"
                       ? "Withdraw quote"
-                      : removingContact
-                        ? "Remove contact details"
-                        : editingContact
-                          ? "Save contact details"
-                          : definition.formKey === "party.patch"
-                            ? "Save name and identity"
-                            : definition.formKey === "portfolio.ownerships.replace"
-                              ? "Save ownership change"
-                              : definition.formKey === "portfolio.availability.change"
-                                ? "Save availability"
-                                : definition.formKey === "portfolio.occupancy.change"
-                                  ? "Save occupancy"
-                                  : editSubject
-                                    ? `Save ${editSubject.toLowerCase()} changes`
-                                    : correctionSubject
-                                      ? `Save ${correctionSubject.toLowerCase()} correction`
-                                      : commandTitle)}
+                      : definition.formKey === "maintenance.quote.decline"
+                        ? "Decline quote"
+                        : removingContact
+                          ? "Remove contact details"
+                          : editingContact
+                            ? "Save contact details"
+                            : definition.formKey === "party.patch"
+                              ? "Save name and identity"
+                              : definition.formKey === "portfolio.ownerships.replace"
+                                ? "Save ownership change"
+                                : definition.formKey === "portfolio.availability.change"
+                                  ? "Save availability"
+                                  : definition.formKey === "portfolio.occupancy.change"
+                                    ? "Save occupancy"
+                                    : editSubject
+                                      ? `Save ${editSubject.toLowerCase()} changes`
+                                      : correctionSubject
+                                        ? `Save ${correctionSubject.toLowerCase()} correction`
+                                        : commandTitle)}
       </button>
       {submitHint && (
         <span id={submitHintId} className="command-submit-hint">
@@ -1534,6 +1537,7 @@ function CommandEditor({
         state.problem?.code === "task_review_required" ||
         state.problem?.code === "recovery_source_changed" ||
         state.problem?.code === "stale_revision" ||
+        state.problem?.code === "lease_conflict" ||
         state.problem?.code === "finance_revision_conflict" ||
         state.problem?.code === "revision_conflict") &&
         currentSourceAction}
@@ -1986,6 +1990,12 @@ function CommandEditor({
             <AppointmentFields
               schema={definition.schema}
               value={values}
+              choices={choicesForValues?.(values) ?? choices}
+              rescheduleRequired={
+                definition.formKey === "maintenance.appointment.update" &&
+                (scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc) ||
+                  scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc))
+              }
               onChange={(next) => form.setValue("data", record(next))}
               disabled={locked}
             />
@@ -2263,38 +2273,60 @@ function CommandEditor({
                 {scalar(record(review.value).activeFollowUpCount, "Unavailable")}.
               </p>
             )}
-          {review.previousValue && (
-            <div className="tidy-form-sections">
-              <section className="tidy-form-section">
-                <h4>When you opened the concern</h4>
-                <ReadableFacts
-                  value={review.previousValue}
-                  fields={[
-                    "summary",
-                    "description",
-                    "status",
-                    "priority",
-                    "resolutionSummary",
-                    "dismissalReason",
-                  ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
-                />
-              </section>
-              <section className="tidy-form-section">
-                <h4>Latest concern</h4>
-                <ReadableFacts
-                  value={review.value}
-                  fields={[
-                    "summary",
-                    "description",
-                    "status",
-                    "priority",
-                    "resolutionSummary",
-                    "dismissalReason",
-                  ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
-                />
-              </section>
-            </div>
-          )}
+          {review.previousValue &&
+            (definition.formKey.startsWith("lease.") ? (
+              <div className="tidy-form-sections">
+                <section className="tidy-form-section">
+                  <h4>When you opened the lease</h4>
+                  <ReadableFacts
+                    value={review.previousValue}
+                    fields={["occupancyStartsOn", "occupancyStatus", "reviewMessage"].filter(
+                      (key) => review.previousValue?.[key] !== record(review.value)[key],
+                    )}
+                  />
+                </section>
+                <section className="tidy-form-section">
+                  <h4>Latest lease occupancy</h4>
+                  <ReadableFacts
+                    value={review.value}
+                    fields={["occupancyStartsOn", "occupancyStatus", "reviewMessage"].filter(
+                      (key) => review.previousValue?.[key] !== record(review.value)[key],
+                    )}
+                  />
+                </section>
+              </div>
+            ) : (
+              <div className="tidy-form-sections">
+                <section className="tidy-form-section">
+                  <h4>When you opened the concern</h4>
+                  <ReadableFacts
+                    value={review.previousValue}
+                    fields={[
+                      "summary",
+                      "description",
+                      "status",
+                      "priority",
+                      "resolutionSummary",
+                      "dismissalReason",
+                    ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
+                  />
+                </section>
+                <section className="tidy-form-section">
+                  <h4>Latest concern</h4>
+                  <ReadableFacts
+                    value={review.value}
+                    fields={[
+                      "summary",
+                      "description",
+                      "status",
+                      "priority",
+                      "resolutionSummary",
+                      "dismissalReason",
+                    ].filter((key) => review.previousValue?.[key] !== record(review.value)[key])}
+                  />
+                </section>
+              </div>
+            ))}
           {definition.formKey.startsWith("intake.") && (
             <>
               <Facts

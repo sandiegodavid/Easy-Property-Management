@@ -44,7 +44,11 @@ class SQLiteCoverageAttentionReader:
             include_history=include_history,
         )
         contexts = self.sources.leases.context_relation(connection, locations)
-        financial = self.sources.finance.fact_relation(connection, contexts)
+        # The audit union needs only the lease IDs in scope. Feeding the ranked
+        # context into each branch exceeds SQLite's subquery depth.
+        financial = self.sources.finance.fact_relation(
+            connection, contexts, self.sources.leases.scoped_lease_ids(locations)
+        )
         properties = select(locations.c.property_id).distinct().cte("coverage_property_ids")
         maintenance = self.sources.maintenance.revision_relation(connection, properties)
         reviews = OperatorCoverageReviewModel.__table__

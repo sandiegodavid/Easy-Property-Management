@@ -48,6 +48,7 @@ from app.modules.finance.domain.deposit_models import (
 from app.modules.finance.domain.expense_models import ExpenseCreateCommand, RefundCreateCommand
 from app.modules.finance.domain.models import (
     RecordReceiptCommand,
+    RentAdjustmentCommand,
     ReceiptAllocationCommand,
     SynchronizeExpectationsCommand,
     VoidCommand,
@@ -471,6 +472,41 @@ class MoneySummaryTests(unittest.TestCase):
             self.reader.outstanding_totals(query)["balances"]["due_today"],
             {"amount": "400.00", "count": 1},
         )
+
+    def test_outstanding_balance_reflects_concessions_and_voids(self):
+        self.record_sources(False)
+        query = replace(self.query, property_ids=(self.property_id,))
+        before = self.reader.outstanding_totals(query)["balances"]["rent"]
+        periods = self.finance.list_expectations(property_id=self.property_id, status="open")
+        period = periods["items"][0]
+        revision = self.finance.rent_ledger_revision(period["leaseId"])["rentLedgerRevision"]
+        result = self.finance.create_adjustment(
+            period["id"],
+            RentAdjustmentCommand(
+                "credit",
+                "concession",
+                period["outstandingAmountMinor"],
+                period["dueOn"],
+                "Rent concession",
+            ),
+            expected_revision=revision,
+            idempotency_key=str(uuid4()),
+        )
+        self.assertTrue(result["settledByCredit"] or result["receivedAmountMinor"] > 0)
+        self.assertEqual(result["outstandingAmountMinor"], 0)
+        adjusted = self.reader.outstanding_totals(query)["balances"]["rent"]
+        self.assertEqual(adjusted["count"], before["count"] - 1)
+        self.assertEqual(
+            Decimal(before["amount"]) - Decimal(adjusted["amount"]),
+            Decimal(period["outstandingAmountMinor"]) / 100,
+        )
+        self.finance.void_adjustment(
+            result["adjustments"][0]["id"],
+            VoidCommand(True, "Correction"),
+            expected_revision=result["rentLedgerRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(self.reader.outstanding_totals(query)["balances"]["rent"], before)
 
     def test_deposit_account_view_counts_match_filtered_rows(self):
         self.record_sources()

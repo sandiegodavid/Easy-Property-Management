@@ -148,17 +148,8 @@ Every smoke test inherits these mandatory invariants:
 2. **Canary Workspace (Approved):** `https://demo-a.epmdemo.xyz` is the designated Pilot 0 post-deploy smoke canary (paired with `http://localhost:18802` pre-rollout).
 3. **Leasing Coverage (Approved):** `SMOKE-02` verifies `/leasing` read health and `SMOKE-03` creates and immediately voids a `Draft` lease (cleanly voidable, never leaving an active same-day lease behind).
 
-## 7. December 1 candidate checkpoint
+## 7. Harness Implementation Notes
 
-The release candidate surfaced stale provider and appointment selectors and an intermittent Home
-continuation conflict. Updated the provider entry, calendar link and appointment confirmation
-selectors to exercise the current UI. SMOKE-05 now finishes its setup writes before reading
-its Home capture. Home waits for a current capture before paging. Two consecutive five-check
-local passes completed on the rebuilt candidate. The [release checkpoint](../ui/live-interaction-test-results-2026-12-01.md)
-records the validation evidence and the [remediation plan](DEMO_A_RELEASE_UI_REMEDIATION_2026-12-01.md)
-tracks the remaining gates.
-
-The live rollback check identified that an anonymous context must explicitly opt out of
-configured storage state. The console guard now captures legitimate failures while
-recognizing the two intentional document 404 responses. The [release checkpoint](../ui/live-interaction-test-results-2026-12-01.md)
-records the separate startup blocker and the public analytics policy error.
+- `SMOKE-05` completes all setup writes before reading its Home capture, and Home waits for a current capture before paging to avoid continuation conflicts.
+- Anonymous auth-boundary checks explicitly opt out of configured `EPM_SMOKE_STORAGE_STATE` so unauthenticated redirects are verified truthfully even when a canary storage state is supplied.
+- The console-error guard captures unexpected runtime/network errors while permitting the two intentional document 404 probes used to verify missing-record handling.

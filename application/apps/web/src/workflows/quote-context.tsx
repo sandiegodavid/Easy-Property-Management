@@ -318,17 +318,19 @@ export function QuoteComparison({
                   </td>
                   <td>
                     <span className="maintenance-record-status">
-                      {quote.withdrawnAt ? "Withdrawn" : "Received"}
+                      {quote.withdrawnAt ? "Withdrawn" : quote.declinedAt ? "Declined" : "Received"}
                     </span>
                     {quote.isCurrentAssignment && <p>Currently assigned</p>}
                     {quote.isHistoricalAssignment && <p>Previously assigned</p>}
                     {active &&
-                      (quote.withdrawnAt ? (
+                      (quote.withdrawnAt || quote.declinedAt ? (
                         <p>
                           <Link
                             to={`${workflowUrl("maintenance.quote.create", id)}&replacesQuoteId=${quote.id}`}
                           >
-                            Replace withdrawn quote
+                            {quote.declinedAt
+                              ? "Replace declined quote"
+                              : "Replace withdrawn quote"}
                           </Link>
                         </p>
                       ) : !quote.isCurrentAssignment ? (
@@ -344,7 +346,7 @@ export function QuoteComparison({
                           <CommandLinks
                             target={id}
                             child={quote.id}
-                            keys={["maintenance.quote.withdraw"]}
+                            keys={["maintenance.quote.decline", "maintenance.quote.withdraw"]}
                             title={`Actions for ${quote.label}`}
                             asButtons
                             collapsible={false}

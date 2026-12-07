@@ -85,6 +85,8 @@ class ObservationInput:
     is_completed: bool = False
     notes: str | None = None
     existing_id: str | None = None
+    prior_observation_id: str | None = None
+    use_prior_evidence: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "item_name", _text(self.item_name, "Item name", 160, True))
@@ -179,11 +181,13 @@ class InspectionService:
             if report is None:
                 raise InspectionNotFoundError("Condition report was not found.")
             scope_kind, scope_id = "lease", report.lease_id
+            self._require_live_lease(tx, scope_id)
         elif target_kind == "observation":
             observation = tx.observation_context(target_id)
             if observation is None:
                 raise InspectionNotFoundError("Condition observation was not found.")
             scope_kind, scope_id = "lease", observation["lease_id"]
+            self._require_live_lease(tx, scope_id)
         current = 0 if scope_id is None else tx.command_revision(scope_kind, scope_id)
         if expected_revision != current:
             snapshot = {"revision": current, "scopeKind": scope_kind, "scopeId": scope_id}
@@ -271,6 +275,13 @@ class InspectionService:
         move_in = report.report_kind == "pre_move_in"
         boundary = lease["occupancy_starts_on" if move_in else "actual_move_out_on"]
         observations = [item for area in tx.areas(report.id) for item in tx.observations(area.id)]
+        zone = tx.space_time_zone(report.space_id)
+        today = (
+            datetime.fromisoformat(_now())
+            .astimezone(ZoneInfo(zone) if zone else UTC)
+            .date()
+            .isoformat()
+        )
         active = {
             participant["id"]
             for participant in tx.participants(report.lease_id)
@@ -301,6 +312,8 @@ class InspectionService:
                 )
             ),
             "hasObservations": bool(observations),
+            "walkthroughInFuture": report.walkthrough_on > today,
+            "futureObservationIds": [item.id for item in observations if item.observed_on > today],
             "incompleteObservationIds": [item.id for item in observations if not item.is_completed],
             "pendingParticipantIds": sorted(active - decisions),
             "activeParticipantIds": sorted(active),
@@ -308,6 +321,7 @@ class InspectionService:
             "participantScopeChanged": bool(decisions - active),
             "conflictingFinalizedReport": conflicting,
             "draft": report.status == "draft",
+            "leaseVoided": lease["status"] == "void",
         }
 
     def report_for_observation(self, observation_id):
@@ -339,8 +353,8 @@ class InspectionService:
     def attention_for_lease(self, lease_id):
         return self.list_for_lease(lease_id)["attention"]
 
-    def list_templates(self):
-        return self.unit_of_work.template_views()
+    def list_templates(self, *, include_archived=False):
+        return self.unit_of_work.template_views(include_archived=include_archived)
 
     def create_template(
         self,
@@ -608,7 +622,14 @@ class InspectionService:
             if template_id is not None:
                 template = tx.template(template_id)
                 if template is None or template.archived_at is not None:
-                    raise InspectionNotFoundError("Checklist template was not found.")
+                    raise InspectionError(
+                        "This template is no longer available. Choose another template or start blank."
+                    )
+                applicability = "office" if lease["lease_kind"] == "commercial" else "residential"
+                if template.applicability not in {"any", applicability}:
+                    raise InspectionError(
+                        "This template does not apply to the selected lease type."
+                    )
                 grouped = {}
                 for item in tx.template_items(template_id):
                     key = _normalized(item.area_display_name, "Area name")
@@ -972,6 +993,10 @@ class InspectionService:
                 raise InspectionError(
                     "An out-of-window walkthrough requires a timing exception reason."
                 )
+            if facts["walkthroughInFuture"] or facts["futureObservationIds"]:
+                raise InspectionError(
+                    "Walkthrough and observation dates must be today or earlier to finalize."
+                )
             if not facts["hasObservations"] or facts["incompleteObservationIds"]:
                 raise InspectionError("Every observation must be completed before finalization.")
             if facts["pendingParticipantIds"] or facts["participantScopeChanged"]:
@@ -1028,13 +1053,49 @@ class InspectionService:
             correlation=correlation,
         )
 
+    def abandon_correction(self, report_id, *, reason, expected_revision, idempotency_key):
+        reason = _text(reason, "Reason for abandoning the correction", 1000, True)
+        if not reason:
+            raise InspectionError("Enter a reason for abandoning this correction.")
+        correlation = str(uuid4())
+
+        def write(tx):
+            report = self._draft(tx, report_id)
+            if report.supersedes_report_id is None:
+                raise InspectionConflictError("Only a pending correction can be abandoned here.")
+            archived = replace(
+                report, status="abandoned", abandoned_reason=reason, updated_at=_now()
+            )
+            tx.replace_report(archived)
+            self._audit(
+                tx,
+                "condition_report",
+                report.id,
+                "abandoned",
+                report.to_dict(),
+                archived.to_dict(),
+                correlation,
+            )
+            return tx.report_view(report.id)
+
+        return self._write_command(
+            write,
+            action="report.abandon",
+            target_kind="report",
+            target_id=report_id,
+            request={"reason": reason},
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            correlation=correlation,
+        )
+
     def comparison(self, lease_id):
         if not self.unit_of_work.lease_exists(lease_id):
             raise InspectionNotFoundError("Lease was not found.")
         reports = self.unit_of_work.report_views(lease_id)
         current = {item["reportKind"]: item for item in reports if item["status"] == "finalized"}
-        stored, prior_results = self.unit_of_work.read(
-            lambda tx: (tx.comparisons(lease_id), tx.recent_comparison_results(lease_id))
+        stored, last_pair = self.unit_of_work.read(
+            lambda tx: (tx.comparisons(lease_id), tx.last_comparison_pair(lease_id))
         )
         pre = current.get("pre_move_in")
         post = current.get("post_move_out")
@@ -1043,12 +1104,13 @@ class InspectionService:
             for item in stored
             if pre
             and post
+            and item.superseded_at is None
             and item.pre_report_id == pre["id"]
             and item.post_report_id == post["id"]
         ]
-        out_of_date = bool(pre and post and stored and not comparisons)
-        history = {item["id"]: item for item in prior_results}
-        history.update((item.id, item.to_dict()) for item in stored)
+        reviewed = bool(pre and post and last_pair == [pre["id"], post["id"]])
+        out_of_date = bool(pre and post and last_pair and not reviewed)
+        history = {item.id: item.to_dict() for item in reversed(stored)}
         for current_item in comparisons:
             history.pop(current_item["id"], None)
         return {
@@ -1057,6 +1119,15 @@ class InspectionService:
             "comparisons": comparisons,
             "previousComparisons": list(history.values()),
             "requiresFreshReview": out_of_date,
+            "reviewed": reviewed,
+            "historicalReports": [
+                report
+                for report in reports
+                if any(
+                    report["id"] in (row["preReportId"], row["postReportId"])
+                    for row in history.values()
+                )
+            ],
             "revision": self.unit_of_work.command_revision("lease", lease_id),
         }
 
@@ -1073,7 +1144,11 @@ class InspectionService:
                 )
             pair = {item.report_kind: item.id for item in reports}
             seen_pre, seen_post = set(), set()
-            for value in values:
+            for position, value in enumerate(values, 1):
+                if not (value.get("pre_observation_id") or value.get("post_observation_id")):
+                    raise InspectionError(
+                        f"Comparison {position}: select a move-in or move-out observation."
+                    )
                 for key, kind, seen in (
                     ("pre_observation_id", "pre_move_in", seen_pre),
                     ("post_observation_id", "post_move_out", seen_post),
@@ -1096,23 +1171,16 @@ class InspectionService:
                         raise InspectionConflictError(
                             "Comparisons must use current finalized observations of the matching kind."
                         )
-            for existing in tx.comparisons(lease_id):
-                if (
-                    existing.pre_report_id == pair["pre_move_in"]
-                    and existing.post_report_id == pair["post_move_out"]
-                ):
-                    tx.delete_comparison(existing.id)
-                    self._audit(
-                        tx,
-                        "condition_comparison",
-                        existing.id,
-                        "replaced",
-                        existing.to_dict(),
-                        None,
-                        correlation,
-                    )
             now = _now()
-            result = []
+            current = {
+                (row.pre_observation_id, row.post_observation_id): row
+                for row in tx.comparisons(lease_id)
+                if row.superseded_at is None
+                and row.pre_report_id == pair["pre_move_in"]
+                and row.post_report_id == pair["post_move_out"]
+            }
+            planned = []
+            retained = set()
             for value in values:
                 state = value["comparison_state"]
                 notes = _text(value.get("operator_notes"), "Comparison notes")
@@ -1120,30 +1188,64 @@ class InspectionService:
                     raise InspectionError("Unsupported comparison state.")
                 if state in {"possible_tenant_damage", "not_comparable"} and not notes:
                     raise InspectionError("This comparison requires notes.")
-                item = ConditionComparison(
-                    str(uuid4()),
-                    lease_id,
-                    pair["pre_move_in"],
-                    pair["post_move_out"],
-                    value.get("pre_observation_id"),
-                    value.get("post_observation_id"),
+                before, after = value.get("pre_observation_id"), value.get("post_observation_id")
+                existing = current.get((before, after))
+                unchanged = existing and (existing.comparison_state, existing.operator_notes) == (
                     state,
                     notes,
-                    now,
-                    now,
                 )
-                tx.insert_comparison(item)
+                if unchanged:
+                    retained.add(existing.id)
+                    planned.append((existing, True))
+                else:
+                    planned.append(
+                        (
+                            ConditionComparison(
+                                str(uuid4()),
+                                lease_id,
+                                pair["pre_move_in"],
+                                pair["post_move_out"],
+                                before,
+                                after,
+                                state,
+                                notes,
+                                now,
+                                now,
+                            ),
+                            False,
+                        )
+                    )
+            for existing in current.values():
+                if existing.id not in retained:
+                    historical = replace(existing, superseded_at=now)
+                    tx.replace_comparison(historical)
+                    self._audit(
+                        tx,
+                        "condition_comparison",
+                        existing.id,
+                        "replaced",
+                        existing.to_dict(),
+                        historical.to_dict(),
+                        correlation,
+                    )
+            result = []
+            for item, retained_item in planned:
+                if not retained_item:
+                    tx.insert_comparison(item)
                 self._audit(
                     tx,
                     "condition_comparison",
                     item.id,
                     "classified",
-                    None,
+                    item.to_dict() if retained_item else None,
                     item.to_dict(),
                     correlation,
                 )
                 result.append(item.to_dict())
-            return result
+            return {
+                "comparisons": result,
+                "reportPair": [pair["pre_move_in"], pair["post_move_out"]],
+            }
 
         return self._write_command(
             write,
@@ -1256,6 +1358,14 @@ class InspectionService:
                 batch.persist_cleanup_attention()
         return result
 
+    def _require_live_lease(self, tx, lease_id):
+        lease = tx.lease(lease_id)
+        if lease is None:
+            raise InspectionNotFoundError("Lease was not found.")
+        if lease["status"] == "void":
+            raise InspectionConflictError("This lease was voided. Its inspection is read-only.")
+        return lease
+
     def _draft(self, tx, report_id):
         report = tx.report(report_id)
         if report is None:
@@ -1269,6 +1379,16 @@ class InspectionService:
         prior_items = {
             item.id: item for area in prior_areas.values() for item in tx.observations(area.id)
         }
+        predecessors = (
+            {
+                item.id
+                for area in tx.areas(report.supersedes_report_id)
+                for item in tx.observations(area.id)
+            }
+            if report.supersedes_report_id
+            else set()
+        )
+        referenced_predecessors = set()
         retained_areas, retained_items = set(), set()
         area_names = set()
         planned_areas, planned_items = [], []
@@ -1299,6 +1419,25 @@ class InspectionService:
                 prior = prior_items.get(source_item.existing_id)
                 if source_item.existing_id and (prior is None or prior.id in retained_items):
                     raise InspectionError("Select unique observations from this inspection.")
+                predecessor_id = (
+                    prior.prior_observation_id if prior else source_item.prior_observation_id
+                )
+                if (
+                    source_item.prior_observation_id
+                    and source_item.prior_observation_id != predecessor_id
+                ):
+                    raise InspectionError("An observation's original source cannot be reassigned.")
+                if predecessor_id:
+                    if (
+                        predecessor_id not in predecessors
+                        or predecessor_id in referenced_predecessors
+                    ):
+                        raise InspectionError(
+                            "Select a unique observation from the corrected report."
+                        )
+                    referenced_predecessors.add(predecessor_id)
+                if source_item.use_prior_evidence and not predecessor_id:
+                    raise InspectionError("Prior evidence requires an original observation.")
                 observation_id = source_item.existing_id or str(uuid4())
                 retained_items.add(observation_id)
                 observed = _date(source_item.observed_on or report.walkthrough_on, "Observed date")
@@ -1316,6 +1455,8 @@ class InspectionService:
                         completed_at if source_item.is_completed else None,
                         source_item.notes,
                         item_index,
+                        predecessor_id,
+                        source_item.use_prior_evidence,
                     )
                 )
         if not edit:

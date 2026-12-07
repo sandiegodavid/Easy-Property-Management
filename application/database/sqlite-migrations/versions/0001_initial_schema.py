@@ -113,6 +113,7 @@ def upgrade() -> None:
         SecurityDepositDeductionSourceModel,
         SecurityDepositCreditModel,
         SecurityDepositRefundModel,
+        SecurityDepositTransferModel,
     )
     from app.modules.communications.infrastructure.sqlalchemy_models import (
         CommunicationModel,
@@ -884,6 +885,7 @@ def upgrade() -> None:
         SecurityDepositDeductionSourceModel.__table__,
         SecurityDepositCreditModel.__table__,
         SecurityDepositRefundModel.__table__,
+        SecurityDepositTransferModel.__table__,
         LateFeePolicyVersionModel.__table__,
         LateFeeAssessmentModel.__table__,
         LateFeeWaiverModel.__table__,
@@ -898,12 +900,12 @@ def upgrade() -> None:
         CommunicationOperationModel.__table__,
         MaintenanceIssueModel.__table__,
         MaintenanceCommandReceiptModel.__table__,
-        MaintenanceAppointmentModel.__table__,
         MaintenanceCostContextModel.__table__,
         MaintenanceIssueExpenseLinkModel.__table__,
         MaintenanceFollowUpOperationModel.__table__,
         MaintenanceQuoteModel.__table__,
         MaintenanceAssignmentModel.__table__,
+        MaintenanceAppointmentModel.__table__,
         MaintenanceWorkJournalEntryModel.__table__,
         OwnerRentReportModel.__table__,
         OwnerRentReportOperationModel.__table__,
@@ -1132,18 +1134,19 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER communication_operations_no_delete")
     op.execute("DROP TRIGGER communication_operations_no_update")
     op.drop_table("maintenance_work_journal_entries")
+    op.drop_table("maintenance_appointments")
     op.drop_table("maintenance_assignments")
     op.drop_table("maintenance_quotes")
     op.drop_table("maintenance_follow_up_operations")
     op.drop_table("maintenance_issue_expense_links")
     op.drop_table("maintenance_cost_contexts")
-    op.drop_table("maintenance_appointments")
     op.drop_table("maintenance_command_receipts")
     op.drop_table("maintenance_issues")
     op.drop_table("communication_operations")
     op.drop_table("communication_links")
     op.drop_table("communication_participants")
     op.drop_table("communications")
+    op.drop_table("security_deposit_transfers")
     op.drop_table("security_deposit_refunds")
     op.drop_table("security_deposit_credits")
     op.drop_table("security_deposit_deduction_sources")

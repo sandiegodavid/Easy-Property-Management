@@ -162,14 +162,16 @@ function LeaseTenantPicker({
       >
         + New tenant
       </button>
-      <NewTenantDialog
-        open={creating}
-        onClose={() => setCreating(false)}
-        onCreated={(tenantId, displayName) => {
-          setCreatedTenant({ id: tenantId, name: displayName });
-          onSelect(tenantId);
-        }}
-      />
+      {creating && (
+        <NewTenantDialog
+          onClose={() => setCreating(false)}
+          onCreated={(tenantId, displayName) => {
+            setCreatedTenant({ id: tenantId, name: displayName });
+            onSelect(tenantId);
+            setCreating(false);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -487,7 +489,11 @@ function LeaseClauses({
         const explicit = Object.fromEntries(
           Object.keys(properties).map((key) => [
             key,
-            changed[key] === undefined && value[key] !== undefined ? null : changed[key],
+            (changed[key] === "" || changed[key] === undefined) && value[key] != null
+              ? null
+              : changed[key] === ""
+                ? undefined
+                : changed[key],
           ]),
         );
         onChange({
@@ -941,7 +947,9 @@ export function LeaseFields({
         "initialTerm",
         "participants",
       ])
-    : schema;
+    : "contractStartsOn" in properties
+      ? orderFields(shape, ["contractStartsOn", "contractEndsOn", "occupancyStartsOn", "notes"])
+      : schema;
   const participantList = fieldSchema(properties.participants ?? {});
   const omitRecurring = (s: RequestSchema): RequestSchema => {
     if (!s.properties) return s;
@@ -1008,7 +1016,17 @@ export function LeaseFields({
         <Fields
           schema={orderedSchema}
           value={values}
-          onChange={(next) => change(record(next))}
+          onChange={(next) => {
+            const changed = record(next);
+            if (
+              !creatingDraft &&
+              (changed.notes === "" || changed.notes === undefined) &&
+              values.notes != null
+            ) {
+              changed.notes = null;
+            }
+            change(changed);
+          }}
           disabled={disabled}
           showChangeControls={false}
           arrayLabels={
@@ -1063,17 +1081,15 @@ export function LeaseFields({
               );
             if (key === "tenantPartyId")
               return <LeaseTenantPicker id={scalar(value)} onSelect={update} disabled={disabled} />;
-            if (
-              (creatingDraft || currency === "USD") &&
-              (key === "baseRentMinor" || key === "agreedSecurityDepositMinor")
-            )
+            if (key === "baseRentMinor" || key === "agreedSecurityDepositMinor") {
+              const displayCurrency = creatingDraft ? "USD" : currency || "USD";
               return (
                 <>
                   <Dollars
                     name={
                       key === "baseRentMinor"
-                        ? "Rent (USD, required)"
-                        : "Security deposit (USD, required)"
+                        ? `Rent (${displayCurrency}, required)`
+                        : `Security deposit (${displayCurrency}, required)`
                     }
                     value={creatingDraft && hasOtherCurrency ? undefined : value}
                     onChange={update}
@@ -1088,6 +1104,7 @@ export function LeaseFields({
                   )}
                 </>
               );
+            }
             if (
               key === "paymentDueDay" &&
               record(values.initialTerm ?? values).paymentFrequency === "weekly"
@@ -1195,6 +1212,7 @@ export function LeaseFields({
       {(creatingDraft || "baseRentMinor" in properties) && (
         <RecurringChargesEditor
           term={creatingDraft ? term : values}
+          currency={creatingDraft ? "USD" : currency || "USD"}
           disabled={disabled}
           onChange={(nextTerm) =>
             change(creatingDraft ? { ...values, initialTerm: nextTerm } : nextTerm)
@@ -1375,12 +1393,26 @@ const RECURRING_CHARGE_KINDS: { value: RecurringChargeRow["chargeKind"]; label: 
   { value: "other", label: "Other recurring charge" },
 ];
 
+function formatMinorCurrency(minorValue: number, currency: string): string {
+  const amount = Math.round(minorValue) / 100;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(2)}`;
+  }
+}
+
 function RecurringChargesEditor({
   term,
+  currency = "USD",
   disabled,
   onChange,
 }: {
   term: Record<string, unknown>;
+  currency?: string;
   disabled: boolean;
   onChange: (nextTerm: Record<string, unknown>) => void;
 }) {
@@ -1413,7 +1445,7 @@ function RecurringChargesEditor({
   }
 
   return (
-    <details className="tidy-form-section" open={rows.length > 0}>
+    <details className="tidy-form-section" open={rows.length > 0 ? true : undefined}>
       <summary>
         Recurring add-on charges (optional)
         {rows.length > 0 && ` · ${rows.length} ${rows.length === 1 ? "charge" : "charges"}`}
@@ -1462,7 +1494,7 @@ function RecurringChargesEditor({
               />
             </label>
             <Dollars
-              name="Amount (USD)"
+              name={`Amount (${currency})`}
               value={row.amountMinor}
               disabled={disabled}
               retainInvalid={false}
@@ -1514,9 +1546,10 @@ function RecurringChargesEditor({
       {baseMinor > 0 && recurringTotal > 0 && (
         <p className="field-hint">
           <strong>
-            Total billed rent: ${(Math.round(baseMinor + recurringTotal) / 100).toFixed(2)}
+            Total billed rent: {formatMinorCurrency(baseMinor + recurringTotal, currency)}
           </strong>{" "}
-          (${(baseMinor / 100).toFixed(2)} base + ${(recurringTotal / 100).toFixed(2)} recurring)
+          ({formatMinorCurrency(baseMinor, currency)} base +{" "}
+          {formatMinorCurrency(recurringTotal, currency)} recurring)
         </p>
       )}
     </details>
@@ -1597,7 +1630,7 @@ export function LeaseLifecycleFields({
         )}
         <Fields
           schema={
-            undoEarlyVacancy
+            undoEarlyVacancy || (formKey === "lease.end" && Boolean(recordedMoveOutOn))
               ? {
                   ...schema,
                   properties: Object.fromEntries(

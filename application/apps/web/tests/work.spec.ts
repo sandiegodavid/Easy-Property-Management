@@ -1435,7 +1435,7 @@ test("Party owner reporter correction preserves originating communication and re
   await expect(page.getByRole("link", { name: /Owner attribution workflow/ })).toHaveCount(0);
 });
 
-test("tenant reporter is rejected for a draft lease and accepted after explicit execution", async ({
+test("tenant reporter is unavailable for a draft lease and selectable after explicit execution", async ({
   page,
   request,
 }) => {
@@ -1476,32 +1476,16 @@ test("tenant reporter is rejected for a draft lease and accepted after explicit 
       page.getByLabel("Reported at (include time-zone offset) (required)", { exact: true }),
     ).toHaveCount(0);
     await page
-      .getByRole("group", { name: "Reporter", exact: true })
-      .getByRole("combobox", { name: /^(Role|Reporter role) \(required\)$/ })
+      .getByRole("combobox", { name: "Reported by (required)", exact: true })
       .selectOption("tenant");
-    await page.getByLabel("Find reporter by name").fill(tenant.displayName);
-    await page.getByRole("button", { name: "Search reporter identities", exact: true }).click();
-    await page
-      .getByRole("button", { name: `Use ${tenant.displayName} as reporter`, exact: true })
-      .click();
   };
   await fill();
-  const rejected = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/maintenance-issues") && response.request().method() === "POST",
-  );
-  await page.getByRole("button", { name: "Report maintenance issue", exact: true }).click();
-  const rejection = await rejected;
-  expect(rejection.status(), await rejection.text()).toBe(409);
-  expect(await rejection.text()).toContain("reporter_relationship");
-  expect(
-    (
-      await get<Schemas["IssuePageResponse"]>(
-        request,
-        `/api/maintenance-issues?propertyId=${property.id}`,
-      )
-    ).items,
-  ).toHaveLength(0);
+  await expect(
+    page.getByText("No tenants found for this property.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Report maintenance issue", exact: true }),
+  ).toBeDisabled();
   await post(request, `/api/leases/${lease.id}/execute`, {
     expectedLeaseRevision: lease.leaseRevision,
     expectedRevision: property.spaces[0].revision,
@@ -1510,6 +1494,9 @@ test("tenant reporter is rejected for a draft lease and accepted after explicit 
     executedOn: property.effectiveLocalDate,
   });
   await fill();
+  await expect(page.getByRole("combobox", { name: "Tenant (required)", exact: true })).toHaveValue(
+    tenant.id,
+  );
   await save(page, "Report maintenance issue");
   const issues = await get<Schemas["IssuePageResponse"]>(
     request,

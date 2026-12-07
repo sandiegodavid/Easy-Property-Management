@@ -17,7 +17,9 @@ export function depositDraftTotals(settlement: Record<string, unknown>) {
     received !== undefined && credits !== undefined && deductions !== undefined
       ? received + credits - deductions
       : undefined;
-  return { received, credits, deductions, proposed };
+  const proposedRefund = proposed !== undefined ? (proposed > 0n ? proposed : 0n) : undefined;
+  const tenantOwes = proposed !== undefined ? (proposed < 0n ? -proposed : 0n) : undefined;
+  return { received, credits, deductions, proposed, proposedRefund, tenantOwes };
 }
 
 export function depositSettlementState(settlement: Record<string, unknown>) {

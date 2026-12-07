@@ -29,7 +29,7 @@ class InspectionCommandOperationModel(LocalBase):
         ),
         CheckConstraint("json_valid(request_json) AND json_valid(result_json)"),
         CheckConstraint(
-            "action IN ('report.create','report.patch','report.areas','report.acknowledge','report.finalize','comparison.review','evidence.attach','template.create','template.patch')"
+            "action IN ('report.create','report.patch','report.areas','report.acknowledge','report.finalize','report.abandon','comparison.review','evidence.attach','template.create','template.patch')"
         ),
         Index("inspection_commands_key", "idempotency_key", unique=True),
         Index("inspection_commands_lease_revision", "lease_id", "revision", unique=True),

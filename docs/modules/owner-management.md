@@ -34,8 +34,6 @@ A saved concern accepts supporting documents through the Files upload and recove
 
 Link existing conversation searches the subject of current recorded conversations connected to the concern’s property. The association is an idempotent write keyed by the concern and conversation IDs. It appears on both records and in the concern’s audit history. Message content, recorded time, original source and lifecycle revisions are preserved. An operator can unlink an association added after recording using its link identity and an audit reason. Repeating removal of a prior link cannot remove a new association.
 
-See the [workflow remediation checkpoint](../active/owner-concern-workflow-remediation-checkpoint.md) for implementation and validation status.
-
 ## Implementation map
 
 - [Domain values and invariants](../../application/apps/server/app/modules/owner_management/domain).

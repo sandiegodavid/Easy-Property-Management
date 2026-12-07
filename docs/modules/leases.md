@@ -16,7 +16,7 @@ Execute/end/terminate/void and renewal transitions coordinate through the Portfo
 
 Renewal options record proposed dates, decision/deadline context and operator decisions. Renewal does not silently overwrite prior terms or prior financial expectations. A termination case records the request, versioned proposals, acceptance and explicit completion. Accepted fee/rent-responsibility terms are context for separate Finance workflows, not automatic payment or receivable creation. A normal lease end or eligible void withdraws any unresolved termination request and open proposal, preserving their history. An accepted agreement requires rescission before a lease can be voided. Only accepted agreements on executed leases and completed agreements on terminated leases supply Finance with termination rent-responsibility terms.
 
-The immutable draft creation receipt records the predecessor lease and exercised renewal option when supplied. The write transaction enforces one non-void successor and keeps voided attempts in history. A signed renewal with a matching fixed-term boundary and the same primary participant hands off Portfolio occupancy at that boundary, including when signing is recorded later. If there was a recorded vacancy, signing follows the new-tenancy path. Prior finance records and decision history remain available. See the [renewal checkpoint](../active/renewal-workflow-follow-up.md).
+The immutable draft creation receipt records the predecessor lease and exercised renewal option when supplied. The write transaction enforces one non-void successor and keeps voided attempts in history. A signed renewal with a matching fixed-term boundary and the same primary participant hands off Portfolio occupancy at that boundary, including when signing is recorded later. If there was a recorded vacancy, signing follows the new-tenancy path. Prior finance records and decision history remain available.
 
 The signing command uses the rental’s local date to select the occupancy review. A past move-in can use an unrecorded span or compatible manual occupancy after explicit confirmation. A sole current manual occupied period can confirm the same tenancy after an unrecorded span. Correct an erroneous vacancy at its source before signing. The signing transaction keeps superseded records in History and commits the lease, occupancy, and recovery receipt together. Past contract end dates are accepted. Actual move-out and Money setup are recorded separately.
 
@@ -55,7 +55,7 @@ Persistence identities below are read from the current models. Column definition
 
 | Tables | Model definitions |
 | --- | --- |
-| `leases`, `lease_command_operations`, `lease_term_versions`, `lease_participants`, `lease_renewal_options`, `lease_termination_cases`, `lease_termination_proposals` | [sqlalchemy_models.py](../../application/apps/server/app/modules/leases/infrastructure/sqlalchemy_models.py) |
+| `leases`, `lease_command_operations`, `lease_term_versions`, `lease_term_recurring_charges`, `lease_participants`, `lease_renewal_options`, `lease_termination_cases`, `lease_termination_proposals`, `lease_operating_notes` | [sqlalchemy_models.py](../../application/apps/server/app/modules/leases/infrastructure/sqlalchemy_models.py) |
 
 ## Validation
 
@@ -73,6 +73,6 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 
 ## Signed clauses and operating notes
 
-The initial term records the optional proration method, notice and fixed-term ending clauses, deposit return window, interest rate and reference. Lease-level signed clauses cover utilities, occupancy limits, use policies and applicable insurance. Notice and fixed-term clauses describe the contract. Existing actions still govern renewal, vacancy and rent responsibility. Renewal drafts offer applicable signed values for review. [Extension design](../active/LEASE_TERMS_EXTENSION_DESIGN.md)
+The initial term records the optional proration method (`actual_days`, monthly-only `thirty_day_month`, or `none`), notice and fixed-term ending clauses, deposit return window, interest rate and reference, and structured recurring add-on charges (`lease_term_recurring_charges` — pet rent, parking, storage, utility, other) that Finance snapshots into created rent periods. Lease-level signed clauses cover utilities, occupancy limits, use policies and applicable insurance. Notice and fixed-term clauses describe the contract; existing actions still govern renewal, vacancy and rent responsibility. Renewal drafts offer applicable signed values for review.
 
 The signed clauses are read-only after execution. An open signed lease can add a separate internal operating note. Corrections append a replacement to its history. Record and read notes through the lease-scoped `/operating-notes` paths. The command shares the Lease revision and original-result recovery. History reads are bounded and do not mutate Finance.

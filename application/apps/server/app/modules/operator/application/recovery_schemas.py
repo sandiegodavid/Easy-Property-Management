@@ -40,6 +40,7 @@ class TaskForm(Contract):
             "deposit_account",
             "deposit_settlement",
             "communication",
+            "condition_observation",
         ]
         | None
     ) = None
@@ -58,6 +59,7 @@ class ReporterForm(Contract):
 class IssueForm(Contract):
     propertyId: UUID | None = None
     spaceId: UUID | None = None
+    inspectionObservationId: UUID | None = None
     summary: str | None = Field(None, max_length=240)
     description: str | None = Field(None, max_length=10000)
     category: (

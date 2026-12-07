@@ -1,6 +1,7 @@
 """Source-owned, transaction-bound recovery for Expense and Deposit aggregates."""
 
 from json import loads
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select
 
@@ -51,23 +52,39 @@ class SQLiteFinancialAggregateRecoveryReader:
     def outcome(self, connection, key, *, family):
         if family != self.family:
             raise ValueError("Unsupported financial recovery family.")
-        row = (
-            connection.execute(
-                select(FinanceCommandOperationModel.__table__).where(
-                    FinanceCommandOperationModel.idempotency_key == key,
+        if self.family == "deposit":
+            account_key = str(uuid5(NAMESPACE_URL, f"epm:deposit-account:{key}"))
+            lease_id_subquery = (
+                select(FinanceCommandOperationModel.target_id)
+                .where(
+                    FinanceCommandOperationModel.idempotency_key == account_key,
+                    FinanceCommandOperationModel.action == "create_account",
                 )
+                .limit(1)
+                .scalar_subquery()
             )
-            .mappings()
-            .first()
-        )
+            statement = select(
+                FinanceCommandOperationModel.__table__,
+                lease_id_subquery.label("auto_created_lease_id"),
+            ).where(FinanceCommandOperationModel.idempotency_key == key)
+        else:
+            statement = select(FinanceCommandOperationModel.__table__).where(
+                FinanceCommandOperationModel.idempotency_key == key,
+            )
+        row = connection.execute(statement).mappings().first()
         if row is None:
             return None
         result = loads(row["response_json"])
+        lease_id_for_recovery = (
+            row.get("auto_created_lease_id")
+            if self.family == "deposit" and row["action"] in {"record_receipt", "create_settlement"}
+            else None
+        )
         return CommandOutcome(
             row["id"],
             row["action"],
             row["scope_id"],
-            recovery_request_fingerprint(row["request_json"], key),
+            recovery_request_fingerprint(row["request_json"], key, lease_id=lease_id_for_recovery),
             CommandResult(
                 result.get("id") or row["target_id"],
                 row["result_revision"],
@@ -82,7 +99,20 @@ class SQLiteFinancialAggregateRecoveryReader:
             return "available"  # Incomplete autosave; preparation requires both IDs.
         lease = self.lease_reader.state(connection, payload.get("leaseId"))
         term = self.lease_reader.term_state(connection, payload.get("leaseTermId"))
-        if lease is None or lease["status"] not in {"executed", "ended", "terminated"}:
+        if lease is None:
+            return "source_unavailable"
+        if lease["status"] == "void":
+            has_account = (
+                connection.execute(
+                    select(SecurityDepositAccountModel.id)
+                    .where(SecurityDepositAccountModel.lease_id == payload.get("leaseId"))
+                    .limit(1)
+                ).first()
+                is not None
+            )
+            if not has_account:
+                return "source_unavailable"
+        elif lease["status"] not in {"executed", "ended", "terminated"}:
             return "source_unavailable"
         if payload.get("leaseTermId") is not None and (
             term is None or term["source_id"] != payload.get("leaseId")

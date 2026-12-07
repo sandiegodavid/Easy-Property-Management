@@ -257,11 +257,12 @@ export function LeaseTerminationAcceptFields({
         choices={choices}
         disabled={disabled}
         showChangeControls={false}
-        fieldLabels={
-          pastDue
+        fieldLabels={{
+          proposalId: "Proposal",
+          ...(pastDue
             ? { confirmed: "I confirm the agreement was accepted after the response deadline" }
-            : undefined
-        }
+            : {}),
+        }}
       />
     );
   }

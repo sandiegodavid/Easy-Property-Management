@@ -97,4 +97,4 @@ The current guide documents delivered operator behavior. [HOSTED-001](../hosting
 
 ## Stedana branding
 
-The operator workspace uses the Stedana wordmark without a tagline. Hosted workspace sign-in uses the owner lockup with “property management for small portfolios and their owners.” Both follow the app theme. See the [branding checkpoint](stedana-branding-checkpoint.md).
+The operator workspace uses the Stedana wordmark without a tagline. Hosted workspace sign-in uses the owner lockup with “property management for small portfolios and their owners.” Both follow the app theme.

@@ -174,7 +174,7 @@ function parentLabel(href: string) {
           task: "task",
           communication: "conversation",
           concern: "owner concern",
-          deposit: "deposit account",
+          deposit: "security deposit",
           settlement: "deposit settlement",
         } as Record<string, string>
       )[url.searchParams.get("record")!] ?? "money record"

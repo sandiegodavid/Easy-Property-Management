@@ -320,6 +320,12 @@ class TenantService:
 
         return self._write(write)
 
+    def archive_readiness(self, party_id: str) -> dict[str, object]:
+        try:
+            return {"leaseParticipation": self.unit_of_work.archive_readiness(party_id)}
+        except KeyError as error:
+            raise TenantNotFoundError("Tenant was not found.") from error
+
     def archive(
         self, party_id: str, *, confirmed: bool, expected_revision: int, idempotency_key: str
     ) -> dict[str, object]:
@@ -351,7 +357,7 @@ class TenantService:
             if archive == (profile.archived_at is not None):
                 state = "archived" if archive else "active"
                 raise TenantConflictError(f"Tenant profile is already {state}.")
-            if archive and tx.has_open_lease_participation(party_id):
+            if archive and tx.open_lease_participation(party_id):
                 raise TenantConflictError(
                     "A tenant with current or scheduled lease participation cannot be archived."
                 )

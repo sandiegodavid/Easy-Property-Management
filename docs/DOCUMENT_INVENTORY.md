@@ -48,6 +48,8 @@ its recorded paths and pins.
 | FIN-007_DESIGN.md | ✅ Done | [finance.md](modules/finance.md) | — | [Completed acceptance](archive/designs/FIN-007_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/FIN-007_DESIGN.md) |
 | FIN-008_DESIGN.md | ✅ Done | [finance.md](modules/finance.md) | — | [Completed acceptance](archive/designs/FIN-008_DESIGN_COMPLETED_2026-10-13.md); [original design](archive/designs/FIN-008_DESIGN.md) |
 | FIN-009 design and verification | ✅ GA | [Finance late fees](modules/late-fees.md) · [Operator manual](../manual/money.md#late-fees) | Portal and payment integration qualify separately | — |
+| FIN-011 (Rent workflow real-world gaps) | ✅ Complete | [Finance guide](modules/finance.md#rent-adjustments-recurring-add-ons-rolling-generation-unapplied-credit-and-nsf-fin-011), [Leases guide](modules/leases.md#signed-clauses-and-operating-notes) | — | — |
+| FIN-013 & Seamless Security Deposit UX | ✅ Complete | [Finance guide](modules/finance.md#security-deposits) | Future deposit buckets/escrow/interest tracked in `FIN-014` | — |
 | FINANCE_COMMAND_READINESS.md | Historical delivery / validation evidence | — | — | [FINANCE_COMMAND_READINESS.md](archive/implementation-plans/FINANCE_COMMAND_READINESS.md) |
 | HOA-001_DESIGN.md | Active proposal / see backlog | — | [HOA-001_DESIGN.md](active/HOA-001_DESIGN.md) | — |
 | HOA-002_DESIGN.md | Active proposal / see backlog | — | [HOA-002_DESIGN.md](active/HOA-002_DESIGN.md) | — |
@@ -55,7 +57,7 @@ its recorded paths and pins.
 | INGEST-002_DESIGN.md | Active proposal / see backlog | — | [INGEST-002_DESIGN.md](active/INGEST-002_DESIGN.md) | — |
 | INSP-001_DESIGN.md | ✅ Done | [inspections.md](modules/inspections.md) | — | [Original design](archive/designs/INSP-001_DESIGN.md), [completed acceptance](archive/designs/INSP-001_DESIGN_COMPLETED_2026-10-12.md) |
 | LEASE-001_COMMAND_READINESS.md | Historical delivery / validation evidence | — | — | [LEASE-001_COMMAND_READINESS.md](archive/implementation-plans/LEASE-001_COMMAND_READINESS.md) |
-| LEASE-001_DESIGN.md | ✅ Done | [leases.md](modules/leases.md) | — | [Completed acceptance](archive/designs/LEASE-001_DESIGN_COMPLETED_2026-10-12.md); [original design](archive/designs/LEASE-001_DESIGN.md) |
+| LEASE-001_DESIGN.md & Lease terms extension | ✅ Done | [leases.md](modules/leases.md), [finance.md](modules/finance.md#lease-terms-extension) | — | [Completed acceptance](archive/designs/LEASE-001_DESIGN_COMPLETED_2026-10-12.md); [original design](archive/designs/LEASE-001_DESIGN.md) |
 | LEGAL-001_DESIGN.md | Active proposal / see backlog | — | [LEGAL-001_DESIGN.md](active/LEGAL-001_DESIGN.md) | — |
 | LOCAL-002_DESIGN.md | ✅ Done | [workspace.md](modules/workspace.md) | — | [LOCAL-002_DESIGN.md](archive/designs/LOCAL-002_DESIGN.md) |
 | LOCAL_MODEL_RESEARCH.md | Research / exploratory proposal | — | [LOCAL_MODEL_RESEARCH.md](research/LOCAL_MODEL_RESEARCH.md) | — |
@@ -82,7 +84,6 @@ its recorded paths and pins.
 | TEN-001_DESIGN.md | ✅ Done | [tenants.md](modules/tenants.md) | — | [TEN-001_DESIGN.md](archive/designs/TEN-001_DESIGN.md) |
 | UI-001_DESIGN.md | Core UI delivered; consolidated October 12, 2026 | [operator-experience.md](ui/operator-experience.md), [workflows.md](ui/workflows.md), [frontend-architecture.md](ui/frontend-architecture.md) | —; follow-ups in DASH-001/UI-002 | [Completed design](archive/designs/UI-001_DESIGN_COMPLETED_2026-10-12.md); earlier partial snapshot retained |
 | UI-001_IMPLEMENTATION_MATRIX.md | Backend/browser acceptance delivered through Slice 57 | [validation.md](ui/validation.md), module browser boundaries | —; follow-ups in DASH-001/UI-002 | [Completed matrix](archive/implementation-plans/UI-001_IMPLEMENTATION_MATRIX_COMPLETED_2026-10-12.md); earlier backend matrix retained |
-| DATA-002_DESIGN.md | Active proposal / see backlog | — | [DATA-002_DESIGN.md](active/DATA-002_DESIGN.md) | — |
 | UNIVERSAL_READER_RESEARCH.md | Research / exploratory proposal | — | [UNIVERSAL_READER_RESEARCH.md](research/universal-reader/UNIVERSAL_READER_RESEARCH.md) | — |
 | VEND-001_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [Original design](archive/designs/VEND-001_DESIGN.md), [completed acceptance](archive/designs/VEND-001_DESIGN_COMPLETED_2026-10-12.md) |
 | VEND-002_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [Original design](archive/designs/VEND-002_DESIGN.md), [completed acceptance](archive/designs/VEND-002_DESIGN_COMPLETED_2026-10-12.md) |

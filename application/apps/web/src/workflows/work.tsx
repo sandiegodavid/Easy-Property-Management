@@ -96,22 +96,24 @@ export function WorkWorkspace({ kind = "issue" }: { kind?: WorkKind }) {
       ) : current === "concern" ? (
         <header className="maintenance-directory-heading">
           <h2>Owner concerns</h2>
-          <Link
-            className="concern-create-link"
-            to={`/maintenance?${new URLSearchParams([
-              ["workflow", "owner_concern.create"],
-              ...[
-                "ownerId",
-                "propertyId",
-                "spaceId",
-                "leaseId",
-                "tenantPartyId",
-                "concernType",
-              ].flatMap((key) => (params.get(key) ? [[key, params.get(key)!]] : [])),
-            ])}`}
-          >
-            Record concern
-          </Link>
+          {scope.canWrite && (
+            <Link
+              className="concern-create-link"
+              to={`/maintenance?${new URLSearchParams([
+                ["workflow", "owner_concern.create"],
+                ...[
+                  "ownerId",
+                  "propertyId",
+                  "spaceId",
+                  "leaseId",
+                  "tenantPartyId",
+                  "concernType",
+                ].flatMap((key) => (params.get(key) ? [[key, params.get(key)!]] : [])),
+              ])}`}
+            >
+              Record concern
+            </Link>
+          )}
         </header>
       ) : current === "task" ? (
         <>
@@ -322,6 +324,14 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                   hasActiveTask: params.has("hasActiveTask")
                     ? params.get("hasActiveTask") === "true"
                     : undefined,
+                  search: params.get("search") || undefined,
+                  sortBy:
+                    (params.get("sortBy") as
+                      | "priority"
+                      | "reported_newest"
+                      | "reported_oldest"
+                      | "updated_newest"
+                      | null) || undefined,
                 },
               },
             }),
@@ -605,10 +615,12 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
               "hasEvidence",
               "hasLinkedExpense",
               "hasActiveTask",
+              "search",
+              "sortBy",
             ]) {
               const raw = data.get(key);
               const value = typeof raw === "string" ? raw : "";
-              if (value) next.set(key, value);
+              if (value && !(key === "sortBy" && value === "priority")) next.set(key, value);
               else next.delete(key);
             }
             setParams(next, { state: navigationState, replace: true, preventScrollReset: true });

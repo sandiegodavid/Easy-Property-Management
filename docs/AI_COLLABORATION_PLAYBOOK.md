@@ -1,6 +1,6 @@
 # AI Collaboration Playbook
 
-This guide captures an efficient way to use an AI coding agent for Easy Property Management. It is based on the project's local-first, greenfield, latest-format-only architecture and its preference for explicit product boundaries, auditability, and verified outcomes.
+This guide captures an efficient way to use an AI coding agent for Easy Property Management. It is based on the project's brownfield lifecycle and its preference for explicit product boundaries, auditability, and verified outcomes. Persisted contract changes must include a data-preserving migration path; see the [project lifecycle policy](PROJECT_LIFECYCLE.md).
 
 ## Core principle
 
@@ -35,7 +35,7 @@ Ask for a full feature review against the approved contract before remediation, 
 
 ```text
 Review this feature against its design, architecture, data ownership, concurrency, lifecycle rules,
-privacy/audit rules, backup/restore, API contracts, and greenfield latest-only policy.
+privacy/audit rules, backup/restore, API contracts, and the brownfield migration policy.
 Do not change code. Group findings by root cause and include proposed regression tests.
 ```
 
@@ -159,7 +159,7 @@ Commit the current verified work only; do not squash unrelated history.
 
 ## 8. Keep one current architecture truth
 
-When a design decision changes, update the feature design, `ARCHITECTURE.md`, `DECISIONS.md`, and feature backlog together where each is affected. The greenfield latest-format-only policy remains a standing implementation constraint: update the current baseline directly and do not add adoption or compatibility paths unless explicitly requested.
+When a design decision changes, update the feature design, `ARCHITECTURE.md`, `DECISIONS.md`, and feature backlog together where each is affected. The brownfield migration policy is a standing constraint: preserve supported stored data through versioned migrations and documented rollout/recovery paths.
 
 ## 9. Standard feature implementation prompt
 
@@ -167,8 +167,8 @@ When a design decision changes, update the feature design, `ARCHITECTURE.md`, `D
 Read FEATURE-ID design, ARCHITECTURE.md, DECISIONS.md, the backlog row, and all directly affected modules.
 
 Implement the approved FEATURE-ID backend/API slice only.
-This is greenfield and latest-format-only: update the current baseline directly; add no legacy,
-adoption, or compatibility behavior.
+This is a brownfield project. Preserve supported stored data with versioned migrations,
+and document upgrade, compatibility, validation, and recovery behavior for persisted changes.
 
 Requirements:
 - preserve module ownership and dependency inversion;

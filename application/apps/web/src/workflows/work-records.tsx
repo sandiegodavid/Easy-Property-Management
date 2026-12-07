@@ -1,5 +1,5 @@
 import type { components } from "@epm/contracts/generated";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { findExpenseReplacement } from "./expense-form-values";
 
 import { ConcernNextStep } from "./concern-next-step";
@@ -16,7 +16,8 @@ import { ConversationDetail } from "../shared/source-detail";
 import { formatHomeTime, formatScheduledTime } from "../shared/home-time";
 import { leaseStatusLabel } from "../shared/leasing-status";
 import { useFormTimeZone } from "../shared/form-time-zone";
-import { MoneyFacts } from "./money-presentation";
+import { MoneyFacts, cents } from "./money-presentation";
+import { formatUsd } from "../shared/presentation";
 import { QuoteComparison } from "./quote-context";
 import { MaintenanceAppointment } from "./maintenance-appointment";
 import { WorkJournal } from "./work-journal";
@@ -32,6 +33,23 @@ import { ReadableFacts } from "./readable-facts";
 import { EvidenceItem } from "./evidence-item";
 
 import { workUrl, type WorkKind } from "./work-links";
+function RecordDisclosure({ count, children }: { count: number; children: ReactNode }) {
+  const [open, setOpen] = useState(count > 0);
+  return (
+    <div className="record-disclosure">
+      <button
+        type="button"
+        className="record-disclosure-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {count ? `${count} recorded` : "None recorded"}
+      </button>
+      {open && children}
+    </div>
+  );
+}
+
 function humanWorkLabel(value: unknown) {
   return scalar(value)
     .replaceAll("_", " ")
@@ -913,7 +931,9 @@ function IssueDetails({
           </div>
           <div>
             <dt>Recorded</dt>
-            <dd>{formatHomeTime(scalar(value.reportedAtUtc))}</dd>
+            <dd>
+              {formatScheduledTime(scalar(value.reportedAtUtc), scalar(value.reportedTimezone, ""))}
+            </dd>
           </div>
           <div>
             <dt>Reported by</dt>
@@ -926,6 +946,9 @@ function IssueDetails({
           </div>
         </dl>
         <p className="issue-detail-description">{scalar(value.description)}</p>
+        {!!value.inspectionObservationId && (
+          <RelatedLink kind="condition_observation" id={scalar(value.inspectionObservationId)} />
+        )}
         {!!value.resolutionSummary && (
           <p>
             <strong>Resolution:</strong> {scalar(value.resolutionSummary)}
@@ -936,6 +959,45 @@ function IssueDetails({
             <strong>Cancellation reason:</strong> {scalar(value.cancellationReason)}
           </p>
         )}
+        {(() => {
+          const costSummary = record(value.costSummary);
+          const hasAny =
+            costSummary.latestEstimateMinor != null ||
+            costSummary.acceptedQuoteMinor != null ||
+            Number(costSummary.linkedExpensesMinor ?? 0) > 0;
+          if (!hasAny) return null;
+          const variance =
+            costSummary.varianceMinor != null ? Number(costSummary.varianceMinor) : null;
+          return (
+            <dl className="issue-detail-facts" aria-label="Cost summary">
+              {costSummary.latestEstimateMinor != null && (
+                <div>
+                  <dt>Latest estimate</dt>
+                  <dd>{formatUsd(cents(Number(costSummary.latestEstimateMinor)))}</dd>
+                </div>
+              )}
+              {costSummary.acceptedQuoteMinor != null && (
+                <div>
+                  <dt>Accepted quote</dt>
+                  <dd>{formatUsd(cents(Number(costSummary.acceptedQuoteMinor)))}</dd>
+                </div>
+              )}
+              <div>
+                <dt>Linked paid expenses</dt>
+                <dd>{formatUsd(cents(Number(costSummary.linkedExpensesMinor ?? 0)))}</dd>
+              </div>
+              {variance !== null && (
+                <div>
+                  <dt>Variance</dt>
+                  <dd>
+                    {variance > 0 ? "+" : variance < 0 ? "-" : ""}
+                    {formatUsd(cents(Math.abs(variance)))}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          );
+        })()}
       </div>
       <div className="issue-detail-actions">
         {active && (
@@ -1071,8 +1133,7 @@ function IssueDetails({
                   </Link>
                 )}
               </div>
-              <details open={items.length > 0}>
-                <summary>{items.length ? `${items.length} recorded` : "None recorded"}</summary>
+              <RecordDisclosure count={items.length}>
                 {items.map((item) =>
                   key === "expenseLinks" ? (
                     <LinkedExpenseCard
@@ -1239,7 +1300,7 @@ function IssueDetails({
                     })()
                   ),
                 )}
-              </details>
+              </RecordDisclosure>
             </section>
           );
         })}

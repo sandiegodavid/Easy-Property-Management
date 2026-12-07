@@ -16,6 +16,8 @@ From an owner's **Money** tab, **View transactions** opens **Money → Owner rep
 
 ## Set up rent expectations
 
+Choose **Update rent schedule** on Lease Details or lease-scoped Rent to fill the ordinary billing window. A payment form without recorded rent offers the same action. If the lease started before tracking began, use **Review schedule options** to choose a starting period. If the update could not be confirmed, retry it to check the original result.
+
 1. Execute/review the Lease and select its applicable term.
 2. Open **Set up rent schedule** or **Extend rent schedule** from the Lease, or **Rent → Synchronize rent schedule**.
 3. Preview the schedule. Check the anchor, due dates, covered periods, prorated first/final amounts and property time zone.
@@ -34,7 +36,7 @@ Future lease changes do not rewrite old expectations. Review changed terms and s
 
 1. Open the rent period and choose **Record payment**. Its still-due amount and allocation are filled in for you.
 2. Confirm the amount in USD dollars, **Received on** date and payment method. The date starts at today in the property's time zone; change it for a different payment date.
-3. For a partial payment, change the amount. The prefilled allocation follows it up to that period's balance. Editing an allocation directly or adding a period switches to manual allocations. Resumed forms preserve their saved allocations. To cover more periods, check their boxes and adjust the amounts, or use **Allocate remaining…** when offered. You can save an unfinished form before the totals match. Allocate the complete payment before submitting.
+3. For a partial payment, change the amount. The prefilled allocation follows it up to that period's balance. Editing an allocation directly or adding a period switches to manual allocations. Resumed forms preserve their saved allocations. To cover more periods, check their boxes and adjust the amounts, or use **Allocate remaining…** when offered. You can save an unfinished form before the totals match. Allocate the complete payment or choose **Keep remaining as tenant credit**. You can also keep the entire receipt as credit by leaving all rent periods unselected.
 4. Review any matching receipts before confirming a separate payment. The candidate link opens in a new tab so the entered payment stays in place. Review the projected balance on each selected period. If no eligible period can take the remainder, review the schedule before recording the payment.
 5. Save and review the amount, received date, method, and balance after this payment. Choose **View receipt** to see the saved record, **View rent due** to open a single affected period, or **Back to rent** to return to the lease's rent list. **Record another payment** opens a new form.
 
@@ -42,13 +44,21 @@ Future lease changes do not rewrite old expectations. Review changed terms and s
 
 An early payment actually received and allocated to a future expectation is received money. A scheduled undeposited check is not.
 
+### Apply tenant credit or adjust rent
+
+Use **Apply tenant credit** from Lease Details, the lease's Rent page, or a receipt confirmation that shows a retained balance. Add the periods to cover, enter a dollar amount for each, and review the receipts used and credit left. The application date must be on or after the source receipt date. A receipt that already funded a period cannot be applied to it again. Income continues to use the original receipt date.
+
+Use **Record rent adjustment** on a rent period for a concession, other credit, or one-off charge. Enter the amount, effective date and reason, and review the resulting balance. The effective date can be today or earlier in the property's time zone. Use **Void rent adjustment** to correct an entry. If payments already cover a charge that you want to void, review the linked payments first.
+
 ### Correct a receipt
 
 **Money → Rent → Rent periods** includes paid, overdue, and upcoming periods. Open a period and choose **View receipt** under **Applied payments**. Open **Payment and timing history** to find a voided receipt. A replacement receipt also links to the original payment.
 
 Open the receipt and choose **Correct payment**. The void form shows how much will be removed from each affected rent period. Enter the reason and confirm, then choose **Record replacement** from the confirmation if you need to record the corrected payment. If another window changed the ledger, review the latest facts while retaining your input. If the submission outcome is unknown, choose **Check submission** before entering another receipt.
 
-The original and replacement receipts link to each other. A receipt can also link to its prepaid check, verified owner report, or the late-fee portion of a combined payment. Use **Printable receipt** to print a copy. In Lease Details, use **Rent statement** to choose a range of rent due dates and print the recorded periods and payments with current balances.
+For a check or bank payment returned unpaid, choose **Record bank return** and check the periods that will reopen. Return a deposited prepaid check from its check record. A combined payment keeps the linked late-fee receipt accessible for separate review. Use **Check submission** after an interrupted adjustment, credit application, or bank return.
+
+The original and replacement receipts link to each other. A receipt can also link to its prepaid check, verified owner report, or the late-fee portion of a combined payment. Use **Printable receipt** to print a copy. In Lease Details, use **Rent statement** to choose a range of rent due dates and print itemized rent, adjustments, active allocations, and current balances. The statement distinguishes credit application dates from receipt dates and identifies returned payments in history.
 
 ## Late fees
 

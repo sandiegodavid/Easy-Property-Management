@@ -45,6 +45,13 @@ class SQLiteTenantUnitOfWork:
                 _Transaction(connection, self.recorder, self.lease_guard, self.party_operations)
             )
 
+    def archive_readiness(self, party_id):
+        with self.engine.connect() as connection:
+            tx = _Transaction(connection, self.recorder, self.lease_guard, self.party_operations)
+            if tx.profile(party_id) is None:
+                raise KeyError(party_id)
+            return tx.open_lease_participation(party_id)
+
     def operation(self, *, operation_id=None, key=None):
         table = TenantCommandOperationModel.__table__
         predicate = (
@@ -135,8 +142,8 @@ class _Transaction(_ProfileTransaction):
     def methods(self, party_id):
         return self.party_operations.methods(self.connection, party_id)
 
-    def has_open_lease_participation(self, party_id, today=None):
-        return self.lease_guard.has_open_participation(self.connection, party_id, today)
+    def open_lease_participation(self, party_id):
+        return self.lease_guard.open_participation(self.connection, party_id)
 
     def duplicate_party_ids(self, methods, limit):
         return self.party_operations.duplicate_party_ids(self.connection, methods, limit)

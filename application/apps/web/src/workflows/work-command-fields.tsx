@@ -76,6 +76,13 @@ const groups: Record<string, Group[]> = {
       "The original quote and supporting documents remain in history.",
     ],
   ],
+  "maintenance.quote.decline": [
+    [
+      "Decline quote",
+      ["reason", "confirmed"],
+      "The declined quote and supporting documents remain in history.",
+    ],
+  ],
   "communication.create": [
     ["Conversation", ["subject", "body", "channel", "direction"]],
     ["People and related records", ["participants", "links"]],
@@ -185,6 +192,19 @@ export function WorkCommandFields({
         if (keys.length > 0 && visible.length === 0) return null;
         const collapsible =
           formKey === "maintenance.quote.create" && title === "Optional schedule and terms";
+        const dynamicRequired = new Set(schema.required ?? []);
+        if (formKey === "maintenance.journal.record" && effectiveKind === "work_completed") {
+          dynamicRequired.add("outcomeStatus");
+          dynamicRequired.add("outcomeSummary");
+        }
+        if (
+          formKey === "maintenance.assignment.create" &&
+          value.providerPartyId &&
+          providerSelectionStatus &&
+          providerSelectionStatus !== "preferred"
+        ) {
+          dynamicRequired.add("selectionReason");
+        }
         const body = (
           <>
             {hint && <p className="record-detail-note">{hint}</p>}
@@ -192,6 +212,7 @@ export function WorkCommandFields({
               <Fields
                 schema={{
                   ...schema,
+                  required: [...dynamicRequired],
                   properties: Object.fromEntries(
                     visible
                       .filter((key) => schema.properties?.[key])

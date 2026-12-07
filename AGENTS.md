@@ -68,8 +68,9 @@ On each turn, continue through checkpoints until complete. Save checkpoint and s
 - When designing or planning, create a design doc for review.
 - When creating a new design doc, update its owning index and linking docs (such as `docs/hosting/README.md`, `docs/hosting/design/README.md`, `docs/hosting/design/HOSTED_MVP_DESIGN.md`, `docs/hosting/design/mvp/delivery-plan.md`, or `docs/active/README.md`) to link to it.
 
-## MVP greenfield scope
+## Brownfield lifecycle
 
-- Treat all MVP backlog items as part of the greenfield project.
-- Keep only the latest format and schema.
-- Do not add migration effort or migration compatibility work.
+- Treat the project as brownfield; preserve data in supported deployed workspaces.
+- Include a supported, data-preserving migration path for every persisted schema or
+  format change, following [docs/PROJECT_LIFECYCLE.md](docs/PROJECT_LIFECYCLE.md).
+- Do not edit released migrations in place or recreate deployed stores to avoid upgrades.

@@ -243,6 +243,7 @@ class RentAdjustmentInput(CommandInput):
         "habitability_credit",
         "utility_pass_through",
         "nsf_fee",
+        "deposit_applied",
         "other",
     ]
     amountMinor: StrictInt = Field(gt=0)
@@ -272,6 +273,7 @@ class AllocationResponse(Contract):
     expectationId: UUID
     amountMinor: int
     appliedOn: date | None = None
+    appliedAsCredit: bool = False
     createdAt: AwareDatetime
     expectationDueOn: date
     expectationPeriodStartsOn: date
@@ -297,6 +299,7 @@ class RentAdjustmentResponse(Contract):
         "habitability_credit",
         "utility_pass_through",
         "nsf_fee",
+        "deposit_applied",
         "other",
     ]
     amountMinor: int
@@ -315,6 +318,10 @@ class ExpectationAllocationSummaryResponse(Contract):
     amountMinor: int
     receiptLifecycleStatus: Literal["active", "voided"]
     paymentMethodKind: str | None = None
+    appliedOn: date | None = None
+    appliedAsCredit: bool = False
+    reversalKind: str | None = None
+    returnedOn: date | None = None
 
 
 class TimelinessReviewResponse(Contract):
@@ -368,6 +375,7 @@ class ExpectationResponse(Contract):
         Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"] | None
     )
     effectiveMissedReview: bool
+    settledByCredit: bool = False
     timelinessReviews: list[TimelinessReviewResponse]
     allocationCount: int
     allocationSummaries: list[ExpectationAllocationSummaryResponse]
@@ -500,7 +508,22 @@ class EnsureScheduleResponse(Contract):
     needsTrackingStart: StrictBool
     createdCount: StrictInt = Field(ge=0)
     items: list[ExpectationResponse] = Field(default_factory=list)
+    coverageExtensions: list[RentCoverageExtensionResponse] = Field(default_factory=list)
     rentLedgerRevision: StrictInt = Field(ge=0)
+    operationId: UUID
+
+
+class CreditSourceResponse(Contract):
+    receiptId: UUID
+    receivedOn: date
+    availableMinor: int
+    expectationIds: list[UUID]
+
+
+class RentCreditSummaryResponse(Contract):
+    availableMinor: int
+    nextSourceOffset: int | None
+    sources: list[CreditSourceResponse]
 
 
 class LedgerRevisionResponse(Contract):
@@ -514,6 +537,7 @@ class CommandRecoveryResponse(Contract):
     scopeId: UUID
     action: Literal[
         "synchronize_expectations",
+        "ensure_rent_schedule",
         "record_receipt",
         "void_receipt",
         "return_nsf",
@@ -836,6 +860,15 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+    @router.get(
+        "/api/rent-adjustments/{adjustment_id}",
+        response_model=RentAdjustmentResponse,
+        operation_id="readRentAdjustment",
+    )
+    def adjustment(adjustment_id: UUID):
+        ready(False)
+        return invoke(lambda: service.adjustment(str(adjustment_id)))
+
     @router.post(
         "/api/rent-adjustments/{adjustment_id}/void",
         response_model=ExpectationMutationResponse,
@@ -1005,6 +1038,17 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     def rent_coverage(lease_id: UUID, leaseTermId: UUID):
         ready()
         return invoke(lambda: service.rent_coverage(str(lease_id), str(leaseTermId)))
+
+    @router.get(
+        "/api/leases/{lease_id}/rent-credits",
+        response_model=RentCreditSummaryResponse,
+        operation_id="getRentCreditSummary",
+    )
+    def rent_credit_summary(lease_id: UUID, sourceOffset: int = Query(0, ge=0)):
+        ready()
+        return invoke(
+            lambda: service.rent_credit_summary(str(lease_id), source_offset=sourceOffset)
+        )
 
     @router.get(
         "/api/leases/{lease_id}/rent-ledger",

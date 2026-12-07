@@ -18,7 +18,7 @@ File attachment publication, report association, revision, receipt and audit com
 
 Lease-scoped `/api/leases/{id}/condition-reports` and condition report/template/observation/comparison routes supply the workflows. `/api/inspection-commands/{id}` and `/by-key/{key}` recover original results. The observation-to-report read verifies child membership.
 
-Finalization readiness uses the same validation as the finalization command. The bounded inspection work read joins Lease and property context for the queue in Leasing and previews on Home and Property. Comparison reads expose the current pair, older report pairs and recent immutable reviews of the same pair.
+Finalization readiness uses the same validation as the finalization command. The bounded inspection work read joins Lease and property context for the queue in Leasing and previews on Home and Property. Comparison reads expose the current pair, older report pairs, and saved comparison history. An empty review applies to the exact pair it reviewed.
 
 `/api/leases/{lease_id}/condition-evidence/choices` pages finalized observations and recorded comparison items for one Lease. The caller can explicitly include comparison items from superseded reports. The consumer still validates the selected source under its own rules.
 
@@ -42,11 +42,24 @@ Persistence identities below are read from the current models. Column definition
 | `inspection_command_operations` | [command_models.py](../../application/apps/server/app/modules/inspections/infrastructure/command_models.py) |
 | `condition_reports`, `condition_areas`, `condition_observations`, `condition_report_acknowledgments`, `condition_comparisons`, `condition_checklist_templates`, `condition_checklist_template_items` | [sqlalchemy_models.py](../../application/apps/server/app/modules/inspections/infrastructure/sqlalchemy_models.py) |
 
+## Inspection history and evidence
+
+The current business baseline uses the model-backed definitions above. Future persisted changes follow the [brownfield migration policy](../PROJECT_LIFECYCLE.md).
+
+| Table | History and integrity |
+| --- | --- |
+| `condition_reports` | `abandoned` is a retained correction status. Only a correction with a nonblank `abandoned_reason` can use it. The previous finalized report stays current. |
+| `condition_observations` | Nullable self-reference `prior_observation_id` identifies the observation on the immediate predecessor report. The owning command checks scope and one-to-one correspondence. `use_prior_evidence` requires that reference and displays the predecessor’s files without republishing bytes. |
+| `condition_comparisons` | Nullable `superseded_at` marks a replaced or removed row. Both observation uniqueness indexes apply only to current rows within a report pair. Existing evidence resolves the exact historical classification. Unchanged rows keep their ID. |
+| `inspection_command_operations` | Append-only receipts include correction abandonment and the exact pair reviewed by a comparison command, including a review with zero comparisons. |
+| `maintenance_issues` | Indexed nullable foreign key `inspection_observation_id` retains the originating observation. The create command requires a finalized observation for the issue’s rental. |
+| `tasks` | An Inspection follow-up uses the existing related record columns with kind `condition_observation` and the observation ID. |
+
+Drafts for a voided lease are retained read-only. Readiness, writes, and attachment changes enforce this rule. A report may be drafted before a scheduled walkthrough. Finalization requires the walkthrough and observation dates to be today or earlier in the property's time zone, plus confirmed actual move-out for a move-out report.
+
 ## Validation
 
 INSP-001 acceptance was completed on October 12, 2026. The [completed acceptance record](../archive/designs/INSP-001_DESIGN_COMPLETED_2026-10-12.md) records focused results, the validation matrix and check limitations.
-
-See the [inspection workflow follow-up](../active/inspection-workflow-follow-up.md) for the subsequent changes and implementation checkpoint.
 
 - [test_command_readiness.py](../../application/apps/server/app/modules/inspections/tests/test_command_readiness.py).
 - [test_contracts.py](../../application/apps/server/app/modules/inspections/tests/test_contracts.py).

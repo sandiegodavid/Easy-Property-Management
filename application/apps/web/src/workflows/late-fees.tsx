@@ -1036,11 +1036,13 @@ export function LeasePendingRecoveryBanner({
             <strong>{lateFeeSubmissionTitles[item.formKey]}</strong>. Check whether it saved before
             submitting again.
           </p>
-          <div className="form-actions">
-            <button type="button" disabled={checking} onClick={() => void verifyOp(item)}>
-              {checking ? "Checking…" : "Check committed outcome"}
-            </button>
-          </div>
+          {scope.canWrite && (
+            <div className="form-actions">
+              <button type="button" disabled={checking} onClick={() => void verifyOp(item)}>
+                {checking ? "Checking…" : "Check committed outcome"}
+              </button>
+            </div>
+          )}
         </div>
       ))}
     </div>
@@ -1242,7 +1244,7 @@ export function LeaseLateFeesSection({
 
   const syncStatus = useAutoLateFeeSync({
     leaseId,
-    enabled: Boolean(activePolicy) && leaseStatus !== "void",
+    enabled: Boolean(activePolicy) && leaseStatus !== "void" && leaseStatus !== "draft",
     triggerKey: activePolicy?.id ?? "",
     onCreated: invalidateAll,
   });
@@ -2083,6 +2085,7 @@ export function LateFeeAssessmentRecord({ id }: { id: string }) {
               for (const view of [
                 "portfolio-late-fee-assessments",
                 "lease-late-fee-assessments",
+                "lease-late-fee-policies",
                 "expectation-late-fee-assessments",
               ]) {
                 void queryClient.invalidateQueries({ queryKey: scope.key(view) });
@@ -2398,7 +2401,8 @@ function AssessedLateFeeRow<T extends AssessmentSummary & Partial<AssessmentList
           )}
         </>
       )}
-      {assessment.settlementStatus !== "voided" &&
+      {scope.canWrite &&
+        assessment.settlementStatus !== "voided" &&
         (assessment.remainingBalanceMinor > 0 || assessment.paidAmountMinor === 0) && (
           <footer className="command-form-actions">
             {assessment.remainingBalanceMinor > 0 && (
@@ -3477,6 +3481,7 @@ export function LateFeeReceiptActions({
   canVerify: boolean;
   onMutated: () => void;
 }) {
+  const { scope } = useWorkspace();
   const navigate = useNavigate();
   const receiptId = scalar(receipt.id, "");
   const leaseId = scalar(receipt.leaseId, "");
@@ -3570,12 +3575,12 @@ export function LateFeeReceiptActions({
           )}
         </nav>
       )}
-      {!voidedAt && mode !== "void" && (
+      {scope.canWrite && !voidedAt && mode !== "void" && (
         <button type="button" disabled={!canVerify} onClick={() => setMode("void")}>
           Void late-fee payment
         </button>
       )}
-      {voidedAt && !replacedByReceiptId && mode !== "replace" && (
+      {scope.canWrite && voidedAt && !replacedByReceiptId && mode !== "replace" && (
         <button type="button" disabled={!canVerify} onClick={() => setMode("replace")}>
           Record replacement late-fee payment
         </button>
@@ -4069,6 +4074,9 @@ export function MoneyLateFeesQueue() {
                                 queryKey: scope.key("lease-late-fee-assessments", item.leaseId),
                               });
                               void queryClient.invalidateQueries({
+                                queryKey: scope.key("lease-late-fee-policies", item.leaseId),
+                              });
+                              void queryClient.invalidateQueries({
                                 queryKey: scope.key("expectation-late-fee-assessments"),
                               });
                             }}
@@ -4260,8 +4268,8 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
       {waiverQuery.data && !activeWaiver && (
         <p>
           <strong>Auto-assessment active.</strong> Overdue rent periods past the grace period are
-          automatically assessed under the active lease policy. You can waive late fees per
-          occurrence below or at the lease level here.
+          automatically assessed under the active lease policy. You can waive individual late fees
+          from Money or waive all late fees at the lease level here.
         </p>
       )}
       {activeWaiver && (
@@ -4495,6 +4503,9 @@ export function ExpectationLateFeesPanel({
             });
             void queryClient.invalidateQueries({
               queryKey: scope.key("lease-late-fee-assessments", leaseId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: scope.key("lease-late-fee-policies", leaseId),
             });
             void queryClient.invalidateQueries({
               queryKey: scope.key("portfolio-late-fee-assessments"),

@@ -6,17 +6,17 @@ A Tenant profile designates an existing shared Party and owns tenant-specific no
 
 ## Workflows and guards
 
-Create with a new Party or designate a saved Party through `/api/tenants/from-party/{id}`. Keep duplicate handling in the shared identity boundary. The preferred contact must be an eligible active method belonging to that Party. Updates and archive/restore use the Tenant-owned revision/key contract and immutable result lookup.
+Create with a new Party or designate a saved Party through `/api/tenants/from-party/{id}`. Keep duplicate handling in the shared identity boundary. The preferred contact must be an eligible active method belonging to that Party. Updates and archive/restore use the Tenant-owned revision/key contract and immutable result lookup. The archive form reads `GET /api/tenants/{party_id}/archive-readiness` for current and scheduled participants on executed leases. Readiness and the write guard use the same property-local participation dates. The write rechecks eligibility in its transaction.
 
 Archival checks active Lease participation through transaction-aware guards; historical participation remains readable. Lease participants own their role and effective interval. Shared Party identity and contact edits use [Parties](parties.md), rather than accepting copied identity fields on the Tenant profile.
 
 ## Official identification
 
-A profile may be saved without official identification. Before executing a Lease, every participant must have at least one recorded official ID; Leasing checks the Tenant-owned projection on the same writer connection, in one bounded participant-set query. Original execution receipts replay before checking mutable eligibility again. This is a recording prerequisite, not identity/authenticity verification or a legal-compliance certification.
+The Tenant API accepts a profile without official identification. The operator form currently requires at least one masked ID to create a tenant. Before executing a Lease, every participant must have at least one recorded official ID; Leasing checks the Tenant-owned projection on the same writer connection, in one bounded participant-set query. Original execution receipts replay before checking mutable eligibility again. This is a recording prerequisite, not identity/authenticity verification or a legal-compliance certification.
 
 `officialIds` contains at most ten masked records: passport, driver's license, state ID, national ID or business registration (for organization tenants), uppercase two-letter issuing country, optional uppercase issuing state/region, exactly four ASCII alphanumeric trailing characters, and optional ISO expiration date. Full numbers, images and arbitrary extra fields are not accepted. Expiration is recorded metadata, not automatic document verification. Duplicate masked identities are rejected.
 
-The Tenant profile owns the list, stored as bounded JSON in `tenant_profiles.official_ids_json`. Creation may include it; profile patches replace it explicitly (an empty list clears it). Existing Tenant revision, stale-conflict, idempotency, no-op and immutable-receipt contracts apply. Changes and their masked contextual history commit atomically; general activity redacts the entire list. The field is not a search key or shared Party contact. Backup/restore preserves masked records, revisions, receipts and correlated audits; retained validation reconstructs them from command history. The current greenfield baseline must be rebuilt after this schema change; no compatibility migration is provided.
+The Tenant profile owns the list, stored as bounded JSON in `tenant_profiles.official_ids_json`. Creation may include it; profile patches replace it explicitly (an empty list clears it). Existing Tenant revision, stale-conflict, idempotency, no-op and immutable-receipt contracts apply. Changes and their masked contextual history commit atomically; general activity redacts the entire list. The field is not a search key or shared Party contact. Backup/restore preserves masked records, revisions, receipts and correlated audits; retained validation reconstructs them from command history. Future persisted changes follow the [brownfield migration policy](../PROJECT_LIFECYCLE.md).
 
 ## API and history
 
@@ -25,6 +25,8 @@ The Tenant profile owns the list, stored as bounded JSON in `tenant_profiles.off
 ## Browser workflow boundary
 
 Tenant profile/contact-preference and lifecycle forms reuse Party identity and owning Tenant receipts. Source participant/context checks remain in the backend; browser designation does not independently infer Lease participation. See the [workflow guide](../ui/workflows.md) and [browser validation](../ui/validation.md) for implementation and evidence entry points.
+
+A lease draft started from a Tenant record or saved result proposes that active tenant in its first participant row. The inline tenant form prepares a registered Tenant recovery record before dispatch. Checking an interrupted submission resolves the original receipt and selects the saved tenant in the invoking participant row.
 
 ## Implementation map
 

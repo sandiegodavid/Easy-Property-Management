@@ -34,8 +34,9 @@ const steps = {
   prepare_settlement: { action: "Prepare deposit settlement", amount: "Received" },
   received_overage: { action: "Review deposit overage", amount: "Collected overage" },
   record_payment: { action: "Record deposit payment", amount: "Still to collect" },
-  view_account: { action: "Review deposit account", amount: "Received" },
+  view_account: { action: "View security deposit", amount: "Received" },
   view_completed: { action: "View completed settlement", amount: "Refunded" },
+  open_dispute: { action: "Review disputed settlement", amount: "Disputed" },
 } satisfies Record<Deposit["queueReason"], { action: string; amount: string }>;
 
 function DepositQueueCard({ item }: { item: Deposit }) {
@@ -67,7 +68,9 @@ function DepositQueueCard({ item }: { item: Deposit }) {
       ? moneyRecordUrl("settlement", item.replacementSourceSettlementId)
       : settlement !== account
         ? settlement
-        : undefined;
+        : item.queueReason === "received_overage"
+          ? account
+          : undefined;
   return (
     <article className="money-record-card">
       <header className="money-record-header">
@@ -238,7 +241,7 @@ export function DepositQueue() {
         </p>
       )}
       {ownerId && !propertyId ? (
-        <p>Select a property to view its deposit accounts.</p>
+        <p>Select a property to view its security deposits.</p>
       ) : (
         <>
           {leaseId && <Link to={`/leases/${leaseId}`}>Lease and rent terms</Link>}
@@ -283,7 +286,7 @@ export function DepositQueue() {
                     <h3>{label}</h3>
                     <span>
                       {visibleCount < count ? `Showing ${visibleCount} of ` : ""}
-                      {count} {count === 1 ? "account" : "accounts"}
+                      {count} {count === 1 ? "deposit" : "deposits"}
                     </span>
                   </header>
                   <MoneyPropertyPages

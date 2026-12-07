@@ -95,6 +95,16 @@ export function InlineInspectionEvidence({
       return null;
     }
   });
+  const remainingFiles = useRef<File[]>([]);
+  const [canContinueBatch, setCanContinueBatch] = useState(false);
+  const remainingKey = `${storageKey}:remaining`;
+  const [unattempted, setUnattempted] = useState<string[]>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(remainingKey) ?? "[]") as string[];
+    } catch {
+      return [];
+    }
+  });
   const [retryOriginal, setRetryOriginal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<{ name: string; message: string }[]>([]);
@@ -119,14 +129,25 @@ export function InlineInspectionEvidence({
     void client.invalidateQueries({ queryKey: scope.key("inspection-readiness", report.id) });
   }
 
-  async function upload(files: File[]) {
+  function recordRemaining(files: File[]) {
+    remainingFiles.current = files;
+    setCanContinueBatch(files.length > 0);
+    const names = files.map((file) => file.name);
+    if (names.length) sessionStorage.setItem(remainingKey, JSON.stringify(names));
+    else sessionStorage.removeItem(remainingKey);
+    setUnattempted(names);
+  }
+
+  async function upload(files: File[], afterRetry: File[] = []) {
     setRetryOriginal(false);
     setBusy(true);
     let expectedRevision = Math.max(report.revision, revision.current);
     let unconfirmed = pending;
     const next: typeof results = [];
     try {
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        if (!pending || remainingFiles.current.length || files.length > 1)
+          recordRemaining([...files.slice(index + 1), ...afterRetry]);
         if (!file.size || file.size > 50 * 1024 * 1024) {
           next.push({ name: file.name, message: "Choose a non-empty file up to 50 MiB." });
           continue;
@@ -181,7 +202,10 @@ export function InlineInspectionEvidence({
         expectedRevision = answer.data.revision;
         revision.current = expectedRevision;
         next.push({ name: file.name, message: "Attached." });
-        setResults([...next]);
+        setResults((previous) => [
+          ...previous.filter((item) => item.name !== file.name),
+          next[next.length - 1],
+        ]);
       }
       await refresh();
     } catch {
@@ -190,7 +214,10 @@ export function InlineInspectionEvidence({
         message: unconfirmed ? "Submission needs checking." : "Attachment could not be completed.",
       });
     } finally {
-      setResults(next);
+      setResults((previous) => [
+        ...previous.filter((result) => !next.some((item) => item.name === result.name)),
+        ...next,
+      ]);
       setBusy(false);
       if (picker.current) picker.current.value = "";
       if (camera.current) camera.current.value = "";
@@ -208,7 +235,10 @@ export function InlineInspectionEvidence({
         const name = pending.name;
         await refresh();
         saveAttempt(null);
-        setResults([{ name, message: "Attached." }]);
+        setResults((previous) => [
+          ...previous.filter((item) => item.name !== name),
+          { name, message: "Attached." },
+        ]);
       } else {
         setRetryOriginal(outcome.response.status === 404);
         setResults([
@@ -242,7 +272,7 @@ export function InlineInspectionEvidence({
           disabled={busy || Boolean(pending && !retryOriginal)}
           onChange={(event) => {
             const files = Array.from(event.target.files ?? []);
-            if (files.length) void upload(files);
+            if (files.length) void upload(files, pending ? remainingFiles.current : []);
           }}
         />
       </label>
@@ -256,7 +286,7 @@ export function InlineInspectionEvidence({
           disabled={busy || Boolean(pending && !retryOriginal)}
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (file) void upload([file]);
+            if (file) void upload([file], pending ? remainingFiles.current : []);
           }}
         />
       </label>
@@ -265,7 +295,18 @@ export function InlineInspectionEvidence({
           Check original attachment
         </button>
       )}
+      {!pending && !busy && canContinueBatch && (
+        <button type="button" onClick={() => void upload(remainingFiles.current)}>
+          Continue remaining attachments
+        </button>
+      )}
       <div role="status">
+        {unattempted.map((name, index) => (
+          <p key={`${name}-${index}`}>
+            {name} · Not attempted
+            {!canContinueBatch && ". Select this file again to attach it."}
+          </p>
+        ))}
         {busy && <p>Saving evidence…</p>}
         {pending && !busy && !retryOriginal && (
           <p>Check the submission for {pending.name} before retrying.</p>

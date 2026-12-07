@@ -158,9 +158,21 @@ class SQLiteFileLinkReader:
     def active_entity_files_summary(
         self, connection, entity_type: str, entity_id: str
     ) -> list[dict[str, object]]:
+        return self.active_entities_files_summary(connection, entity_type, (entity_id,)).get(
+            entity_id, []
+        )
+
+    def active_entities_files_summary(
+        self, connection, entity_type: str, entity_ids: Sequence[str]
+    ) -> dict[str, list[dict[str, object]]]:
+        ids = list(dict.fromkeys(entity_ids))
+        result: dict[str, list[dict[str, object]]] = {eid: [] for eid in ids}
+        if not ids:
+            return result
         rows = connection.execute(
             select(
                 FileLinkModel.id.label("link_id"),
+                FileLinkModel.entity_id,
                 FileLinkModel.purpose,
                 FileRecordModel.id.label("file_id"),
                 FileRecordModel.original_name,
@@ -174,26 +186,27 @@ class SQLiteFileLinkReader:
             .join(FileContentLocationModel, FileContentLocationModel.file_id == FileRecordModel.id)
             .where(
                 FileLinkModel.entity_type == entity_type,
-                FileLinkModel.entity_id == entity_id,
+                FileLinkModel.entity_id.in_(ids),
                 FileLinkModel.archived_at.is_(None),
             )
             .order_by(FileLinkModel.created_at, FileLinkModel.id)
         ).mappings()
-        return [
-            {
-                "id": row["file_id"],
-                "originalName": row["original_name"],
-                "mediaType": row["media_type"],
-                "sizeBytes": row["size_bytes"],
-                "contentSha256": row["content_sha256"],
-                "linkId": row["link_id"],
-                "purpose": row["purpose"],
-                "storageState": row["storage_state"],
-                "available": row["storage_state"] == "available",
-                "verifiedAt": row["verified_at"],
-            }
-            for row in rows
-        ]
+        for row in rows:
+            result[row["entity_id"]].append(
+                {
+                    "id": row["file_id"],
+                    "originalName": row["original_name"],
+                    "mediaType": row["media_type"],
+                    "sizeBytes": row["size_bytes"],
+                    "contentSha256": row["content_sha256"],
+                    "linkId": row["link_id"],
+                    "purpose": row["purpose"],
+                    "storageState": row["storage_state"],
+                    "available": row["storage_state"] == "available",
+                    "verifiedAt": row["verified_at"],
+                }
+            )
+        return result
 
     def active_observation_files(
         self, connection, observation_ids: Sequence[str]

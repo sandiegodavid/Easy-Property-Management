@@ -21,6 +21,7 @@ from app.modules.finance.application.money_models import (
     Scope,
 )
 from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
+from app.modules.finance.infrastructure.rent_balances import adjusted_rent
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
@@ -522,8 +523,8 @@ class SQLiteMoneyReadTransaction:
             .group_by(a.c.expectation_id)
             .subquery()
         )
-        outstanding = e.c.expected_amount_minor - func.coalesce(received.c.amount, 0)
         today = func.property_local_date(as_of, scoped_locations.c.time_zone)
+        outstanding = adjusted_rent(e, today) - func.coalesce(received.c.amount, 0)
         due = (
             select(outstanding.label("amount"), (e.c.due_on < today).label("overdue"))
             .select_from(

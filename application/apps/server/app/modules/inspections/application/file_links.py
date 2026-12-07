@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.modules.files.application.errors import FileError
 from app.modules.files.application.ports import FileLink
+from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
 from app.modules.inspections.infrastructure.sqlalchemy_models import (
     ConditionAreaModel,
     ConditionObservationModel,
@@ -40,8 +41,8 @@ class ConditionObservationFileLinkValidator:
     def _validate_draft(self, connection, link: FileLink) -> None:
         if link.purpose not in self._purposes:
             raise FileError("Unsupported condition-observation evidence purpose.")
-        status = connection.execute(
-            select(ConditionReportModel.status)
+        report = connection.execute(
+            select(ConditionReportModel.status, ConditionReportModel.lease_id)
             .join(
                 ConditionAreaModel,
                 ConditionAreaModel.condition_report_id == ConditionReportModel.id,
@@ -51,11 +52,12 @@ class ConditionObservationFileLinkValidator:
                 ConditionObservationModel.condition_area_id == ConditionAreaModel.id,
             )
             .where(ConditionObservationModel.id == link.entity_id)
-        ).scalar_one_or_none()
-        if status is None:
+        ).one_or_none()
+        if report is None:
             raise FileError("The linked condition observation does not exist.")
-        if status != "draft":
+        lease = SQLiteLeaseContextReader().lease_status(connection, report.lease_id)
+        if report.status != "draft" or lease is None or lease["status"] == "void":
             raise FileError(
-                "Inspection evidence can be changed only while its report is draft.",
+                "Inspection evidence can be changed only on a draft for a lease that has not been voided.",
                 "file_lifecycle_conflict",
             )

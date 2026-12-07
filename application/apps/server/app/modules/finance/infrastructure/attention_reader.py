@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, func, literal, or_, select
 
 from app.modules.finance.application.money_models import MoneyUnavailable
 from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
+from app.modules.finance.infrastructure.rent_balances import adjusted_rent
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeAssessmentModel,
     RentExpectationModel,
@@ -63,7 +64,7 @@ class SQLiteRentAttentionReader:
                     "received_minor"
                 ),
                 func.count().label("allocation_count"),
-                func.max(r.c.created_at).label("last_activity"),
+                func.max(a.c.created_at).label("last_activity"),
                 func.max(r.c.voided_at).label("last_void"),
                 func.max(
                     case((and_(r.c.voided_at.is_(None), r.c.lease_id != e.c.lease_id), 1), else_=0)
@@ -86,8 +87,9 @@ class SQLiteRentAttentionReader:
             .label("position"),
         ).subquery("rent_attention_reviews")
         received = func.coalesce(allocation.c.received_minor, 0)
-        outstanding = e.c.expected_amount_minor - received
         day = func.rent_attention_day(locations.c.time_zone, window.as_of.isoformat())
+        expected = adjusted_rent(e, day)
+        outstanding = expected - received
         late, today = e.c.due_on < day, e.c.due_on == day
         missed = and_(
             late,
@@ -98,6 +100,7 @@ class SQLiteRentAttentionReader:
                 allocation.c.last_activity.is_(None),
                 allocation.c.last_activity <= reviews.c.created_at,
             ),
+            or_(allocation.c.last_void.is_(None), allocation.c.last_void <= reviews.c.created_at),
         )
         upcoming = and_(
             e.c.due_on > day,
@@ -114,7 +117,7 @@ class SQLiteRentAttentionReader:
                 e.c.period_starts_on,
                 e.c.period_ends_on,
                 e.c.due_on,
-                e.c.expected_amount_minor,
+                expected.label("expected_amount_minor"),
                 e.c.currency_code,
                 e.c.created_at,
                 locations.c.property_id,
@@ -311,6 +314,8 @@ def _fact(row):
                 name: row[name]
                 for name in (
                     "id",
+                    "expected_amount_minor",
+                    "outstanding_minor",
                     "received_minor",
                     "allocation_count",
                     "last_activity",

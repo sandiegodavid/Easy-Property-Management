@@ -345,7 +345,9 @@ export function ReceiptRemainingNote({ values }: { values: Record<string, unknow
   return (
     <p className="field-hint">
       {remaining > 0n
-        ? `Allocate the remaining ${formatUsd(cents(remaining))} before recording the payment.`
+        ? values.allowUnappliedCredit === true
+          ? `${formatUsd(cents(remaining))} will be kept as tenant credit.`
+          : `Allocate the remaining ${formatUsd(cents(remaining))} before recording the payment.`
         : `Reduce the allocation total by ${formatUsd(cents(-remaining))} before recording the payment.`}
     </p>
   );

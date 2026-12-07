@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import uvicorn
 from pydantic import BaseModel, Field
 import app.modules.leases.application.service as lease_service
+import app.modules.inspections.application.service as inspection_service
 
 from app.bootstrap.api import create_app
 from app.modules.workspace.application.service import WorkspaceService
@@ -150,6 +151,7 @@ def main() -> None:
         # Isolated smoke-server clock control; never registered in the product API.
         lease_service.date = BrowserLeaseDate
         lease_service._now = lease_instant
+        inspection_service._now = lease_instant
         lease_service._date = lease_date
         lease_service._zone_today = lease_zone_today
 

@@ -64,10 +64,12 @@ def camel(values):
 
 def sample(form):
     payload = {"expectedRevision": 1}
-    if form.endswith(".create") and form in {
+    if form.endswith((".create", ".create_for_lease")) and form in {
         "finance.expense.create",
         "finance.expense_category.create",
         "finance.deposit_account.create",
+        "finance.deposit_receipt.create_for_lease",
+        "finance.deposit_settlement.create_for_lease",
         "owner_rent_report.create",
     }:
         payload["expectedRevision"] = 0
@@ -97,7 +99,18 @@ def sample(form):
             "currencyCode": "USD",
             "receivedByKind": "local_operator",
         },
+        "finance.deposit_receipt.create_for_lease": {
+            "leaseId": ID,
+            "receivedOn": "2026-10-01",
+            "amount": "10.00",
+            "currencyCode": "USD",
+            "receivedByKind": "local_operator",
+        },
         "finance.deposit_settlement.create": {"settlementDueOn": "2026-11-01"},
+        "finance.deposit_settlement.create_for_lease": {
+            "leaseId": ID,
+            "settlementDueOn": "2026-11-01",
+        },
         "finance.deposit_settlement.patch": {"targetId": ID, "changes": {"reviewNotes": None}},
         "finance.deposit_settlement.approve": {"targetId": ID, "confirmed": True},
         "finance.deposit_settlement.complete": {"targetId": ID, "zeroRefundConfirmed": True},
@@ -148,7 +161,7 @@ def sample(form):
 @pytest.mark.parametrize("form", sorted(FINANCIAL_SCHEMAS))
 def test_exact_batch_contract_and_incomplete_autosave(form):
     bindings = compose_recovery_bindings()
-    assert len(FINANCIAL_SCHEMAS) == 31
+    assert len(FINANCIAL_SCHEMAS) == 33
     assert validate_payload(form, 1, {}) == {}
     supplied = validate_payload(form, 1, sample(form))
     binding = bindings[form]
@@ -201,7 +214,9 @@ def assert_receipts(engine, family):
         "owner_rent_report": "owner_rent_report_operations",
     }.get(family, "finance_command_operations")
     bindings = {
-        b.action: (form, b) for form, b in compose_recovery_bindings().items() if b.family == family
+        b.action: (form, b)
+        for form, b in compose_recovery_bindings().items()
+        if b.family == family and not form.endswith(".create_for_lease")
     }
     with engine.connect() as connection:
         rows = connection.execute(text(f"SELECT * FROM {table}")).mappings().all()

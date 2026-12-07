@@ -14,6 +14,7 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeReceiptAllocationModel,
     LateFeeReceiptModel,
     LateFeeWaiverModel,
+    RentExpectationAdjustmentModel,
     RentExpectationModel,
     RentReceiptModel,
     RentReceiptAllocationModel,
@@ -44,6 +45,7 @@ def database(tmp_path):
         LeaseModel,
         LeaseTermModel,
         RentExpectationModel,
+        RentExpectationAdjustmentModel,
         RentReceiptModel,
         RentReceiptAllocationModel,
         RentExpectationTimelinessReviewModel,
@@ -207,6 +209,43 @@ def test_partial_allocations_voids_and_replacement_receipts_use_current_outstand
     assert by_id[identity(3)].outstanding_minor == 7000
     assert by_id[identity(1)].currency == "USD"
     assert by_id[identity(1)].expected_minor == 10000 and by_id[identity(1)].received_minor == 4000
+
+
+def test_rent_attention_uses_property_local_adjustments_and_excludes_settled_rent(database):
+    engine, reader = database
+    seed(engine, [expectation(1), expectation(2, due="2026-10-10")], [receipt(501, 1)])
+    with engine.begin() as connection:
+        connection.execute(
+            RentExpectationAdjustmentModel.__table__.insert(),
+            [
+                dict(
+                    id=identity(601 + offset),
+                    lease_id=identity(300),
+                    expectation_id=identity(target),
+                    adjustment_kind="credit",
+                    category="concession",
+                    amount_minor=amount,
+                    effective_on=effective,
+                    reason="Test concession",
+                    created_at=NOW.isoformat(),
+                    voided_at=NOW.isoformat() if voided else None,
+                    void_reason="Corrected" if voided else None,
+                )
+                for offset, (target, amount, effective, voided) in enumerate(
+                    (
+                        (1, 2500, "2026-10-11", False),
+                        (1, 2500, "2026-10-12", False),
+                        (1, 1000, "2026-10-11", True),
+                        (2, 10000, "2026-10-11", False),
+                    )
+                )
+            ],
+        )
+        result = reader.attention(connection, window())
+    assert result.matching_total == 1
+    [fact] = result.candidates
+    assert fact.key.source_id == identity(1)
+    assert fact.outstanding_minor == 3500
 
 
 def test_property_local_due_dates_horizon_and_archived_obligations(database):

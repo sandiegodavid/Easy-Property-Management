@@ -11,7 +11,7 @@ When `EPM_INVITE_REQUEST_URL` is configured on a hosted Operator deployment, the
    - `EPM_INVITE_ALERT_EMAIL` = your product support email (e.g. `dctech92130@gmail.com`)
 5. Run `createInviteRequestForm()` once from the Apps Script editor and grant the requested scopes.
 6. Open the **Execution log** and copy the **Published form URL** (`https://docs.google.com/forms/d/e/.../viewform`).
-7. Keep the linked `EPM Pilot 0 Invite Requests` Google Sheet restricted to support staff.
+7. Keep the linked `Stedana — property management for small portfolios and their owners — Pilot 0 Invite Requests` Google Sheet restricted to support staff.
 
 ### Form Fields Created Automatically
 
@@ -39,7 +39,7 @@ Accepted URL formats (validated fail-closed by `configured_invite_request_url()`
 
 ## 3. Admitting Approved Requests
 
-Review incoming rows in `EPM Pilot 0 Invite Requests` and run the Pilot 0 admission wizard:
+Review incoming rows in `Stedana — property management for small portfolios and their owners — Pilot 0 Invite Requests` and run the Pilot 0 admission wizard:
 
 ```bash
 bash application/scripts/epm-pilot0-add-operator.sh

@@ -75,12 +75,15 @@ until verified cleanup is recorded.
 | Invalid combinations | Duplicate slug/subject/project ID; null policy; wrong workspace/epoch; source enabled without readiness; unknown enum; malformed JSON/result; wrong schema/permissions. |
 | Retry/idempotency | Original operation replay; changed hash conflict; duplicate claim/handoff; unknown host/access result; reserve/source-success/crash reconciliation. |
 | Rollback | Failure between record/audit/receipt writes leaves none committed; cross-store failure stays safely pending/unknown, not falsely atomic. |
-| Persistence | Exact current columns/types/constraints/indexes, FK checks, revision/state transitions, initial population, latest greenfield baseline and restart behavior. |
+| Persistence | Exact columns/types/constraints/indexes, FK checks, revision/state transitions, initial population, supported migration chain, upgrade from supported revisions and restart behavior. |
 | Host authority | Unique operator UID/GID mapping retained across resource replacement; ingress scope/binding-generation FKs, monotonic current fences and safe unknown observations; deterministic parent/child effect identity, duplicate-key reconciliation and immutable request preservation. |
 | Backup/restore | Operator-selected/authorized own-workspace restore, no Admin approval; qualified strong-step-up and exact-action proof; no offline/Admin impersonation path; cross-workspace/tenant/owner denial, authorization expiry and duplicate/conflicting jobs; DB/files and separate main Admin and Admin recovery stores recover consistently without losing active restore evidence; current recovery principal is verified without trusting damaged/restored Admin rows; corrupt/missing/key failure; stale jobs/sessions/grants never revived; prior destination retained; internal authenticated business-DB-independent recovery mode, interrupted switch, runtime/auth failure stays closed; stolen session, forged Admin, replay/path/key/object attacks rejected; Admin outage does not block workspace backup/restore. |
 | Admin recovery separation | Main Admin corruption/replacement leaves catalog/checkpoint/operation/audit readable; reject main-DB FKs and recovered-session authority; independently authenticate current recovery principal; main-only/recovery-only/host loss, interrupted switch, duplicate restore and local audit rollback; no automatic job replay. |
 | Query budget | Indexed session lookup and expiry cleanup, bounded Admin list/status projection without per-row source calls, bounded events/catalog pages and indexed reservation sum. |
 
-Before deployment keep one latest greenfield schema per store, with no legacy migration
-project. Once real Pilot 0 records exist, future slices must upgrade admitted versions
-safely; recreating stores is not an acceptable way to avoid preserving customer records.
+The project is brownfield. New stores initialize at the latest schema; existing stores
+must advance through their supported versioned migration chain. Never recreate a
+deployed store to avoid an upgrade. For every schema change, document supported source
+revisions, ordering/rollout compatibility, failure and retry behavior, pre-upgrade
+backup, data-preservation checks, and post-upgrade validation. See the
+[project lifecycle and migration policy](../PROJECT_LIFECYCLE.md).

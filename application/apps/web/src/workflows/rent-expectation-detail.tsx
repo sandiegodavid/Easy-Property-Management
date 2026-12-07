@@ -1,5 +1,4 @@
-import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
 import { readResult } from "./reads";
@@ -18,7 +17,6 @@ import { label } from "./fields";
 import { CommandLinks } from "./command";
 import { ExpectationLateFeesPanel } from "./late-fees";
 
-type AdjustmentKind = "credit" | "charge";
 type AdjustmentCategory =
   | "concession"
   | "repair_credit"
@@ -36,27 +34,13 @@ const ADJUSTMENT_CATEGORY_LABELS: Record<AdjustmentCategory, string> = {
   other: "Other",
 };
 
-function parseDollarsToCents(raw: string): number | null {
-  const cleaned = raw.replace(/[$,\s]/g, "");
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
-  const minor = Math.round(Number(cleaned) * 100);
-  return minor > 0 ? minor : null;
-}
-
-function todayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 export function RentExpectationDetail({ item }: { item: Record<string, unknown> }) {
   const expectationId = scalar(item.id, "");
   const leaseId = scalar(item.leaseId, "");
   const propertyId = scalar(item.propertyId, "");
-  const displayed = {
+  const displayed: Record<string, unknown> = {
     ...item,
+    ...(item.settledByCredit === true ? { settlementStatus: "Covered by credits" } : {}),
     ...Object.fromEntries(
       ["createdAt", "updatedAt", "voidedAt"]
         .filter((key) => item[key])
@@ -174,7 +158,11 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
       {canRecord && ["late", "missed"].includes(scalar(item.timelinessStatus)) && (
         <RentFollowUp id={expectationId} propertyId={propertyId} leaseId={leaseId} />
       )}
-      <section aria-label="Applied payments" className="record-detail-section">
+      <section
+        id="rent-applied-payments"
+        aria-label="Applied payments"
+        className="record-detail-section"
+      >
         <h3>Applied payments</h3>
         {active.length ? <RentPaymentRows entries={active} /> : <p>No payments applied.</p>}
       </section>
@@ -184,6 +172,7 @@ export function RentExpectationDetail({ item }: { item: Record<string, unknown> 
           leaseId={leaseId}
           open={open}
           adjustments={adjustments}
+          outstanding={Number(item.outstandingAmountMinor)}
         />
       )}
       {expectationId && leaseId && (
@@ -331,11 +320,19 @@ function RentPaymentRows({ entries }: { entries: Record<string, unknown>[] }) {
         const date = scalar(entry.receivedOn);
         return (
           <li key={scalar(entry.allocationId)} className="record-title-line">
-            <time dateTime={date}>{formatDate(date)}</time>
+            <time dateTime={date}>Received {formatDate(date)}</time>
+            {entry.appliedAsCredit === true && (
+              <span>Credit applied {formatDate(scalar(entry.appliedOn))}</span>
+            )}
             <strong>{formatUsd(cents(scalar(entry.amountMinor)))}</strong>
             {!!entry.paymentMethodKind && <span>{label(scalar(entry.paymentMethodKind))}</span>}
             {entry.receiptLifecycleStatus === "voided" && (
-              <span className="record-pill">Voided</span>
+              <span className="record-pill">
+                {entry.reversalKind === "nsf_returned"
+                  ? "Returned (NSF)" +
+                    (entry.returnedOn ? " " + formatDate(scalar(entry.returnedOn)) : "")
+                  : "Voided"}
+              </span>
             )}
             <Link to={`/money?record=receipt&id=${scalar(entry.receiptId)}`}>View receipt</Link>
           </li>
@@ -350,263 +347,61 @@ function RentAdjustmentsPanel({
   leaseId,
   open,
   adjustments,
+  outstanding,
 }: {
   expectationId: string;
   leaseId: string;
   open: boolean;
   adjustments: Record<string, unknown>[];
+  outstanding: number;
 }) {
-  const { scope } = useWorkspace();
-  const queryClient = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [kind, setKind] = useState<AdjustmentKind>("credit");
-  const [category, setCategory] = useState<AdjustmentCategory>("concession");
-  const [amountText, setAmountText] = useState("");
-  const [effectiveOn, setEffectiveOn] = useState(todayIso);
-  const [reason, setReason] = useState("");
-  const [notes, setNotes] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [voidingId, setVoidingId] = useState<string | null>(null);
-  const [voidReason, setVoidReason] = useState("");
-
-  async function handleCreate(event: FormEvent) {
-    event.preventDefault();
-    const amountMinor = parseDollarsToCents(amountText);
-    if (!amountMinor) {
-      setError("Enter a positive dollar amount (e.g. 150.00).");
-      return;
-    }
-    if (!reason.trim()) {
-      setError("Enter a reason for this adjustment.");
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const rev = readResult(
-        await api.GET("/api/leases/{lease_id}/rent-ledger", {
-          params: { path: { lease_id: leaseId } },
-        }),
-      );
-      readResult(
-        await api.POST("/api/rent-expectations/{expectation_id}/adjustments", {
-          params: { path: { expectation_id: expectationId } },
-          body: {
-            adjustmentKind: kind,
-            category,
-            amountMinor,
-            effectiveOn,
-            reason: reason.trim(),
-            notes: notes.trim() || null,
-            expectedRevision: rev.rentLedgerRevision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-        }),
-      );
-      setAmountText("");
-      setReason("");
-      setNotes("");
-      setShowForm(false);
-      await queryClient.invalidateQueries();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save adjustment.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleVoid(adjustmentId: string) {
-    if (!voidReason.trim()) {
-      setError("Enter a reason to void this adjustment.");
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      const rev = readResult(
-        await api.GET("/api/leases/{lease_id}/rent-ledger", {
-          params: { path: { lease_id: leaseId } },
-        }),
-      );
-      readResult(
-        await api.POST("/api/rent-adjustments/{adjustment_id}/void", {
-          params: { path: { adjustment_id: adjustmentId } },
-          body: {
-            confirmed: true,
-            voidReason: voidReason.trim(),
-            expectedRevision: rev.rentLedgerRevision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-        }),
-      );
-      setVoidingId(null);
-      setVoidReason("");
-      await queryClient.invalidateQueries();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not void adjustment.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   return (
-    <section aria-label="Rent credits and adjustments" className="record-detail-section">
+    <section className="record-detail-section" aria-label="Rent adjustments">
       <div className="record-title-line">
-        <h3>Credits &amp; adjustments</h3>
-        {open && scope.canWrite && !showForm && (
-          <button type="button" onClick={() => setShowForm(true)}>
-            Apply credit or charge
-          </button>
+        <h3>Rent adjustments</h3>
+        {open && (
+          <CommandLinks
+            keys={["finance.rent_adjustment.create"]}
+            target={leaseId}
+            child={expectationId}
+            collapsible={false}
+            asButtons
+          />
         )}
       </div>
-      {error && <p role="alert">{error}</p>}
-      {showForm && (
-        <form onSubmit={(e) => void handleCreate(e)} className="record-detail-panel">
-          <div className="form-grid">
-            <label>
-              Type
-              <select
-                value={kind}
-                onChange={(e) => {
-                  const nextKind = e.target.value as AdjustmentKind;
-                  setKind(nextKind);
-                  setCategory(nextKind === "credit" ? "concession" : "nsf_fee");
-                }}
-              >
-                <option value="credit">Credit / concession (reduces rent due)</option>
-                <option value="charge">One-off charge (adds to rent due)</option>
-              </select>
-            </label>
-            <label>
-              Category
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value as AdjustmentCategory)}
-              >
-                {(Object.keys(ADJUSTMENT_CATEGORY_LABELS) as AdjustmentCategory[]).map((key) => (
-                  <option key={key} value={key}>
-                    {ADJUSTMENT_CATEGORY_LABELS[key]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Amount ($)
-              <input
-                type="text"
-                inputMode="decimal"
-                placeholder="150.00"
-                value={amountText}
-                onChange={(e) => setAmountText(e.target.value)}
-                required
-              />
-            </label>
-            <label>
-              Effective date
-              <input
-                type="date"
-                value={effectiveOn}
-                onChange={(e) => setEffectiveOn(e.target.value)}
-                required
-              />
-            </label>
-            <label>
-              Reason
-              <input
-                type="text"
-                maxLength={500}
-                placeholder={
-                  kind === "credit"
-                    ? "e.g. AC outage credit or first-month concession"
-                    : "e.g. Returned check bank fee"
-                }
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                required
-              />
-            </label>
-            <label>
-              Notes (optional)
-              <input
-                type="text"
-                maxLength={2000}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="form-actions">
-            <button type="submit" disabled={submitting}>
-              {submitting ? "Saving…" : kind === "credit" ? "Save credit" : "Save charge"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowForm(false);
-                setError(null);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
       {adjustments.length ? (
         <ul className="rent-payment-rows">
           {adjustments.map((adj) => {
             const adjId = scalar(adj.id);
-            const adjKind = scalar(adj.adjustmentKind);
-            const adjCat = scalar(adj.category) as AdjustmentCategory;
-            const isVoided = Boolean(adj.voidedAt);
+            const credit = adj.adjustmentKind === "credit";
+            const category = scalar(adj.category) as AdjustmentCategory;
             return (
               <li key={adjId} className="record-title-line">
                 <span className="record-pill">
-                  {adjKind === "credit" ? "Credit" : "Charge"} ·{" "}
-                  {ADJUSTMENT_CATEGORY_LABELS[adjCat] ?? label(adjCat)}
+                  {credit ? "Credit" : "Charge"} ·{" "}
+                  {ADJUSTMENT_CATEGORY_LABELS[category] ?? label(category)}
                 </span>
                 <strong>
-                  {adjKind === "credit" ? "-" : "+"}
+                  {credit ? "−" : "+"}
                   {formatUsd(cents(scalar(adj.amountMinor)))}
                 </strong>
                 <span>{formatDate(scalar(adj.effectiveOn))}</span>
                 <span>{scalar(adj.reason)}</span>
-                {isVoided ? (
-                  <span className="record-pill">Voided</span>
-                ) : (
-                  open &&
-                  scope.canWrite &&
-                  (voidingId === adjId ? (
-                    <span className="form-actions">
-                      <input
-                        type="text"
-                        placeholder="Reason to void"
-                        value={voidReason}
-                        onChange={(e) => setVoidReason(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => void handleVoid(adjId)}
-                      >
-                        Confirm void
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVoidingId(null);
-                          setVoidReason("");
-                        }}
-                      >
-                        Cancel
-                      </button>
-                    </span>
-                  ) : (
-                    <button type="button" onClick={() => setVoidingId(adjId)}>
-                      Void
-                    </button>
-                  ))
-                )}
+                {adj.voidedAt ? (
+                  <span>Voided · {scalar(adj.voidReason)}</span>
+                ) : open && !credit && Number(adj.amountMinor) > outstanding ? (
+                  <span>
+                    Payments already cover part of this charge.{" "}
+                    <a href="#rent-applied-payments">Review applied payments</a>
+                  </span>
+                ) : open ? (
+                  <CommandLinks
+                    keys={["finance.rent_adjustment.void"]}
+                    target={leaseId}
+                    child={adjId}
+                    collapsible={false}
+                  />
+                ) : null}
               </li>
             );
           })}

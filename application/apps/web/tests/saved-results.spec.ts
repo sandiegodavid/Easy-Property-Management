@@ -73,7 +73,20 @@ for (const entry of [
       await page.getByRole("button", { name: "Create tenant", exact: true }).click();
     } else await page.goto(`${entry.path}?workflow=${entry.workflow}`);
     await page.getByLabel(entry.field, { exact: true }).fill(name);
+    if (entry.workflow === "tenant.create") {
+      await page
+        .getByRole("combobox", { name: "ID type (required)", exact: true })
+        .selectOption("passport");
+      await page.getByLabel("Last four letters or digits (required)", { exact: true }).fill("A123");
+    }
     await submit(page);
+    if (entry.workflow === "tenant.create") {
+      const start = page.getByRole("link", { name: "Start lease draft", exact: true });
+      await start.click();
+      await expect(page.getByText(name, { exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "← Back to Create tenant", exact: true }).click();
+      await expect(start).toBeFocused();
+    }
     await savedContract(page, `${entry.title} saved`, name, `Back to ${entry.back}`, entry.target);
   });
 }

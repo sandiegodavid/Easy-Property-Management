@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -54,6 +54,13 @@ def record_receipt_in_transaction(
                 "Duplicate confirmation is not applicable because no matching receipt exists."
             )
 
+    zone = tx.lease_time_zone(command.lease_id)
+    if zone is None:
+        raise FinanceConflictError("Receipt lease property is unavailable.")
+    today = now().astimezone(ZoneInfo(zone)).date().isoformat()
+    if command.received_on > today:
+        raise FinanceError("Received date cannot be in the future.")
+
     for allocation in command.allocations:
         expectation = tx.expectation(allocation.expectation_id)
         if expectation is None:
@@ -64,17 +71,12 @@ def record_receipt_in_transaction(
             or expectation.voided_at
         ):
             raise FinanceConflictError("Allocation target is not eligible.")
-        credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id)
+        credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id, through_on=today)
         net_expected_minor = max(
             0, expectation.expected_amount_minor + charges_minor - credits_minor
         )
         if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected_minor:
             raise FinanceConflictError("Allocation exceeds expected rent.")
-    zone = tx.lease_time_zone(command.lease_id)
-    if zone is None:
-        raise FinanceConflictError("Receipt lease property is unavailable.")
-    if date.fromisoformat(command.received_on) > now().astimezone(ZoneInfo(zone)).date():
-        raise FinanceError("Received date cannot be in the future.")
     if command.replaces_receipt_id:
         replaced = tx.receipt(command.replaces_receipt_id)
         if not replaced:

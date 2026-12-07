@@ -107,6 +107,7 @@ export function InspectionReportFields({
   onChange,
   choices,
   isCreate,
+  lockReportKind = false,
   templateItems,
 }: {
   schema: RequestSchema;
@@ -115,17 +116,18 @@ export function InspectionReportFields({
   onChange: (next: Record<string, unknown>) => void;
   choices?: Choices;
   isCreate: boolean;
+  lockReportKind?: boolean;
   templateItems?: components["schemas"]["TemplateResponse"][];
 }) {
   const selectedTemplate = templateItems?.find((template) => template.id === values.templateId);
-  function fields(keys: string[]) {
+  function fields(keys: string[], fieldDisabled = disabled) {
     return (
       <Fields
         schema={subset(schema, keys)}
         value={values}
         onChange={(next) => onChange(record(next))}
         choices={choices}
-        disabled={disabled}
+        disabled={fieldDisabled}
         showChangeControls={false}
         renderField={({ key }) => (key === "existingId" ? null : undefined)}
       />
@@ -136,12 +138,15 @@ export function InspectionReportFields({
     <div className="tidy-form-sections">
       <section className="tidy-form-section" aria-label="Inspection details">
         <h3>Inspection details</h3>
+        {isCreate && values.reportKind === "post_move_out" && (
+          <p>
+            Enter the planned or actual walkthrough date. Record actual move-out and confirm the
+            walkthrough before finalizing.
+          </p>
+        )}
         <div className="tidy-form-grid">
-          {fields(
-            isCreate
-              ? ["reportKind", "walkthroughOn", "conductedBy", "tenantPresence"]
-              : ["walkthroughOn", "conductedBy", "tenantPresence"],
-          )}
+          {isCreate && fields(["reportKind"], disabled || lockReportKind)}
+          {fields(["walkthroughOn", "conductedBy", "tenantPresence"])}
           {fields(["generalNotes"])}
         </div>
       </section>
@@ -153,11 +158,18 @@ export function InspectionReportFields({
             <select
               disabled={disabled}
               value={scalar(values.templateId)}
+
               onChange={(event) =>
                 onChange({ ...values, templateId: event.target.value || undefined })
               }
             >
               <option value="">Start blank</option>
+              {Boolean(values.templateId) &&
+                !choices?.templateId?.some((item) => item.id === values.templateId) && (
+                  <option value={scalar(values.templateId)} disabled>
+                    Previously selected template unavailable
+                  </option>
+                )}
               {(choices?.templateId ?? []).map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.label}
@@ -241,6 +253,30 @@ export function InspectionFinalizeFields({
   );
 }
 
+export function comparisonErrors(values: Record<string, unknown>) {
+  const rows = Array.isArray(values.comparisons) ? values.comparisons.map(record) : [];
+  const selected = { preObservationId: new Set<unknown>(), postObservationId: new Set<unknown>() };
+  return rows.map((row) => {
+    if (!row.preObservationId && !row.postObservationId)
+      return "Select a move-in or move-out observation.";
+    let duplicate = false;
+    for (const key of ["preObservationId", "postObservationId"] as const) {
+      if (row[key]) {
+        duplicate ||= selected[key].has(row[key]);
+        selected[key].add(row[key]);
+      }
+    }
+    if (duplicate) return "An observation can be selected only once.";
+    if (!row.comparisonState) return "Choose a result for this comparison.";
+    if (
+      ["possible_tenant_damage", "not_comparable"].includes(scalar(row.comparisonState)) &&
+      !scalar(row.operatorNotes).trim()
+    )
+      return "Add a note explaining this result.";
+    return "";
+  });
+}
+
 export function InspectionComparisonFields({
   schema,
   values,
@@ -273,6 +309,7 @@ export function InspectionComparisonFields({
   const existing = Array.isArray(values.comparisons)
     ? (values.comparisons as Record<string, unknown>[]).map(record)
     : [];
+  const errors = comparisonErrors(values);
   const preIds = new Set(existing.map((row) => row.preObservationId));
   const postIds = new Set(existing.map((row) => row.postObservationId));
   const pairs = moveIn.flatMap((observation) => {
@@ -380,9 +417,15 @@ export function InspectionComparisonFields({
                 </div>
               ))}
             </div>
+            {errors[index] && <p id={`comparison-error-${index}`}>{errors[index]}</p>}
+            {!!before !== !!after && <p>Only one side is selected for this comparison.</p>}
             <div className="tidy-form-grid">
               <Fields
                 schema={comparisons.items ?? {}}
+                fieldLabels={{
+                  preObservationId: "Move-in observation",
+                  postObservationId: "Move-out observation",
+                }}
                 value={row}
                 onChange={(next) => {
                   const changes = record(next);
@@ -399,7 +442,17 @@ export function InspectionComparisonFields({
                     ),
                   });
                 }}
-                choices={choices}
+                choices={{
+                  ...choices,
+                  preObservationId:
+                    choices?.preObservationId?.filter(
+                      (item) => item.id === row.preObservationId || !preIds.has(item.id),
+                    ) ?? [],
+                  postObservationId:
+                    choices?.postObservationId?.filter(
+                      (item) => item.id === row.postObservationId || !postIds.has(item.id),
+                    ) ?? [],
+                }}
                 disabled={disabled}
                 showChangeControls={false}
               />

@@ -39,6 +39,10 @@ For a specific change, read its owning module, relevant shared platform contract
 
 ## Shared contracts
 
+- [Project lifecycle and migration policy](PROJECT_LIFECYCLE.md): the project is
+  brownfield; persisted contract changes need a versioned, data-preserving migration
+  path.
+
 - [Developer tools and demo guides](development/README.md): script reference, external
   synthetic workspace setup and seeded-demo browser acceptance.
 - [Shared hosted contract rules](platform/hosted-contracts.md): canonical intent,

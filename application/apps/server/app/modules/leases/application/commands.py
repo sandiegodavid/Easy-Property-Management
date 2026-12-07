@@ -17,6 +17,7 @@ LeaseCommandAction = Literal[
     "ended",
     "early_move_out",
     "correct_move_out",
+    "correct_start_date",
     "terminated",
     "void",
     "add_renewal_option",

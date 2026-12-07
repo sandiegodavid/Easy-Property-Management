@@ -104,7 +104,7 @@ def test_lease_execute_void_and_move_out_use_property_timezone_across_utc_midnig
         SQLiteTenantUnitOfWork(
             db,
             recorder,
-            SQLiteLeaseParticipationGuard(portfolio_ops.space_time_zones),
+            SQLiteLeaseParticipationGuard(portfolio_ops.rental_labels),
             party_ops,
             SQLitePartyReadOperations(party_ops),
         ),
@@ -189,6 +189,21 @@ def test_lease_execute_void_and_move_out_use_property_timezone_across_utc_midnig
                 idempotency_key=str(uuid4()),
             )
 
+        participation = tenants.archive_readiness(tenant["id"])["leaseParticipation"]
+        assert len(participation) == 1
+        assert participation[0]["leaseId"] == executed["id"]
+        assert participation[0]["participantId"] == executed["participants"][0]["id"]
+        assert participation[0]["status"] == "current"
+
+        with patch.object(lease_uow_module, "datetime") as clock:
+            clock.now.return_value = _FrozenDateTime.now(UTC) - timedelta(days=1)
+            assert tenants.archive_readiness(tenant["id"])["leaseParticipation"][0]["status"] == (
+                "scheduled"
+            )
+            # Participation no longer blocks on its exclusive end date in the property zone.
+            clock.now.return_value = _FrozenDateTime.now(UTC) + timedelta(days=365)
+            assert tenants.archive_readiness(tenant["id"]) == {"leaseParticipation": []}
+
         # Tenant with open lease participation cannot be archived.
         with pytest.raises(TenantConflictError):
             tenants.archive(
@@ -213,6 +228,7 @@ def test_lease_execute_void_and_move_out_use_property_timezone_across_utc_midnig
             idempotency_key=str(uuid4()),
         )
         assert voided["status"] == "void"
+        assert tenants.archive_readiness(tenant["id"]) == {"leaseParticipation": []}
 
 
 def test_provider_reputation_date_allows_utc_plus_14_and_rejects_beyond():

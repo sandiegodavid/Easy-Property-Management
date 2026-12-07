@@ -192,15 +192,15 @@ def deposit_scalar_payload(action, supplied):
     if action == "add_deduction_source":
         if supplied.get("source_kind") is None or supplied.get("source_id") is None:
             raise OperatorError("Select a deduction source.")
+        raw_reason = supplied.get("historical_reason")
+        reason = raw_reason.strip() if isinstance(raw_reason, str) else raw_reason
         return {
-            field: supplied.get(field, default)
-            for field, default in (
-                ("source_kind", None),
-                ("source_id", None),
-                ("historical_confirmed", False),
-                ("historical_reason", None),
-                ("duplicate_use_confirmed", False),
-            )
+            "source_kind": supplied.get("source_kind"),
+            "source_id": supplied.get("source_id"),
+            "historical_confirmed": supplied.get("historical_confirmed", False),
+            "historical_reason": reason,
+            "duplicate_use_confirmed": supplied.get("duplicate_use_confirmed", False),
+            **({"apply_to_ledger": True} if supplied.get("apply_to_ledger") else {}),
         }
     if action == "approve_settlement":
         if supplied.get("confirmed") is not True:
@@ -208,6 +208,9 @@ def deposit_scalar_payload(action, supplied):
         return {
             "confirmed": True,
             "zero_dollar_closure_confirmed": supplied.get("zero_dollar_closure_confirmed", False),
+            **(
+                {"deficiency_acknowledged": True} if supplied.get("deficiency_acknowledged") else {}
+            ),
             **(
                 {"approval_fingerprint": supplied["approval_fingerprint"]}
                 if supplied.get("approval_fingerprint") is not None

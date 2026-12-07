@@ -84,17 +84,26 @@ export function clean(schema: RequestSchema, value: unknown, key?: string): unkn
   if (value === null) return null;
   if (shape.type === "string" && typeof value === "string" && key && DOLLAR_STRING_FIELDS.has(key))
     return normalizeDollarString(value);
-  if (shape.type === "object")
+  if (shape.type === "object") {
+    const additionalSchema =
+      shape.additionalProperties && typeof shape.additionalProperties === "object"
+        ? shape.additionalProperties
+        : undefined;
+    const allowAdditional = Boolean(additionalSchema) || shape.additionalProperties === true;
     return Object.fromEntries(
       Object.entries(record(value))
-        .filter(([childKey]) => !!shape.properties?.[childKey])
+        .filter(([childKey]) => !!shape.properties?.[childKey] || allowAdditional)
         .filter(
           ([childKey]) =>
             childKey !== "availableOn" || record(value).availabilityStatus === "available_on",
         )
-        .map(([childKey, child]) => [childKey, clean(shape.properties![childKey], child, childKey)])
+        .map(([childKey, child]) => {
+          const childSchema = shape.properties?.[childKey] ?? additionalSchema;
+          return [childKey, childSchema ? clean(childSchema, child, childKey) : child];
+        })
         .filter(([, child]) => child !== undefined),
     );
+  }
   if (shape.type === "array" && Array.isArray(value))
     return value.map((child) => clean(shape.items ?? {}, child));
   return value;

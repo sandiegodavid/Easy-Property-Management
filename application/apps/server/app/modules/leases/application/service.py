@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from json import loads
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -373,7 +373,7 @@ class LeaseService:
         def write(tx: LeaseTransaction) -> str:
             space = tx.space(command.space_id)
             if space is None:
-                raise KeyError
+                raise LeaseNotFoundError("Rental space was not found.")
             property = tx.property(space.property_id)
             if space.status != "active" or property is None or property.status != "active":
                 raise LeaseConflictError("A lease requires an active property and rentable space.")
@@ -477,12 +477,14 @@ class LeaseService:
         if record is None:
             raise LeaseNotFoundError("Lease was not found.")
         zones = self.unit_of_work.space_time_zones({record[0].space_id})
+        occ_ends = self.unit_of_work.lease_occupancy_ends({record[0].id})
         return _view(
             *record,
             inspection_attention=self.inspection_attention_reader(lease_id)
             if self.inspection_attention_reader
             else None,
             today=_zone_today(zones.get(record[0].space_id)),
+            occupancy_ends_on=occ_ends.get(record[0].id),
         )
 
     def directory_page(
@@ -536,9 +538,7 @@ class LeaseService:
             space_id=space_id,
             resolve_cursor=resolve,
             limit=limit,
-            review_due_through=(instant.date() + timedelta(days=30)).isoformat()
-            if review_due
-            else None,
+            review_due_as_of=instant if review_due else None,
         )
         items = [
             {
@@ -559,6 +559,7 @@ class LeaseService:
                     instant.astimezone(ZoneInfo(row["time_zone"] or "UTC")).date().isoformat()
                     if row.get("time_zone")
                     else instant.date().isoformat(),
+                    occupancy_ends_on=row.get("occupancy_ends_on"),
                 ),
                 "primaryPartyId": row["primary_party_id"],
                 "reviewOn": row["review_on"] if row["status"] == "executed" else None,
@@ -615,13 +616,34 @@ class LeaseService:
             renewal_due_on_or_before=renewal_due_on_or_before,
         )
         zones = self.unit_of_work.space_time_zones({record[0].space_id for record in records})
+        lease_ids = {record[0].id for record in records}
+        occ_ends = self.unit_of_work.lease_occupancy_ends(lease_ids)
+        finalized_by_lease = (
+            self.unit_of_work.finalized_inspection_report_kinds_by_lease(lease_ids)
+            if self.inspection_attention_reader
+            and hasattr(self.unit_of_work, "finalized_inspection_report_kinds_by_lease")
+            else None
+        )
         return [
             _view(
                 *record,
-                inspection_attention=self.inspection_attention_reader(record[0].id)
-                if self.inspection_attention_reader
-                else None,
+                inspection_attention=(
+                    inspection_attention(
+                        lease_status=record[0].status,
+                        occupancy_starts_on=record[0].occupancy_starts_on,
+                        actual_move_out_on=record[0].actual_move_out_on,
+                        finalized_report_kinds=finalized_by_lease.get(record[0].id, set()),
+                        effective_on=_zone_today(zones.get(record[0].space_id)),
+                    )
+                    if finalized_by_lease is not None
+                    else (
+                        self.inspection_attention_reader(record[0].id)
+                        if self.inspection_attention_reader
+                        else None
+                    )
+                ),
                 today=_zone_today(zones.get(record[0].space_id)),
+                occupancy_ends_on=occ_ends.get(record[0].id),
             )
             for record in records
         ]
@@ -748,11 +770,26 @@ class LeaseService:
             prior = tx.terms(lease_id)
             old_term = prior[0] if len(prior) == 1 else None
             term = _term(lease, command, now, old_term)
-            if (
-                old_term
-                and replace(term, id=old_term.id, created_at=old_term.created_at) == old_term
-            ):
-                return _UnchangedLease(lease.id)
+            if old_term is not None:
+                norm_new = tuple(
+                    (c.charge_kind, c.label, c.amount_minor, c.prorate, c.sort_order)
+                    for c in term.recurring_charges
+                )
+                norm_old = tuple(
+                    (c.charge_kind, c.label, c.amount_minor, c.prorate, c.sort_order)
+                    for c in old_term.recurring_charges
+                )
+                if (
+                    norm_new == norm_old
+                    and replace(
+                        term,
+                        id=old_term.id,
+                        created_at=old_term.created_at,
+                        recurring_charges=old_term.recurring_charges,
+                    )
+                    == old_term
+                ):
+                    return _UnchangedLease(lease.id)
             tx.delete_terms(lease_id)
             tx.insert_term(term)
             tx.record_change(
@@ -796,7 +833,10 @@ class LeaseService:
                 "nextBefore": notes[limit - 1]["id"] if len(notes) > limit else None,
             }
 
-        return self.unit_of_work.read(read)
+        try:
+            return self.unit_of_work.read(read)
+        except KeyError as error:
+            raise LeaseNotFoundError("Lease was not found.") from error
 
     def operating_note(self, lease_id, note_id):
         def read(tx):
@@ -805,7 +845,10 @@ class LeaseService:
                 raise KeyError
             return {**note.to_dict(), "superseded": tx.operating_note_superseded(note_id)}
 
-        return self.unit_of_work.read(read)
+        try:
+            return self.unit_of_work.read(read)
+        except KeyError as error:
+            raise LeaseNotFoundError("Operating note was not found.") from error
 
     def record_operating_note(self, lease_id, command, *, expected_revision, idempotency_key):
         correlation, now = str(uuid4()), _now()
@@ -1181,14 +1224,25 @@ class LeaseService:
                     elif tx.has_active_financial_activity(lease.id):
                         correction = "The lease already has recorded rent or deposit payments."
                         correction_sources = ["rent", "deposit"]
-                    if lease.occupancy_starts_on < today:
+                    if any(item.status != "void" for item in successors):
+                        void = "Void or remove the linked successor lease before voiding."
+                        void_sources = ["renewal"]
+                    elif owned.ends_on is not None:
+                        void = "Occupancy has already ended or been handed off on this rental."
+                        void_sources = ["occupancy", "move_out"]
+                    elif lease.occupancy_starts_on < today:
                         void = "This lease cannot be voided after occupancy begins."
                         void_sources = ["occupancy", "move_out"]
-                    elif lease.occupancy_starts_on == today and self._has_settled_same_day_activity(
-                        tx, lease.id
-                    ):
-                        void = "This lease already has payments or a finalized inspection."
-                        void_sources = ["rent", "deposit", "inspections"]
+                    else:
+                        void_activity_sources = self._settled_void_activity_sources(
+                            tx, lease.id, dependencies=move_out_dependencies
+                        )
+                        if void_activity_sources:
+                            void = (
+                                "This lease already has rent charges, payments or a "
+                                "finalized inspection."
+                            )
+                            void_sources = void_activity_sources
                 if early_move_out is not None:
                     try:
                         self._move_out_correction_periods(
@@ -1415,6 +1469,13 @@ class LeaseService:
                 raise LeaseConflictError(
                     "Only an executed lease can receive an early-termination request."
                 )
+            successor = tx.lease_successor(lease)
+            if successor is not None and successor.status in {"executed", "ended", "terminated"}:
+                raise LeaseConflictError(
+                    "A signed successor already follows this lease. If it has not started and "
+                    "was recorded in error, review its void action before requesting termination. "
+                    "If it has started, use the lease that owns occupancy on the move-out date."
+                )
             if any(
                 item.status not in {"withdrawn", "declined", "completed"}
                 for item in tx.termination_cases(lease_id)
@@ -1501,6 +1562,13 @@ class LeaseService:
             if lease.status != "executed":
                 raise LeaseConflictError(
                     "Only an executed lease can receive termination proposals."
+                )
+            successor = tx.lease_successor(lease)
+            if successor is not None and successor.status in {"executed", "ended", "terminated"}:
+                raise LeaseConflictError(
+                    "A signed successor already follows this lease. If it has not started and "
+                    "was recorded in error, review its void action before recording proposals. "
+                    "If it has started, use the lease that owns occupancy on the move-out date."
                 )
             if case.status in {"withdrawn", "declined", "completed"}:
                 raise LeaseConflictError("This termination case no longer accepts proposals.")
@@ -1875,13 +1943,15 @@ class LeaseService:
                 raise LeaseConflictError(
                     "Record rescission of the accepted termination agreement before voiding."
                 )
+            if tx.lease_successors(lease, include_void=False):
+                raise LeaseConflictError(
+                    "Void or remove the linked successor lease before voiding this lease."
+                )
             if lease.occupancy_starts_on < today:
                 raise LeaseConflictError("A lease cannot be voided after occupancy begins.")
-            if lease.occupancy_starts_on == today and self._has_settled_same_day_activity(
-                tx, lease.id
-            ):
+            if self._has_settled_void_activity(tx, lease.id):
                 raise LeaseConflictError(
-                    "A same-day lease cannot be voided once payments or finalized inspections exist."
+                    "This lease cannot be voided once rent charges, payments or finalized inspections exist."
                 )
             periods = tx.occupancy_periods(lease.space_id)
             owned = next(
@@ -1897,40 +1967,68 @@ class LeaseService:
             )
             if owned is None:
                 raise LeaseConflictError("The lease-owned occupancy period is missing.")
+            if owned.ends_on is not None:
+                raise LeaseConflictError(
+                    "A lease cannot be voided after occupancy has ended or been handed off."
+                )
             cancelled = replace(owned, record_state="cancelled", cancelled_at=now)
-            predecessor = next(
-                (
-                    item
-                    for item in periods
-                    if item.record_state == "valid" and item.ends_on == owned.starts_on
-                ),
-                None,
-            )
-            reopened = None
-            if predecessor is not None:
-                reopened = replace(predecessor, ends_on=None, ended_at=None)
+            superseded = [
+                item
+                for item in periods
+                if item.record_state == "superseded" and item.superseded_by_id == owned.id
+            ]
+            restored_pairs: list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]] = []
+            if superseded:
+                for item in superseded:
+                    restored_pairs.append(
+                        (item, replace(item, record_state="valid", superseded_by_id=None))
+                    )
+            else:
+                predecessor = next(
+                    (
+                        item
+                        for item in periods
+                        if item.record_state == "valid" and item.ends_on == owned.starts_on
+                    ),
+                    None,
+                )
+                if predecessor is not None:
+                    if (
+                        predecessor.source_kind == "lease"
+                        and predecessor.occupancy_status == "occupied"
+                        and predecessor.source_id is not None
+                    ):
+                        prior_lease = tx.lease(predecessor.source_id)
+                        if prior_lease is not None and prior_lease.status in {
+                            "ended",
+                            "terminated",
+                        }:
+                            raise LeaseConflictError(
+                                "Cannot reopen occupancy for an already closed lease."
+                            )
+                    restored_pairs.append(
+                        (predecessor, replace(predecessor, ends_on=None, ended_at=None))
+                    )
             operation = self._apply_lease_timeline(
                 tx,
                 lease,
                 "void",
                 now,
                 correlation,
-                replacements=(cancelled,) if reopened is None else (cancelled, reopened),
+                replacements=(cancelled, *(after for _, after in restored_pairs)),
                 inserts=(),
                 expected_revision=expected_revision,
                 idempotency_key=idempotency_key,
                 request_context={"confirmed": confirmed},
-                authorized_replacement_ids=(
-                    frozenset() if predecessor is None else frozenset({predecessor.id})
-                ),
+                authorized_replacement_ids=frozenset(before.id for before, _ in restored_pairs),
             )
-            if reopened is not None:
+            for before_period, after_period in restored_pairs:
                 tx.record_change(
                     entity_type="space_occupancy",
-                    entity_id=predecessor.id,
+                    entity_id=before_period.id,
                     action="reopened",
-                    before=predecessor.to_dict(),
-                    after=reopened.to_dict(),
+                    before=before_period.to_dict(),
+                    after=after_period.to_dict(),
                     reason="lease_voided",
                     correlation_id=correlation,
                 )
@@ -2029,12 +2127,54 @@ class LeaseService:
                 raise LeaseError("Contract start date must precede the next lease term.")
             old_start = lease.contract_starts_on
             old_occ = lease.occupancy_starts_on
+            space = tx.space(lease.space_id)
+            if space is None:
+                raise LeaseConflictError("Lease space was not found.")
+            if new_occ == old_occ and space.status_revision != expected_revision:
+                raise LeaseConflictError(
+                    "Space occupancy timeline revision is stale.",
+                )
             if new_start == old_start and new_occ == old_occ:
-                return lease.id, None
+                return _UnchangedLease(lease.id)
+
+            periods = tx.occupancy_periods(lease.space_id)
+            predecessor_id, _ = tx.lease_origin(lease.id)
+            if predecessor_id is not None and any(
+                item.source_kind == "lease"
+                and item.source_id == predecessor_id
+                and item.record_state == "valid"
+                and item.occupancy_status == "occupied"
+                and item.ends_on == old_occ
+                for item in periods
+            ):
+                raise LeaseConflictError(
+                    "Start date cannot be corrected for a continuous renewal after handoff."
+                )
+
+            for case in tx.termination_cases(lease.id):
+                if case.status not in {"requested", "under_review", "proposed", "accepted"}:
+                    continue
+                if (
+                    new_start > case.requested_termination_on
+                    or new_occ >= case.expected_move_out_on
+                ):
+                    raise LeaseError("Start date must precede the open termination request dates.")
+                for proposal in tx.termination_proposals(case.id):
+                    if proposal.status not in {"open", "accepted"}:
+                        continue
+                    if (
+                        new_start > proposal.proposed_termination_on
+                        or new_occ >= proposal.expected_move_out_on
+                        or (
+                            proposal.rent_responsibility_ends_on is not None
+                            and new_start > proposal.rent_responsibility_ends_on
+                        )
+                    ):
+                        raise LeaseError("Start date must precede the termination proposal dates.")
 
             operation: dict[str, object] | None = None
+            occ_audits: list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]] = []
             if new_occ != old_occ:
-                periods = tx.occupancy_periods(lease.space_id)
                 owned = next(
                     (
                         item
@@ -2060,14 +2200,18 @@ class LeaseService:
                     ),
                     None,
                 )
-                replacements: list[SpaceOccupancyPeriod] = [replace(owned, starts_on=new_occ)]
+                updated_owned = replace(owned, starts_on=new_occ)
+                replacements: list[SpaceOccupancyPeriod] = [updated_owned]
+                occ_audits.append((owned, updated_owned))
                 authorized: set[str] = set()
                 if predecessor is not None:
                     if predecessor.source_kind != "manual" or new_occ <= predecessor.starts_on:
                         raise LeaseConflictError(
                             "Start date conflicts with an earlier occupancy period on this unit."
                         )
-                    replacements.append(replace(predecessor, ends_on=new_occ))
+                    updated_predecessor = replace(predecessor, ends_on=new_occ)
+                    replacements.append(updated_predecessor)
+                    occ_audits.append((predecessor, updated_predecessor))
                     authorized.add(predecessor.id)
                 operation = self._apply_lease_timeline(
                     tx,
@@ -2094,7 +2238,8 @@ class LeaseService:
                 updated_at=now,
             )
             participants = tx.participants(lease.id)
-            updated_participants = []
+            resulting_participants: list[LeaseParticipant] = []
+            updated_participants: list[tuple[LeaseParticipant, LeaseParticipant]] = []
             for participant in participants:
                 participant_start = (
                     new_start
@@ -2103,13 +2248,65 @@ class LeaseService:
                 )
                 _participant_range(updated_lease, participant_start, participant.ends_on)
                 if participant_start != participant.starts_on:
-                    updated_participants.append(replace(participant, starts_on=participant_start))
+                    updated_participant = replace(
+                        participant, starts_on=participant_start, updated_at=now
+                    )
+                    updated_participants.append((participant, updated_participant))
+                    resulting_participants.append(updated_participant)
+                else:
+                    resulting_participants.append(participant)
+
+            required_roles = (
+                {"primary_tenant", "co_tenant"}
+                if lease.lease_kind == "residential"
+                else {"business_signatory"}
+            )
+            if not any(
+                item.participant_role in required_roles
+                and _active_on(item.starts_on, item.ends_on, new_occ)
+                for item in resulting_participants
+            ):
+                required_label = (
+                    "tenant" if lease.lease_kind == "residential" else "business signatory"
+                )
+                raise LeaseError(
+                    f"Start date requires at least one active {required_label} on occupancy start."
+                )
 
             tx.replace_lease(updated_lease)
             if terms[0].effective_on != new_start:
-                tx.replace_term(replace(terms[0], effective_on=new_start))
-            for participant in updated_participants:
-                tx.replace_participant(participant)
+                updated_term = replace(terms[0], effective_on=new_start)
+                tx.replace_term(updated_term)
+                tx.record_change(
+                    entity_type="lease_term",
+                    entity_id=updated_term.id,
+                    action="updated",
+                    before=terms[0].to_dict(),
+                    after=updated_term.to_dict(),
+                    reason=reason_text,
+                    correlation_id=correlation,
+                )
+            for old_participant, updated_participant in updated_participants:
+                tx.replace_participant(updated_participant)
+                tx.record_change(
+                    entity_type="lease_participant",
+                    entity_id=updated_participant.id,
+                    action="updated",
+                    before=old_participant.to_dict(),
+                    after=updated_participant.to_dict(),
+                    reason=reason_text,
+                    correlation_id=correlation,
+                )
+            for old_period, updated_period in occ_audits:
+                tx.record_change(
+                    entity_type="space_occupancy",
+                    entity_id=updated_period.id,
+                    action="corrected",
+                    before=old_period.to_dict(),
+                    after=updated_period.to_dict(),
+                    reason=reason_text,
+                    correlation_id=correlation,
+                )
             tx.record_change(
                 entity_type="lease",
                 entity_id=lease.id,
@@ -3062,10 +3259,31 @@ class LeaseService:
         return period, operation
 
     @staticmethod
-    def _has_settled_same_day_activity(tx: LeaseTransaction, lease_id: str) -> bool:
-        return tx.has_active_financial_activity(lease_id) or bool(
-            tx.finalized_inspection_report_kinds(lease_id)
+    def _settled_void_activity_sources(
+        tx: LeaseTransaction, lease_id: str, *, dependencies: list[str] | None = None
+    ) -> list[str]:
+        deps = (
+            tx.move_out_financial_dependencies(lease_id) if dependencies is None else dependencies
         )
+        sources: list[str] = []
+        if (
+            tx.has_rent_expectations(lease_id)
+            or "rent_charges" in deps
+            or "rent_receipts" in deps
+            or "scheduled_checks" in deps
+        ):
+            sources.append("rent")
+        if "deposit_receipts" in deps or "deposit_settlements" in deps:
+            sources.append("deposit")
+        if not sources and tx.has_active_financial_activity(lease_id):
+            sources.extend(("rent", "deposit"))
+        if tx.finalized_inspection_report_kinds(lease_id):
+            sources.append("inspections")
+        return sources
+
+    @classmethod
+    def _has_settled_void_activity(cls, tx: LeaseTransaction, lease_id: str) -> bool:
+        return bool(cls._settled_void_activity_sources(tx, lease_id))
 
     @staticmethod
     def _apply_lease_timeline(
@@ -3121,8 +3339,15 @@ class LeaseService:
         snapshot = tx.lease_snapshot(lease_id)
         today = _property_today(tx, snapshot[0].space_id)
         attention = self._transaction_inspection_attention(tx, snapshot[0], today=today)
+        occ_ends = tx.lease_occupancy_ends({lease_id})
         response = self._with_source_operation(
-            _view(*snapshot, inspection_attention=attention, today=today), operation
+            _view(
+                *snapshot,
+                inspection_attention=attention,
+                today=today,
+                occupancy_ends_on=occ_ends.get(lease_id),
+            ),
+            operation,
         )
         context = operation.get("requestContext")
         if isinstance(context, dict) and context.get("recordedAfterMoveIn"):
@@ -3212,6 +3437,7 @@ class LeaseService:
             if before is not None and before.lease_revision != identity.expected_revision:
                 snapshot = tx.lease_snapshot(before.id)
                 today = _property_today(tx, before.space_id)
+                occ_ends = tx.lease_occupancy_ends({before.id})
                 raise LeaseConflictError(
                     "Lease revision is stale.",
                     current_status=_view(
@@ -3220,14 +3446,17 @@ class LeaseService:
                             tx, before, today=today
                         ),
                         today=today,
+                        occupancy_ends_on=occ_ends.get(before.id),
                     ),
                 )
             changed = mutation(tx)
             effective = not isinstance(changed, _UnchangedLease)
-            if not effective:
-                changed = changed.lease_id
             source_operation = None
-            if response_kind == "timeline":
+            if not effective:
+                result_id = changed.lease_id
+                lease = _required_lease(tx, result_id)
+                operation_id = str(uuid4())
+            elif response_kind == "timeline":
                 result_id, source_operation = changed
                 lease = _required_lease(tx, result_id)
                 operation_id = (
@@ -3273,6 +3502,7 @@ class LeaseService:
             else:
                 snapshot = tx.lease_snapshot(revised.id)
                 today = _property_today(tx, revised.space_id)
+                occ_ends = tx.lease_occupancy_ends({revised.id})
                 extra = (
                     {"revision": identity.payload["expectedSpaceRevision"]}
                     if response_kind == "timeline"
@@ -3285,6 +3515,7 @@ class LeaseService:
                             tx, revised, today=today
                         ),
                         today=today,
+                        occupancy_ends_on=occ_ends.get(revised.id),
                     ),
                     "operationId": operation_id,
                     **extra,
@@ -3546,10 +3777,14 @@ def _property_today(tx: LeaseTransaction, space_id: str) -> str:
     return _zone_today(prop.time_zone if prop is not None else None)
 
 
-def _occupancy_state(status: str, starts_on: str, today: str) -> str:
+def _occupancy_state(
+    status: str, starts_on: str, today: str, *, occupancy_ends_on: str | None = None
+) -> str:
     if status in {"ended", "terminated", "void"}:
         return "ended"
     if status == "executed":
+        if occupancy_ends_on is not None and occupancy_ends_on <= today:
+            return "ended"
         return "scheduled" if starts_on > today else "current"
     return "none"
 
@@ -3562,11 +3797,15 @@ def _view(
     files: list[dict[str, object]],
     inspection_attention=None,
     today: str | None = None,
+    occupancy_ends_on: str | None = None,
 ) -> dict[str, object]:
     return {
         **lease.to_dict(),
         "occupancyState": _occupancy_state(
-            lease.status, lease.occupancy_starts_on, today or _zone_today(None)
+            lease.status,
+            lease.occupancy_starts_on,
+            today or _zone_today(None),
+            occupancy_ends_on=occupancy_ends_on,
         ),
         "terms": [item.to_dict() for item in terms],
         "participants": [item.to_dict() for item in participants],

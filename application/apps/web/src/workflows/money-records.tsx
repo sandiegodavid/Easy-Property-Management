@@ -1,4 +1,9 @@
 import { DepositStatement } from "./deposit-statement";
+import {
+  DepositReceiptNsfAction,
+  RefundDeliveryStatusControl,
+  SettlementNoticeAndDisputePanel,
+} from "./deposit-fin013-panels";
 import { DeductionEvidenceStatus, deductionsBlockApproval } from "./deduction-evidence";
 import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -243,7 +248,7 @@ export function MoneyRecord({
               : kind === "deposit"
                 ? "deposits"
                 : kind === "settlement"
-                  ? "deposit account"
+                  ? "security deposit"
                   : "Money"}
       </ParentBackLink>
       <header className="record-detail-heading">
@@ -264,7 +269,7 @@ export function MoneyRecord({
                     : ({
                         check: "Scheduled check",
                         report: "Owner report",
-                        deposit: "Deposit account",
+                        deposit: "Security deposit",
                         settlement: "Settlement",
                       }[kind] ?? label(kind))}
         </h2>
@@ -426,6 +431,20 @@ export function MoneyRecord({
             canVerify={query.isSuccess}
             onMutated={() => {
               void query.refetch();
+              void scope.client.invalidateQueries({
+                queryKey: scope.key("portfolio-late-fee-assessments"),
+              });
+              void scope.client.invalidateQueries({
+                queryKey: scope.key("expectation-late-fee-assessments"),
+              });
+              if (leaseId) {
+                void scope.client.invalidateQueries({
+                  queryKey: scope.key("lease-late-fee-assessments", leaseId),
+                });
+                void scope.client.invalidateQueries({
+                  queryKey: scope.key("lease-late-fee-policies", leaseId),
+                });
+              }
             }}
           />
         </>
@@ -507,11 +526,15 @@ export function MoneyRecord({
       {kind === "deposit" && (
         <DepositHistory
           id={id}
+          revision={Number(item.depositAccountRevision ?? 0)}
           settlements={item.settlementHistory}
           currentSettlementId={scalar(item.settlementId)}
         />
       )}
       {kind === "settlement" && <SettlementActions settlement={item} accountId={accountId} />}
+      {kind === "settlement" && (
+        <SettlementNoticeAndDisputePanel accountId={accountId} settlement={item} />
+      )}
       {kind === "settlement" && <DepositStatement key={id} settlement={item} />}
       {[
         "allocations",
@@ -536,7 +559,15 @@ export function MoneyRecord({
                 <h3>{label(name)}</h3>
                 {kind === "settlement" &&
                   item.status === "draft" &&
-                  (name === "deductions" || name === "credits") && (
+                  (name === "deductions" || name === "credits") &&
+                  (inspectionEvidence && name === "deductions" ? (
+                    <Link
+                      className="button-link"
+                      to={`${workflowUrl("finance.deposit_deduction.create", accountId, id)}&${new URLSearchParams({ sourceKind: inspectionSourceKind!, sourceId: inspectionSourceId })}`}
+                    >
+                      Add deduction
+                    </Link>
+                  ) : (
                     <CommandLinks
                       keys={[
                         name === "deductions"
@@ -548,7 +579,7 @@ export function MoneyRecord({
                       asButtons
                       collapsible={false}
                     />
-                  )}
+                  ))}
               </div>
               {(item[name] as unknown[]).map((entry) => {
                 const child = record(entry),
@@ -670,6 +701,9 @@ export function MoneyRecord({
                           child={childId}
                         />
                       ))}
+                    {kind === "settlement" && name === "refunds" && !child.voidedAt && (
+                      <RefundDeliveryStatusControl accountId={accountId} refund={child} />
+                    )}
                     {kind === "settlement" &&
                       name === "refunds" &&
                       !!child.voidedAt &&
@@ -919,7 +953,7 @@ function SettlementActions({
         <div role="alert">
           <p>Replacement availability could not be checked.</p>
           <button type="button" onClick={() => void account.refetch()}>
-            Retry deposit account
+            Retry security deposit
           </button>
         </div>
       )}
@@ -943,10 +977,12 @@ function SettlementActions({
 
 function DepositHistory({
   id,
+  revision,
   settlements,
   currentSettlementId,
 }: {
   id: string;
+  revision: number;
   settlements: unknown;
   currentSettlementId: string;
 }) {
@@ -999,11 +1035,34 @@ function DepositHistory({
       id={`deposit-payment-${payment.id}`}
       tabIndex={-1}
     >
-      <h4>{payment.kind === "receipt" ? "Deposit received" : "Refund paid"}</h4>
+      <h4>
+        {payment.kind === "receipt" ? "Deposit received" : "Refund paid"}
+        {payment.kind === "receipt" && payment.reversalKind === "nsf_return" && (
+          <>
+            {" "}
+            <span className="record-pill">Returned (NSF)</span>
+          </>
+        )}
+      </h4>
       <MoneyFacts
-        value={{ ...payment, status: payment.voidedAt ? "voided" : "recorded" }}
-        fields={["date", "amount", "person", "status", "voidReason"]}
-        labels={{ person: payment.kind === "receipt" ? "Paid by" : "Refunded to" }}
+        value={{
+          ...payment,
+          status:
+            payment.kind === "receipt" && payment.reversalKind === "nsf_return"
+              ? "returned (NSF)"
+              : payment.voidedAt
+                ? "voided"
+                : "recorded",
+        }}
+        fields={
+          payment.kind === "receipt" && payment.returnedOn
+            ? ["date", "amount", "person", "status", "returnedOn", "voidReason"]
+            : ["date", "amount", "person", "status", "voidReason"]
+        }
+        labels={{
+          person: payment.kind === "receipt" ? "Paid by" : "Refunded to",
+          returnedOn: "Bank return date",
+        }}
       />
       {payment.kind === "receipt" && payment.capturedBySettlementId && (
         <p>
@@ -1017,13 +1076,21 @@ function DepositHistory({
       {payment.kind === "receipt" &&
         !payment.capturedBySettlementId &&
         payment.lifecycleStatus === "active" && (
-          <CommandLinks
-            asButtons
-            collapsible={false}
-            keys={["finance.deposit_receipt.void"]}
-            target={id}
-            child={payment.id}
-          />
+          <>
+            <CommandLinks
+              asButtons
+              collapsible={false}
+              keys={["finance.deposit_receipt.void"]}
+              target={id}
+              child={payment.id}
+            />
+            <DepositReceiptNsfAction
+              accountId={id}
+              receiptId={payment.id}
+              revision={revision}
+              defaultDate={payment.receivedOn}
+            />
+          </>
         )}
       {payment.kind === "receipt" && payment.voidedAt && !payment.replacement && (
         <Link

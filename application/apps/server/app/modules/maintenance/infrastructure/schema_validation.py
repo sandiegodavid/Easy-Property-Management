@@ -496,6 +496,8 @@ _QUOTE_KEYS = (
     "replacesQuoteId",
     "withdrawnAt",
     "withdrawalReason",
+    "declinedAt",
+    "declineReason",
     "createdAt",
 )
 _ASSIGNMENT_KEYS = (
@@ -538,7 +540,10 @@ def _validate_quote_assignment_history(connection) -> None:
         "maintenance_quotes",
         "maintenance_quote",
         _QUOTE_KEYS,
-        {"withdrawn": ("quote_withdrawn", "withdrawnAt", "withdrawalReason")},
+        {
+            "withdrawn": ("quote_withdrawn", "withdrawnAt", "withdrawalReason"),
+            "declined": ("quote_declined", "declinedAt", "declineReason"),
+        },
     )
     assignment_events = _validate_entity_history(
         connection,
@@ -657,10 +662,17 @@ def _validate_identifiers_and_instants(connection) -> None:
             "id",
             "property_id",
             "space_id",
+            "inspection_observation_id",
             "reporter_party_id",
             "idempotency_key",
         ),
-        "maintenance_appointments": ("id", "issue_id", "idempotency_key"),
+        "maintenance_appointments": (
+            "id",
+            "issue_id",
+            "assignment_id",
+            "provider_party_id",
+            "idempotency_key",
+        ),
         "maintenance_cost_contexts": (
             "id",
             "issue_id",
@@ -708,6 +720,7 @@ def _validate_identifiers_and_instants(connection) -> None:
         "maintenance_appointments": (
             "starts_at_utc",
             "ends_at_utc",
+            "entry_notice_sent_at",
             "completed_at",
             "cancelled_at",
             "created_at",
@@ -717,7 +730,7 @@ def _validate_identifiers_and_instants(connection) -> None:
         "maintenance_issue_expense_links": ("created_at", "archived_at"),
         "maintenance_follow_up_operations": ("created_at",),
         "maintenance_work_journal_entries": ("occurred_at_utc", "recorded_at_utc"),
-        "maintenance_quotes": ("withdrawn_at", "created_at"),
+        "maintenance_quotes": ("withdrawn_at", "declined_at", "created_at"),
         "maintenance_assignments": ("assigned_at", "ended_at"),
     }
     for table, columns in identifier_columns.items():

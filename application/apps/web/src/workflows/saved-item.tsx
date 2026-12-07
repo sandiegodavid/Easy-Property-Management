@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useCallback, useId, type ReactNode } from "react";
 import { record, scalar } from "@epm/contracts/workflows";
 import { ItemReturnLink, SourceWorkflowLink } from "../shared/home-navigation";
 import { formatRecordInstant } from "../shared/home-time";
@@ -9,7 +9,7 @@ import { formatDate, formatUsd } from "../shared/presentation";
 import { sortLeaseParticipants } from "../shared/lease-participants";
 
 const hidden =
-  /(?:^id$|Ids?$|revision|fingerprint|correlation|idempotency|sha256|hash$|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$|^statusSummary$|^calculationSnapshot$|^calculationSteps$|^recordedAssignmentToWorkStartSeconds$)/i;
+  /(?:^id$|Ids?$|Json$|revision|fingerprint|correlation|idempotency|sha256|hash$|credential|password|secret|api.?key|token|normalized|^asOf$|^effectiveLocalDate$|^schemaVersion$|^documentNumber$|^lastFour$|^operation|^provenance$|^storage|^location$|^confidence$|^statusSummary$|^calculationSnapshot$|^calculationSteps$|^recordedAssignmentToWorkStartSeconds$|^accountActivityAsOf$|^sourceHref$|^sourceWarnings$|^propertyTimeZone$|^approvalBlockers$)/i;
 
 const RESOLVED_PARTY_FIELDS: {
   idKey: string;
@@ -64,8 +64,19 @@ function fieldLabel(key: string) {
     availableOn: "Available from",
     reportedAtUtc: "Recorded",
     raisedAtUtc: "Recorded",
-    occurredAtUtc: "Recorded",
+    occurredAtUtc: "Occurred",
     recordedAtUtc: "Recorded",
+    startsAtUtc: "Starts at",
+    endsAtUtc: "Ends at",
+    scheduledTimezone: "Time zone",
+    entryNoticeSentAt: "Entry notice sent",
+    entryNoticeMethod: "Entry notice method",
+    entryNoticeNotes: "Entry notice notes",
+    validThrough: "Valid through",
+    sizeBytes: "File size",
+    currencyCode: "Currency",
+    subjectKind: "Subject",
+    effectiveKind: "Entry type",
     dueAtUtc: "Due",
     dueTimezone: "Due time zone",
     createdAtUtc: "Created",
@@ -150,8 +161,13 @@ function text(
     /^-?\d+\.\d{2}$/.test(value)
   )
     return formatUsd(value);
+  if (key === "sizeBytes" && typeof value === "number") {
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  }
   if (
-    /(?:On|Date|_on|_date)$/.test(key) &&
+    /(?:On|Date|_on|_date|validThrough)$/.test(key) &&
     typeof value === "string" &&
     /^\d{4}-\d\d-\d\d$/.test(value)
   )
@@ -210,6 +226,46 @@ function text(
     paid_on_time: "Paid on time",
     paid_late: "Paid late",
     needs_review: "Needs review",
+    plumbing: "Plumbing",
+    electrical: "Electrical",
+    heating_cooling: "Heating & cooling",
+    appliance: "Appliance",
+    structural: "Structural",
+    safety_security: "Safety & security",
+    pest: "Pest control",
+    exterior_grounds: "Exterior & grounds",
+    cleaning: "Cleaning",
+    other: "Other",
+    low: "Low",
+    normal: "Normal",
+    high: "High",
+    urgent: "Urgent",
+    open: "Open",
+    resolved: "Resolved",
+    cancelled: "Cancelled",
+    scheduled: "Scheduled",
+    completed: "Completed",
+    operator_estimate: "Operator estimate",
+    work_reported: "Work reported",
+    work_started: "Work started",
+    progress_update: "Progress update",
+    work_blocked: "Work blocked",
+    work_completed: "Work completed",
+    general_note: "General note",
+    correction: "Correction",
+    operator_observation: "Operator observation",
+    provider_report: "Provider report",
+    other_report: "Other report",
+    in_person: "In person",
+    email: "Email",
+    sms: "SMS",
+    phone: "Phone",
+    written: "Written",
+    portal: "Portal",
+    owner: "Owner",
+    tenant: "Tenant",
+    manager: "Manager",
+    staff: "Staff",
   };
   return words[String(value)] ?? String(value).replaceAll("_", " ");
 }
@@ -244,6 +300,13 @@ function SavedData({
     ([key, entry]) =>
       !(key === "value" && raw.displayValue) &&
       !(key === "paymentMethodKind" && raw.paymentMethodLabel) &&
+      !(
+        key === "currencyCode" &&
+        entry === "USD" &&
+        (raw.amountMinor != null || raw.amount != null)
+      ) &&
+      !(key === "subjectKind" && raw.displayName != null) &&
+      !(key === "effectiveKind" && raw.entryKind === entry) &&
       !suppressedKindKeys.has(key) &&
       !(key === "updatedAt" && raw.createdAt === entry) &&
       (entry !== null || key === "sharePercent") &&
@@ -558,6 +621,7 @@ export function SavedItem({
   value,
   destination,
   embedded = false,
+  focusHeading = false,
   children,
   displayTimeZone,
   partyNames,
@@ -566,15 +630,25 @@ export function SavedItem({
   value?: unknown;
   destination?: { to: string; label: string };
   embedded?: boolean;
+  focusHeading?: boolean;
   children?: ReactNode;
   displayTimeZone?: string;
   partyNames?: Map<string, string>;
 }) {
   const heading = useId();
+  const focus = useCallback(
+    (node: HTMLHeadingElement | null) => {
+      if (focusHeading) node?.focus();
+    },
+    [focusHeading],
+  );
+  const Heading = embedded ? "h3" : "h2";
   return (
     <section className="saved-item" aria-labelledby={heading} data-embedded={embedded}>
       <header className="saved-item-heading" role="status">
-        {embedded ? <h3 id={heading}>{title}</h3> : <h2 id={heading}>{title}</h2>}
+        <Heading id={heading} ref={focus} tabIndex={focusHeading ? -1 : undefined}>
+          {title}
+        </Heading>
       </header>
       {value !== undefined && (
         <SavedData value={value} displayTimeZone={displayTimeZone} partyNames={partyNames} />

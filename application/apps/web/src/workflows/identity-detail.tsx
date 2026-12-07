@@ -1,3 +1,4 @@
+import { tenantLeaseDraftPath } from "./tenant-create";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { api } from "@epm/contracts";
@@ -298,7 +299,12 @@ export function IdentityDetail({
           <header className="person-detail-section-heading">
             <h3>Properties &amp; leases</h3>
             {!archived && scope.canWrite && (
-              <Link className="button-link" to="/leasing?workflow=lease.create">
+              <Link
+                className="button-link"
+                id={`tenant-start-lease-${party.id}`}
+                data-restore-record-focus
+                to={tenantLeaseDraftPath(party.id)}
+              >
                 Start lease draft
               </Link>
             )}

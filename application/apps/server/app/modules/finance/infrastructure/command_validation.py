@@ -146,6 +146,7 @@ def _history(connection):
             raise ValueError("Financial revision chain or original result is invalid.")
         if key[0] == "rent_ledger" and receipt["action"] in {
             "synchronize_expectations",
+            "ensure_rent_schedule",
             "record_receipt",
             "void_receipt",
             "return_nsf",
@@ -225,6 +226,7 @@ def _required_roots(connection):
 def _rent_result(receipt, response, events):
     from app.modules.finance.api.router import (
         ApplyCreditMutationResponse,
+        EnsureScheduleResponse,
         ExpectationMutationResponse,
         ReceiptMutationResponse,
         SynchronizeResponse,
@@ -244,14 +246,23 @@ def _rent_result(receipt, response, events):
             )
         )
     )
+    if action == "ensure_rent_schedule":
+        model = EnsureScheduleResponse
     model.model_validate(response)
-    if action == "synchronize_expectations":
+    if action in {"synchronize_expectations", "ensure_rent_schedule"}:
         items = response["items"]
         coverage = response.get("coverageExtensions", [])
         if bool(items or coverage) != bool(receipt["effective"]) or any(
             item["leaseId"] != receipt["scope_id"] for item in items
         ):
             raise ValueError("Synchronization effect or Lease identity differs.")
+        if action == "ensure_rent_schedule" and (
+            response["leaseId"] != receipt["scope_id"]
+            or response["createdCount"] != len(items)
+            or (response["status"] == "synchronized") != bool(receipt["effective"])
+            or response["needsTrackingStart"] != (response["status"] == "needs_tracking_start")
+        ):
+            raise ValueError("Schedule ensure result is inconsistent.")
         expected = {("rent_expectation", item["id"], "created") for item in items}
         expected.update(("rent_coverage_extension", item["id"], "created") for item in coverage)
     else:
@@ -335,7 +346,7 @@ def _rent_result(receipt, response, events):
                 raise ValueError("Financial audit belongs to another Lease.")
             view = (
                 next(item for item in response["items"] if item["id"] == event["entity_id"])
-                if action == "synchronize_expectations"
+                if action in {"synchronize_expectations", "ensure_rent_schedule"}
                 else response
             )
             if any(view[field] != value for field, value in after.items() if field in view):

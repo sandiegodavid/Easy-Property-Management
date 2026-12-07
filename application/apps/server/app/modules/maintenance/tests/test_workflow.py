@@ -53,6 +53,7 @@ from app.modules.maintenance.domain.audit_policy import MAINTENANCE_ACTIVITY_POL
 from app.modules.maintenance.domain.models import (
     AppointmentCreate,
     AssignmentCreate,
+    CostCreate,
     IssueCreate,
     MaintenanceConflictError,
     MaintenanceError,
@@ -2149,3 +2150,245 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             response = client.post(f"/api/maintenance-issues/{issue['id']}/quotes", json=duplicate)
             self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual(response.json()["detail"]["code"], "quote_replaced")
+
+    def test_assignment_work_journal_passes_workspace_reopen_audit_validation(self) -> None:
+        issue = self.issue()
+        provider = self.provider()
+        assignment = self.service.create_assignment(
+            issue["id"],
+            AssignmentCreate(
+                provider, selection_reason="Primary vendor", direct_assignment_confirmed=True
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.journal.record(
+            issue["id"],
+            WorkJournalCreate(
+                assignment["id"],
+                "work_started",
+                "operator_observation",
+                "2026-10-12T18:10:00Z",
+                "Work started on site",
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        # Reopen validates work-journal audit snapshots against retained rows (P0 #1).
+        self.workspace.open()
+
+    def test_duplicate_cost_replacement_returns_conflict_and_non_string_date_raises_domain_error(
+        self,
+    ) -> None:
+        with self.assertRaises(MaintenanceError):
+            CostCreate("operator_estimate", "Bad date", "50.00", 20261012)  # type: ignore[arg-type]
+        issue = self.issue()
+        cost = self.service.create_cost(
+            issue["id"],
+            CostCreate("operator_estimate", "Initial", "100.00", "2026-10-12"),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.service.void_cost(
+            cost["id"],
+            "Superseded",
+            True,
+            idempotency_key=str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.service.create_cost(
+            issue["id"],
+            CostCreate("operator_estimate", "Updated", "125.00", "2026-10-12", None, cost["id"]),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        with self.assertRaises(MaintenanceConflictError) as ctx:
+            self.service.create_cost(
+                issue["id"],
+                CostCreate("operator_estimate", "Second", "130.00", "2026-10-12", None, cost["id"]),
+                str(uuid4()),
+                expected_revision=self.issue_revision(issue["id"], kind="issue"),
+            )
+        self.assertEqual(ctx.exception.code, "cost_replaced")
+
+    def test_patch_trims_fields_and_actual_work_completed_tracks_latest_after_reopen(self) -> None:
+        issue = self.issue()
+        patched = self.service.patch_issue(
+            issue["id"],
+            {"summary": "  Trimmed summary  ", "description": "  Trimmed detail  "},
+            idempotency_key=str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.assertEqual(patched["summary"], "Trimmed summary")
+        self.assertEqual(patched["description"], "Trimmed detail")
+        first = self.journal.record(
+            issue["id"],
+            WorkJournalCreate(
+                None,
+                "work_completed",
+                "operator_observation",
+                "2026-10-12T19:00:00Z",
+                "First completion",
+                outcome_status="completed",
+                outcome_summary="First fix done",
+                follow_up_required=False,
+                operator_verified=True,
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        second = self.journal.record(
+            issue["id"],
+            WorkJournalCreate(
+                None,
+                "work_completed",
+                "operator_observation",
+                "2026-10-13T19:00:00Z",
+                "Second completion after reopen",
+                outcome_status="completed",
+                outcome_summary="Final fix done",
+                follow_up_required=False,
+                operator_verified=True,
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        detail = self.service.detail(issue["id"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(detail["actualWorkCompleted"]["id"], second["id"])
+
+    def test_section5_appointment_links_cancel_guard_evidence_rollup_cost_summary_search_sort_and_quote_decline(
+        self,
+    ) -> None:
+        issue = self.issue()
+        second_issue = self.service.create_issue(
+            IssueCreate(
+                self.property_id,
+                None,
+                "Electrical breaker tripped",
+                "Main panel breaker keeps tripping.",
+                "electrical",
+                None,
+                "urgent",
+                datetime.now(UTC).isoformat(),
+                ReporterAttribution("manager", "local_operator"),
+            ),
+            str(uuid4()),
+            expected_revision=0,
+        )
+        provider = self.provider()
+        today = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+        q1 = self.service.create_quote(
+            issue["id"],
+            QuoteCreate(provider, "Option A", "Scope A", "200.00", today),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        q2 = self.service.create_quote(
+            issue["id"],
+            QuoteCreate(provider, "Option B", "Scope B", "350.00", today),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        declined = self.service.decline_quote(
+            q2["id"],
+            "Too expensive",
+            True,
+            idempotency_key=str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.assertIsNotNone(declined["declinedAt"])
+        self.assertEqual(declined["declineReason"], "Too expensive")
+        assignment = self.service.create_assignment(
+            issue["id"],
+            AssignmentCreate(provider, q1["id"]),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.service.create_cost(
+            issue["id"],
+            CostCreate("operator_estimate", "Budget", "180.00", today),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        future_start = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0).isoformat()
+        future_end = (
+            (datetime.now(UTC) + timedelta(days=3, hours=1)).replace(microsecond=0).isoformat()
+        )
+        notice_sent = datetime.now(UTC).replace(microsecond=0).isoformat()
+        appt = self.service.create_appointment(
+            issue["id"],
+            AppointmentCreate(
+                future_start,
+                future_end,
+                "Inspection visit",
+                "Use side gate",
+                "America/Los_Angeles",
+                assignment_id=assignment["id"],
+                entry_notice_sent_at=notice_sent,
+                entry_notice_method="email",
+                entry_notice_notes="24h notice sent to tenant",
+            ),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.assertEqual(appt["assignmentId"], assignment["id"])
+        self.assertEqual(appt["providerPartyId"], provider)
+        self.assertEqual(appt["entryNoticeMethod"], "email")
+        # Cancel is guarded against future scheduled appointments (#3).
+        with self.assertRaises(MaintenanceConflictError) as cancel_ctx:
+            self.service.transition(
+                issue["id"],
+                "cancel",
+                "No longer needed",
+                True,
+                idempotency_key=str(uuid4()),
+                expected_revision=self.issue_revision(issue["id"], kind="issue"),
+            )
+        self.assertEqual(cancel_ctx.exception.code, "scheduled_appointment")
+        # Cancel appointment, then resolve with end_open_assignment=True (#3).
+        self.service.finish_appointment(
+            appt["id"],
+            cancelled=True,
+            reason="Not needed",
+            confirmed=True,
+            idempotency_key=str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        resolved = self.service.transition(
+            issue["id"],
+            "resolve",
+            "Completed repair",
+            True,
+            end_open_assignment=True,
+            idempotency_key=str(uuid4()),
+            expected_revision=self.issue_revision(issue["id"], kind="issue"),
+        )
+        self.assertEqual(resolved["status"], "resolved")
+        self.assertTrue(all(item["endedAt"] is not None for item in resolved["assignments"]))
+        # Cost summary rollup (#6).
+        self.assertEqual(resolved["costSummary"]["latestEstimateMinor"], 18000)
+        self.assertEqual(resolved["costSummary"]["acceptedQuoteMinor"], 20000)
+        self.assertEqual(resolved["costSummary"]["linkedExpensesMinor"], 0)
+        # Quote evidence counts in list_issues hasEvidence & evidenceCount (#4).
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            upload = client.post(
+                "/api/files",
+                files={"file": ("quote.txt", b"quote pdf bytes", "text/plain")},
+                data={
+                    "entity_type": "maintenance_quote",
+                    "entity_id": q1["id"],
+                    "purpose": "supporting_document",
+                    "idempotency_key": str(uuid4()),
+                },
+            )
+            self.assertEqual(upload.status_code, 201, upload.text)
+        ev_list = self.service.list_issues(has_evidence=True)
+        self.assertEqual([item["id"] for item in ev_list["items"]], [issue["id"]])
+        self.assertEqual(ev_list["items"][0]["evidenceCount"], 1)
+        # Search & sortBy (#6).
+        found = self.service.list_issues(search="breaker")
+        self.assertEqual([item["id"] for item in found["items"]], [second_issue["id"]])
+        oldest = self.service.list_issues(sort_by="reported_oldest")
+        self.assertEqual(len(oldest["items"]), 2)
+        self.workspace.open()

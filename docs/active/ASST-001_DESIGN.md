@@ -246,7 +246,7 @@ The accepted direction settles operator approval, transport independence, worksp
 
 ## Ordered implementation slices
 
-Each slice includes focused validation and any UI needed to use it; these are sequential implementation steps, not new backlog items. Resolve the decisions above before starting. Maintain one current greenfield schema; no legacy migration/compatibility effort.
+Each slice includes focused validation and any UI needed to use it; these are sequential implementation steps, not new backlog items. Resolve the decisions above before starting. This is a brownfield project: persisted changes require a supported, data-preserving migration path under the [project lifecycle policy](../PROJECT_LIFECYCLE.md).
 
 1. **Contracts and ownership.** Define the `assistants` application ports, closed schemas, capability manifest, policy/error taxonomy and synthetic adapter harness. Agree the AI Governance transaction port and future Intake extension boundary. Produce contract tests; no production capability is exposed.
 2. **Persistence and portable invariants.** Add connections, immutable grants, requests, submissions/receipts, qualifications and correlated audit with replay/uniqueness constraints. Register schema and retained-history validation, backup/restore invalidation and lifecycle fences. Test atomic rollback and corrupted histories.

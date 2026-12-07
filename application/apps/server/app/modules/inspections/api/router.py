@@ -37,6 +37,8 @@ class CommandRequest(Contract):
 
 class ObservationRequest(Contract):
     existingId: UUID | None = None
+    priorObservationId: UUID | None = None
+    usePriorEvidence: StrictBool = False
     itemName: str = Field(min_length=1, max_length=160)
     conditionState: Literal[
         "good", "fair", "poor", "damaged", "missing", "not_tested", "not_applicable"
@@ -118,6 +120,10 @@ class CorrectionRequest(CreateReportRequest):
     correctionReason: str = Field(min_length=1, max_length=1000)
 
 
+class AbandonCorrectionRequest(CommandRequest):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class ComparisonItemRequest(Contract):
     preObservationId: UUID | None = None
     postObservationId: UUID | None = None
@@ -177,6 +183,11 @@ class ObservationResponse(Contract):
     notes: str | None
     sortOrder: int
     files: list[EvidenceResponse]
+    priorObservationId: str | None
+    usePriorEvidence: bool
+    priorFiles: list[EvidenceResponse]
+    openIssueId: UUID | None
+    openTaskId: UUID | None
 
 
 class AreaResponse(Contract):
@@ -227,6 +238,7 @@ class ComparisonItemResponse(Contract):
     operatorNotes: str | None
     createdAt: AwareDatetime
     updatedAt: AwareDatetime
+    supersededAt: AwareDatetime | None
 
 
 class AttentionResponse(Contract):
@@ -240,7 +252,7 @@ class InspectionWorkItem(Contract):
     propertyName: str
     rentalName: str
     kind: Literal["pre_move_in", "post_move_out", "comparison"]
-    action: Literal["continue", "start", "review"]
+    action: Literal["continue", "start", "review", "correct", "await_move_out"]
     reportId: UUID | None
     date: date | None
 
@@ -255,6 +267,8 @@ class FinalizationReadinessResponse(Contract):
     moveOutMissing: bool
     timingReasonRequired: bool
     hasObservations: bool
+    walkthroughInFuture: bool
+    futureObservationIds: list[UUID]
     incompleteObservationIds: list[UUID]
     pendingParticipantIds: list[UUID]
     activeParticipantIds: list[UUID]
@@ -262,6 +276,7 @@ class FinalizationReadinessResponse(Contract):
     participantScopeChanged: bool
     conflictingFinalizedReport: bool
     draft: bool
+    leaseVoided: bool
 
 
 class ReportResponse(Contract):
@@ -270,7 +285,8 @@ class ReportResponse(Contract):
     leaseId: str
     spaceId: str
     reportKind: Literal["pre_move_in", "post_move_out"]
-    status: Literal["draft", "finalized", "superseded"]
+    status: Literal["draft", "finalized", "superseded", "abandoned"]
+    abandonedReason: str | None
     walkthroughOn: date
     conductedBy: str
     tenantPresence: Literal["present", "not_present", "declined", "not_recorded"]
@@ -311,6 +327,8 @@ class ComparisonResponse(Contract):
     postReport: ReportResponse | None
     comparisons: list[ComparisonItemResponse]
     requiresFreshReview: bool
+    reviewed: bool
+    historicalReports: list[ReportResponse]
     previousComparisons: list[ComparisonItemResponse] = Field(default_factory=list)
 
 
@@ -329,6 +347,7 @@ class EvidenceCommandResponse(EvidenceResponse):
 
 class ComparisonCommandResponse(Contract):
     comparisons: list[ComparisonItemResponse]
+    reportPair: tuple[str, str]
     revision: StrictInt = Field(ge=0)
     operationId: UUID
 
@@ -410,6 +429,8 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                         x.isCompleted,
                         x.notes,
                         str(x.existingId) if x.existingId else None,
+                        str(x.priorObservationId) if x.priorObservationId else None,
+                        x.usePriorEvidence,
                     )
                     for x in value.observations
                 ),
@@ -539,9 +560,9 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         response_model=list[TemplateResponse],
         operation_id="listConditionChecklistTemplates",
     )
-    def list_templates():
+    def list_templates(includeArchived: bool = False):
         ready(write=False)
-        return invoke(service.list_templates)
+        return invoke(lambda: service.list_templates(include_archived=includeArchived))
 
     @router.get(
         "/api/condition-observations/{observation_id}/report",
@@ -748,6 +769,19 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
             )
 
         return invoke(operation)
+
+    @router.post(
+        "/api/condition-reports/{report_id}/abandon-correction",
+        response_model=ReportCommandResponse,
+        operation_id="abandonInspectionCorrection",
+    )
+    def abandon_correction(report_id: UUID, request: AbandonCorrectionRequest):
+        ready()
+        return invoke(
+            lambda: service.abandon_correction(
+                str(report_id), reason=request.reason, **command(request)
+            )
+        )
 
     @router.get(
         "/api/leases/{lease_id}/condition-comparison",

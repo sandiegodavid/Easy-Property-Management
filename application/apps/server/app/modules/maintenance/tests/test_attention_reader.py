@@ -6,9 +6,12 @@ from uuid import UUID
 import pytest
 from sqlalchemy import event, literal, select, update
 
+from app.modules.inspections.infrastructure.sqlalchemy_models import ConditionObservationModel
 from app.modules.maintenance.infrastructure.attention_reader import SQLiteMaintenanceAttentionReader
 from app.modules.maintenance.infrastructure.sqlalchemy_models import (
     MaintenanceIssueModel,
+    MaintenanceQuoteModel,
+    MaintenanceAssignmentModel,
     MaintenanceAppointmentModel,
     MaintenanceFollowUpOperationModel,
 )
@@ -53,7 +56,10 @@ def database(tmp_path):
         PartyModel,
         TaskModel,
         TaskReminderModel,
+        ConditionObservationModel,
         MaintenanceIssueModel,
+        MaintenanceQuoteModel,
+        MaintenanceAssignmentModel,
         MaintenanceAppointmentModel,
         MaintenanceFollowUpOperationModel,
     ):

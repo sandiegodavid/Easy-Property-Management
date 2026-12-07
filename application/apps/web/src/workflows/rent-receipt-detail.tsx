@@ -1,5 +1,4 @@
-import { useState, type FormEvent } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -10,15 +9,15 @@ import { cents, MoneyFacts, rentPeriodLabel } from "./money-presentation";
 import { readResult } from "./reads";
 import { RentPrintSheet } from "./rent-print";
 
-function todayLocalIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+import { CommandLinks } from "./command";
 
-export function RentReceiptVoidImpact({ receipt }: { receipt?: Record<string, unknown> }) {
+export function RentReceiptVoidImpact({
+  receipt,
+  bankReturn = false,
+}: {
+  receipt?: Record<string, unknown>;
+  bankReturn?: boolean;
+}) {
   const { scope } = useWorkspace();
   const amounts = Array.isArray(receipt?.allocations) ? receipt.allocations.map(record) : [];
   const current = useQueries({
@@ -38,40 +37,50 @@ export function RentReceiptVoidImpact({ receipt }: { receipt?: Record<string, un
       };
     }),
   });
-  if (!receipt || !Array.isArray(receipt.allocations) || !receipt.allocations.length) return null;
+  if (!receipt) return null;
+  const heading = bankReturn ? "Effect of the bank return" : "Effect of voiding this payment";
+  const remainingCredit = Number(receipt.unappliedAmountMinor ?? 0);
   return (
-    <section
-      className="record-detail-panel rent-void-impact"
-      aria-label="Effect of voiding this payment"
-    >
-      <h3>Effect of voiding this payment</h3>
+    <section className="record-detail-panel rent-void-impact" aria-label={heading}>
+      <h3>{heading}</h3>
       <p>
         These amounts will be removed from the payments applied to rent. The original receipt stays
         in history.
       </p>
-      <ul className="rent-payment-rows">
-        {amounts.map((allocation, index) => {
-          const period = current[index];
-          return (
-            <li key={scalar(allocation.id)} className="record-title-line">
-              <strong>
-                {rentPeriodLabel({
-                  periodStartsOn: scalar(allocation.expectationPeriodStartsOn),
-                  periodEndsOn: scalar(allocation.expectationPeriodEndsOn),
-                })}
-              </strong>
-              <span>{formatUsd(cents(scalar(allocation.amountMinor)))} removed</span>
-              <span>
-                {period.data
-                  ? `Still due after voiding ${formatUsd(cents(period.data.outstandingAmountMinor + Number(allocation.amountMinor)))}`
-                  : period.isError
-                    ? "Resulting balance unavailable"
-                    : "Checking resulting balance…"}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
+      {remainingCredit > 0 && (
+        <p>{formatUsd(cents(remainingCredit))} in unapplied tenant credit will be removed.</p>
+      )}
+      {!!receipt.pairedLateFeeReceiptId && (
+        <p>
+          The linked late-fee payment remains recorded. Review that receipt separately if the bank
+          returned the combined payment.
+        </p>
+      )}
+      {amounts.length > 0 && (
+        <ul className="rent-payment-rows">
+          {amounts.map((allocation, index) => {
+            const period = current[index];
+            return (
+              <li key={scalar(allocation.id)} className="record-title-line">
+                <strong>
+                  {rentPeriodLabel({
+                    periodStartsOn: scalar(allocation.expectationPeriodStartsOn),
+                    periodEndsOn: scalar(allocation.expectationPeriodEndsOn),
+                  })}
+                </strong>
+                <span>{formatUsd(cents(scalar(allocation.amountMinor)))} removed</span>
+                <span>
+                  {period.data
+                    ? `Still due afterward ${formatUsd(cents(period.data.outstandingAmountMinor + Number(allocation.amountMinor)))}`
+                    : period.isError
+                      ? "Resulting balance unavailable"
+                      : "Checking resulting balance…"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       <div className="form-actions">
         {!!receipt.prepaidCheckId && (
           <Link
@@ -172,53 +181,6 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
   const isNsf = item.reversalKind === "nsf_returned";
   const receiptId = scalar(item.id, "");
   const unappliedMinor = Number(item.unappliedAmountMinor ?? 0);
-  const queryClient = useQueryClient();
-  const [showNsfForm, setShowNsfForm] = useState(false);
-  const [returnedOn, setReturnedOn] = useState(todayLocalIso);
-  const [nsfReason, setNsfReason] = useState("Insufficient funds (NSF)");
-  const [nsfConfirmed, setNsfConfirmed] = useState(false);
-  const [nsfSubmitting, setNsfSubmitting] = useState(false);
-  const [nsfError, setNsfError] = useState<string | null>(null);
-
-  async function handleReturnNsf(event: FormEvent) {
-    event.preventDefault();
-    if (!nsfConfirmed) {
-      setNsfError("Confirm that this payment was returned unpaid by the bank.");
-      return;
-    }
-    if (!nsfReason.trim()) {
-      setNsfError("Enter the bank return reason.");
-      return;
-    }
-    setNsfSubmitting(true);
-    setNsfError(null);
-    try {
-      const rev = readResult(
-        await api.GET("/api/leases/{lease_id}/rent-ledger", {
-          params: { path: { lease_id: leaseId } },
-        }),
-      );
-      readResult(
-        await api.POST("/api/rent-receipts/{receipt_id}/return-nsf", {
-          params: { path: { receipt_id: receiptId } },
-          body: {
-            confirmed: true,
-            returnedOn,
-            reason: nsfReason.trim(),
-            expectedRevision: rev.rentLedgerRevision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-        }),
-      );
-      setShowNsfForm(false);
-      await queryClient.invalidateQueries();
-    } catch (err) {
-      setNsfError(err instanceof Error ? err.message : "Could not record returned payment.");
-    } finally {
-      setNsfSubmitting(false);
-    }
-  }
-
   return (
     <>
       {(propertyId || leaseId) && (
@@ -267,69 +229,24 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
           }}
         />
         {!!item.notes && <p className="receipt-notes">{scalar(item.notes)}</p>}
-        {!item.voidedAt && !item.prepaidCheckId && scope.canWrite && (
-          <div className="form-actions">
-            {!showNsfForm && (
-              <button type="button" onClick={() => setShowNsfForm(true)}>
-                Record returned / NSF payment
-              </button>
-            )}
-          </div>
-        )}
-        {showNsfForm && !item.voidedAt && (
-          <form onSubmit={(e) => void handleReturnNsf(e)} className="record-detail-panel">
-            <h3>Record returned / NSF payment</h3>
-            <p>
-              Reverses this payment as returned by the bank, reopens the linked rent period balance,
-              and keeps a distinct NSF record in payment history.
-            </p>
-            {nsfError && <p role="alert">{nsfError}</p>}
-            <div className="form-grid">
-              <label>
-                Bank return date
-                <input
-                  type="date"
-                  min={scalar(item.receivedOn, "")}
-                  value={returnedOn}
-                  onChange={(e) => setReturnedOn(e.target.value)}
-                  required
-                />
-              </label>
-              <label>
-                Return reason
-                <input
-                  type="text"
-                  maxLength={1000}
-                  value={nsfReason}
-                  onChange={(e) => setNsfReason(e.target.value)}
-                  required
-                />
-              </label>
-            </div>
-            <label>
-              <input
-                type="checkbox"
-                checked={nsfConfirmed}
-                onChange={(e) => setNsfConfirmed(e.target.checked)}
-              />{" "}
-              I confirm this payment was returned unpaid (NSF / bounced)
-            </label>
-            <div className="form-actions">
-              <button type="submit" disabled={nsfSubmitting}>
-                {nsfSubmitting ? "Recording…" : "Confirm returned / NSF"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowNsfForm(false);
-                  setNsfError(null);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
+        {!item.voidedAt && item.prepaidCheckId ? (
+          <p>
+            <Link to={`/money?record=check&id=${scalar(item.prepaidCheckId)}`}>
+              Review return on the prepaid check
+            </Link>
+          </p>
+        ) : !item.voidedAt &&
+          ["check", "bank_transfer", "automatic_bank_payment"].includes(
+            scalar(item.paymentMethodKind),
+          ) ? (
+          <CommandLinks
+            keys={["finance.rent_receipt.return_nsf"]}
+            child={receiptId}
+            target={leaseId}
+            collapsible={false}
+            asButtons
+          />
+        ) : null}
         {!!item.voidedAt && (
           <p className="record-detail-note">
             <strong>
@@ -339,19 +256,25 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
             </strong>{" "}
             It no longer counts toward received rent.{" "}
             {item.voidReason ? `Reason: ${scalar(item.voidReason)}` : ""}
-            {isNsf && allocations.length > 0 && (
-              <>
-                {" "}
-                <Link to={`/money?record=expectation&id=${scalar(allocations[0].expectationId)}`}>
-                  Add NSF fee charge on reopened rent period
-                </Link>
-              </>
-            )}
           </p>
         )}
       </section>
       <section className="record-detail-section" aria-label="Applied to rent">
         <h3>Applied to rent</h3>
+        {isNsf && scope.canWrite && allocations.length > 0 && (
+          <ul aria-label="One-off charge options">
+            {allocations.map((row) => (
+              <li key={scalar(row.id)}>
+                <Link
+                  to={`/money?workflow=finance.rent_adjustment.create&target=${leaseId}&child=${scalar(row.expectationId)}&category=nsf_fee`}
+                >
+                  Review one-off charge for {formatDate(scalar(row.expectationPeriodStartsOn))} –{" "}
+                  {formatDate(scalar(row.expectationPeriodEndsOn))}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
         <p>
           {item.voidedAt
             ? "Original allocations are retained below for history; they no longer reduce the rent balance."
@@ -365,6 +288,7 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                 <tr>
                   <th scope="col">Rental period</th>
                   <th scope="col">Due date</th>
+                  <th scope="col">Applied on</th>
                   <th scope="col">{item.voidedAt ? "Originally applied" : "Amount applied"}</th>
                 </tr>
               </thead>
@@ -378,6 +302,7 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                       </Link>
                     </th>
                     <td>{formatDate(scalar(allocation.expectationDueOn))}</td>
+                    <td>{formatDate(scalar(allocation.appliedOn ?? item.receivedOn))}</td>
                     <td>
                       {typeof allocation.amountMinor === "number"
                         ? formatUsd(cents(allocation.amountMinor))
@@ -442,7 +367,8 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
           </p>
           <p>
             {formatDate(scalar(item.receivedOn))} · {formatUsd(cents(scalar(item.amountMinor)))} ·{" "}
-            {item.voidedAt ? "Voided" : "Recorded"}
+            {isNsf ? "Returned (NSF)" : item.voidedAt ? "Voided" : "Recorded"}
+            {isNsf && !!item.returnedOn && " · " + formatDate(scalar(item.returnedOn))}
           </p>
           <ul>
             {allocations.map((allocation) => (
@@ -452,9 +378,15 @@ export function RentReceiptDetail({ item }: { item: Record<string, unknown> }) {
                   periodEndsOn: scalar(allocation.expectationPeriodEndsOn),
                 })}{" "}
                 · {formatUsd(cents(scalar(allocation.amountMinor)))}
+                {allocation.appliedAsCredit === true &&
+                  !!allocation.appliedOn &&
+                  " · Credit applied " + formatDate(scalar(allocation.appliedOn))}
               </li>
             ))}
           </ul>
+          {!item.voidedAt && unappliedMinor > 0 && (
+            <p>Unapplied tenant credit: {formatUsd(cents(unappliedMinor))}</p>
+          )}
           <p>Amounts on this receipt are for rent.</p>
         </RentPrintSheet>
       </details>

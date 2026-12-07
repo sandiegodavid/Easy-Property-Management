@@ -898,6 +898,11 @@ class LateFeeService:
                 lease_ctx = tx.lease_preview_context(lease_id)
                 if lease_ctx is None:
                     raise FinanceNotFoundError("Lease was not found.")
+                if lease_ctx["status"] == "void":
+                    raise FinanceConflictError(
+                        "Late-fee waivers cannot be changed on a voided lease.",
+                        code="lease_voided",
+                    )
                 if tx.active_lease_late_fee_waiver(lease_id) is not None:
                     raise FinanceConflictError(
                         "Late fees are already waived at the lease level.",
@@ -1003,8 +1008,14 @@ class LateFeeService:
             )
 
             def mutate(context):
-                if tx.lease_status(lease_id) is None:
+                status = tx.lease_status(lease_id)
+                if status is None:
                     raise FinanceNotFoundError("Lease was not found.")
+                if status == "void":
+                    raise FinanceConflictError(
+                        "Late-fee waivers cannot be changed on a voided lease.",
+                        code="lease_voided",
+                    )
                 active = tx.active_lease_late_fee_waiver(lease_id)
                 if active is None:
                     raise FinanceConflictError(
@@ -1239,7 +1250,7 @@ class LateFeeService:
             if any(item.status == "active" for item in lease_waivers):
                 return []
             context = tx.lease_preview_context(lease_id)
-            if context is None:
+            if context is None or context["status"] == "void":
                 return []
             time_zone = context["time_zone"]
             tz = ZoneInfo(time_zone)

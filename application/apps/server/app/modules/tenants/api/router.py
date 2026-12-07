@@ -1,5 +1,6 @@
 """Typed local tenant contact API."""
 
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -117,6 +118,19 @@ class TenantResponse(Contract):
     archivedAt: AwareDatetime | None
     profile: TenantProfileResponse
     contactMethods: list[ContactMethodResponse]
+
+
+class TenantArchiveParticipation(Contract):
+    participantId: UUID
+    leaseId: UUID
+    startsOn: date
+    propertyName: str | None = None
+    rentalName: str | None = None
+    status: Literal["current", "scheduled"]
+
+
+class TenantArchiveReadinessResponse(Contract):
+    leaseParticipation: list[TenantArchiveParticipation]
 
 
 class TenantMutationResponse(TenantResponse):
@@ -249,6 +263,15 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     def recover_id(operation_id: UUID):
         ready()
         return invoke(lambda: service.recover(operation_id=str(operation_id)))
+
+    @router.get(
+        "/{party_id}/archive-readiness",
+        operation_id="get_tenant_archive_readiness",
+        response_model=TenantArchiveReadinessResponse,
+    )
+    def archive_readiness(party_id: UUID):
+        ready()
+        return invoke(lambda: service.archive_readiness(str(party_id)))
 
     @router.get("/{party_id}", operation_id="get_tenant", response_model=TenantResponse)
     def get(party_id: UUID):

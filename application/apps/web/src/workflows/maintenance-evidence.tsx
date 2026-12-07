@@ -4,10 +4,12 @@ import { api } from "@epm/contracts";
 import { record, workflows } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader } from "./command";
+import { useSaveCompletion } from "./saved-command";
 import { readResult } from "./reads";
 import { ParentBackLink } from "../shared/home-navigation";
 
 export function MaintenanceEvidenceArchive() {
+  const { completed, onSaved } = useSaveCompletion();
   const [params] = useSearchParams();
   const target = params.get("target"),
     issueId = params.get("issueId");
@@ -70,22 +72,28 @@ export function MaintenanceEvidenceArchive() {
   if (link.error) return <p role="alert">{link.error.message}</p>;
   return (
     <>
-      <ParentBackLink to={parent} />
-      {concernId ? (
-        <p>The file and its history stay available in file details.</p>
-      ) : (
-        <p>
-          Archive only this evidence association. The issue, child record, file bytes and contextual
-          reason remain retained. This does not resolve a repair or erase evidence history.
-        </p>
-      )}
-      {link.data.archivedAt && (
-        <p>
-          This association is already archived; its file and history remain retained. Reconcile the
-          original attempt rather than starting another archive command.
-        </p>
+      {!completed && (
+        <>
+          <ParentBackLink to={parent} />
+          {concernId ? (
+            <p>The file and its history stay available in file details.</p>
+          ) : (
+            <p>
+              Archive only this evidence association. The issue, child record, file bytes and
+              contextual reason remain retained. This does not resolve a repair or erase evidence
+              history.
+            </p>
+          )}
+          {link.data.archivedAt && (
+            <p>
+              This association is already archived; its file and history remain retained. Reconcile
+              the original attempt rather than starting another archive command.
+            </p>
+          )}
+        </>
       )}
       <CommandLoader
+        onSaved={onSaved}
         showParentLink={false}
         definition={workflows.find((item) => item.formKey === "file.link.archive")!}
         submitLabel={concernId ? "Remove attachment" : undefined}

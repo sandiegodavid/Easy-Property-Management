@@ -21,12 +21,15 @@ from app.modules.finance.domain.late_fee_models import (
     WaiveLateFeeCommand,
 )
 from app.modules.finance.domain.models import (
+    ApplyCreditCommand,
     FinanceError,
     FinanceValidationError,
     PrepaidCheckCommand,
     PrepaidCheckTransitionCommand,
     ReceiptAllocationCommand,
     RecordReceiptCommand,
+    RentAdjustmentCommand,
+    ReturnNsfCommand,
     SynchronizeExpectationsCommand,
     TimelinessReviewCommand,
     VoidCommand,
@@ -55,6 +58,8 @@ def finance_request(action, source_id, payload, key):
 
 
 def _payload(action, lease_id, payload, key):
+    if action in {"create_adjustment", "void_adjustment", "return_nsf", "apply_credit"}:
+        return _rent_change_payload(action, lease_id, payload, key)
     if action == "synchronize_expectations":
         command = SynchronizeExpectationsCommand(
             payload["leaseTermId"],
@@ -84,7 +89,7 @@ def _payload(action, lease_id, payload, key):
             currency_code=payload["currencyCode"],
             allocations=tuple(
                 ReceiptAllocationCommand(item["expectationId"], item["amountMinor"])
-                for item in payload["allocations"]
+                for item in payload.get("allocations") or ()
             ),
             payment_method_kind=payload["paymentMethodKind"],
             payment_method_label=payload.get("paymentMethodLabel"),
@@ -95,6 +100,7 @@ def _payload(action, lease_id, payload, key):
             notes=payload.get("notes"),
             duplicate_confirmed=payload.get("duplicateConfirmed", False),
             duplicate_reason=payload.get("duplicateReason"),
+            allow_unapplied_credit=bool(payload.get("allowUnappliedCredit", False)),
         )
         request = asdict(command)
         request["allocations"] = sorted(
@@ -266,3 +272,37 @@ def _late_fee_receipt_payload(action, lease_id, payload):
         )
         return lease_id, command.command_payload()
     raise OperatorError("Finance command form is not registered.")
+
+
+def _rent_change_payload(action, lease_id, payload, key):
+    if action == "create_adjustment":
+        command = RentAdjustmentCommand(
+            payload["adjustmentKind"],
+            payload["category"],
+            payload["amountMinor"],
+            payload["effectiveOn"],
+            payload["reason"],
+            payload.get("notes"),
+        )
+        target, request = payload["expectationId"], asdict(command)
+    elif action == "void_adjustment":
+        command = VoidCommand(payload["confirmed"], payload["voidReason"])
+        target, request = payload["adjustmentId"], asdict(command)
+    elif action == "return_nsf":
+        command = ReturnNsfCommand(payload["confirmed"], payload["returnedOn"], payload["reason"])
+        target, request = payload["receiptId"], asdict(command)
+    else:
+        command = ApplyCreditCommand(
+            lease_id,
+            key,
+            payload["appliedOn"],
+            tuple(
+                ReceiptAllocationCommand(item["expectationId"], item["amountMinor"])
+                for item in payload["allocations"]
+            ),
+        )
+        target, request = lease_id, asdict(command)
+        request["allocations"] = sorted(
+            request["allocations"], key=lambda item: (item["expectation_id"], item["amount_minor"])
+        )
+    return target, request

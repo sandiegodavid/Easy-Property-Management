@@ -36,9 +36,9 @@ export function dispatchWorkflow(key: string, target: string, child: string, bod
     case "maintenance.issue.patch": return api.PATCH("/api/maintenance-issues/{issue_id}", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["IssuePatch"] });
     case "maintenance.reporter.correct": return api.POST("/api/maintenance-issues/{issue_id}/reporter/correct", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["ReporterCorrectionInput"] });
     case "maintenance.issue.start": return api.POST("/api/maintenance-issues/{issue_id}/start", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["CommandInput"] });
-    case "maintenance.issue.resolve": return api.POST("/api/maintenance-issues/{issue_id}/resolve", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["Reason"] });
-    case "maintenance.issue.cancel": return api.POST("/api/maintenance-issues/{issue_id}/cancel", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["Reason"] });
-    case "maintenance.issue.reopen": return api.POST("/api/maintenance-issues/{issue_id}/reopen", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["Reason"] });
+    case "maintenance.issue.resolve": return api.POST("/api/maintenance-issues/{issue_id}/resolve", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["IssueTransitionReason"] });
+    case "maintenance.issue.cancel": return api.POST("/api/maintenance-issues/{issue_id}/cancel", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["IssueTransitionReason"] });
+    case "maintenance.issue.reopen": return api.POST("/api/maintenance-issues/{issue_id}/reopen", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["IssueTransitionReason"] });
     case "maintenance.issue.return_to_open": return api.POST("/api/maintenance-issues/{issue_id}/return-to-open", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["CommandInput"] });
     case "maintenance.appointment.create": return api.POST("/api/maintenance-issues/{issue_id}/appointments", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["AppointmentInput"] });
     case "maintenance.cost.create": return api.POST("/api/maintenance-issues/{issue_id}/cost-contexts", { params: { path: { issue_id: target } }, headers, body: body as components["schemas"]["CostInput"] });
@@ -52,6 +52,7 @@ export function dispatchWorkflow(key: string, target: string, child: string, bod
     case "maintenance.cost.void": return api.POST("/api/maintenance-cost-contexts/{context_id}/void", { params: { path: { context_id: child } }, headers, body: body as components["schemas"]["Reason"] });
     case "maintenance.expense.archive": return api.POST("/api/maintenance-expense-links/{link_id}/archive", { params: { path: { link_id: child } }, headers, body: body as components["schemas"]["Reason"] });
     case "maintenance.quote.withdraw": return api.POST("/api/maintenance-quotes/{quote_id}/withdraw", { params: { path: { quote_id: child } }, headers, body: body as components["schemas"]["Reason"] });
+    case "maintenance.quote.decline": return api.POST("/api/maintenance-quotes/{quote_id}/decline", { params: { path: { quote_id: child } }, headers, body: body as components["schemas"]["Reason"] });
     case "maintenance.assignment.end": return api.POST("/api/maintenance-assignments/{assignment_id}/end", { params: { path: { assignment_id: child } }, headers, body: body as components["schemas"]["Reason"] });
     case "owner_concern.create": return api.POST("/api/owner-concerns", { headers, body: body as components["schemas"]["ConcernCreateRequest"] });
     case "owner_concern.patch": return api.PATCH("/api/owner-concerns/{concern_id}", { params: { path: { concern_id: target } }, headers, body: body as components["schemas"]["ConcernPatchRequest"] });
@@ -62,6 +63,10 @@ export function dispatchWorkflow(key: string, target: string, child: string, bod
     case "owner_concern.follow_up": return api.POST("/api/owner-concerns/{concern_id}/follow-ups", { params: { path: { concern_id: target } }, headers, body: body as components["schemas"]["ConcernFollowUpRequest"] });
     case "file.upload": throw new Error("Reselect verified evidence in the owning workflow editor.");
     case "finance.rent_expectation.synchronize": return api.POST("/api/leases/{lease_id}/rent-expectations/synchronize", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["SynchronizeInput"] });
+    case "finance.rent_adjustment.create": return api.POST("/api/rent-expectations/{expectation_id}/adjustments", { params: { path: { expectation_id: child } }, headers, body: body as components["schemas"]["RentAdjustmentInput"] });
+    case "finance.rent_adjustment.void": return api.POST("/api/rent-adjustments/{adjustment_id}/void", { params: { path: { adjustment_id: child } }, headers, body: body as components["schemas"]["app__modules__finance__api__router__VoidInput"] });
+    case "finance.rent_receipt.return_nsf": return api.POST("/api/rent-receipts/{receipt_id}/return-nsf", { params: { path: { receipt_id: child } }, headers, body: body as components["schemas"]["ReturnNsfInput"] });
+    case "finance.rent_credit.apply": return api.POST("/api/leases/{lease_id}/rent-credits/apply", { params: { path: { lease_id: target } }, headers, body: body as components["schemas"]["ApplyCreditInput"] });
     case "finance.rent_expectation.void": return api.POST("/api/rent-expectations/{expectation_id}/void", { params: { path: { expectation_id: child } }, headers, body: body as components["schemas"]["app__modules__finance__api__router__VoidInput"] });
     case "finance.rent_expectation.timeliness_review": return api.POST("/api/rent-expectations/{expectation_id}/timeliness-reviews", { params: { path: { expectation_id: child } }, headers, body: body as components["schemas"]["app__modules__finance__api__router__ReviewInput"] });
     case "finance.rent_receipt.create": return api.POST("/api/rent-receipts", { headers, body: body as components["schemas"]["app__modules__finance__api__router__ReceiptInput"] });

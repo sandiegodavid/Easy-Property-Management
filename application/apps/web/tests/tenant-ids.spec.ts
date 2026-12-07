@@ -5,7 +5,7 @@ import axe from "axe-core";
 type Schema = components["schemas"];
 test.use({ extraHTTPHeaders: { Origin: "http://127.0.0.1:18744" } });
 
-test("tenant IDs are optional on profiles, masked, editable and preserved by recovery", async ({
+test("tenant IDs are masked, editable and preserved by recovery", async ({
   page,
   request,
 }, testInfo) => {
@@ -28,14 +28,12 @@ test("tenant IDs are optional on profiles, masked, editable and preserved by rec
   await page
     .getByRole("combobox", { name: "ID type (required)", exact: true })
     .selectOption("drivers_license");
-  await page
-    .getByRole("textbox", { name: "Issuing country (two-letter code) (required)", exact: true })
-    .fill("US");
+  await page.getByRole("textbox", { name: "Issuing country (required)", exact: true }).fill("US");
   await page
     .getByRole("textbox", { name: "Issuing state or region (optional)", exact: true })
     .fill("OR");
   const suffix = page.getByRole("textbox", {
-    name: "Last four letters or digits only (required)",
+    name: "Last four letters or digits (required)",
     exact: true,
   });
   await suffix.fill("A123");
@@ -92,12 +90,8 @@ test("tenant IDs are optional on profiles, masked, editable and preserved by rec
   await page.goto(detail);
   await expect(identification).toContainText("Ending in B456");
   await page.getByRole("button", { name: "Edit tenant preferences", exact: true }).click();
-  await page.getByRole("button", { name: "Remove official ID 1", exact: true }).click();
-  await page
-    .getByRole("group", { name: "Form actions", exact: true })
-    .locator('button[type="submit"]')
-    .click();
-  await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
+  const editor = page.getByRole("region", { name: "Official identification", exact: true });
+  await expect(editor.getByRole("button", { name: "Remove", exact: true })).toBeDisabled();
   const final = await request.get(`/api/tenants/${tenant.id}`);
-  expect(((await final.json()) as Schema["TenantResponse"]).profile.officialIds).toEqual([]);
+  expect(((await final.json()) as Schema["TenantResponse"]).profile.officialIds).toHaveLength(1);
 });

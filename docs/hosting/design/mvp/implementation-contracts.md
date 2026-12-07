@@ -39,12 +39,12 @@ For each persisted record, the owning slice must deliver:
   rejection, persistence after restart, consistent backup/restore and bounded indexed
   query behavior without per-operator lookups. Include code/schema/artifact pins.
 
-Before the first deployment keep the latest greenfield format/baseline only; no
-legacy-data migration or compatibility project. Once Pilot 0 contains real records,
-subsequent releases must evolve those actual stores safely, qualify upgrades from
-admitted versions and preserve accepted writes. Do not recreate a deployed Pilot 0
-store to avoid an upgrade. Update the schema dictionary/diagram and matching resource,
-model, validators and tests together; schema acceptance is part of the slice, not
+The project is brownfield. New stores initialize at the latest format/baseline;
+subsequent releases must evolve existing stores safely, qualify upgrades from
+supported versions and preserve accepted writes. Do not recreate a deployed store to
+avoid an upgrade. Follow the [project lifecycle and migration policy](../../../PROJECT_LIFECYCLE.md).
+Update the schema dictionary/diagram and matching resource, model, validators,
+migration packaging and tests together; schema acceptance is part of the slice, not
 an unspecified documentation task after completion.
 
 HOSTED-001 completion requires H01–H12 acceptance; H06 is a limited release, not

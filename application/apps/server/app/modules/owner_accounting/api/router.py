@@ -135,6 +135,8 @@ class OwnerReceiptAllocationResponse(Contract):
     id: UUID
     receiptId: UUID
     expectationId: UUID
+    appliedOn: date | None = None
+    appliedAsCredit: bool = False
     amountMinor: StrictInt = Field(gt=0)
     createdAt: AwareDatetime
     expectationDueOn: date | None

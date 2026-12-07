@@ -38,3 +38,14 @@ class SQLiteDepositFileLinkFacts:
             and connection.execute(select(model.id).where(model.id == entity_id).limit(1)).first()
             is not None
         )
+
+    def deduction_settlement_status(self, connection, deduction_id: str) -> str | None:
+        return connection.scalar(
+            select(SecurityDepositSettlementModel.status)
+            .join(
+                SecurityDepositDeductionModel,
+                SecurityDepositDeductionModel.settlement_id == SecurityDepositSettlementModel.id,
+            )
+            .where(SecurityDepositDeductionModel.id == deduction_id)
+            .limit(1)
+        )

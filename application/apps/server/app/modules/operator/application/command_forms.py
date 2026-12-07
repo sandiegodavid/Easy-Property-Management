@@ -146,12 +146,23 @@ class ReasonForm(ConfirmationForm):
     reason: str | None = Field(None, max_length=1000)
 
 
+class IssueTransitionReasonForm(ReasonForm):
+    endOpenAssignment: StrictBool | None = None
+
+
 class AppointmentForm(RevisionForm):
+    assignmentId: UUID | None = None
+    providerPartyId: UUID | None = None
     startsAtUtc: AwareDatetime | None = None
     endsAtUtc: AwareDatetime | None = None
     scheduledTimezone: str | None = Field(None, max_length=100)
     purpose: str | None = Field(None, max_length=500)
     instructions: str | None = Field(None, max_length=4000)
+    entryNoticeSentAt: AwareDatetime | None = None
+    entryNoticeMethod: (
+        Literal["email", "sms", "phone", "written", "in_person", "portal", "other"] | None
+    ) = None
+    entryNoticeNotes: str | None = Field(None, max_length=1000)
 
 
 class AppointmentEditForm(AppointmentForm):
@@ -287,12 +298,20 @@ class LeaseRevisionForm(Contract):
     expectedRevision: StrictInt | None = Field(None, ge=0)
 
 
+class LeaseRecurringChargeForm(Contract):
+    chargeKind: Literal["pet_rent", "parking", "storage", "utility", "other"] | None = None
+    label: str | None = Field(None, max_length=100)
+    amountMinor: StrictInt | str | None = None
+    prorate: StrictBool | None = None
+
+
 class LeaseTermForm(SignedTermClauses, Contract):
     baseRentMinor: StrictInt | None = Field(None, gt=0)
     currencyCode: str | None = Field(None, min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
     paymentFrequency: Literal["monthly", "weekly"] | None = None
     paymentDueDay: StrictInt | None = Field(None, ge=1, le=31)
     agreedSecurityDepositMinor: StrictInt | None = Field(None, ge=0)
+    recurringCharges: list[LeaseRecurringChargeForm] | None = Field(None, max_length=20)
 
 
 class LeaseOperatingNoteForm(LeaseRevisionForm):
@@ -482,6 +501,44 @@ class ReceiptAllocationForm(Contract):
     amountMinor: ReceiptDraftAmount | None = None
 
 
+class RentAdjustmentForm(FinanceRevisionForm):
+    expectationId: UUID | None = None
+    adjustmentKind: Literal["credit", "charge"] | None = None
+    category: (
+        Literal[
+            "concession",
+            "repair_credit",
+            "habitability_credit",
+            "utility_pass_through",
+            "nsf_fee",
+            "other",
+        ]
+        | None
+    ) = None
+    amountMinor: ReceiptDraftAmount | None = None
+    effectiveOn: date | None = None
+    reason: str | None = Field(None, max_length=500)
+    notes: str | None = Field(None, max_length=2000)
+
+
+class VoidRentAdjustmentForm(FinanceRevisionForm):
+    adjustmentId: UUID | None = None
+    confirmed: StrictBool | None = None
+    voidReason: str | None = Field(None, max_length=1000)
+
+
+class ReturnNsfForm(FinanceRevisionForm):
+    receiptId: UUID | None = None
+    confirmed: StrictBool | None = None
+    returnedOn: date | None = None
+    reason: str | None = Field(None, max_length=1000)
+
+
+class ApplyRentCreditForm(FinanceRevisionForm):
+    appliedOn: date | None = None
+    allocations: list[ReceiptAllocationForm] = Field(default_factory=list, max_length=100)
+
+
 class RentReceiptCreateForm(FinanceRevisionForm):
     receivedOn: date | None = None
     amountMinor: ReceiptDraftAmount | None = None
@@ -503,6 +560,7 @@ class RentReceiptCreateForm(FinanceRevisionForm):
     notes: str | None = Field(None, max_length=4000)
     duplicateConfirmed: StrictBool | None = None
     duplicateReason: str | None = Field(None, max_length=1000)
+    allowUnappliedCredit: StrictBool | None = None
 
     @field_validator("maskedReference", mode="before")
     @classmethod
@@ -720,10 +778,10 @@ COMMAND_SCHEMAS = {
     "communication.correct": CommunicationCorrectionForm,
     "maintenance.issue.patch": IssuePatchForm,
     "maintenance.reporter.correct": ReporterCorrectionForm,
-    "maintenance.issue.start": ReasonForm,
-    "maintenance.issue.return_to_open": ReasonForm,
-    "maintenance.issue.resolve": ReasonForm,
-    "maintenance.issue.cancel": ReasonForm,
+    "maintenance.issue.start": RevisionForm,
+    "maintenance.issue.return_to_open": RevisionForm,
+    "maintenance.issue.resolve": IssueTransitionReasonForm,
+    "maintenance.issue.cancel": IssueTransitionReasonForm,
     "maintenance.issue.reopen": ReasonForm,
     "maintenance.appointment.create": AppointmentForm,
     "maintenance.appointment.update": AppointmentEditForm,
@@ -734,6 +792,7 @@ COMMAND_SCHEMAS = {
     "maintenance.expense.archive": ChildReasonForm,
     "maintenance.quote.create": QuoteForm,
     "maintenance.quote.withdraw": ChildReasonForm,
+    "maintenance.quote.decline": ChildReasonForm,
     "maintenance.assignment.create": AssignmentForm,
     "maintenance.assignment.end": ChildReasonForm,
     "maintenance.follow_up.create": IssueFollowUpForm,
@@ -770,6 +829,10 @@ COMMAND_SCHEMAS = {
     "finance.rent_expectation.synchronize": ExpectationSynchronizeForm,
     "finance.rent_expectation.void": ExpectationVoidForm,
     "finance.rent_expectation.timeliness_review": TimelinessReviewForm,
+    "finance.rent_adjustment.create": RentAdjustmentForm,
+    "finance.rent_adjustment.void": VoidRentAdjustmentForm,
+    "finance.rent_receipt.return_nsf": ReturnNsfForm,
+    "finance.rent_credit.apply": ApplyRentCreditForm,
     "finance.rent_receipt.create": RentReceiptCreateForm,
     "finance.rent_receipt.void": ReceiptVoidForm,
     "finance.prepaid_check.create": PrepaidCheckCreateForm,

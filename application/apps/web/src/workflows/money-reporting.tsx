@@ -706,7 +706,7 @@ export function MoneyReporting() {
                       to={metricTarget("recordedDepositObligation")}
                       state={metricNavigation("recordedDepositObligation")}
                     >
-                      View deposit accounts
+                      View security deposits
                     </Link>
                     <ul>
                       <li>
@@ -839,14 +839,14 @@ export function MoneyReporting() {
       {accounts.data && metric === "recordedDepositObligation" && (
         <>
           <p>
-            {accounts.data.matchingTotal} deposit accounts ·{" "}
+            {accounts.data.matchingTotal} security deposits ·{" "}
             {
               {
-                all: "All accounts",
+                all: "All deposits",
                 held: "Funds held",
                 refund_due: "Approved refunds awaiting payment",
                 negative: "Negative balances",
-                unresolved: "Unresolved accounts",
+                unresolved: "Unresolved deposits",
               }[accountView]
             }{" "}
             · Current balances across all recorded dates
@@ -861,7 +861,7 @@ export function MoneyReporting() {
                     id={`report-account-${item.accountId}`}
                     data-restore-record-focus
                   >
-                    {item.rentalName || item.propertyName || "Deposit account"}
+                    {item.rentalName || item.propertyName || "Security deposit"}
                   </Link>
                 </h4>
                 {item.propertyName && item.propertyName !== item.rentalName && (
@@ -914,7 +914,7 @@ export function MoneyReporting() {
         (record(result.data).items as unknown[]).length === 0 && (
           <p>
             {accounts.data
-              ? "No deposit accounts match this scope."
+              ? "No security deposits match this scope."
               : sources.data
                 ? "No source records contribute to this metric for the selected filters."
                 : "No properties match these filters."}

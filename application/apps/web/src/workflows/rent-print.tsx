@@ -94,7 +94,7 @@ export function LeaseRentStatement({
           <p>{[property, rental].filter(Boolean).join(" · ")}</p>
           <p>
             Rent due {formatDate(range.dueFrom)} through {formatDate(range.dueTo)}. Balances reflect
-            payments recorded as of printing. Late fees and deposits are separate.
+            current adjustments and payments as of printing. Late fees and deposits are separate.
           </p>
           <table className="receipt-allocation-table">
             <thead>
@@ -112,16 +112,46 @@ export function LeaseRentStatement({
                   <th scope="row">{rentPeriodLabel(period)}</th>
                   <td>{formatDate(period.dueOn)}</td>
                   <td>
-                    {formatUsd(cents(period.expectedAmountMinor))}
+                    {period.chargeBreakdown?.length ? (
+                      period.chargeBreakdown.map((line, index) => (
+                        <div key={index}>
+                          {line.label} {formatUsd(cents(line.billedAmountMinor))}
+                        </div>
+                      ))
+                    ) : (
+                      <div>Original rent {formatUsd(cents(period.expectedAmountMinor))}</div>
+                    )}
+                    {period.adjustments?.map((adjustment) => (
+                      <div key={adjustment.id}>
+                        {adjustment.adjustmentKind === "credit" ? "Credit" : "Charge"}{" "}
+                        {formatUsd(cents(adjustment.amountMinor))} ·{" "}
+                        {formatDate(adjustment.effectiveOn)}
+                        {adjustment.voidedAt && " · Voided"}
+                      </div>
+                    ))}
+                    <strong>
+                      Net rent{" "}
+                      {formatUsd(
+                        cents(period.netExpectedAmountMinor ?? period.expectedAmountMinor),
+                      )}
+                    </strong>
                     {period.voidedAt && " · Voided"}
                   </td>
                   <td>
                     {period.allocationSummaries.map((entry) => (
                       <div key={entry.allocationId}>
-                        {formatDate(entry.receivedOn)} · {formatUsd(cents(entry.amountMinor))}
-                        {entry.receiptLifecycleStatus === "voided" && " · Voided"}
+                        Received {formatDate(entry.receivedOn)} ·{" "}
+                        {formatUsd(cents(entry.amountMinor))}
+                        {entry.appliedAsCredit &&
+                          entry.appliedOn &&
+                          " · Credit applied " + formatDate(entry.appliedOn)}
+                        {entry.reversalKind === "nsf_returned"
+                          ? " · Returned (NSF)" +
+                            (entry.returnedOn ? " " + formatDate(entry.returnedOn) : "")
+                          : entry.receiptLifecycleStatus === "voided" && " · Voided"}
                       </div>
                     ))}
+                    <strong>Active payments {formatUsd(cents(period.receivedAmountMinor))}</strong>
                   </td>
                   <td>
                     {period.voidedAt ? "Voided" : formatUsd(cents(period.outstandingAmountMinor))}

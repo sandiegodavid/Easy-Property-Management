@@ -125,8 +125,6 @@ opens the corresponding summary with filters preserved.
 Four focused Chromium tests passed on the packaged app. The parity test
 compared the Finance endpoint, filters, and total for both entry points on
 all three tiles, and verified that period changes retain the selection.
-Frontend lint, formatting, and type checks passed.
-
-The [Reports layout checkpoint](MONEY_REPORTS_LAYOUT_REMEDIATION.md) records the consolidated filter panel, summary cards, and property comparison.
-
-The [Reports improvement checkpoint](MONEY_REPORTS_IMPROVEMENT_CHECKPOINT.md) records scope and navigation corrections, deposit account views, and current balance totals for the existing reports.
+Frontend lint, formatting, and type checks passed. Subsequent report
+refinements consolidated the filter panel, summary cards, property comparison,
+deposit account views, and current balance totals (see [Finance guide](../modules/finance.md#summary-reads-and-query-boundaries)).
