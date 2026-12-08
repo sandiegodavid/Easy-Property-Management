@@ -12,6 +12,7 @@ RUN python -m pip --python /opt/epm/venv/bin/python check
 
 FROM docker.io/library/python@sha256:1faf2343e747208b2a36e5f2b5ff908ec3b2d0078a6a7bfe73b535698fe83909
 COPY --from=installed /opt/epm/venv /opt/epm/venv
+RUN chmod -R a+rX /opt/epm/venv/lib/database && if [ -f /opt/epm/venv/lib/alembic.ini ]; then chmod a+r /opt/epm/venv/lib/alembic.ini; fi
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_INDEX=1
 WORKDIR /opt/epm
 USER 65532:65532

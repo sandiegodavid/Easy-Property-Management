@@ -827,6 +827,37 @@ class HostedWorkspaceRecoveryService:
                     )
                     if new_state == "overdue":
                         alert_kind = "backup_overdue"
+                elif (
+                    bs["protection_state"] not in {"healthy", "unchanged"}
+                    or bs["last_error_code"] is not None
+                    or bs["dirty_since"] is not None
+                ):
+                    # Live state verified identical to the protected point:
+                    # clear any degraded state latched by an earlier
+                    # unreadable/dirty reconcile instead of leaving the
+                    # operator stuck at unknown/unavailable until the next
+                    # scheduled capture.
+                    conn.execute(
+                        text(
+                            "UPDATE backup_state SET protection_state = 'healthy', "
+                            "dirty_since = NULL, last_checked_at = :now, "
+                            "last_error_code = NULL, revision = revision + 1 "
+                            "WHERE id = 1"
+                        ),
+                        {"now": now},
+                    )
+                    self._record_audit(
+                        conn,
+                        operation_id=None,
+                        actor_ref="service:operator_backup",
+                        action="startup_reconcile_recovered",
+                        now=now,
+                        facts={
+                            "business_revision": live.business_revision,
+                            "files_generation": live.files_generation,
+                            "protection_state": "healthy",
+                        },
+                    )
 
         snap = self.read_protection_status()
         if alert_kind is not None:

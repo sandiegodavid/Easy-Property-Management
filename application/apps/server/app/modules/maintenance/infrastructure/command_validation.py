@@ -121,7 +121,7 @@ def validate_command_receipts(connection) -> None:
                     raise ValueError("orphan command audit")
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise MigrationSchemaError(
-            "Maintenance command receipts or audit evidence are incompatible."
+            f"Maintenance command receipts or audit evidence are incompatible: {error}"
         ) from error
 
 

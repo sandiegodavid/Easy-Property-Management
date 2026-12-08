@@ -68,7 +68,9 @@ def validate_commands(connection):
     try:
         _validate_history(connection)
     except (ValueError, TypeError, KeyError, AttributeError, OwnerConcernError) as error:
-        raise MigrationSchemaError("Owner concern command history is incompatible.") from error
+        raise MigrationSchemaError(
+            f"Owner concern command history is incompatible: {error}"
+        ) from error
 
 
 def _validate_history(connection):

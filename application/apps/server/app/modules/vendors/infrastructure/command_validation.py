@@ -52,7 +52,9 @@ def validate_commands(connection):
         )
         _data(connection)
     except (ValueError, KeyError, TypeError, ProviderError) as error:
-        raise MigrationSchemaError("Provider command history is incompatible.") from error
+        raise MigrationSchemaError(
+            f"Provider command history is incompatible: {error}"
+        ) from error
 
 
 def _schema(

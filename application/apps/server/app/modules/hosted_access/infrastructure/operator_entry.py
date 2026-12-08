@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from time import time_ns
+import traceback
 from typing import Annotated, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -555,6 +556,9 @@ def main():
             ):
                 run_identity_tls(app, configuration.listen_address, args)
     except Exception:
+        # The exit message stays generic, but the container log must carry the
+        # real failure or every startup defect becomes a bisect exercise.
+        traceback.print_exc()
         parser.exit(3, "The protected Operator authentication candidate is unavailable.\n")
 
 

@@ -23,7 +23,9 @@ def validate_owner_commands(connection):
     try:
         _validate(connection)
     except (FinanceError, ValueError, TypeError, KeyError, AttributeError) as error:
-        raise MigrationSchemaError("Owner report command history is invalid.") from error
+        raise MigrationSchemaError(
+            f"Owner report command history is invalid: {error}"
+        ) from error
 
 
 def _validate(connection):

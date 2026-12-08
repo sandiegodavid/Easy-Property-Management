@@ -75,7 +75,7 @@ def validate_lease_commands(connection, source_operations: SourceTimelineOperati
         _history(connection, source_operations)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise MigrationSchemaError(
-            "LEASE-001 command schema or retained history is invalid."
+            f"LEASE-001 command schema or retained history is invalid: {error}"
         ) from error
 
 

@@ -41,7 +41,11 @@ where = ["apps/server"]
 # source maps, environment files, or arbitrary contents of the build directory.
 [tool.setuptools.package-data]
 app = ["central_build/dist/index.html", "central_build/dist/assets/*.js", "central_build/dist/assets/*.css",
+       "central_build/dist/assets/*.svg", "central_build/dist/assets/*.png", "central_build/dist/assets/*.jpg",
+       "central_build/dist/assets/*.webp", "central_build/dist/assets/*.ico", "central_build/dist/assets/*.woff2",
        "admin_build/dist/index.html", "admin_build/dist/assets/*.js", "admin_build/dist/assets/*.css",
+       "admin_build/dist/assets/*.svg", "admin_build/dist/assets/*.png", "admin_build/dist/assets/*.jpg",
+       "admin_build/dist/assets/*.webp", "admin_build/dist/assets/*.ico", "admin_build/dist/assets/*.woff2",
        "web_build/index.html", "web_build/assets/*.js", "web_build/assets/*.css",
        "web_build/assets/*.svg", "web_build/assets/*.png", "web_build/assets/*.jpg",
        "web_build/assets/*.webp", "web_build/assets/*.ico", "web_build/assets/*.woff2"]

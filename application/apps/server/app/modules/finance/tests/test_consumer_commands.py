@@ -19,6 +19,7 @@ from app.modules.finance.domain.deposit_models import (
     CreditCommand,
     DeductionCommand,
     DepositAccountCreateCommand,
+    DepositReceiptCommand,
     SettlementCreateCommand,
 )
 from app.modules.finance.domain.expense_models import ExpensePatchCommand, RefundCreateCommand
@@ -357,6 +358,132 @@ class DepositCommandTests(unittest.TestCase):
         self.assertEqual(self.deposits.settlement(self.settlement["id"])["credits"], [])
         self.assertEqual(self.deposits.revision(self.account["id"]), 2)
         validate_latest_schema(self.workspace.paths.database)
+
+
+class DepositCarryOverValidationTests(unittest.TestCase):
+    """Regression: a deposit carry-over must survive workspace validation."""
+
+    def setUp(self):
+        finance.FinanceWorkflowTests.setUp(self)
+
+    def test_carry_over_deposit_history_survives_workspace_validation(self):
+        # Regression from Dec 8, 2026: command_validation._history never
+        # loaded security_deposit_transfer audit events, so
+        # validate_finance_commands counted the carry-over's correlated
+        # business audit as missing and any workspace containing a
+        # carry-over failed validation at open. Server startup, backup
+        # export, and restore all run that validation, so the workspace
+        # became unusable after its first restart following a carry-over.
+        account = self.deposits.create_account(
+            self.lease["id"],
+            DepositAccountCreateCommand(self.lease["terms"][0]["id"]),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        agreed_minor = self.lease["terms"][0]["agreedSecurityDepositMinor"]
+        amount_minor = agreed_minor or 100_000
+        amount = f"{amount_minor / 100:.2f}"
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        self.deposits.record_receipt(
+            account["id"],
+            DepositReceiptCommand(
+                idempotency_key=str(uuid4()),
+                received_on=yesterday,
+                amount=amount,
+                currency_code="USD",
+                received_by_kind="local_operator",
+                **(
+                    {
+                        "overage_confirmed": True,
+                        "overage_reason": "Initial deposit recorded.",
+                    }
+                    if agreed_minor == 0
+                    else {}
+                ),
+            ),
+            expected_revision=self.deposits.revision(account["id"]),
+        )
+
+        database = self.workspace.paths.database
+        recorder = AuditRecorder(SQLiteAuditRepository(database))
+        portfolio = finance.PortfolioService(
+            finance.SQLitePortfolioUnitOfWork(database, recorder),
+            time_zone_resolver=finance.BundledAddressTimeZoneResolver(),
+        )
+        leases = finance.LeaseService(
+            finance.SQLiteLeaseUnitOfWork(
+                database,
+                recorder,
+                finance.SQLiteTenantProfileAvailability(),
+                finance.SQLitePortfolioLeaseOperations(database),
+                finance.SQLiteInspectionContextReader(),
+            )
+        )
+        # The successor lease needs a signed lease on a space whose
+        # occupancy timeline is free: executing a second lease on the
+        # fixture space conflicts with the fixture lease's occupancy,
+        # and a draft cannot hold a deposit account. A second property
+        # provides a clean space; carry_over_deposit itself does not
+        # require the two leases to share a space.
+        second_property = finance.inventory_command(
+            portfolio,
+            "create_property",
+            finance.PropertyCreateCommand(
+                "Rent home 2",
+                "2 Main Street",
+                "Portland",
+                "US",
+                "single_family_home",
+                (finance.OwnershipInput("local_operator"),),
+                region="OR",
+            ),
+        )
+        space_id = portfolio.get_property(second_property.id)["spaces"][0]["id"]
+        start = date.today() + timedelta(days=30)
+        successor = finance.lease_command(
+            leases,
+            "create",
+            finance.LeaseCreateCommand(
+                space_id,
+                "residential",
+                start,
+                start + timedelta(days=90),
+                start,
+                finance.TermCommand(100_000, "USD", "monthly", 1, 0, {}),
+                (
+                    finance.ParticipantCommand(
+                        self.lease["participants"][0]["tenantPartyId"],
+                        "primary_tenant",
+                    ),
+                ),
+            ),
+        )
+        successor = finance.lease_command(
+            leases,
+            "execute",
+            successor["id"],
+            executed_on=date.today(),
+            confirmed=True,
+            expected_revision=portfolio.get_space_status(space_id)["revision"],
+            idempotency_key=str(uuid4()),
+        )
+
+        transfer = self.deposits.carry_over_deposit(
+            successor["id"],
+            from_lease_id=self.lease["id"],
+            amount_minor=amount_minor,
+            transferred_on=yesterday,
+            confirmed=True,
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(transfer["amount"], amount)
+        self.assertEqual(transfer["fromLeaseId"], self.lease["id"])
+        self.assertEqual(transfer["toLeaseId"], successor["id"])
+        # The assertion that failed before the fix: full workspace
+        # validation (the same gate the server runs at startup) must
+        # accept a history that contains a deposit carry-over.
+        validate_latest_schema(database)
 
 
 class PrepaidCommandTests(unittest.TestCase):

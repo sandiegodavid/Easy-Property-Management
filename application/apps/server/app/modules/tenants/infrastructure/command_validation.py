@@ -35,7 +35,9 @@ def validate_commands(connection):
         )
         _data(connection)
     except (ValueError, KeyError, TypeError, TenantError) as error:
-        raise MigrationSchemaError("Tenant command history is incompatible.") from error
+        raise MigrationSchemaError(
+            f"Tenant command history is incompatible: {error}"
+        ) from error
 
 
 def _data(connection):

@@ -54,7 +54,7 @@ def validate_inventory_commands(connection):
         _history(connection)
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         raise MigrationSchemaError(
-            "Portfolio inventory command schema or history is invalid."
+            f"Portfolio inventory command schema or history is invalid: {error}"
         ) from error
 
 
@@ -263,7 +263,20 @@ def _history(connection):
         ):
             raise ValueError("Inventory effect chain differs.")
         events = business.get(receipt["correlation_id"], [])
-        if receipt["effective"] and not BUSINESS_EVENTS[action].issubset(
+        expected_events = BUSINESS_EVENTS[action]
+        if action == "replace_ownerships":
+            # Scheduled reschedule/cancel edits write only property_ownership
+            # events; the property-level ownership_changed event belongs to
+            # direct replacements. Expect the branch that wrote the receipt.
+            schedule_action = request["payload"].get("scheduleAction")
+            if schedule_action == "reschedule":
+                expected_events = {
+                    ("property_ownership", "created"),
+                    ("property_ownership", "updated"),
+                }
+            elif schedule_action == "cancel":
+                expected_events = {("property_ownership", "updated")}
+        if receipt["effective"] and not expected_events.issubset(
             {(item["entity_type"], item["action"]) for item in events}
         ):
             raise ValueError("Correlated inventory workflow audit is missing.")

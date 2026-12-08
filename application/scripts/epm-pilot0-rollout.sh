@@ -361,7 +361,10 @@ package_and_upload_contexts() {
   say "Building frontend bundles (operator, admin, central) and packaging AMD64 contexts..."
   (
     cd "$application"
-    npm run build && npm run build:admin && npm run build:central
+    # Frontend bundles must be world-readable in the images (served by an
+    # unprivileged runtime user); the wizard's umask 077 would make every
+    # file Vite writes owner-only, so build under 022.
+    (umask 022; npm run build && npm run build:admin && npm run build:central)
     rm -rf "$BUILD_DIR"
     mkdir -p "$BUILD_DIR"
     PYTHONPATH="apps/server:." "$python_path" scripts/hosted_package.py \
@@ -718,13 +721,21 @@ ready_check = (
     "print(r.status, body)"
 )
 for ctr in rolled:
-    proc = subprocess.run(
-        ["docker", "exec", ctr, "/opt/epm/venv/bin/python", "-B", "-c", ready_check],
-        capture_output=True, text=True, check=False,
-    )
-    if proc.returncode != 0:
-        raise SystemExit(f"Readiness check failed for {ctr}:\n{proc.stdout}\n{proc.stderr}")
-    print(f"  {ctr} /health/ready -> {proc.stdout.strip()}")
+    # /health/live (the Docker HEALTHCHECK) answers as soon as the health
+    # server is up, but workspace lifespan validation finishes later; a
+    # single readiness attempt races it and can 503 on a healthy start.
+    ready_deadline = time.monotonic() + 90.0
+    while True:
+        proc = subprocess.run(
+            ["docker", "exec", ctr, "/opt/epm/venv/bin/python", "-B", "-c", ready_check],
+            capture_output=True, text=True, check=False,
+        )
+        if proc.returncode == 0:
+            print(f"  {ctr} /health/ready -> {proc.stdout.strip()}")
+            break
+        if time.monotonic() >= ready_deadline:
+            raise SystemExit(f"Readiness check failed for {ctr}:\n{proc.stdout}\n{proc.stderr}")
+        time.sleep(3)
 
 print(subprocess.check_output(["docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"], text=True))
 PY
@@ -849,7 +860,17 @@ ready_check = (
     "assert r.status == 200 and json.loads(body).get('status') == 'ready', (r.status, body); "
     "print(r.status, body)"
 )
-subprocess.run(["docker", "exec", ctr_name, "/opt/epm/venv/bin/python", "-B", "-c", ready_check], check=True)
+ready_deadline = time.monotonic() + 90.0
+while True:
+    proc = subprocess.run(
+        ["docker", "exec", ctr_name, "/opt/epm/venv/bin/python", "-B", "-c", ready_check],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode == 0:
+        break
+    if time.monotonic() >= ready_deadline:
+        raise SystemExit(f"Readiness check failed for {ctr_name}:\n{proc.stdout}\n{proc.stderr}")
+    time.sleep(3)
 
 conn = sqlite3.connect("/srv/epm/data/host/h0312-identity/admin.sqlite")
 try:

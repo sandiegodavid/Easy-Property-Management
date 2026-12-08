@@ -121,6 +121,12 @@ function SidebarNavigation({
       if (!root || !measure || root.clientHeight === 0) return;
       const heights = Array.from(measure.children, (child) => child.getBoundingClientRect().height);
       const moreHeight = heights.pop() ?? 0;
+      // The container height must reflect the space available in the sidebar,
+      // not the height of the items currently rendered. A measurement taken
+      // when the container has collapsed to about one row is measuring its
+      // own rendered output; acting on it collapses the layout to zero and
+      // it can never recover, so ignore it.
+      if (moreHeight > 0 && root.clientHeight < moreHeight * 1.5) return;
       const gap = parseFloat(getComputedStyle(measure).rowGap) || 0;
       const fullHeight =
         heights.reduce((sum, height) => sum + height, 0) + Math.max(0, heights.length - 1) * gap;
@@ -137,7 +143,9 @@ function SidebarNavigation({
           used = next;
           count += 1;
         }
-        overflowHeight = Math.max(0, root.clientHeight - used - moreHeight);
+        // Never give the More menu a zero height when it holds destinations:
+        // it must always show at least one row (it scrolls beyond that).
+        overflowHeight = Math.max(moreHeight, root.clientHeight - used - moreHeight);
       }
       setLayout((previous) =>
         previous.count === count && previous.overflowHeight === overflowHeight

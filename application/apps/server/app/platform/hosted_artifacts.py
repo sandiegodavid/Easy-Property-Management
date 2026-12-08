@@ -183,7 +183,7 @@ def _package_path(path, relative, component):
         asset = (
             len(path.parts) == IDENTITY_ASSET_DEPTH
             and path.parts[1:3] == ("dist", "assets")
-            and path.suffix in {".js", ".css"}
+            and path.suffix in PUBLIC_SUFFIXES
         )
         if component != "admin" or not (index or asset):
             raise ArtifactInvalid()

@@ -1340,7 +1340,7 @@ aside {
   padding-bottom: 0.25rem;
 }
 .wide-nav {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }

@@ -349,6 +349,10 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       await expect(page.getByLabel(/Display name/i).first()).toHaveValue(tenantName);
 
       // 3.3 Submit valid tenant and verify persistence across reload.
+      // The create form requires at least one official ID (type + last
+      // four); the resumed draft's default row has only the country.
+      await page.getByLabel(/ID type/i).first().selectOption({ label: "Passport" });
+      await page.getByLabel(/Last four/i).first().fill("1234");
       const createResponsePromise = page.waitForResponse(
         (resp) => resp.url().includes("/api/tenants") && resp.request().method() === "POST",
         { timeout: 15_000 },
@@ -725,7 +729,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
           resp.request().method() === "POST",
         { timeout: 15_000 },
       );
-      await finishForm.getByRole("button", { name: "Save finish appointment" }).click();
+      await finishForm.getByRole("button", { name: "Finish appointment", exact: true }).click();
       const finishResponse = await finishResponsePromise;
       expect(
         finishResponse.status(),

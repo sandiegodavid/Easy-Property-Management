@@ -560,6 +560,7 @@ def create_app(  # noqa: C901, PLR0915
             if (hosted is not None or operator_identity_inputs is not None) and not runtime.ready:
                 raise HostedConfigurationError(
                     "Hosted workspace could not acquire its validated single-writer runtime."
+                    f" Reason: {runtime.reason_code}. Error: {runtime.error}"
                 )
             if runtime.ready and hosted is None and operator_identity_inputs is None:
                 ai_generation.recover_interrupted()

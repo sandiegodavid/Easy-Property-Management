@@ -77,7 +77,9 @@ def validate_file_commands(connection):
         try:
             _validate_receipt(connection, FileCommandReceipt(**row))
         except (ValueError, TypeError, KeyError, FileError) as error:
-            raise MigrationSchemaError("A retained Files command is invalid.") from error
+            raise MigrationSchemaError(
+                f"A retained Files command is invalid: {error}"
+            ) from error
 
 
 def _validate_receipt(connection, receipt):
