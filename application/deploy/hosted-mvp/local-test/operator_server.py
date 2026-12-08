@@ -71,6 +71,14 @@ APPLICATION_DIR = Path(os.environ.get("EPM_APPLICATION_DIR", "/opt/epm/app"))
 DATA_DIR = Path(os.environ.get("EPM_DATA_DIR", "/data"))
 WEB_BUILD_DIR = APPLICATION_DIR / "apps/web/dist"
 POLICY_ID = "05038762-822b-5aa1-8906-99c94decabbc"
+DEFAULT_FEEDBACK_FORM_URL = (
+    "https://docs.google.com/forms/d/e/"
+    "1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform"
+)
+DEFAULT_INVITE_REQUEST_URL = (
+    "https://docs.google.com/forms/d/e/"
+    "1FAIpQLSdKg9XECNhhZuizlHPJbwTA2b0KET_vvnYjLecSX4pYDCQKvg/viewform"
+)
 
 
 def _digest(value: str) -> str:
@@ -79,11 +87,20 @@ def _digest(value: str) -> str:
 
 def _ensure_seeded_workspace(workspace_root: Path, config_path: Path) -> None:
     workspace_root.mkdir(parents=True, exist_ok=True)
-    if not config_path.exists():
-        config_path.write_text(
-            json.dumps({"localWorkspacePath": str(workspace_root)}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    if config_path.exists():
+        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    else:
+        cfg = {"localWorkspacePath": str(workspace_root)}
+    updated = not config_path.exists()
+    for key, default_val in (
+        ("feedbackFormUrl", DEFAULT_FEEDBACK_FORM_URL),
+        ("inviteRequestUrl", DEFAULT_INVITE_REQUEST_URL),
+    ):
+        if key not in cfg:
+            cfg[key] = default_val
+            updated = True
+    if updated:
+        config_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         os.chmod(config_path, 0o600)
 
     marker = workspace_root / ".local-seeded"

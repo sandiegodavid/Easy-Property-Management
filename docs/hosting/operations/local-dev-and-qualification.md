@@ -9,11 +9,15 @@ Mac Docker Desktop (emulated AMD64), native ARM64 Lima, and native AMD64 GCP (`e
 Run from `application/`:
 
 ```bash
-# Frontend lint, format, typecheck & Playwright Pilot 0 component suites
+# Frontend lint, format, typecheck & Playwright Pilot 0 component/recovery suites
 npm run lint && npm run format:check && npm run typecheck
 npx playwright test --config playwright.components.config.ts \
   admin-identity.spec.ts central-identity.spec.ts managed-security.spec.ts \
-  recovery.spec.ts hosted-recovery.spec.ts hosted-settings.spec.ts admin-lite.spec.ts
+  hosted-session.spec.ts hosted-recovery.spec.ts hosted-settings.spec.ts admin-lite.spec.ts
+npm run test:recovery
+# Optional hosted/smoke suites against a running target:
+# npm run test:hosted
+# npm run test:smoke
 
 # Core hosted Python proofs & contracts
 PYTHONPATH=apps/server .venv/bin/pytest \
@@ -52,11 +56,16 @@ docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml down
 For local browser and API testing of the real compiled Admin-lite and Operator UIs without Caddy, Cloudflare Tunnel, Firebase, `epm-backup-proxy`, `epm-egress-proxy`, or `epm-host-guardian`, see [deploy/hosted-mvp/local-test/README.md](../../../application/deploy/hosted-mvp/local-test/README.md):
 
 ```bash
-# From application/ (rebuild frontend bundles first if UI changed)
+# From application/ — rebuild frontend bundles first if UI changed:
+npm run build && npm run build:admin
 docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build
+# Start only Operator or Admin:
+# docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build operator
 # Admin UI:    http://localhost:18801
 # Operator UI: http://localhost:18802
 docker compose -f deploy/hosted-mvp/local-test/compose.yaml down
+# Wipe synthetic SQLite volumes to re-seed cleanly after schema changes:
+# docker compose -f deploy/hosted-mvp/local-test/compose.yaml down -v
 ```
 
 ---

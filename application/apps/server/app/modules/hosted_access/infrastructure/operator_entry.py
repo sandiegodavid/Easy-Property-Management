@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from ipaddress import IPv4Address
+import json
 import os
 from pathlib import Path
 from time import time_ns
@@ -182,9 +183,14 @@ def _read_physical_headroom(workspace: Path, control: Path, scratch: Path) -> Ph
     )
 
 
+ALLOWED_WORKSPACE_CONFIG_KEYS = frozenset(
+    {"localWorkspacePath", "feedbackFormUrl", "inviteRequestUrl"}
+)
+
+
 def protected_workspace(configuration: OperatorDeployment) -> Path:
     business = unique_json(read_private(configuration.workspace_configuration))
-    if set(business) != {"localWorkspacePath"}:
+    if "localWorkspacePath" not in business or not (set(business) <= ALLOWED_WORKSPACE_CONFIG_KEYS):
         raise ValueError("Authentication candidates accept only an owned workspace mount.")
     control = configuration.access_database.parent
     workspace = Path(business["localWorkspacePath"])
@@ -197,6 +203,21 @@ def protected_workspace(configuration: OperatorDeployment) -> Path:
     ):
         raise ValueError("Use separate protected access and workspace mounts.")
     return workspace
+
+
+def write_runtime_workspace_config(
+    source_config: Path, active_workspace: Path, control: Path
+) -> Path:
+    """Materialize active-workspace-config.json preserving allowlisted workspace settings."""
+    business = unique_json(read_private(source_config))
+    runtime_payload = {
+        key: value for key, value in business.items() if key in ALLOWED_WORKSPACE_CONFIG_KEYS
+    }
+    runtime_payload["localWorkspacePath"] = str(active_workspace)
+    runtime_ws_config = control / "active-workspace-config.json"
+    runtime_ws_config.write_text(json.dumps(runtime_payload, indent=2) + "\n", encoding="utf-8")
+    os.chmod(runtime_ws_config, 0o600)
+    return runtime_ws_config
 
 
 def validate_operator_access(engine, binding):
@@ -418,12 +439,11 @@ def candidate(configuration):
                         )
                     runtime_ws_config = configuration.workspace_configuration
                     if active_workspace != workspace:
-                        runtime_ws_config = control / "active-workspace-config.json"
-                        runtime_ws_config.write_text(
-                            f'{{"localWorkspacePath": "{active_workspace}"}}\n',
-                            encoding="utf-8",
+                        runtime_ws_config = write_runtime_workspace_config(
+                            configuration.workspace_configuration,
+                            active_workspace,
+                            control,
                         )
-                        os.chmod(runtime_ws_config, 0o600)
                     business_engine = create_sqlite_engine(
                         WorkspacePaths(root=active_workspace).database
                     )

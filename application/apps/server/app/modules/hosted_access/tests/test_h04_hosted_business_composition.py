@@ -35,6 +35,10 @@ from app.modules.hosted_access.infrastructure.free_storage_admission import (
     PhysicalQuotaHeadroom,
 )
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
+from app.modules.hosted_access.infrastructure.operator_entry import (
+    protected_workspace,
+    write_runtime_workspace_config,
+)
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
@@ -524,3 +528,47 @@ def test_hosted_business_roots_cover_all_non_forbidden_business_api_routes(hoste
     with TestClient(hosted_app["app"], base_url=ORIGIN) as client:
         response = client.get("/api/inspection-work?limit=3", headers=_headers(COOKIE_A, CSRF_A))
         assert response.status_code == HTTP_OK, response.text
+
+
+def test_protected_workspace_allows_feedback_and_invite_urls_and_rejects_unknown_keys(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "workspace"
+    control = tmp_path / "control"
+    workspace.mkdir(mode=0o700)
+    control.mkdir(mode=0o700)
+    ws_config = tmp_path / "workspace.json"
+    cfg = SimpleNamespace(
+        workspace_configuration=ws_config,
+        access_database=control / "access.sqlite",
+    )
+
+    ws_config.write_text(
+        json.dumps(
+            {
+                "localWorkspacePath": str(workspace),
+                "feedbackFormUrl": "https://docs.google.com/forms/d/e/test-feedback/viewform",
+                "inviteRequestUrl": "https://docs.google.com/forms/d/e/test-invite/viewform",
+            }
+        ),
+        encoding="utf-8",
+    )
+    ws_config.chmod(0o600)
+    assert protected_workspace(cfg) == workspace.resolve()
+
+    active_ws = workspace / "active"
+    active_ws.mkdir(mode=0o700)
+    runtime_cfg_path = write_runtime_workspace_config(ws_config, active_ws, control)
+    runtime_payload = json.loads(runtime_cfg_path.read_text(encoding="utf-8"))
+    assert runtime_payload == {
+        "localWorkspacePath": str(active_ws),
+        "feedbackFormUrl": "https://docs.google.com/forms/d/e/test-feedback/viewform",
+        "inviteRequestUrl": "https://docs.google.com/forms/d/e/test-invite/viewform",
+    }
+
+    ws_config.write_text(
+        json.dumps({"localWorkspacePath": str(workspace), "backupDestinationPath": "/tmp/nope"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="owned workspace mount"):
+        protected_workspace(cfg)
