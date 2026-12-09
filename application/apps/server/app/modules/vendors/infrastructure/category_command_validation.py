@@ -1,20 +1,22 @@
 """Category and assignment receipts reconstructed against immutable audit history."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from sqlalchemy import text
 
-from app.modules.vendors.application.category_command_specs import CATEGORY_COMMAND_SPECS
-from app.modules.vendors.application.category_commands import (
-    CategoryCommand,
-    category_receipt_audit,
+from app.modules.vendors.application.category_command_specs import (
+    CATEGORY_COMMAND_SPECS,
+    CATEGORY_RECEIPT_ADAPTER,
 )
+from app.modules.vendors.application.category_commands import CategoryCommand
 from app.platform.command_history import (
-    canonical_json as canonical,
-    canonical_utc as _utc,
+    ChainValidatorConfig,
+    ListReceiptStorage,
+    ProofContext,
+    ValidationInputs,
     canonical_uuid as _uuid,
-    fingerprint,
+    validate_command_chain,
 )
 from app.modules.vendors.application.service import (
     ProviderCategoryCommand,
@@ -33,7 +35,9 @@ from app.modules.vendors.infrastructure.sqlalchemy_models import (
 
 class CategoryHistory:
     def __init__(self, connection, audits):
+        self.connection = connection
         self.audits = audits
+        self._audit_index = {event["id"]: idx for idx, event in enumerate(audits)}
         self.current = {
             r["id"]: ProviderCategory(**r)
             for r in connection.execute(ProviderCategoryModel.__table__.select()).mappings()
@@ -60,112 +64,82 @@ class CategoryHistory:
                 "archiveReason": None,
                 "revision": 1,
             }
-        self.tips = dict(self.origins)
-        self.seen = set()
+
+    def _validate_request(self, row, request, result) -> None:
+        if set(request) != {"action", "categoryId", "expectedRevision", "payload"}:
+            raise ValueError("Category receipt request differs.")
+        command = CategoryCommand(
+            request["action"],
+            request["categoryId"],
+            request["expectedRevision"],
+            row["idempotency_key"],
+            request["payload"],
+        )
+        if (
+            command.action != row["action"]
+            or command.expected_revision != row["expected_revision"]
+            or command.category_id != (None if command.action == "create" else row["category_id"])
+        ):
+            raise ValueError("Category receipt lineage differs.")
+        if (
+            set(result) != {"category", "revision", "operationId"}
+            or result["operationId"] != row["id"]
+            or type(result["revision"]) is not int
+            or result["revision"] != row["resulting_revision"]
+        ):
+            raise ValueError("Category receipt result differs.")
+
+    def _prove(self, ctx: ProofContext) -> None:
+        row, request, result = ctx.row, ctx.request, ctx.response
+        command = CategoryCommand(
+            request["action"],
+            request["categoryId"],
+            request["expectedRevision"],
+            row["idempotency_key"],
+            request["payload"],
+        )
+        state = dict(result["category"])
+        count = state.pop("effectiveProviderCount")
+        expected = category_transition(command, ctx.previous, row["category_id"], row["created_at"])
+        if state != expected or state["revision"] != result["revision"]:
+            raise ValueError("Category command transition differs.")
+        position = self._audit_index[ctx.operation_event["id"]]
+        if type(count) is not int or count != self.count_at(state, position):
+            raise ValueError("Category original effective count differs.")
+        if ctx.effective:
+            if ctx.after != state:
+                raise ValueError("Category transition audit differs.")
+            if int(ctx.correlated_events[0]["_audit_position"]) >= int(
+                ctx.operation_event["_audit_position"]
+            ):
+                raise ValueError("Category transition audit differs.")
+        elif ctx.previous != state:
+            raise ValueError("Category no-op altered state.")
+        if (
+            command.action == "create"
+            and self.current[state["id"]].create_idempotency_key != row["idempotency_key"]
+        ):
+            raise ValueError("Category creation key differs.")
 
     def validate(self):
-        for row in self.operations:
-            for field in ("id", "category_id", "idempotency_key", "correlation_id"):
-                _uuid(row[field])
-            _utc(row["created_at"])
-            request, result = json.loads(row["request_json"]), json.loads(row["result_json"])
-            if (
-                set(request) != {"action", "categoryId", "expectedRevision", "payload"}
-                or canonical(request) != row["request_json"]
-                or fingerprint(row["request_json"]) != row["request_fingerprint"]
-                or canonical(result) != row["result_json"]
-            ):
-                raise ValueError("Category receipt request differs.")
-            command = CategoryCommand(
-                request["action"],
-                request["categoryId"],
-                request["expectedRevision"],
-                row["idempotency_key"],
-                request["payload"],
-            )
-            previous = self.tips.get(row["category_id"])
-            if (
-                command.action != row["action"]
-                or command.expected_revision != row["expected_revision"]
-                or command.category_id
-                != (None if command.action == "create" else row["category_id"])
-                or command.expected_revision != (previous["revision"] if previous else 0)
-            ):
-                raise ValueError("Category receipt lineage differs.")
-            if (
-                set(result) != {"category", "revision", "operationId"}
-                or result["operationId"] != row["id"]
-                or type(result["revision"]) is not int
-                or result["revision"] != row["resulting_revision"]
-            ):
-                raise ValueError("Category receipt result differs.")
-            state = dict(result["category"])
-            count = state.pop("effectiveProviderCount")
-            expected = category_transition(command, previous, row["category_id"], row["created_at"])
-            if state != expected or state["revision"] != result["revision"]:
-                raise ValueError("Category command transition differs.")
-            events = [
-                a
-                for a in self.audits
-                if a["entity_type"] == "provider_category_command_operation"
-                and a["entity_id"] == row["id"]
-            ]
-            if (
-                len(events) != 1
-                or events[0]["action"] != "recorded"
-                or events[0]["correlation_id"] != row["correlation_id"]
-                or events[0]["before_snapshot"] is not None
-                or json.loads(events[0]["after_snapshot"]) != category_receipt_audit(row)
-            ):
-                raise ValueError("Category receipt audit differs.")
-            position = self.audits.index(events[0])
-            if type(count) is not int or count != self.count_at(state, position):
-                raise ValueError("Category original effective count differs.")
-            spec = CATEGORY_COMMAND_SPECS[command.action]
-            rule = spec.event_rules[0]
-            history = [
-                a
-                for a in self.audits
-                if a["entity_type"] == rule.entity_type
-                and a["entity_id"] == state["id"]
-                and a["correlation_id"] == row["correlation_id"]
-            ]
-            changed = previous != state
-            if changed:
-                action = rule.action
-                if (
-                    len(history) != 1
-                    or history[0]["action"] != action
-                    or json.loads(history[0]["after_snapshot"]) != state
-                    or (
-                        json.loads(history[0]["before_snapshot"])
-                        if history[0]["before_snapshot"]
-                        else None
-                    )
-                    != previous
-                    or self.audits.index(history[0]) >= position
-                ):
-                    raise ValueError("Category transition audit differs.")
-                self.seen.add(history[0]["id"])
-            elif history:
-                raise ValueError("Category no-op has mutation audit.")
-            if (
-                command.action == "create"
-                and self.current[state["id"]].create_idempotency_key != row["idempotency_key"]
-            ):
-                raise ValueError("Category creation key differs.")
-            self.tips[state["id"]] = state
-        if {key: item.to_dict() for key, item in self.current.items()} != self.tips or any(
-            a["entity_type"] == "provider_category" and a["id"] not in self.seen
-            for a in self.audits
-        ):
-            raise ValueError("Category history does not match retained rows.")
-        ids = {r["id"] for r in self.operations}
-        if any(
-            a["entity_type"] == "provider_category_command_operation" and a["entity_id"] not in ids
-            for a in self.audits
-        ):
-            raise ValueError("Category audit lacks its operation.")
+        specs = {
+            action: replace(spec, proof=self._prove)
+            for action, spec in CATEGORY_COMMAND_SPECS.items()
+        }
+        config = ChainValidatorConfig(
+            specs=specs,
+            adapter=CATEGORY_RECEIPT_ADAPTER,
+            request_validator=self._validate_request,
+        )
+        validate_command_chain(
+            self.connection,
+            config=config,
+            storage=ListReceiptStorage(self.operations),
+            inputs=ValidationInputs(
+                initial_states=self.origins,
+                current_states={key: item.to_dict() for key, item in self.current.items()},
+            ),
+        )
 
     def at(self, category_id, correlation):
         receipt = next(

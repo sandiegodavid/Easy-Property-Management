@@ -122,7 +122,13 @@ class FinanceCommandTests(unittest.TestCase):
             result = self.finance.record_receipt(partial, expected_revision=1)
         finally:
             event.remove(self.engine, "before_cursor_execute", capture)
-        self.assertEqual(sum("AS outstandingAmountMinor" in sql for sql in statements), 1)
+        self.assertEqual(
+            sum(
+                'AS "outstandingAmountMinor"' in sql or "AS outstandingAmountMinor" in sql
+                for sql in statements
+            ),
+            1,
+        )
         remaining = self.command.amount_minor - amount
         self.assertEqual(result["periodOutcomes"][0]["outstandingAmountMinor"], remaining)
         self.finance.record_receipt(

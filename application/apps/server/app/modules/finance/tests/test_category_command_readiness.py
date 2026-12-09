@@ -162,7 +162,11 @@ def test_stale_and_changed_key_reuse_leave_no_writes(category_context):
             cid, VoidCommand(True, "Stale"), expected_revision=1, idempotency_key=str(uuid4())
         )
     assert stale.value.code == "expense_category_revision_conflict"
-    current = next(c for c in service.list_categories() if c["id"] == cid)
+    current = {
+        key: value
+        for key, value in next(c for c in service.list_categories() if c["id"] == cid).items()
+        if key not in {"expenseCount", "restoreConflictCategoryId"}
+    }
     assert stale.value.details["currentCategory"] == current
     assert stale.value.details["currentRevision"] == 2
     for args, revision in (
@@ -406,7 +410,12 @@ def test_seed_first_before_snapshot_is_anchored_to_registered_baseline(category_
             .one()
         )
         baseline = json.loads(event_row["before_snapshot"])
-        assert baseline == seed
+        seed_snapshot = {
+            key: value
+            for key, value in seed.items()
+            if key not in {"expenseCount", "restoreConflictCategoryId"}
+        }
+        assert baseline == seed_snapshot
         baseline["description"] = "Invented initial description"
         trigger = connection.exec_driver_sql(
             "SELECT sql FROM sqlite_master WHERE name = 'audit_events_no_update'"

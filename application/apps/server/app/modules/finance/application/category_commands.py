@@ -1,11 +1,16 @@
 """Category-owned concurrency and durable original results for FIN-002."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
 from json import loads
 from uuid import uuid4
 
 from app.modules.finance.application.category_command_specs import (
     EXPENSE_CATEGORY_COMMAND_SPECS,
+    EXPENSE_CATEGORY_RECEIPT_ADAPTER,
+    expense_category_receipt_marker,
 )
 from app.modules.finance.domain.models import (
     FinanceConflictError,
@@ -14,15 +19,20 @@ from app.modules.finance.domain.models import (
 )
 from app.platform.command_history import (
     CommandIdentityError,
+    SpecAuditScope,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
     canonical_json,
     canonical_uuid as _platform_uuid,
+    execute_spec_command,
     fingerprint,
 )
 
 
 def _category_uuid(value: str | None) -> str:
     try:
-        return _platform_uuid(value)  # type: ignore[arg-type]
+        return _platform_uuid(value)
     except CommandIdentityError as error:
         raise FinanceValidationError(
             "Financial command identities must be canonical UUIDs."
@@ -85,13 +95,7 @@ def start_category(tx, command):
 
 
 def category_receipt_audit(row):
-    return {
-        "id": row["id"],
-        "categoryId": row["category_id"],
-        "action": row["action"],
-        "expectedRevision": row["expected_revision"],
-        "revision": row["resulting_revision"],
-    }
+    return expense_category_receipt_marker(row)
 
 
 def finish_category(tx, command, category, stamp, correlation):
@@ -122,3 +126,77 @@ def finish_category(tx, command, category, stamp, correlation):
         correlation_id=correlation,
     )
     return result
+
+
+def execute_expense_category_command(
+    tx,
+    command: ExpenseCategoryCommand,
+    *,
+    stamp: str,
+    mutate: Callable[[SpecAuditScope, object | None, str], tuple[object, bool]],
+) -> dict[str, object]:
+    """Execute one expense category command through the shared spec-enforcing runner."""
+    spec = EXPENSE_CATEGORY_COMMAND_SPECS[command.action]
+    current_box: dict[str, object | None] = {"value": None}
+
+    def load_current_revision() -> int:
+        if command.category_id is None:
+            return 0
+        current = tx.category(command.category_id)
+        if current is None:
+            raise FinanceNotFoundError("Expense category was not found.")
+        current_box["value"] = current
+        return current.revision
+
+    def run_mutate(
+        scope: SpecAuditScope, correlation: str, operation_id: str
+    ) -> SpecCommandOutcome:
+        before = current_box["value"]
+        category, effective = mutate(scope, before, correlation)
+        result = {**category.to_dict(), "operationId": operation_id}
+        return SpecCommandOutcome(
+            response=result,
+            effective=effective,
+            aggregate_entity_id=category.id,
+            operation_id=operation_id,
+            previous_snapshot=None if before is None else before.to_dict(),
+            receipt_extras={"category_id": category.id},
+        )
+
+    def on_revision_conflict(_current_rev: int) -> Exception:
+        current = current_box["value"]
+        return FinanceConflictError(
+            "Expense category revision has changed.",
+            code="expense_category_revision_conflict",
+            details={
+                "currentCategory": None if current is None else current.to_dict(),
+                "currentRevision": None if current is None else current.revision,
+            },
+        )
+
+    return execute_spec_command(
+        spec,
+        EXPENSE_CATEGORY_RECEIPT_ADAPTER,
+        SpecCommandRequest(
+            action=command.action,
+            expected_revision=command.expected_revision,
+            idempotency_key=command.idempotency_key,
+            request_payload=command.request(),
+            committed_at=stamp,
+        ),
+        SpecCommandHooks(
+            load_prior=tx.category_operation_by_key,
+            load_current_revision=load_current_revision,
+            record_change=tx.record_change,
+            mutate=run_mutate,
+            build_receipt=lambda base: base,
+            store_receipt=tx.insert_category_operation,
+            on_validation_error=lambda err: FinanceValidationError(str(err)),
+            on_idempotency_conflict=lambda _p: FinanceConflictError(
+                "Category key was used for a different request.",
+                code="expense_category_idempotency_conflict",
+            ),
+            on_revision_conflict=on_revision_conflict,
+            marker_reason="expense_category_command_recorded",
+        ),
+    )

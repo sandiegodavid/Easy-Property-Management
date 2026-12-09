@@ -1,7 +1,8 @@
-"""Platform shared command-history kit (specs, envelope, and chain validation)."""
+"""Platform shared command-history kit (specs, envelope, runner, and chain validation)."""
 
 from app.platform.command_history.envelope import (
     CommandIdentityError,
+    bounded_nonblank_key,
     canonical_json,
     canonical_utc,
     canonical_uuid,
@@ -11,31 +12,66 @@ from app.platform.command_history.envelope import (
     validate_command_concurrency,
     validate_receipt_schema,
 )
+from app.platform.command_history.runner import (
+    CommandSpecViolationError,
+    EmittedAudit,
+    SpecAuditScope,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
+    execute_spec_command,
+)
 from app.platform.command_history.spec import (
+    AggregateKey,
     CommandSpec,
     CommandVariant,
+    EventMatchScope,
+    EventRole,
     EventRule,
     NoopEvents,
     NoopPolicy,
+    ProofContext,
+    ReceiptAdapter,
+    VariantContext,
+    default_request_fingerprint,
 )
 from app.platform.command_history.validator import (
     ChainValidatorConfig,
+    ListReceiptStorage,
     ReceiptStorage,
+    ValidationInputs,
     validate_command_chain,
 )
 
 __all__ = [
+    "AggregateKey",
     "ChainValidatorConfig",
     "CommandIdentityError",
     "CommandSpec",
+    "CommandSpecViolationError",
     "CommandVariant",
+    "EmittedAudit",
+    "EventMatchScope",
+    "EventRole",
     "EventRule",
+    "ListReceiptStorage",
     "NoopEvents",
     "NoopPolicy",
+    "ProofContext",
+    "ReceiptAdapter",
     "ReceiptStorage",
+    "SpecAuditScope",
+    "SpecCommandHooks",
+    "SpecCommandOutcome",
+    "SpecCommandRequest",
+    "ValidationInputs",
+    "VariantContext",
+    "bounded_nonblank_key",
     "canonical_json",
     "canonical_utc",
     "canonical_uuid",
+    "default_request_fingerprint",
+    "execute_spec_command",
     "fingerprint",
     "profile_timestamps",
     "receipt_payload",

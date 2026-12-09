@@ -7,12 +7,18 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.platform.command_history import (
-    canonical_json,
-    fingerprint as command_fingerprint,
+    CommandIdentityError,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
+    execute_spec_command,
     validate_command_concurrency,
 )
 from app.platform.date_page_cursor import encode_date_cursor
-from app.modules.owner_accounting.application.command_specs import OWNER_REPORT_COMMAND_SPECS
+from app.modules.owner_accounting.application.command_specs import (
+    OWNER_REPORT_COMMAND_SPECS,
+    OWNER_REPORT_RECEIPT_ADAPTER,
+)
 from app.modules.finance.domain.models import (
     ReceiptAllocationCommand,
     RecordReceiptCommand,
@@ -184,7 +190,7 @@ class OwnerRentReportService:
         expected_revision: int,
         expected_ledger_revision: int,
     ):
-        validate_command_concurrency(expected_ledger_revision, idempotency_key)
+        _validate_owner_concurrency(expected_ledger_revision, idempotency_key)
 
         instant = self.now()
 
@@ -345,91 +351,103 @@ class OwnerRentReportService:
         instant,
         receipt_created=None,
     ):
-        validate_command_concurrency(expected_revision, key)
+        _validate_owner_concurrency(expected_revision, key)
         if instant.tzinfo is None or instant.utcoffset() is None:
             raise OwnerReportError("The application clock must be timezone-aware.")
-        request = canonical_json(
-            {
-                "action": action,
-                "reportId": None if action == "create" else report_id,
-                "expectedRevision": expected_revision,
-                "payload": payload,
-            }
-        )
-        request_hash = command_fingerprint(request)
+        stamp = instant.astimezone(UTC).isoformat()
+        spec = OWNER_REPORT_COMMAND_SPECS[action]
+        request_payload = {
+            "action": action,
+            "reportId": None if action == "create" else report_id,
+            "expectedRevision": expected_revision,
+            "payload": payload,
+        }
 
         def write(tx):
-            prior = tx.report_by_operation_key(key)
-            if prior is not None:
-                if prior["request_fingerprint"] != request_hash:
-                    raise OwnerReportConflictError(
-                        "Idempotency key was reused with a different request."
-                    )
-                return loads(prior["response_json"])
-            before = None if action == "create" else _required(tx.report(report_id))
-            current = 0 if before is None else before.report_revision
-            if current != expected_revision:
-                raise OwnerReportConflictError(
-                    "Owner report revision is stale.",
-                    details={"currentRevision": current, "reportId": report_id},
+            before_box: dict[str, OwnerRentReport | None] = {"value": None}
+
+            def load_current_revision() -> int:
+                before = None if action == "create" else _required(tx.report(report_id))
+                before_box["value"] = before
+                return 0 if before is None else before.report_revision
+
+            def mutate(scope, correlation, operation_id):
+                before = before_box["value"]
+                response = mutation(tx, correlation)
+                persisted = _required(tx.report(report_id))
+                effective = before is None or persisted != before
+                item = replace(persisted, report_revision=expected_revision + int(effective))
+                tx.replace_report(item)
+                enriched = {
+                    **response,
+                    "reportRevision": item.report_revision,
+                    "operationId": operation_id,
+                }
+                after = item.to_dict()
+                if action == "verify":
+                    after["verificationEvidence"] = [
+                        {
+                            "linkId": link.id,
+                            "fileId": link.file_id,
+                            "active": True,
+                            "available": True,
+                        }
+                        for link in tx.available_evidence_links(item.id)
+                    ]
+                scope.emit_chain_snapshot(
+                    item.id,
+                    before=None if before is None else before.to_dict(),
+                    after=after,
+                    reason="Owner rent report command committed.",
                 )
-            correlation = str(uuid4())
-            response = mutation(tx, correlation)
-            persisted = _required(tx.report(report_id))
-            effective = before is None or persisted != before
-            stamp = instant.astimezone(UTC).isoformat()
-            item = replace(persisted, report_revision=current + int(effective))
-            tx.replace_report(item)
-            operation_id = str(uuid4())
-            response = {
-                **response,
-                "reportRevision": item.report_revision,
-                "operationId": operation_id,
-            }
-            after = item.to_dict()
-            if action == "verify":
-                after["verificationEvidence"] = [
-                    {"linkId": link.id, "fileId": link.file_id, "active": True, "available": True}
-                    for link in tx.available_evidence_links(item.id)
-                ]
-            spec = OWNER_REPORT_COMMAND_SPECS[action]
-            primary_rule = spec.event_rules[0]
-            tx.record_change(
-                entity_type=primary_rule.entity_type,
-                entity_id=item.id,
-                action=primary_rule.action,
-                before=None if before is None else before.to_dict(),
-                after=after,
-                reason="Owner rent report command committed.",
-                correlation_id=correlation,
+                return SpecCommandOutcome(
+                    response=enriched,
+                    effective=effective,
+                    aggregate_entity_id=item.id,
+                    operation_id=operation_id,
+                    previous_snapshot=None if before is None else before.to_dict(),
+                    receipt_extras={
+                        "report_id": item.id,
+                        "result_receipt_id": (
+                            item.verified_receipt_id if action == "verify" else None
+                        ),
+                        "receipt_created": receipt_created,
+                    },
+                )
+
+            return execute_spec_command(
+                spec,
+                OWNER_REPORT_RECEIPT_ADAPTER,
+                SpecCommandRequest(
+                    action=action,
+                    expected_revision=expected_revision,
+                    idempotency_key=key,
+                    request_payload=request_payload,
+                    committed_at=stamp,
+                ),
+                SpecCommandHooks(
+                    load_prior=tx.report_by_operation_key,
+                    load_current_revision=load_current_revision,
+                    record_change=tx.record_change,
+                    mutate=mutate,
+                    build_receipt=lambda base: base,
+                    store_receipt=lambda row: self._operation(tx, row),
+                    on_validation_error=lambda err: OwnerReportError(str(err)),
+                    on_idempotency_conflict=lambda _prior: OwnerReportConflictError(
+                        "Idempotency key was reused with a different request."
+                    ),
+                    on_revision_conflict=lambda current: OwnerReportConflictError(
+                        "Owner report revision is stale.",
+                        details={"currentRevision": current, "reportId": report_id},
+                    ),
+                    marker_reason="Owner rent report operation recorded.",
+                ),
             )
-            result = canonical_json(response)
-            self._operation(
-                tx,
-                {
-                    "id": operation_id,
-                    "idempotency_key": key,
-                    "action": action,
-                    "report_id": item.id,
-                    "expected_revision": current,
-                    "result_revision": item.report_revision,
-                    "effective": int(effective),
-                    "request_json": request,
-                    "request_fingerprint": request_hash,
-                    "response_json": result,
-                    "response_fingerprint": command_fingerprint(result),
-                    "result_receipt_id": item.verified_receipt_id if action == "verify" else None,
-                    "receipt_created": receipt_created,
-                    "correlation_id": correlation,
-                    "created_at": stamp,
-                },
-            )
-            return response
 
         return self.unit_of_work.write(write)
 
     def command_operation(self, key):
-        validate_command_concurrency(0, key)
+        _validate_owner_concurrency(0, key)
 
         def read(tx):
             operation = tx.report_by_operation_key(key)
@@ -548,15 +566,6 @@ class OwnerRentReportService:
 
     def _operation(self, tx, item):
         tx.insert_operation(item)
-        tx.record_change(
-            entity_type="owner_rent_report_operation",
-            entity_id=item["id"],
-            action="recorded",
-            before=None,
-            after=item,
-            reason="Owner rent report operation recorded.",
-            correlation_id=item["correlation_id"],
-        )
 
     def _validate_replacement_request(self, tx, report, command):
         if report.replaces_report_id is None:
@@ -607,6 +616,13 @@ class OwnerRentReportService:
             raise OwnerReportConflictError(
                 "Replacement receipt must replace the predecessor receipt."
             )
+
+
+def _validate_owner_concurrency(expected_revision: int, idempotency_key: str) -> None:
+    try:
+        validate_command_concurrency(expected_revision, idempotency_key)
+    except CommandIdentityError as error:
+        raise OwnerReportError(str(error)) from error
 
 
 def _required(item):

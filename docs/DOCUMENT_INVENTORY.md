@@ -89,7 +89,7 @@ its recorded paths and pins.
 | VEND-002_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [Original design](archive/designs/VEND-002_DESIGN.md), [completed acceptance](archive/designs/VEND-002_DESIGN_COMPLETED_2026-10-12.md) |
 | VEND-CAT-001_DESIGN.md | ✅ Done | [providers.md](modules/providers.md) | — | [original design](archive/designs/VEND-CAT-001_DESIGN.md), [completed acceptance](archive/designs/VEND-CAT-001_DESIGN_COMPLETED_2026-10-13.md) |
 | ARCHITECTURE.md | Current implementation reference rewritten | [ARCHITECTURE.md](ARCHITECTURE.md) | — | [ARCHITECTURE_PLAN.md](archive/implementation-plans/ARCHITECTURE_PLAN.md) |
-| command-history.md | ✅ Implemented (Phases 1–3: `app/platform/command_history/`, `owner_accounting` pilot, and all 8 table-driven modules) | [command-history.md](platform/command-history.md) | — | — |
+| command-history.md | ✅ Implemented (Phases 1–3 redesigned & delivered: `app/platform/command_history/` kit, `SpecAuditScope` write-time enforcement, and `validate_command_chain` across all 9 Phase 2–3 modules; Phase 4 deferred) | [command-history.md](platform/command-history.md) | — | [COMMAND_HISTORY_REDESIGN.md](active/COMMAND_HISTORY_REDESIGN.md) |
 
 ## Reading and evidence boundary
 

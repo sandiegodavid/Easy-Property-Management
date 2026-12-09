@@ -1,57 +1,79 @@
-"""Declarative command specs for tenant profile commands."""
+"""Declarative command specs and brownfield receipt adapter for tenant commands."""
 
 from __future__ import annotations
 
-from app.platform.command_history import CommandSpec, EventRule
+from collections.abc import Mapping
+
+from app.platform.command_history import CommandSpec, EventRule, ReceiptAdapter
+
+
+def tenant_receipt_marker(row: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "id": row["id"],
+        "partyId": row["party_id"],
+        "action": row["action"],
+        "expectedRevision": row["expected_revision"],
+        "revision": row["resulting_revision"],
+    }
+
+
+TENANT_RECEIPT_ADAPTER = ReceiptAdapter.for_aggregate_field(
+    operation_entity_type="tenant_command_operation",
+    aggregate_id_field="party_id",
+    revision_field="revision",
+    response_json_field="result_json",
+    response_fingerprint_field=None,
+    result_revision_field="resulting_revision",
+    effective_field=None,
+    ensure_ascii=False,
+    marker_snapshot_fn=tenant_receipt_marker,
+)
 
 TENANT_COMMAND_SPECS: dict[str, CommandSpec] = {
     "create": CommandSpec(
         action="create",
-        scope_kind="tenant",
-        target_kind="party",
         is_create=True,
         noop_policy="never",
         event_rules=(
-            EventRule("tenant_profile", "created"),
-            EventRule("party", "created", role="child"),
-            EventRule("party_contact_method", "created", min_count=0, max_count=None, role="child"),
+            EventRule("tenant_profile", "created", role="chain_snapshot"),
+            EventRule("party", "created", role="business", match_scope="aggregate", owned=False),
+            EventRule(
+                "party_contact_method",
+                "created",
+                min_count=0,
+                max_count=None,
+                role="business",
+                match_scope="correlated",
+                owned=False,
+            ),
         ),
     ),
     "designate": CommandSpec(
         action="designate",
-        scope_kind="tenant",
-        target_kind="party",
         is_create=True,
         noop_policy="never",
-        event_rules=(EventRule("tenant_profile", "created"),),
+        event_rules=(EventRule("tenant_profile", "created", role="chain_snapshot"),),
     ),
     "patch": CommandSpec(
         action="patch",
-        scope_kind="tenant",
-        target_kind="party",
         noop_policy="allowed",
         noop_events="none",
-        event_rules=(EventRule("tenant_profile", "updated"),),
+        event_rules=(EventRule("tenant_profile", "updated", role="chain_snapshot"),),
     ),
     "archive": CommandSpec(
         action="archive",
-        scope_kind="tenant",
-        target_kind="party",
         noop_policy="never",
-        event_rules=(EventRule("tenant_profile", "status_changed"),),
+        event_rules=(EventRule("tenant_profile", "status_changed", role="chain_snapshot"),),
     ),
     "restore": CommandSpec(
         action="restore",
-        scope_kind="tenant",
-        target_kind="party",
         noop_policy="never",
-        event_rules=(EventRule("tenant_profile", "status_changed"),),
+        event_rules=(EventRule("tenant_profile", "status_changed", role="chain_snapshot"),),
     ),
     "resolve_contact": CommandSpec(
         action="resolve_contact",
-        scope_kind="tenant",
-        target_kind="party",
         noop_policy="never",
-        event_rules=(EventRule("tenant_profile", "updated"),),
+        strict_foreign_correlation=False,
+        event_rules=(EventRule("tenant_profile", "updated", role="chain_snapshot"),),
     ),
 }

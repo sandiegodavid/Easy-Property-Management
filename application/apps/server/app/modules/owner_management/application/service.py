@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo
 from app.modules.owner_management.application.ports import OwnerConcernUnitOfWork
 from app.modules.owner_management.application.commands import (
     ConcernCommand,
-    finish,
-    start,
+    execute_concern_command,
     fingerprint as command_fingerprint,
 )
+from app.platform.command_history import EmittedAudit
 from app.modules.owner_management.domain.models import (
     ACTIVE_STATUSES,
     PRIORITIES,
@@ -48,131 +48,138 @@ class OwnerConcernService:
         )
 
         def operation(tx):
-            retry = start(tx, receipt, self._current_view)
-            if retry is not None:
-                return retry
             stamp = _stamp(self.now())
-            resolved = replace(command, raised_at_utc=command.raised_at_utc or stamp)
-            context = self._context(tx, resolved)
-            self._future_limit(resolved.raised_at_utc)
-            if command.originating_communication_id and not tx.originating_communication(
-                command.originating_communication_id, command.owner_party_id, command.property_id
-            ):
-                raise OwnerConcernError(
-                    "Originating communication is not compatible with the selected owner and property."
-                )
-            if command.replaces_concern_id:
-                source = _required(tx.concern(command.replaces_concern_id))
-                replacements = tx.duplicate_candidates(replaces_concern_id=source.id)
-                if source.status != "dismissed" or replacements:
-                    raise OwnerConcernConflictError(
-                        "A replacement requires one dismissed concern without an existing replacement.",
-                        "replacement_conflict",
-                        {"successorId": replacements[0].id} if replacements else {},
-                    )
-                if all(
-                    getattr(command, field) == getattr(source, field)
-                    for field in (
-                        "owner_party_id",
-                        "property_id",
-                        "concern_type",
-                        "space_id",
-                        "lease_id",
-                        "tenant_party_id",
-                        "originating_communication_id",
-                    )
+
+            def mutate(scope, _before, correlation):
+                resolved = replace(command, raised_at_utc=command.raised_at_utc or stamp)
+                context = self._context(tx, resolved)
+                self._future_limit(resolved.raised_at_utc)
+                if command.originating_communication_id and not tx.originating_communication(
+                    command.originating_communication_id,
+                    command.owner_party_id,
+                    command.property_id,
                 ):
                     raise OwnerConcernError(
-                        "The concern context is unchanged. Reopen the original concern to continue there."
+                        "Originating communication is not compatible with the selected owner and property."
                     )
-            match = {
-                "owner_party_id": command.owner_party_id,
-                "property_id": command.property_id,
-                "concern_type": command.concern_type,
-                "space_id": command.space_id,
-                "lease_id": command.lease_id,
-                "tenant_party_id": command.tenant_party_id,
-            }
-            versions = tx.duplicate_versions(**match)
-            review_token = _fingerprint([match, versions])
-            if versions and (
-                not command.duplicate_confirmed or command.duplicate_review_token != review_token
-            ):
-                candidates = tx.duplicate_candidates(**match)
-                raise OwnerConcernConflictError(
-                    "Likely duplicate owner concerns require independent-concern confirmation.",
-                    "duplicate_review_required",
-                    {
-                        "reviewToken": review_token,
-                        "candidateConcernIds": [candidate.id for candidate in candidates],
-                        "candidates": [self._summary(candidate, 0, 0) for candidate in candidates],
-                    },
-                )
-            item = Concern(
-                str(uuid4()),
-                command.owner_party_id,
-                str(context["owner_display_name"]),
-                command.property_id,
-                str(context["property_display_name"]),
-                command.space_id,
-                context.get("space_display_name"),
-                command.lease_id,
-                context.get("lease_display"),
-                command.tenant_party_id,
-                context.get("tenant_display_name"),
-                command.originating_communication_id,
-                command.concern_type,
-                command.summary,
-                command.description,
-                command.priority,
-                "open",
-                resolved.raised_at_utc,
-                str(context["time_zone"]),
-                stamp,
-                stamp,
-                None,
-                None,
-                None,
-                None,
-                command.replaces_concern_id,
-                context.get("occupancy_status") if command.concern_type == "vacancy" else None,
-                context.get("availability_status") if command.concern_type == "vacancy" else None,
-                context.get("available_on") if command.concern_type == "vacancy" else None,
-                command.idempotency_key,
-                fingerprint,
-            )
-            correlation = str(uuid4())
-            tx.insert_concern(item)
-            audit_after = item.to_dict() | {
-                "historicalSelectionReason": command.historical_selection_reason,
-                "duplicateReason": command.duplicate_reason,
-                **(
-                    {"correctionReason": command.correction_reason}
-                    if command.correction_reason
-                    else {}
-                ),
-            }
-            tx.record_change(
-                entity_type="owner_concern",
-                entity_id=item.id,
-                action="created",
-                before=None,
-                after=audit_after,
-                reason="owner_concern_created",
-                correlation_id=correlation,
-            )
-            task = None
-            if command.follow_up:
-                task = self._create_follow_up(
-                    tx,
-                    item,
-                    command.follow_up,
-                    command.idempotency_key,
-                    command_fingerprint(receipt.request()),
-                    correlation,
+                if command.replaces_concern_id:
+                    source = _required(tx.concern(command.replaces_concern_id))
+                    replacements = tx.duplicate_candidates(replaces_concern_id=source.id)
+                    if source.status != "dismissed" or replacements:
+                        raise OwnerConcernConflictError(
+                            "A replacement requires one dismissed concern without an existing replacement.",
+                            "replacement_conflict",
+                            {"successorId": replacements[0].id} if replacements else {},
+                        )
+                    if all(
+                        getattr(command, field) == getattr(source, field)
+                        for field in (
+                            "owner_party_id",
+                            "property_id",
+                            "concern_type",
+                            "space_id",
+                            "lease_id",
+                            "tenant_party_id",
+                            "originating_communication_id",
+                        )
+                    ):
+                        raise OwnerConcernError(
+                            "The concern context is unchanged. Reopen the original concern to continue there."
+                        )
+                match = {
+                    "owner_party_id": command.owner_party_id,
+                    "property_id": command.property_id,
+                    "concern_type": command.concern_type,
+                    "space_id": command.space_id,
+                    "lease_id": command.lease_id,
+                    "tenant_party_id": command.tenant_party_id,
+                }
+                versions = tx.duplicate_versions(**match)
+                review_token = _fingerprint([match, versions])
+                if versions and (
+                    not command.duplicate_confirmed
+                    or command.duplicate_review_token != review_token
+                ):
+                    candidates = tx.duplicate_candidates(**match)
+                    raise OwnerConcernConflictError(
+                        "Likely duplicate owner concerns require independent-concern confirmation.",
+                        "duplicate_review_required",
+                        {
+                            "reviewToken": review_token,
+                            "candidateConcernIds": [candidate.id for candidate in candidates],
+                            "candidates": [
+                                self._summary(candidate, 0, 0) for candidate in candidates
+                            ],
+                        },
+                    )
+                item = Concern(
+                    str(uuid4()),
+                    command.owner_party_id,
+                    str(context["owner_display_name"]),
+                    command.property_id,
+                    str(context["property_display_name"]),
+                    command.space_id,
+                    context.get("space_display_name"),
+                    command.lease_id,
+                    context.get("lease_display"),
+                    command.tenant_party_id,
+                    context.get("tenant_display_name"),
+                    command.originating_communication_id,
+                    command.concern_type,
+                    command.summary,
+                    command.description,
+                    command.priority,
+                    "open",
+                    resolved.raised_at_utc,
+                    str(context["time_zone"]),
                     stamp,
+                    stamp,
+                    None,
+                    None,
+                    None,
+                    None,
+                    command.replaces_concern_id,
+                    context.get("occupancy_status") if command.concern_type == "vacancy" else None,
+                    context.get("availability_status")
+                    if command.concern_type == "vacancy"
+                    else None,
+                    context.get("available_on") if command.concern_type == "vacancy" else None,
+                    command.idempotency_key,
+                    fingerprint,
                 )
-            return finish(tx, receipt, item, self._view(tx, item), stamp, correlation, task)
+                tx.insert_concern(item)
+                audit_after = item.to_dict() | {
+                    "historicalSelectionReason": command.historical_selection_reason,
+                    "duplicateReason": command.duplicate_reason,
+                    **(
+                        {"correctionReason": command.correction_reason}
+                        if command.correction_reason
+                        else {}
+                    ),
+                }
+                scope.emit_chain_snapshot(
+                    item.id,
+                    before=None,
+                    after=audit_after,
+                    reason="owner_concern_created",
+                )
+                task = None
+                if command.follow_up:
+                    task = self._create_follow_up(
+                        tx,
+                        scope,
+                        item,
+                        command.follow_up,
+                        command.idempotency_key,
+                        command_fingerprint(receipt.request()),
+                        correlation,
+                        stamp,
+                    )
+                return item, self._view(tx, item), True, task
+
+            return execute_concern_command(
+                tx, receipt, view=self._current_view, stamp=stamp, mutate=mutate
+            )
 
         return self.unit_of_work.write(operation)
 
@@ -191,56 +198,51 @@ class OwnerConcernService:
         receipt = ConcernCommand("patch", concern_id, expected_revision, idempotency_key, values)
 
         def operation(tx):
-            retry = start(tx, receipt, self._current_view)
-            if retry is not None:
-                return retry
-            current = _required(tx.concern(concern_id))
-            if current.status not in ACTIVE_STATUSES:
-                raise OwnerConcernConflictError(
-                    "Only active concerns can be edited.", "active_required"
+            stamp = _stamp(self.now())
+
+            def mutate(scope, current, _correlation):
+                if current.status not in ACTIVE_STATUSES:
+                    raise OwnerConcernConflictError(
+                        "Only active concerns can be edited.", "active_required"
+                    )
+                summary = (
+                    text(values["summary"], "Summary", 240, required=True)
+                    if "summary" in values
+                    else current.summary
                 )
-            summary = (
-                text(values["summary"], "Summary", 240, required=True)
-                if "summary" in values
-                else current.summary
-            )
-            description = (
-                text(values["description"], "Description", 10_000, required=True)
-                if "description" in values
-                else current.description
-            )
-            priority = values.get("priority", current.priority)
-            if priority not in PRIORITIES:
-                raise OwnerConcernError("Concern priority is invalid.")
-            if (summary, description, priority) == (
-                current.summary,
-                current.description,
-                current.priority,
-            ):
-                return finish(
-                    tx, receipt, current, self._view(tx, current), _stamp(self.now()), str(uuid4())
+                description = (
+                    text(values["description"], "Description", 10_000, required=True)
+                    if "description" in values
+                    else current.description
                 )
-            updated = replace(
-                current,
-                summary=summary,
-                description=description,
-                priority=priority,
-                updated_at_utc=_stamp(self.now()),
-                revision=current.revision + 1,
-            )
-            correlation = str(uuid4())
-            tx.replace_concern(updated)
-            tx.record_change(
-                entity_type="owner_concern",
-                entity_id=current.id,
-                action="updated",
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="owner_concern_updated",
-                correlation_id=correlation,
-            )
-            return finish(
-                tx, receipt, updated, self._view(tx, updated), updated.updated_at_utc, correlation
+                priority = values.get("priority", current.priority)
+                if priority not in PRIORITIES:
+                    raise OwnerConcernError("Concern priority is invalid.")
+                if (summary, description, priority) == (
+                    current.summary,
+                    current.description,
+                    current.priority,
+                ):
+                    return current, self._view(tx, current), False, None
+                updated = replace(
+                    current,
+                    summary=summary,
+                    description=description,
+                    priority=priority,
+                    updated_at_utc=stamp,
+                    revision=current.revision + 1,
+                )
+                tx.replace_concern(updated)
+                scope.emit_chain_snapshot(
+                    current.id,
+                    before=current.to_dict(),
+                    after=updated.to_dict(),
+                    reason="owner_concern_updated",
+                )
+                return updated, self._view(tx, updated), True, None
+
+            return execute_concern_command(
+                tx, receipt, view=self._current_view, stamp=stamp, mutate=mutate
             )
 
         return self.unit_of_work.write(operation)
@@ -271,79 +273,77 @@ class OwnerConcernService:
         )
 
         def operation(tx):
-            retry = start(tx, receipt, self._current_view)
-            if retry is not None:
-                return retry
-            current = _required(tx.concern(concern_id))
-            allowed = {
-                "open": {"in_progress", "resolved", "dismissed"},
-                "in_progress": {"open", "resolved", "dismissed"},
-                "resolved": {"open"},
-                "dismissed": {"open"},
-            }
-            if target not in allowed[current.status]:
-                raise OwnerConcernConflictError(
-                    "Requested concern transition is not allowed.", "lifecycle_conflict"
-                )
-            if target in TERMINAL_STATUSES:
-                tasks = tx.active_task_versions(concern_id)
-                if (tasks or task_review_token is not None) and task_review_token != _fingerprint(
-                    [concern_id, tasks]
-                ):
-                    raise OwnerConcernConflictError(
-                        "Related tasks changed or need review. Review the latest concern before closing.",
-                        "task_review_required",
-                    )
-            if target == "open" and current.status in TERMINAL_STATUSES:
-                replacements = tx.duplicate_candidates(replaces_concern_id=current.id)
-                if replacements:
-                    raise OwnerConcernConflictError(
-                        "This concern has a replacement. Continue in the replacement concern.",
-                        "replacement_conflict",
-                    )
-                try:
-                    # A reopen creates active work, but must not re-adjudicate
-                    # historical owner, space, lease, or tenant lifecycle facts.
-                    tx.active_property(current.property_id)
-                except KeyError as error:
-                    raise OwnerConcernNotFoundError(str(error)) from error
-                except ValueError as error:
-                    raise OwnerConcernError(str(error)) from error
-                narrative_value = text(narrative, "Reopen reason", 4000, required=True)
-            elif target == "resolved":
-                narrative_value = text(narrative, "Resolution summary", 4000, required=True)
-            elif target == "dismissed":
-                narrative_value = text(narrative, "Dismissal reason", 4000, required=True)
-            else:
-                narrative_value = None
             stamp = _stamp(self.now())
-            updated = replace(
-                current,
-                status=target,
-                updated_at_utc=stamp,
-                resolved_at_utc=stamp if target == "resolved" else None,
-                resolution_summary=narrative_value if target == "resolved" else None,
-                dismissed_at_utc=stamp if target == "dismissed" else None,
-                dismissal_reason=narrative_value if target == "dismissed" else None,
-                revision=current.revision + 1,
+
+            def mutate(scope, current, _correlation):
+                allowed = {
+                    "open": {"in_progress", "resolved", "dismissed"},
+                    "in_progress": {"open", "resolved", "dismissed"},
+                    "resolved": {"open"},
+                    "dismissed": {"open"},
+                }
+                if target not in allowed[current.status]:
+                    raise OwnerConcernConflictError(
+                        "Requested concern transition is not allowed.", "lifecycle_conflict"
+                    )
+                if target in TERMINAL_STATUSES:
+                    tasks = tx.active_task_versions(concern_id)
+                    if (
+                        tasks or task_review_token is not None
+                    ) and task_review_token != _fingerprint([concern_id, tasks]):
+                        raise OwnerConcernConflictError(
+                            "Related tasks changed or need review. Review the latest concern before closing.",
+                            "task_review_required",
+                        )
+                if target == "open" and current.status in TERMINAL_STATUSES:
+                    replacements = tx.duplicate_candidates(replaces_concern_id=current.id)
+                    if replacements:
+                        raise OwnerConcernConflictError(
+                            "This concern has a replacement. Continue in the replacement concern.",
+                            "replacement_conflict",
+                        )
+                    try:
+                        # A reopen creates active work, but must not re-adjudicate
+                        # historical owner, space, lease, or tenant lifecycle facts.
+                        tx.active_property(current.property_id)
+                    except KeyError as error:
+                        raise OwnerConcernNotFoundError(str(error)) from error
+                    except ValueError as error:
+                        raise OwnerConcernError(str(error)) from error
+                    narrative_value = text(narrative, "Reopen reason", 4000, required=True)
+                elif target == "resolved":
+                    narrative_value = text(narrative, "Resolution summary", 4000, required=True)
+                elif target == "dismissed":
+                    narrative_value = text(narrative, "Dismissal reason", 4000, required=True)
+                else:
+                    narrative_value = None
+                updated = replace(
+                    current,
+                    status=target,
+                    updated_at_utc=stamp,
+                    resolved_at_utc=stamp if target == "resolved" else None,
+                    resolution_summary=narrative_value if target == "resolved" else None,
+                    dismissed_at_utc=stamp if target == "dismissed" else None,
+                    dismissal_reason=narrative_value if target == "dismissed" else None,
+                    revision=current.revision + 1,
+                )
+                tx.replace_concern(updated)
+                audit_after = updated.to_dict() | (
+                    {"reopenReason": narrative_value}
+                    if target == "open" and current.status in TERMINAL_STATUSES
+                    else {}
+                )
+                scope.emit_chain_snapshot(
+                    current.id,
+                    before=current.to_dict(),
+                    after=audit_after,
+                    reason="owner_concern_status_changed",
+                )
+                return updated, self._view(tx, updated), True, None
+
+            return execute_concern_command(
+                tx, receipt, view=self._current_view, stamp=stamp, mutate=mutate
             )
-            correlation = str(uuid4())
-            tx.replace_concern(updated)
-            audit_after = updated.to_dict() | (
-                {"reopenReason": narrative_value}
-                if target == "open" and current.status in TERMINAL_STATUSES
-                else {}
-            )
-            tx.record_change(
-                entity_type="owner_concern",
-                entity_id=current.id,
-                action="status_changed",
-                before=current.to_dict(),
-                after=audit_after,
-                reason="owner_concern_status_changed",
-                correlation_id=correlation,
-            )
-            return finish(tx, receipt, updated, self._view(tx, updated), stamp, correlation)
 
         return self.unit_of_work.write(operation)
 
@@ -364,30 +364,32 @@ class OwnerConcernService:
         )
 
         def operation(tx):
-            prior = start(tx, receipt, self._current_view)
-            if prior is not None:
-                return prior
-            concern = _required(tx.concern(concern_id))
-            if concern.status not in ACTIVE_STATUSES:
-                raise OwnerConcernConflictError(
-                    "This concern is closed. Reopen it before adding a follow-up task.",
-                    "lifecycle_conflict",
-                )
-            correlation = str(uuid4())
             stamp = _stamp(self.now())
-            updated = replace(concern, revision=concern.revision + 1, updated_at_utc=stamp)
-            tx.replace_concern(updated)
-            task = self._create_follow_up(
-                tx,
-                updated,
-                follow_up,
-                idempotency_key,
-                command_fingerprint(receipt.request()),
-                correlation,
-                stamp,
-                before=concern,
+
+            def mutate(scope, concern, correlation):
+                if concern.status not in ACTIVE_STATUSES:
+                    raise OwnerConcernConflictError(
+                        "This concern is closed. Reopen it before adding a follow-up task.",
+                        "lifecycle_conflict",
+                    )
+                updated = replace(concern, revision=concern.revision + 1, updated_at_utc=stamp)
+                tx.replace_concern(updated)
+                task = self._create_follow_up(
+                    tx,
+                    scope,
+                    updated,
+                    follow_up,
+                    idempotency_key,
+                    command_fingerprint(receipt.request()),
+                    correlation,
+                    stamp,
+                    before=concern,
+                )
+                return updated, self._view(tx, updated), True, task
+
+            return execute_concern_command(
+                tx, receipt, view=self._current_view, stamp=stamp, mutate=mutate
             )
-            return finish(tx, receipt, updated, self._view(tx, updated), stamp, correlation, task)
 
         return self.unit_of_work.write(operation)
 
@@ -672,7 +674,7 @@ class OwnerConcernService:
             raise OwnerConcernError(str(error)) from error
 
     def _create_follow_up(
-        self, tx, concern, follow_up, key, fingerprint, correlation, stamp, *, before=None
+        self, tx, scope, concern, follow_up, key, fingerprint, correlation, stamp, *, before=None
     ):
         task = tx.create_task(
             {
@@ -688,14 +690,16 @@ class OwnerConcernService:
             },
             correlation_id=correlation,
         )
-        tx.record_change(
-            entity_type="owner_concern",
-            entity_id=concern.id,
-            action="follow_up_created",
-            before=before.to_dict() if before is not None else None,
-            after={**concern.to_dict(), "taskId": task.id},
+        scope.observe(EmittedAudit("task", task.id, "created"))
+        scope.emit(
+            EmittedAudit(
+                entity_type="owner_concern",
+                entity_id=concern.id,
+                action="follow_up_created",
+                before=before.to_dict() if before is not None else None,
+                after={**concern.to_dict(), "taskId": task.id},
+            ),
             reason="owner_concern_follow_up_created",
-            correlation_id=correlation,
         )
         operation = {
             "id": str(uuid4()),
@@ -707,14 +711,15 @@ class OwnerConcernService:
             "created_at_utc": stamp,
         }
         tx.insert_follow_up_operation(operation)
-        tx.record_change(
-            entity_type="owner_concern_follow_up_operation",
-            entity_id=operation["id"],
-            action="created",
-            before=None,
-            after={"id": operation["id"], "concernId": concern.id, "taskId": task.id},
+        scope.emit(
+            EmittedAudit(
+                entity_type="owner_concern_follow_up_operation",
+                entity_id=operation["id"],
+                action="created",
+                before=None,
+                after={"id": operation["id"], "concernId": concern.id, "taskId": task.id},
+            ),
             reason="owner_concern_follow_up_operation_created",
-            correlation_id=correlation,
         )
         return task
 

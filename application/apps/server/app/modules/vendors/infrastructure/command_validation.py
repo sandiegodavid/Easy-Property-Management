@@ -5,7 +5,7 @@ from dataclasses import asdict
 
 from sqlalchemy import inspect, text
 
-from app.platform.command_validation import (
+from app.platform.command_history import (
     canonical_uuid as _uuid,
     canonical_utc as _utc,
     profile_timestamps,

@@ -1,0 +1,248 @@
+REVIEW RESPONSE: docs/platform/command-history.md AND app/platform/command_history/ (Phases 1-3)
+Date: 2026-12-09
+Original Review: docs/pending_code_review_comments/COMMAND_HISTORY_2026-12-09_REVIEW_COMMENTS.txt
+Owning Redesign Plan: docs/active/COMMAND_HISTORY_REDESIGN.md (Slices 1-7 complete)
+
+================================================================================
+SUMMARY OF CHANGES BY FINDING
+================================================================================
+
+BOUNDARY 1: app/platform/command_history/ (Core Kit)
+
+[P0] 1.1 Non-lossy event consumption & multi-action same entity_type support
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/validator.py:324-352, 412-455
+    Replaced bucket-popping with selective per-rule consumption (`_consume_rule`)
+    and strict per-receipt leftover checking (`_check_leftover_correlation`).
+    Unconsumed owned events (and unconsumed foreign events when
+    `strict_foreign_correlation=True`) fail validation immediately instead of
+    being silently dropped.
+  - application/apps/server/app/platform/tests/test_command_history.py:372-449, 694-717
+    Added unit and live SQLite tamper tests verifying multi-rule same
+    `entity_type` matching and rogue extra audit rejection.
+
+[P0] 1.2 Child/correlated EventRules and ProofContext.correlated_events
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/spec.py:37-110
+    Added `EventRule.match_scope: Literal["aggregate", "correlated"]`,
+    `EventRule.owned: bool`, `VariantContext`, and `ProofContext` (delivering
+    `correlated_events`, `operation_event`, `before`, `after`, `raw_after`,
+    `previous`, `effective`, and `extra`).
+  - application/apps/server/app/platform/command_history/validator.py:324-345, 458-485
+    Matched `"correlated"` rules by `(entity_type, action)` under the receipt's
+    `correlation_id` and passed all matched `correlated_events` + `operation_event`
+    to `spec.proof(ProofContext(...))`.
+
+[P0] 1.3 Explicit noop_policy == "derived" semantics
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/spec.py:114-142
+    Enforced import-time `CommandSpec.__post_init__` invariants rejecting
+    `is_create=True` with `noop_policy != "never"`, `noop_policy == "derived"`
+    with `noop_events != "none"`, and `noop_policy == "never"` with
+    `noop_events != "none"`.
+  - application/apps/server/app/platform/command_history/validator.py:368-375, 444-451
+    Implemented `noop_policy == "derived"` explicitly: `effective == 0` rejects
+    correlated business events; `effective == 1` requires at least one matched
+    event.
+  - application/apps/server/app/platform/tests/test_command_history.py:452-527
+    Added derived no-op validation tests against seeded `initial_states`.
+
+[P1] 1.4 Receipt-envelope checks and sequential snapshot chaining
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/validator.py:138-188, 229-265, 421-443
+    Added strict `type(raw_effective) is int and raw_effective in (0, 1)`,
+    `request["expectedRevision"] == row[expected_revision_field]`,
+    `canonical_utc` validation on `adapter.created_at_field`, duplicate receipt
+    ID / idempotency key / correlation ID rejection, and sequential
+    `before_snapshot` -> `after_snapshot` chaining across chain-snapshot events.
+
+[P1] 1.5 Shared writer runner, wired ReceiptStorage, dead-API cleanup, legacy shim removal
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/runner.py:1-363 (new)
+    Implemented `SpecAuditScope` (immediate undeclared-audit rejection,
+    cross-module `observe`, and `verify_before_commit` inside open SQLite
+    transactions) and `execute_spec_command`.
+  - application/apps/server/app/platform/command_history/spec.py:207-253
+    Added `ReceiptAdapter`; removed unused `scope_kind` and `target_kind` fields.
+  - application/apps/server/app/platform/command_history/validator.py:25-60, 495-533
+    Wired `ReceiptStorage` protocol directly into `validate_command_chain`.
+  - Migrated all 4 remaining callers (`app/platform/attempt_fences.py`,
+    `app/modules/vendors/infrastructure/command_validation.py`,
+    `app/modules/vendors/infrastructure/child_command_validation.py`,
+    `app/platform/tests/test_command_validation.py`) to `app.platform.command_history`
+    and deleted `app/platform/command_validation.py`.
+
+[P2] 1.6 Expanded kit unit & negative/tamper tests
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/tests/test_command_history.py:1-879
+    Added negative/tamper tests covering variants, child/correlated rules,
+    multi-rule same `entity_type`, rogue extra actions, `noop_policy`
+    (`never`/`allowed`/`derived`), `noop_events` (`none`/`unchanged_chain_snapshot`),
+    invalid `effective=2`, duplicate receipt IDs, `SpecAuditScope` rejection,
+    and Finance spec enforcement.
+
+BOUNDARY 2: vendors (Provider Categories)
+
+[P0] 2.1 Restored ensure_ascii=False for non-ASCII provider categories
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/platform/command_history/envelope.py:18-24
+    Added `ensure_ascii: bool = True` parameter to `canonical_json`.
+  - application/apps/server/app/modules/vendors/application/category_command_specs.py
+    Configured `PROVIDER_CATEGORY_RECEIPT_ADAPTER` with `ensure_ascii=False`.
+  - application/apps/server/app/modules/vendors/application/category_commands.py
+    and `service.py`: routed category writes through `execute_spec_command` and
+    `SpecAuditScope` preserving UTF-8 wire format.
+  - application/apps/server/app/platform/tests/test_command_history.py:653-693
+    Added regression test creating, replaying, updating, and validating a
+    non-ASCII provider category (`Café & Plumbing — Élite`) and asserting raw
+    UTF-8 persistence.
+
+[P1] 2.2 Migrated vendors category validator onto validate_command_chain
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/vendors/infrastructure/category_command_validation.py
+    Migrated `CategoryHistory.validate()` onto `validate_command_chain` +
+    `ProofContext` with spec-derived `audit_events` filtering and seeded
+    `PROVIDER_CATEGORY_SEEDS` initial states.
+
+BOUNDARY 3: owner_accounting (Phase 2 Pilot)
+
+[P1] 3.1 Mapped CommandIdentityError to OwnerReportError
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/owner_accounting/application/service.py
+    Mapped `CommandIdentityError` -> `OwnerReportError` in service boundaries
+    and `execute_spec_command`'s `on_validation_error` callback.
+  - application/apps/server/app/platform/tests/test_command_history.py:650-651
+    Added regression test asserting `OwnerReportError` on invalid UUID.
+
+[P1] 3.2 Fixed dead report_fields derivation
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/owner_accounting/infrastructure/command_validation.py
+    Replaced dead empty generator comprehension with static `_REPORT_FIELDS`.
+
+[P2] 3.3 Routed pilot writer through shared execute_spec_command
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/owner_accounting/application/service.py
+    Routed `_command_write` through `execute_spec_command` + `SpecAuditScope`.
+
+BOUNDARY 4: finance (Core Commands and Expense Categories)
+
+[P0] 4.1 Reconciled all 56 Finance core action specs, eliminated SCOPE_ACTIONS duplication, wired writer & validator
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/finance/application/command_specs.py
+    Audited and corrected all 56 action specs (`rent_ledger`, `expense`,
+    `deposit_account`) against actual writers and validators (exact action verbs,
+    accurate `noop_policy`, `task`/`task_reminder` `owned=False`,
+    `carry_over_deposit` transfer-only rule, `create_lease_late_fee_waiver`
+    optional waiver rule, `FINANCE_RECEIPT_ADAPTER`, `FINANCE_SCOPE_ACTIONS`).
+  - application/apps/server/app/modules/finance/application/commands.py
+    Derived `SCOPE_ACTIONS` directly from `FINANCE_SCOPE_ACTIONS`.
+  - application/apps/server/app/modules/finance/infrastructure/command_operations.py:128-173
+    Wired `SpecAuditScope.verify_before_commit` into `store_command` before
+    recording the operation marker.
+  - application/apps/server/app/modules/finance/infrastructure/command_validation.py:86-176
+    Migrated `_history` onto `validate_command_chain` + `_FinanceReceiptStorage`
+    + `ProofContext`.
+
+[P1] 4.2 Expense categories writer & validator migrated onto shared kit
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/finance/application/category_command_specs.py
+    Fixed per-action `noop_policy` (`patch` allowed, `create`/`archive`/`restore`
+    never).
+  - application/apps/server/app/modules/finance/application/category_commands.py
+    and `expense_service.py`: routed category writes through `execute_spec_command`
+    and `SpecAuditScope`.
+  - application/apps/server/app/modules/finance/infrastructure/category_command_validation.py
+    Migrated onto `validate_command_chain` with seeded `EXPENSE_CATEGORY_SEEDS`
+    initial states.
+
+[P2] 4.3 Preserved distinct revision vs. UUID error messages in finance/application/commands.py
+  Status: RESOLVED
+  Changes:
+  - application/apps/server/app/modules/finance/application/commands.py
+    Preserved distinct `FinanceValidationError` messages for non-negative
+    revision vs. canonical UUID checks.
+  - application/apps/server/app/platform/tests/test_command_history.py:852-857
+    Added regression test verifying both error messages.
+
+BOUNDARY 5: leases, portfolio, owner_management, tenants, files (Phase 3)
+
+[P1] 5.1 & 5.2 Migrated all remaining Phase 3 modules onto SpecAuditScope + validate_command_chain and reconciled all spec variants
+  Status: RESOLVED
+  Changes:
+  - tenants (`command_specs.py`, `commands.py`, `service.py`, `command_validation.py`):
+    `ensure_ascii=False`, `party`/`party_contact_method` `owned=False`,
+    `resolve_contact` `strict_foreign_correlation=False`, `execute_spec_command`
+    + `validate_command_chain`.
+  - owner_management (`command_specs.py`, `commands.py`, `service.py`, `command_validation.py`):
+    Added `with_follow_up` variant on `create`, `task` `owned=False`,
+    `execute_spec_command` + `validate_command_chain` (removed hardcoded
+    `BUSINESS_ACTIONS` switch).
+  - files (`command_specs.py`, `service.py`, `command_validation.py`):
+    `revisioned=False`, `ensure_ascii=False`, `allowed_actor_kinds`,
+    `SpecAuditScope` + `validate_command_chain` (added `file_command_operation`
+    orphan detection).
+  - portfolio (`inventory_command_specs.py`, `inventory_commands.py`, `service.py`, `inventory_validation.py`):
+    Fixed `noop_policy="allowed"` + `noop_events="unchanged_chain_snapshot"`,
+    added `reschedule`/`cancel` variants and real writer events, derived
+    `INVENTORY_ACTIONS` from specs, wired `SpecAuditScope` + `validate_command_chain`.
+  - leases (`command_specs.py`, `commands.py`, `service.py`, `command_validation.py`):
+    Added `draft_void`, `after_early_move_out`, and `timeline_corrected`
+    variants via `VariantContext`, derived `COMMAND_ACTIONS` from specs, wired
+    `SpecAuditScope` + `validate_command_chain`.
+
+BOUNDARY 6: docs/platform/command-history.md AND LINKED DOCS
+
+[P1] 6.1 & 6.2 Rewrote docs/platform/command-history.md and updated indexes
+  Status: RESOLVED
+  Changes:
+  - docs/platform/command-history.md: rewritten in concise factual style matching
+    docs/platform/persistence.md with exact API entry points, brownfield
+    invariants, accurate 9-module adoption matrix, and explicit Phase 4 deferral.
+  - docs/DOCUMENT_INVENTORY.md:92, docs/active/README.md:13,
+    docs/active/COMMAND_HISTORY_REDESIGN.md: updated statuses and checkpoints.
+
+[P2] 6.3 Removed stale .pyc bytecode remnants
+  Status: RESOLVED
+  Changes:
+  - Deleted stale `chain.cpython-314.pyc` and `command_spec.cpython-314.pyc`.
+
+================================================================================
+VALIDATION RESULTS
+================================================================================
+
+Lint & Formatting (application/pyproject.toml):
+- `ruff check` on all 44 changed Python files: PASS (0 errors)
+- `ruff format --check` on all 44 changed Python files: PASS (44 files formatted)
+
+Focused Test Suites:
+- Slice 1 (kit + legacy migration):
+  test_command_history.py + test_command_validation.py -> 34 passed
+- Slice 2 (owner_accounting + vendors categories):
+  test_owner_accounting.py + vendors category tests -> 58 passed
+- Slice 3 (finance expense categories + tenants):
+  expense category + tenant tests -> 46 passed
+- Slice 4 (owner_management + files):
+  owner_management + files tests -> 115 passed
+- Slice 5 (portfolio inventory + leases):
+  portfolio (19) + leases (41) -> 60 passed
+- Slice 6 (finance core + kit regression):
+  test_command_history.py + test_command_validation.py + test_owner_accounting.py
+  + test_finance.py + test_expenses.py -> 130/130 passed (after fixing initial
+  rev-0 scope no-op witness handling for `allow_any_initial=True`).
+  test_commands.py + test_consumer_commands.py + test_category_command_readiness.py
+  -> 55/55 passed (after fixing the 4 pre-existing test expectations);
+  test_late_fee_*.py -> 23/23 passed.
+  Zero command-history, SpecAuditScope, or validate_command_chain failures.

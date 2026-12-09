@@ -27,14 +27,18 @@ from app.modules.portfolio.application.ports import (
     PortfolioUnitOfWork,
     PropertyView,
 )
+from app.modules.portfolio.application.inventory_command_specs import (
+    INVENTORY_COMMAND_SPECS,
+    INVENTORY_RECEIPT_ADAPTER,
+)
 from app.modules.portfolio.application.inventory_commands import (
     InventoryCommand,
     address_time_zone_changed,
     canonical_json,
     fingerprint,
-    receipt_audit,
     inventory_state,
 )
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
 from app.modules.portfolio.application.status_read_model import (
     space_status_snapshot,
     space_status_view,
@@ -2363,7 +2367,28 @@ class PortfolioService:
                         code="portfolio_inventory_revision_conflict",
                         current_status=self._inventory_view(tx, records[0], as_of),
                     )
-            changed = operation(tx)
+            spec = INVENTORY_COMMAND_SPECS[command.action]
+            scope = SpecAuditScope(
+                spec=spec,
+                correlation_id=correlation_id,
+                record_change=tx.record_change,
+            )
+
+            class _ObservedTx:
+                def __getattr__(self, name):
+                    return getattr(tx, name)
+
+                def record_change(self, **kwargs):
+                    tx.record_change(**kwargs)
+                    scope.observe(
+                        EmittedAudit(
+                            entity_type=str(kwargs["entity_type"]),
+                            entity_id=str(kwargs["entity_id"]),
+                            action=str(kwargs["action"]),
+                        )
+                    )
+
+            changed = operation(_ObservedTx())
             property_id = (
                 changed.property_id
                 if isinstance(changed, Space)
@@ -2410,22 +2435,29 @@ class PortfolioService:
                 "correlation_id": correlation_id,
                 "created_at": now,
             }
-            tx.record_change(
-                entity_type="property",
-                entity_id=property_id,
-                action="inventory_command_applied",
+            scope.emit_chain_snapshot(
+                property_id,
                 before=before,
                 after=after,
                 reason="inventory_command_applied",
-                correlation_id=correlation_id,
+            )
+            scope.verify_before_commit(
+                effective=effective,
+                aggregate_entity_id=property_id,
+                ctx=VariantContext(
+                    row=receipt,
+                    request=loads(request),
+                    response=result,
+                    previous=before,
+                ),
             )
             tx.insert_inventory_operation(receipt)
             tx.record_change(
-                entity_type="portfolio_inventory_operation",
+                entity_type=INVENTORY_RECEIPT_ADAPTER.operation_entity_type,
                 entity_id=operation_id,
-                action="recorded",
+                action=INVENTORY_RECEIPT_ADAPTER.operation_audit_action,
                 before=None,
-                after=receipt_audit(receipt),
+                after=dict(INVENTORY_RECEIPT_ADAPTER.marker_snapshot_fn(receipt)),
                 reason="inventory_command_recorded",
                 correlation_id=correlation_id,
             )

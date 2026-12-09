@@ -1,33 +1,46 @@
 """Exact Tenant command schema and retained, correlated revision history."""
 
+from __future__ import annotations
+
+from dataclasses import asdict, replace
 import json
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 
-from app.platform.command_history import (
-    ChainValidatorConfig,
-    canonical_utc as _utc,
-    canonical_uuid as _uuid,
-    profile_timestamps,
-    receipt_payload,
-    validate_receipt_schema,
+from app.modules.parties.application.identity_commands import canonical
+from app.modules.parties.application.service import ContactMethodCommand
+from app.modules.parties.domain.official_ids import official_ids, official_ids_from_api
+from app.modules.tenants.application.command_specs import (
+    TENANT_COMMAND_SPECS,
+    TENANT_RECEIPT_ADAPTER,
 )
-
-from app.modules.parties.application.identity_commands import canonical, fingerprint
-from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
-from app.modules.tenants.application.commands import TenantCommand, receipt_audit
+from app.modules.tenants.application.commands import TenantCommand
 from app.modules.tenants.application.errors import TenantError
 from app.modules.tenants.application.service import TenantCreateCommand, TenantProfilePatchCommand
-from app.modules.parties.application.service import ContactMethodCommand
-from dataclasses import asdict
 from app.modules.tenants.domain.models import TenantProfile
-from app.modules.parties.domain.official_ids import official_ids, official_ids_from_api
 from app.modules.tenants.infrastructure.sqlalchemy_models import (
     TENANT_COMMAND_TRIGGERS,
     TenantCommandOperationModel,
     TenantProfileModel,
 )
+from app.platform.command_history import (
+    ChainValidatorConfig,
+    ProofContext,
+    ValidationInputs,
+    canonical_utc as _utc,
+    canonical_uuid as _uuid,
+    profile_timestamps,
+    validate_command_chain,
+    validate_receipt_schema,
+)
 from app.platform.migration_errors import MigrationSchemaError
+
+
+class _TenantReceiptStorage:
+    def load_ordered_receipts(self, connection):
+        return connection.execute(
+            TenantCommandOperationModel.__table__.select().order_by(text("rowid"))
+        ).mappings()
 
 
 def validate_commands(connection):
@@ -40,6 +53,91 @@ def validate_commands(connection):
         raise MigrationSchemaError(f"Tenant command history is incompatible: {error}") from error
 
 
+def _validate_request(row, request, result) -> None:
+    if set(request) != {"action", "partyId", "expectedRevision", "payload"}:
+        raise ValueError("Receipt payload differs.")
+    command = TenantCommand(
+        request["action"],
+        request["partyId"],
+        request["expectedRevision"],
+        row["idempotency_key"],
+        request["payload"],
+    )
+    if (
+        command.action != row["action"]
+        or command.expected_revision != row["expected_revision"]
+        or command.party_id != (None if command.action == "create" else row["party_id"])
+    ):
+        raise ValueError("Receipt identity differs.")
+    if (
+        result["operationId"] != row["id"]
+        or result["revision"] != row["resulting_revision"]
+        or type(result["revision"]) is not int
+    ):
+        raise ValueError("Receipt result differs.")
+
+
+def _validate_profile_snapshot(state, row, now) -> None:
+    if (
+        set(state) - {"operationId"}
+        != {
+            "partyId",
+            "preferredContactMethodId",
+            "doNotContact",
+            "notes",
+            "createdAt",
+            "updatedAt",
+            "archivedAt",
+            "revision",
+            "officialIds",
+        }
+        or state["partyId"] != row["party_id"]
+        or state["revision"] != row["resulting_revision"]
+        or type(state["revision"]) is not int
+        or type(state["doNotContact"]) is not bool
+    ):
+        raise ValueError("Profile snapshot differs.")
+    _uuid(state["partyId"])
+    if [item.to_dict() for item in official_ids_from_api(state["officialIds"])] != state[
+        "officialIds"
+    ]:
+        raise ValueError("Official ID snapshot differs.")
+    if state["preferredContactMethodId"] is not None:
+        _uuid(state["preferredContactMethodId"])
+    if state["notes"] is not None and (
+        not isinstance(state["notes"], str)
+        or not state["notes"].strip()
+        or state["notes"] != state["notes"].strip()
+        or len(state["notes"]) > 4000
+    ):
+        raise ValueError("Notes differ.")
+    profile_timestamps(state, now)
+
+
+def _prove_tenant(ctx: ProofContext) -> None:
+    row, request, result = ctx.row, ctx.request, ctx.response
+    command = TenantCommand(
+        request["action"],
+        request["partyId"],
+        request["expectedRevision"],
+        row["idempotency_key"],
+        request["payload"],
+    )
+    now = _utc(row["created_at"])
+    state = result if command.action == "resolve_contact" else result["profile"]
+    _validate_profile_snapshot(state, row, now)
+    profile_state = {k: v for k, v in state.items() if k != "operationId"}
+    _transition(command, result, profile_state, ctx.previous, row["created_at"])
+    changed = ctx.previous != profile_state
+    if changed != ctx.effective:
+        raise ValueError("Effective mutation revision differs.")
+    if changed:
+        if ctx.after != profile_state:
+            raise ValueError("Profile transition audit differs.")
+        if command.action == "create":
+            _creation_audits(row, result, ctx.correlated_events)
+
+
 def _data(connection):
     profiles = {
         r["party_id"]: TenantProfile(
@@ -48,157 +146,26 @@ def _data(connection):
                 "do_not_contact": bool(r["do_not_contact"]),
                 "official_ids": official_ids(json.loads(r["official_ids_json"])),
             }
-        )
+        ).to_dict()
         for r in connection.execute(TenantProfileModel.__table__.select()).mappings()
     }
-    operations = (
-        connection.execute(TenantCommandOperationModel.__table__.select().order_by(text("rowid")))
-        .mappings()
-        .all()
+    specs = {
+        action: replace(spec, proof=_prove_tenant) for action, spec in TENANT_COMMAND_SPECS.items()
+    }
+    config = ChainValidatorConfig(
+        specs=specs,
+        adapter=TENANT_RECEIPT_ADAPTER,
+        request_validator=_validate_request,
     )
-    spec_entity_types = ChainValidatorConfig(
-        specs=TENANT_COMMAND_SPECS,
-        operation_entity_type="tenant_command_operation",
-        aggregate_id_field="party_id",
-        revision_field="revision",
-    ).declared_entity_types()
-    audits = (
-        connection.execute(
-            text(
-                "SELECT * FROM audit_events WHERE entity_type IN :entity_types ORDER BY rowid"
-            ).bindparams(bindparam("entity_types", expanding=True)),
-            {"entity_types": list(spec_entity_types)},
-        )
-        .mappings()
-        .all()
+    validate_command_chain(
+        connection,
+        config=config,
+        storage=_TenantReceiptStorage(),
+        inputs=ValidationInputs(current_states=profiles),
     )
-    tips = {}
-    for row in operations:
-        for field in ("id", "party_id", "idempotency_key", "correlation_id"):
-            _uuid(row[field])
-        now = _utc(row["created_at"])
-        request, result = receipt_payload(row, canonical, fingerprint)
-        command = TenantCommand(
-            request["action"],
-            request["partyId"],
-            request["expectedRevision"],
-            row["idempotency_key"],
-            request["payload"],
-        )
-        if (
-            command.action != row["action"]
-            or command.expected_revision != row["expected_revision"]
-            or command.party_id != (None if command.action == "create" else row["party_id"])
-        ):
-            raise ValueError("Receipt identity differs.")
-        previous = tips.get(row["party_id"])
-        if command.expected_revision != (previous["revision"] if previous else 0):
-            raise ValueError("Revision lineage differs.")
-        if (
-            result["operationId"] != row["id"]
-            or result["revision"] != row["resulting_revision"]
-            or type(result["revision"]) is not int
-        ):
-            raise ValueError("Receipt result differs.")
-        state = result if command.action == "resolve_contact" else result["profile"]
-        if (
-            set(state) - {"operationId"}
-            != {
-                "partyId",
-                "preferredContactMethodId",
-                "doNotContact",
-                "notes",
-                "createdAt",
-                "updatedAt",
-                "archivedAt",
-                "revision",
-                "officialIds",
-            }
-            or state["partyId"] != row["party_id"]
-            or state["revision"] != result["revision"]
-            or type(state["revision"]) is not int
-            or type(state["doNotContact"]) is not bool
-        ):
-            raise ValueError("Profile snapshot differs.")
-        _uuid(state["partyId"])
-        if [item.to_dict() for item in official_ids_from_api(state["officialIds"])] != state[
-            "officialIds"
-        ]:
-            raise ValueError("Official ID snapshot differs.")
-        if state["preferredContactMethodId"] is not None:
-            _uuid(state["preferredContactMethodId"])
-        if state["notes"] is not None and (
-            not isinstance(state["notes"], str)
-            or not state["notes"].strip()
-            or state["notes"] != state["notes"].strip()
-            or len(state["notes"]) > 4000
-        ):
-            raise ValueError("Notes differ.")
-        profile_timestamps(state, now)
-        events = [
-            a
-            for a in audits
-            if a["entity_type"] == "tenant_command_operation" and a["entity_id"] == row["id"]
-        ]
-        if (
-            len(events) != 1
-            or events[0]["action"] != "recorded"
-            or events[0]["correlation_id"] != row["correlation_id"]
-            or json.loads(events[0]["after_snapshot"]) != receipt_audit(row)
-        ):
-            raise ValueError("Correlated receipt audit differs.")
-        profile_state = {k: v for k, v in state.items() if k != "operationId"}
-        _transition(command, result, profile_state, previous, row["created_at"])
-        changed = previous != profile_state
-        history = [
-            a
-            for a in audits
-            if a["entity_type"] == "tenant_profile"
-            and a["entity_id"] == row["party_id"]
-            and a["correlation_id"] == row["correlation_id"]
-        ]
-        spec = TENANT_COMMAND_SPECS[command.action]
-        primary_rule = spec.event_rules[0]
-        if changed:
-            action = primary_rule.action
-            if (
-                len(history) != 1
-                or history[0]["action"] != action
-                or json.loads(history[0]["after_snapshot"]) != profile_state
-                or (
-                    json.loads(history[0]["before_snapshot"])
-                    if history[0]["before_snapshot"]
-                    else None
-                )
-                != previous
-            ):
-                raise ValueError("Profile transition audit differs.")
-            if row["resulting_revision"] != row["expected_revision"] + 1:
-                raise ValueError("Effective mutation revision differs.")
-            if command.action == "create":
-                _creation_audits(row, result, audits)
-        elif (
-            history
-            or spec.noop_policy != "allowed"
-            or row["resulting_revision"] != row["expected_revision"]
-        ):
-            raise ValueError("No-op receipt differs.")
-        tips[row["party_id"]] = profile_state
-    if set(profiles) != set(tips) or any(
-        profile.to_dict() != tips[party_id] for party_id, profile in profiles.items()
-    ):
-        raise ValueError("Current Tenant differs from its receipt history.")
-    allowed = {(row["party_id"], row["correlation_id"]) for row in operations}
-    if any(
-        a["entity_type"] == "tenant_profile"
-        and (a["entity_id"], a["correlation_id"]) not in allowed
-        for a in audits
-    ):
-        raise ValueError("Tenant profile audit lacks its command receipt.")
 
 
-def _creation_audits(row, result, audits):
-    events = [a for a in audits if a["correlation_id"] == row["correlation_id"]]
+def _creation_audits(row, result, events):
     parties = [
         a for a in events if a["entity_type"] == "party" and a["entity_id"] == row["party_id"]
     ]
@@ -241,7 +208,6 @@ def _transition(command, result, state, previous, now):
             for item in fields["contacts"]
         )
         normalized = asdict(TenantCreateCommand(**fields))
-        # JSON canonicalization turns the command's immutable contact tuple into an array.
         if canonical(normalized) != canonical(payload):
             raise ValueError("Creation command is not normalized.")
         expected = {

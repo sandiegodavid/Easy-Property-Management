@@ -1,34 +1,51 @@
 """Exact schema and retained command history for current-format Leasing."""
 
-from datetime import UTC, datetime
-from json import loads
-from uuid import UUID
+from __future__ import annotations
 
-from sqlalchemy import bindparam, inspect, text
+from collections.abc import Mapping
+from dataclasses import replace
+from json import loads
+
+from sqlalchemy import inspect
 
 from app.modules.leases.api.router import (
     LeaseMutationResponse,
     TerminationCaseMutationResponse,
     TimelineLeaseResponse,
 )
-from app.modules.leases.application.command_specs import LEASE_COMMAND_SPECS
-from app.modules.leases.application.commands import (
-    COMMAND_ACTIONS,
-    TIMELINE_ACTIONS,
-    receipt_audit,
+from app.modules.leases.application.command_specs import (
+    LEASE_COMMAND_SPECS,
+    LEASE_RECEIPT_ADAPTER,
+)
+from app.modules.leases.application.commands import TIMELINE_ACTIONS
+from app.modules.leases.domain.models import (
+    Lease,
+    LeaseParticipant,
+    LeaseRenewalOption,
+    LeaseTerm,
+    LeaseTermRecurringCharge,
 )
 from app.modules.leases.infrastructure.command_triggers import LEASE_COMMAND_TRIGGERS
+from app.modules.leases.infrastructure.schema_validation import _normalise
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseCommandOperationModel
-from app.platform.command_history import ChainValidatorConfig, canonical_json, fingerprint
-from app.platform.migration_errors import MigrationSchemaError
 from app.modules.portfolio.application.source_timeline import SourceTimelineOperationReader
+from app.platform.command_history import (
+    ChainValidatorConfig,
+    ProofContext,
+    ValidationInputs,
+    canonical_utc as _utc,
+    canonical_uuid as _uuid,
+    validate_command_chain,
+)
+from app.platform.migration_errors import MigrationSchemaError
 
-BUSINESS_AUDITS = {
-    action: tuple(
-        (rule.entity_type, rule.action) for rule in spec.event_rules if rule.role == "child"
-    )
-    for action, spec in LEASE_COMMAND_SPECS.items()
-}
+
+class _LeaseReceiptStorage:
+    def load_ordered_receipts(self, connection):
+        return connection.exec_driver_sql(
+            "SELECT * FROM lease_command_operations "
+            "ORDER BY lease_id, result_revision, effective DESC, created_at, id"
+        ).mappings()
 
 
 def validate_lease_commands(connection, source_operations: SourceTimelineOperationReader) -> None:
@@ -82,8 +99,6 @@ def _schema(connection):
     }
     if foreign_keys != {(("lease_id",), "leases", ("id",))}:
         raise ValueError("Lease command references differ.")
-    from app.modules.leases.infrastructure.schema_validation import _normalise
-
     checks = {_normalise(item["sqltext"]) for item in inspector.get_check_constraints(table.name)}
     expected_checks = {
         _normalise(str(item.sqltext)) for item in table.constraints if hasattr(item, "sqltext")
@@ -92,7 +107,8 @@ def _schema(connection):
         raise ValueError("Lease command checks differ.")
     triggers = dict(
         connection.exec_driver_sql(
-            "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name='lease_command_operations'"
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND name NOT LIKE 'epm_closed_%' AND tbl_name='lease_command_operations'"
         ).all()
     )
     if {key: _normalise(value) for key, value in triggers.items()} != {
@@ -101,143 +117,24 @@ def _schema(connection):
         raise ValueError("Lease receipt immutability differs.")
 
 
-def _uuid(value):
-    if str(UUID(value)) != value:
-        raise ValueError("Noncanonical Lease identity.")
+def _is_owned_lease_event(event: Mapping[str, object]) -> bool:
+    if event["entity_type"] == "lease_command_operation":
+        return True
+    return event["entity_type"] == "lease" and event["action"] == "command_applied"
 
 
-def _utc(value):
-    instant = datetime.fromisoformat(value)
-    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(instant):
-        raise ValueError("Lease command timestamp must be UTC.")
-    return instant
-
-
-def _history(connection, source_operations):
-    leases = {
-        row["id"]: dict(row)
-        for row in connection.exec_driver_sql("SELECT * FROM leases").mappings()
-    }
-    cases = dict(
-        connection.exec_driver_sql("SELECT id, lease_id FROM lease_termination_cases").all()
-    )
-    audits = {}
-    operation_audits = {}
-    effects_by_correlation = {}
-    business_by_correlation = {}
-    spec_entity_types = ChainValidatorConfig(
-        specs=LEASE_COMMAND_SPECS,
-        operation_entity_type="lease_command_operation",
-        aggregate_id_field="lease_id",
-        revision_field="leaseRevision",
-    ).declared_entity_types()
-    for event in connection.execute(
-        text("SELECT * FROM audit_events WHERE entity_type IN :entity_types").bindparams(
-            bindparam("entity_types", expanding=True)
-        ),
-        {"entity_types": list(spec_entity_types)},
-    ).mappings():
-        audits.setdefault((event["entity_type"], event["entity_id"], event["action"]), []).append(
-            event
-        )
-        if event["entity_type"] == "lease_command_operation":
-            operation_audits.setdefault(event["entity_id"], []).append(event)
-        elif event["action"] == "command_applied":
-            effects_by_correlation.setdefault(
-                (event["entity_id"], event["correlation_id"]), []
-            ).append(event)
-        else:
-            business_by_correlation.setdefault(event["correlation_id"], set()).add(
-                (event["entity_type"], event["action"])
-            )
-    revisions = {}
-    recorded_ids = set()
-    early_moves = {}
-    for row in connection.exec_driver_sql(
-        "SELECT * FROM lease_command_operations ORDER BY lease_id, result_revision, effective DESC, created_at, id"
-    ).mappings():
-        receipt = dict(row)
-        recorded_ids.add(receipt["id"])
-        for field in ("id", "lease_id", "correlation_id"):
-            _uuid(receipt[field])
-        if not receipt["idempotency_key"].strip() or len(receipt["idempotency_key"]) > 200:
-            raise ValueError("Invalid command key.")
-        committed = _utc(receipt["created_at"])
-        request = loads(receipt["request_json"])
-        response = loads(receipt["response_json"])
-        if (
-            canonical_json(request) != receipt["request_json"]
-            or fingerprint(receipt["request_json"]) != receipt["request_fingerprint"]
-            or canonical_json(response) != receipt["response_json"]
-            or fingerprint(receipt["response_json"]) != receipt["response_fingerprint"]
-        ):
-            raise ValueError("Command payload was rewritten.")
-        action = receipt["action"]
-        expected = receipt["expected_revision"]
-        revision = receipt["result_revision"]
-        effective = receipt["effective"]
-        previous = revisions.get(receipt["lease_id"], 0)
-        if (
-            action not in COMMAND_ACTIONS
-            or expected != previous
-            or type(effective) is not int
-            or effective not in {0, 1}
-            or revision != previous + effective
-            or (previous == 0) != (action == "create")
-        ):
-            raise ValueError("Lease revision history is incomplete.")
-        prior_snapshot = revisions.get((receipt["lease_id"], "snapshot"))
-        draft_void = (
-            action == "void"
-            and prior_snapshot is not None
-            and prior_snapshot.get("status") == "draft"
-        )
-        required_audits = (("lease", "voided"),) if draft_void else BUSINESS_AUDITS[action]
-        early_move_out = early_moves.get(receipt["lease_id"])
-        if early_move_out and action in {"ended", "terminated", "complete_termination_case"}:
-            if response.get("actualMoveOutOn") != early_move_out:
-                raise ValueError("Lease closure differs from the recorded early move-out.")
-            required_audits = tuple(
-                audit for audit in required_audits if audit[0] != "space_occupancy"
-            )
-        if action == "early_move_out":
-            if (
-                early_move_out is not None
-                or not response.get("earlyMoveOutOn")
-                or response["earlyMoveOutOn"] != request["payload"]["actualMoveOutOn"]
-                or response.get("status") != "executed"
-                or response.get("actualMoveOutOn") is not None
-            ):
-                raise ValueError("Invalid early move-out receipt.")
-            early_moves[receipt["lease_id"]] = response["earlyMoveOutOn"]
-        if action == "correct_move_out" and response.get("status") == "executed":
-            if (
-                early_move_out is None
-                or response.get("actualMoveOutOn") is not None
-                or response.get("earlyMoveOutOn") != request["payload"]["actualMoveOutOn"]
-            ):
-                raise ValueError("Invalid early move-out correction receipt.")
-            early_moves[receipt["lease_id"]] = response["earlyMoveOutOn"]
-        if (
-            action == "correct_start_date"
-            and effective
-            and prior_snapshot is not None
-            and response.get("occupancyStartsOn") != prior_snapshot.get("occupancyStartsOn")
-        ):
-            required_audits = (*required_audits, ("space_occupancy", "corrected"))
-        if effective and not set(required_audits).issubset(
-            business_by_correlation.get(receipt["correlation_id"], set())
-        ):
-            raise ValueError("Correlated Lease workflow audit evidence is incomplete.")
+def _validate_lease_request(leases: dict[str, dict], cases: dict[str, str]):
+    def _validate(row, request, response) -> None:
+        action = row["action"]
         if (
             set(request) != {"action", "targetKind", "targetId", "expectedLeaseRevision", "payload"}
             or request["action"] != action
-            or request["expectedLeaseRevision"] != expected
+            or request["expectedLeaseRevision"] != row["expected_revision"]
             or type(request["expectedLeaseRevision"]) is not int
             or not isinstance(request["payload"], dict)
         ):
             raise ValueError("Command identity differs from its request.")
-        lease = leases[receipt["lease_id"]]
+        lease = leases[row["lease_id"]]
         target = request["targetId"]
         _uuid(target)
         if request["targetKind"] == "space":
@@ -251,108 +148,143 @@ def _history(connection, source_operations):
         if not valid_target:
             raise ValueError("Command target is invalid.")
         if (
-            response.get("leaseRevision") != revision
+            response.get("leaseRevision") != row["result_revision"]
             or type(response.get("leaseRevision")) is not int
-            or response.get("operationId") != receipt["id"]
+            or response.get("operationId") != row["id"]
         ):
             raise ValueError("Response identity differs.")
-        start_date_timeline = (
-            action == "correct_start_date"
-            and effective == 1
-            and prior_snapshot is not None
-            and response.get("occupancyStartsOn") != prior_snapshot.get("occupancyStartsOn")
-        )
-        if (action in TIMELINE_ACTIONS and not draft_void) or start_date_timeline:
-            TimelineLeaseResponse.model_validate(response)
-            source = source_operations.source_timeline_operation(
-                connection, receipt["idempotency_key"]
-            )
-            if source is None:
-                raise ValueError("Portfolio source receipt is missing.")
-            recorded = loads(source["result_snapshot"])
+
+    return _validate
+
+
+def _prove_lease_timeline(
+    connection,
+    source_operations: SourceTimelineOperationReader,
+    ctx: ProofContext,
+    lease: dict,
+    cases: dict[str, str],
+) -> None:
+    row, request, response, prior = ctx.row, ctx.request, ctx.response, ctx.previous
+    action = row["action"]
+    draft_void = action == "void" and prior is not None and prior.get("status") == "draft"
+    start_date_timeline = (
+        action == "correct_start_date"
+        and ctx.effective
+        and prior is not None
+        and response.get("occupancyStartsOn") != prior.get("occupancyStartsOn")
+    )
+    if (action in TIMELINE_ACTIONS and not draft_void) or start_date_timeline:
+        TimelineLeaseResponse.model_validate(response)
+        source = source_operations.source_timeline_operation(connection, row["idempotency_key"])
+        if source is None:
+            raise ValueError("Portfolio source receipt is missing.")
+        recorded = loads(source["result_snapshot"])
+        if (
+            source["id"] != row["id"]
+            or source["space_id"] != lease["space_id"]
+            or source["created_at"] != row["created_at"]
+            or recorded.get("consumerResult") != response
+            or recorded.get("sourceKind") != "lease"
+            or recorded.get("sourceId") != lease["id"]
+            or recorded.get("action")
+            != ("terminated" if action == "complete_termination_case" else action)
+            or recorded.get("correlationId") != row["correlation_id"]
+            or source["result_revision"] != response["revision"]
+            or response["revision"] != request["payload"]["expectedSpaceRevision"] + 1
+        ):
+            raise ValueError("Lease and Portfolio receipts disagree.")
+    elif action == "correct_start_date":
+        TimelineLeaseResponse.model_validate(response)
+        if (
+            source_operations.source_timeline_operation(connection, row["idempotency_key"])
+            is not None
+        ):
+            raise ValueError("Unexpected Portfolio source receipt for start-date correction.")
+    elif response.get("leaseId") is not None:
+        TerminationCaseMutationResponse.model_validate(response)
+        if cases.get(response["id"]) != lease["id"] or response["leaseId"] != lease["id"]:
+            raise ValueError("Termination result belongs to another lease.")
+    else:
+        LeaseMutationResponse.model_validate(response)
+
+
+def _history(connection, source_operations: SourceTimelineOperationReader):
+    leases = {
+        row["id"]: dict(row)
+        for row in connection.exec_driver_sql("SELECT * FROM leases").mappings()
+    }
+    cases = dict(
+        connection.exec_driver_sql("SELECT id, lease_id FROM lease_termination_cases").all()
+    )
+    current_states = {lease_id: Lease(**lease).to_dict() for lease_id, lease in leases.items()}
+    extra: dict[str, object] = {"early_moves": {}, "children": {}}
+
+    def prove(ctx: ProofContext) -> None:
+        row, request, response, after = ctx.row, ctx.request, ctx.response, ctx.after
+        action = row["action"]
+        lease = leases[row["lease_id"]]
+        early_moves = extra["early_moves"]
+        assert isinstance(early_moves, dict)
+        early_move_out = early_moves.get(row["lease_id"])
+
+        if early_move_out and action in {"ended", "terminated", "complete_termination_case"}:
+            if response.get("actualMoveOutOn") != early_move_out:
+                raise ValueError("Lease closure differs from the recorded early move-out.")
+        if action == "early_move_out":
             if (
-                source["id"] != receipt["id"]
-                or source["space_id"] != lease["space_id"]
-                or source["created_at"] != receipt["created_at"]
-                or recorded.get("consumerResult") != response
-                or recorded.get("sourceKind") != "lease"
-                or recorded.get("sourceId") != lease["id"]
-                or recorded.get("action")
-                != ("terminated" if action == "complete_termination_case" else action)
-                or recorded.get("correlationId") != receipt["correlation_id"]
-                or source["result_revision"] != response["revision"]
-                or response["revision"] != request["payload"]["expectedSpaceRevision"] + 1
+                early_move_out is not None
+                or not response.get("earlyMoveOutOn")
+                or response["earlyMoveOutOn"] != request["payload"]["actualMoveOutOn"]
+                or response.get("status") != "executed"
+                or response.get("actualMoveOutOn") is not None
             ):
-                raise ValueError("Lease and Portfolio receipts disagree.")
-        elif action == "correct_start_date":
-            TimelineLeaseResponse.model_validate(response)
+                raise ValueError("Invalid early move-out receipt.")
+            early_moves[row["lease_id"]] = response["earlyMoveOutOn"]
+        if action == "correct_move_out" and response.get("status") == "executed":
             if (
-                source_operations.source_timeline_operation(connection, receipt["idempotency_key"])
-                is not None
+                early_move_out is None
+                or response.get("actualMoveOutOn") is not None
+                or response.get("earlyMoveOutOn") != request["payload"]["actualMoveOutOn"]
             ):
-                raise ValueError("Unexpected Portfolio source receipt for start-date correction.")
-        elif response.get("leaseId") is not None:
-            TerminationCaseMutationResponse.model_validate(response)
-            if cases.get(response["id"]) != lease["id"] or response["leaseId"] != lease["id"]:
-                raise ValueError("Termination result belongs to another lease.")
-        else:
-            LeaseMutationResponse.model_validate(response)
+                raise ValueError("Invalid early move-out correction receipt.")
+            early_moves[row["lease_id"]] = response["earlyMoveOutOn"]
+
+        _prove_lease_timeline(connection, source_operations, ctx, lease, cases)
+
         if response.get("leaseId", response["id"]) != lease["id"]:
             raise ValueError("Response belongs to another lease.")
-        if _utc(response["updatedAt"]) > committed:
+        committed = _utc(row["created_at"], strict_isoformat=False)
+        if _utc(response["updatedAt"], strict_isoformat=False) > committed:
             raise ValueError("Response timestamp follows commit.")
-        events = audits.get(("lease_command_operation", receipt["id"], "recorded"), [])
-        operation_events = operation_audits.get(receipt["id"], [])
-        if (
-            len(events) != 1
-            or len(operation_events) != 1
-            or events[0]["correlation_id"] != receipt["correlation_id"]
-            or events[0]["before_snapshot"] is not None
-            or loads(events[0]["after_snapshot"]) != receipt_audit(receipt)
-        ):
-            raise ValueError("Correlated receipt evidence is incomplete.")
-        effects = effects_by_correlation.pop((lease["id"], receipt["correlation_id"]), [])
-        if len(effects) != 1:
-            raise ValueError("Correlated Lease effect is missing.")
-        after = loads(effects[0]["after_snapshot"])
-        before = (
-            None if effects[0]["before_snapshot"] is None else loads(effects[0]["before_snapshot"])
-        )
-        if (
-            after.get("leaseRevision") != revision
-            or (effective == 1 and after.get("updatedAt") != receipt["created_at"])
-            or (effective == 0 and after != before)
-            or (previous == 0 and before is not None)
-            or (previous > 0 and (before is None or before.get("leaseRevision") != previous))
+        assert after is not None
+        if after.get("leaseRevision") != row["result_revision"] or (
+            ctx.effective and after.get("updatedAt") != row["created_at"]
         ):
             raise ValueError("Lease effect revision differs.")
-        if previous > 0 and before != revisions[(lease["id"], "snapshot")]:
-            raise ValueError("Lease command chain is discontinuous.")
-        revisions[lease["id"]] = revision
-        revisions[(lease["id"], "snapshot")] = after
         if "terms" in response:
-            revisions[(lease["id"], "children")] = response
-    if set(operation_audits) != recorded_ids or effects_by_correlation:
-        raise ValueError("Command audit history has unsupported events.")
-    from app.modules.leases.domain.models import Lease
+            children = extra["children"]
+            assert isinstance(children, dict)
+            children[lease["id"]] = response
 
-    for lease_id, lease in leases.items():
-        if (
-            revisions.get(lease_id) != lease["lease_revision"]
-            or revisions.get((lease_id, "snapshot")) != Lease(**lease).to_dict()
-        ):
-            raise ValueError("Current Lease differs from its immutable command history.")
-    _validate_children(connection, revisions)
-
-
-def _validate_children(connection, revisions):
-    from app.modules.leases.domain.models import (
-        LeaseParticipant,
-        LeaseRenewalOption,
-        LeaseTerm,
-        LeaseTermRecurringCharge,
+    specs = {action: replace(spec, proof=prove) for action, spec in LEASE_COMMAND_SPECS.items()}
+    config = ChainValidatorConfig(
+        specs=specs,
+        adapter=LEASE_RECEIPT_ADAPTER,
+        request_validator=_validate_lease_request(leases, cases),
+        owned_event_predicate=_is_owned_lease_event,
     )
+    validate_command_chain(
+        connection,
+        config=config,
+        storage=_LeaseReceiptStorage(),
+        inputs=ValidationInputs(current_states=current_states, extra=extra),
+    )
+    children = extra["children"]
+    assert isinstance(children, dict)
+    _validate_children(connection, children)
 
+
+def _validate_children(connection, children_by_lease: dict[str, dict]):
     charges_by_term: dict[str, list[LeaseTermRecurringCharge]] = {}
     for row in connection.exec_driver_sql(
         "SELECT * FROM lease_term_recurring_charges ORDER BY lease_term_id, sort_order, id"
@@ -368,7 +300,7 @@ def _validate_children(connection, revisions):
         ("lease_participants", LeaseParticipant, "participants"),
         ("lease_renewal_options", LeaseRenewalOption, "renewalOptions"),
     ):
-        grouped = {}
+        grouped: dict[str, list[dict]] = {}
         for row in connection.exec_driver_sql(f"SELECT * FROM {table}").mappings():
             if domain is LeaseTerm:
                 record = LeaseTerm(
@@ -377,10 +309,8 @@ def _validate_children(connection, revisions):
             else:
                 record = domain(**row)
             grouped.setdefault(row["lease_id"], []).append(record.to_dict())
-        for identity, snapshot in revisions.items():
-            if not isinstance(identity, tuple) or identity[1] != "children":
-                continue
+        for lease_id, snapshot in children_by_lease.items():
             expected = sorted(snapshot[key], key=lambda item: item["id"])
-            actual = sorted(grouped.get(identity[0], []), key=lambda item: item["id"])
+            actual = sorted(grouped.get(lease_id, []), key=lambda item: item["id"])
             if expected != actual:
                 raise ValueError("Current Lease children differ from command history.")

@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
+from app.modules.leases.application.command_specs import (
+    LEASE_COMMAND_SPECS,
+    lease_receipt_marker,
+)
 from app.platform.command_history import canonical_json, fingerprint
 
 __all__ = [
@@ -40,7 +44,7 @@ LeaseCommandAction = Literal[
     "transition_termination_case",
     "complete_termination_case",
 ]
-COMMAND_ACTIONS = frozenset(LeaseCommandAction.__args__)
+COMMAND_ACTIONS = frozenset(LEASE_COMMAND_SPECS)
 TIMELINE_ACTIONS = frozenset(
     {
         "execute",
@@ -93,6 +97,4 @@ class LeaseCommandReceipt(TypedDict):
 
 def receipt_audit(receipt: LeaseCommandReceipt) -> dict[str, object]:
     """Bind both payloads without putting private lease context in general activity."""
-    return {
-        key: value for key, value in receipt.items() if key not in {"request_json", "response_json"}
-    }
+    return lease_receipt_marker(receipt)

@@ -1,0 +1,483 @@
+CODE & DESIGN REVIEW: docs/platform/command-history.md AND app/platform/command_history/ (Phases 1-3)
+Date: 2026-12-09
+Scope:
+  - docs/platform/command-history.md (and linked index entries)
+  - application/apps/server/app/platform/command_history/ (Phase 1 kit)
+  - application/apps/server/app/modules/owner_accounting/ (Phase 2 pilot)
+  - All 8 Phase 3 modules (vendors categories, tenants, leases, owner_management,
+    portfolio inventory, finance expense categories, finance core, files)
+
+================================================================================
+BOUNDARY 1: app/platform/command_history/ (Core Kit)
+================================================================================
+
+[P0] 1.1 _validate_effective_events silently discards unexpected audit actions and breaks multi-action rules on the same entity_type
+Files:
+  - application/apps/server/app/platform/command_history/validator.py:216-222
+  - application/apps/server/app/modules/owner_accounting/infrastructure/command_validation.py:100-105
+Finding:
+  _validate_effective_events pops the entire bucket for
+  (rule.entity_type, agg_id, correlation_id) and filters in-memory by
+  ev["action"] == rule.action. Any remaining events in that popped list with a
+  different action are silently dropped rather than left in `events` for the
+  final orphan check at validator.py:270.
+  This causes two concrete failures:
+  (a) Active validation regression in owner_accounting: an extra/tampered
+      owner_rent_report audit row with a different action under the same
+      (report_id, correlation_id) is silently discarded instead of failing
+      validation (pre-refactor command_validation.py rejected
+      len(report_events) != 1).
+  (b) Any CommandSpec declaring two EventRules on the same entity_type with
+      different actions fails on the second rule because the first rule already
+      popped the bucket.
+Action:
+  Consume only events matching (entity_type, entity_id, action, correlation_id)
+  (or remove matched rows from the bucket and delete the bucket only when empty)
+  so unconsumed events remain in `events` and fail the orphan check.
+
+[P0] 1.2 validate_command_chain cannot validate child or multi-aggregate EventRules and drops correlated events from proof hooks
+Files:
+  - application/apps/server/app/platform/command_history/validator.py:216-235, 265-266
+  - application/apps/server/app/platform/command_history/spec.py:21, 49-61
+Finding:
+  Every EventRule (including role="child") is looked up using
+  (rule.entity_type, agg_id, correlation_id). Child entities and secondary
+  aggregates (party_contact_method, task, file_link, space, lease_term,
+  rent_receipt_allocation, etc.) have entity_id != agg_id, so
+  validate_command_chain cannot match them and will fail both cardinality checks
+  and final orphan detection.
+  In addition, CommandSpec.proof (spec.py:49-61; validator.py:266) only passes
+  (row, request, response, before, raw_after) for the primary rule and never
+  passes the correlated events, contradicting docs/platform/command-history.md:89
+  and blocking multi-event proof hooks.
+Action:
+  Support matching child/multi-aggregate rules by (entity_type, correlation_id)
+  (or an explicit entity-id matcher) and pass the matched correlated events into
+  proof hooks (or explicitly scope validate_command_chain to single-aggregate
+  chains and document that boundary).
+
+[P0] 1.3 noop_policy == "derived" is misimplemented in _validate_noop_events
+Files:
+  - application/apps/server/app/platform/command_history/validator.py:164-202
+  - application/apps/server/app/platform/command_history/spec.py:9-10
+Finding:
+  When effective == 0, _validate_noop_events handles noop_policy == "never"
+  (line 172) and (noop_policy == "allowed" and noop_events == "none")
+  (line 174), then falls through to the unchanged_primary_snapshot branch
+  (lines 184-202) for noop_policy == "derived".
+  That requires an ineffective "derived" command to emit a primary audit event
+  with after == before—the exact opposite of derived effectiveness (where
+  effective == 0 means zero business audit events were emitted and
+  effective == 1 means at least one business audit event was emitted).
+Action:
+  Implement noop_policy == "derived" explicitly: when effective == 0, reject any
+  correlated business audit events; when effective == 1, require at least one
+  correlated business audit event. Keep noop_events applicable only when
+  noop_policy == "allowed" (or validate illegal combinations in CommandSpec
+  __post_init__).
+
+[P1] 1.4 Missing receipt-envelope checks and broken multi-event primary snapshot chaining in validator.py
+Files:
+  - application/apps/server/app/platform/command_history/validator.py:104-141, 223-235, 249-271
+Finding:
+  - Line 129: `effective = int(row["effective"])` does not enforce
+    `type(row["effective"]) is int and row["effective"] in (0, 1)`. A tampered
+    receipt with effective=2 and result_revision=expected_revision+2 passes.
+  - Lines 115, 131: checks `request["expectedRevision"]` concurrency and
+    `row["expected_revision"] == expected_prev_rev`, but never asserts
+    `request["expectedRevision"] == row["expected_revision"]` unless a module
+    supplies `request_validator`.
+  - Line 105: never validates `row["created_at"]` with `canonical_utc`.
+  - Lines 223-234: when a primary rule matches >1 event, `ev = matched[-1]`
+    skips snapshot chaining for `matched[:-1]` and checks `matched[-1]`'s
+    `before_snapshot` against `previous` instead of chaining sequentially.
+  - Lines 249-271: does not check for duplicate receipt IDs, idempotency keys,
+    or correlation IDs across rows.
+Action:
+  Enforce strict `effective in (0, 1)` (type int), `request["expectedRevision"]
+  == row["expected_revision"]`, `canonical_utc` on timestamp columns (configurable
+  column name), unique receipt/correlation/idempotency identities, and sequential
+  snapshot chaining across all matched primary events.
+
+[P1] 1.5 No shared writer command runner exists, and several kit APIs are unused dead abstractions
+Files:
+  - application/apps/server/app/platform/command_history/validator.py:22-25
+  - application/apps/server/app/platform/command_history/spec.py:39-40, 63-72
+  - application/apps/server/app/platform/command_history/__init__.py:35
+  - application/apps/server/app/platform/command_validation.py:1-17
+  - application/apps/server/app/platform/attempt_fences.py:12
+  - application/apps/server/app/modules/vendors/infrastructure/command_validation.py:8
+  - application/apps/server/app/modules/vendors/infrastructure/child_command_validation.py:32
+  - application/apps/server/app/platform/tests/test_command_validation.py:25
+Finding:
+  - docs/platform/command-history.md:61-71 makes a spec-consuming writer runner
+    (idempotency, revision arithmetic, marker event, receipt storage) the core
+    anti-drift invariant, yet no writer runner exists in
+    app/platform/command_history/.
+  - ReceiptStorage (validator.py:22-25) is exported in __init__.py:35 but never
+    used anywhere; validate_command_chain takes raw `receipts: Iterable` rather
+    than a storage object enforcing deterministic ordering.
+  - CommandSpec.scope_kind and CommandSpec.target_kind (spec.py:39-40) are never
+    read by any validator or writer.
+  - CommandSpec.resolve_event_rules (spec.py:63-72) silently falls back to
+    self.event_rules (even when empty) when no variant matches.
+  - Legacy app/platform/command_validation.py still has 4 active import sites
+    instead of being fully consolidated.
+Action:
+  Either implement the shared writer runner (and wire ReceiptStorage +
+  scope_kind/target_kind) or remove dead abstractions and slim the kit down to
+  the exact primitives actually used, then migrate the 4 remaining imports off
+  app/platform/command_validation.py and remove the shim.
+
+[P2] 1.6 Kit unit tests lack negative/tamper coverage for core validator paths
+Files:
+  - application/apps/server/app/platform/tests/test_command_history.py:153-263
+Finding:
+  test_chain_validator_handles_variants_noops_and_orphans only exercises one
+  create, one allowed/none no-op, and one orphan event. It never tests:
+  CommandVariant selection inside validate_command_chain, child rules, extra
+  unexpected action under the same (entity_type, agg_id, correlation_id),
+  multi-rule same entity_type, noop_policy="never", noop_policy="derived",
+  noop_events="unchanged_primary_snapshot", successor_predicate failure, proof
+  hook failure, invalid effective values (e.g. 2), or broken snapshot chains.
+Action:
+  Add targeted negative and tamper tests covering every branch of
+  validate_command_chain and CommandSpec.
+
+================================================================================
+BOUNDARY 2: vendors (Provider Categories)
+================================================================================
+
+[P0] 2.1 Retained-history and idempotency regression on non-ASCII provider categories (ensure_ascii flip)
+Files:
+  - application/apps/server/app/modules/vendors/application/category_commands.py:9, 53, 96, 106
+  - application/apps/server/app/modules/vendors/infrastructure/category_command_validation.py:14, 74-76
+  - application/apps/server/app/modules/vendors/application/commands.py:23-28
+  - application/apps/server/app/platform/command_history/envelope.py:18-19
+Finding:
+  Before commit 90270756, provider category commands imported `canonical` and
+  `fingerprint` from vendors/application/commands.py:23-28, which serialized JSON
+  with `ensure_ascii=False`. Commit 90270756 switched category_commands.py and
+  category_command_validation.py to app.platform.command_history.canonical_json,
+  which uses Python's default `ensure_ascii=True`.
+  Any retained workspace containing a pre-90270756 provider category receipt with
+  non-ASCII characters (accents, em-dashes, non-Latin scripts) will now fail
+  startup validation at category_command_validation.py:74-76 ("Category receipt
+  request differs.") because canonical(request) emits \uXXXX escapes while
+  persisted request_json/result_json hold raw UTF-8. Retrying such a command with
+  the same idempotency key also triggers a spurious 409
+  provider_category_idempotency_conflict at category_commands.py:53.
+  This breaks brownfield retained-history compatibility (AGENTS.md and
+  docs/platform/command-history.md section 6).
+Action:
+  Support `ensure_ascii: bool = True` on canonical_json (or provide a UTF-8
+  canonical helper) and restore `ensure_ascii=False` for vendors category
+  commands and validation (handling both encodings if any post-90270756
+  non-ASCII receipts exist in deployed workspaces). Add a retained-history
+  regression test with non-ASCII category names/descriptions.
+
+[P1] 2.2 vendors category validator does not adopt validate_command_chain or spec-derived audit filtering
+Files:
+  - application/apps/server/app/modules/vendors/infrastructure/category_command_validation.py:66-169
+  - application/apps/server/app/modules/vendors/infrastructure/command_validation.py:92
+  - application/apps/server/app/modules/vendors/application/category_command_specs.py:20
+Finding:
+  CategoryHistory.validate() retains its entire bespoke chain walker, never calls
+  validate_command_chain or ChainValidatorConfig, still hardcodes
+  "provider_category" and "provider_category_command_operation" (lines 110, 159,
+  165), and consumes an unfiltered full-table `SELECT * FROM audit_events` from
+  vendors/infrastructure/command_validation.py:92. CATEGORY_COMMAND_SPECS sets
+  noop_policy="derived" which neither writer nor validator reads.
+Action:
+  Either migrate CategoryHistory's chain checks onto the fixed kit (or explicitly
+  limit vendors' scope to envelope + spec verb sharing and document it honestly).
+
+================================================================================
+BOUNDARY 3: owner_accounting (Phase 2 Pilot)
+================================================================================
+
+[P1] 3.1 CommandIdentityError leaks from OwnerRentReportService without API error mapping
+Files:
+  - application/apps/server/app/modules/owner_accounting/application/service.py:12, 187, 348, 432
+  - application/apps/server/app/modules/owner_accounting/api/router.py:239-260
+  - docs/platform/command-history.md:150
+Finding:
+  Before commit 90270756, service.py imported validate_command_concurrency from
+  finance.application.commands, raising FinanceValidationError (caught as
+  FinanceError in router.py:256 -> HTTP 400). Now service.py calls
+  app.platform.command_history.validate_command_concurrency directly, raising
+  CommandIdentityError (ValueError), which router.py:invoke() does not catch.
+  Direct service callers and any non-Pydantic path now get an unhandled
+  ValueError / HTTP 500 instead of a domain validation error, directly violating
+  the migration note at docs/platform/command-history.md:150.
+Action:
+  Wrap validate_command_concurrency in owner_accounting/application/service.py to
+  raise OwnerReportError (or catch CommandIdentityError in router.py:invoke())
+  and add a unit test asserting the mapped error type.
+
+[P1] 3.2 Dead/buggy report_fields derivation in owner_accounting validator
+Files:
+  - application/apps/server/app/modules/owner_accounting/infrastructure/command_validation.py:75-79
+Finding:
+  Line 75 executes `report_fields = tuple(OwnerRentReport(**row).to_dict().keys()
+  for row in [])`—a dead empty generator (always `()`) that would even yield a
+  tuple of `dict_keys` views rather than field names if non-empty. If
+  owner_rent_reports is empty while tampered operations exist, report_fields
+  stays `()`, bypassing the `after[name] != response[name]` check in
+  _build_owner_proof for every receipt.
+Action:
+  Derive report_fields statically from OwnerRentReport (or compare response
+  against the normalized snapshot keys directly) rather than inspecting the first
+  live row.
+
+[P2] 3.3 Pilot writer remains hand-coded and only reads entity_type/action from spec
+Files:
+  - application/apps/server/app/modules/owner_accounting/application/service.py:336-429, 549-559
+Finding:
+  _command_write and _operation still hand-code idempotency replay, revision
+  arithmetic, effective calculation, and the hardcoded
+  "owner_rent_report_operation"/"recorded" marker event; only
+  spec.event_rules[0].entity_type and .action are consumed from
+  OWNER_REPORT_COMMAND_SPECS.
+Action:
+  Once a shared writer runner exists in app/platform/command_history/, route
+  owner_accounting writes through it; otherwise align docs/platform/command-history.md
+  with what the pilot actually shares.
+
+================================================================================
+BOUNDARY 4: finance (Core Commands and Expense Categories)
+================================================================================
+
+[P0] 4.1 FINANCE_CORE_COMMAND_SPECS has factually wrong event actions, phantom/missing rules, and wrong noop_policy for ~22 of 56 actions, and is a dead "third copy"
+Files:
+  - application/apps/server/app/modules/finance/application/command_specs.py:7-234
+  - application/apps/server/app/modules/finance/application/commands.py:29-92
+  - application/apps/server/app/modules/finance/infrastructure/command_validation.py:74-84, 230-402
+  - application/apps/server/app/modules/finance/infrastructure/consumer_command_validation.py:34-453
+  - application/apps/server/app/modules/finance/application/deposit_service.py:2201-2209
+Finding:
+  Zero Finance writers import FINANCE_CORE_COMMAND_SPECS (commands.py:29-92 still
+  defines a separate SCOPE_ACTIONS table), and command_validation.py:74-84 ONLY
+  calls ChainValidatorConfig(...).declared_entity_types() to build the SQL IN
+  clause—never calling validate_command_chain or checking any EventRule.action or
+  noop_policy. Because nothing executes the rules, ~22 of 56 action specs contain
+  fabricated values that contradict actual Finance writers and validators:
+  - rent_ledger:synchronize_expectations & ensure_rent_schedule (lines 10, 14):
+    declares ("rent_coverage_extension", "recorded"); actual is "created"
+    (command_validation.py:271).
+  - rent_ledger:record_receipt (lines 17, 19): declares ("rent_receipt",
+    "created") + optional rent_expectation updated; actual is ("rent_receipt",
+    "recorded") and exact-equality forbids rent_expectation
+    (command_validation.py:298, 342).
+  - rent_ledger:apply_credit (line 46): requires ("rent_receipt", "created");
+    actual emits only ("rent_receipt_allocation", "created")
+    (command_validation.py:313-317).
+  - rent_ledger:deposit_prepaid_check (lines 57, 60): declares ("rent_receipt",
+    "created") and ("task", "completed"); actual uses ("rent_receipt",
+    "recorded") and ("task", "status_changed"|"task_waiting_cleared")
+    (consumer_command_validation.py:298-307).
+  - rent_ledger:void_prepaid_check & replace_prepaid_check (lines 70, 77):
+    declares ("task", "cancelled"); actual uses "status_changed"/
+    "task_waiting_cleared" on void (consumer_command_validation.py:300) and only
+    task/task_reminder creation on replace (lines 291-297).
+  - rent_ledger:assess_late_fee (line 87): declares "created"; actual is
+    "assessed" (consumer_command_validation.py:357, 363).
+  - rent_ledger:auto_assess_late_fees (line 89): declares "created"; actual is
+    "auto_assessed" (consumer_command_validation.py:42).
+  - rent_ledger:waive_late_fee (line 92): declares "created"; actual is
+    "recorded" (consumer_command_validation.py:380).
+  - rent_ledger:record_late_fee_receipt & record_combined_receipt (lines 99, 106,
+    109): declares "created"; actual is "recorded"
+    (consumer_command_validation.py:405, 410, 430).
+  - expense:record_expense & record_refund (lines 129, 133): declares "created";
+    actual is "recorded" (consumer_command_validation.py:100, 103).
+  - deposit_account:record_receipt & record_refund (lines 144, 188): declares
+    "created"; actual is "recorded" (consumer_command_validation.py:166-167).
+  - deposit_account:create_settlement (lines 147, 154): declares
+    ("security_deposit_settlement", "created") and
+    ("security_deposit_deduction_source", "snapshotted"); actual is
+    "draft_created" and "created" (consumer_command_validation.py:152, 205).
+  - deposit_account:sync_agreed_amount, record_settlement_notice,
+    record_settlement_dispute, update_refund_delivery (lines 207-210): declares
+    "updated"; actual actions are "agreed_amount_synced", "notice_recorded",
+    "dispute_updated", "delivery_updated"
+    (consumer_command_validation.py:156-163).
+  - deposit_account:carry_over_deposit (lines 204-205): declares child
+    security_deposit_account and security_deposit_receipt events; actual
+    carry_over_deposit emits only ("security_deposit_transfer", "created") on its
+    own correlation (deposit_service.py:2201-2209;
+    consumer_command_validation.py:179-212).
+  - Line 227: sets noop_policy="allowed" on all 56 actions even though most
+    rent/late-fee/expense/deposit mutations forbid no-ops
+    (command_validation.py:273; consumer_command_validation.py:314, 348, 400,
+    422).
+Action:
+  Correct every EventRule and noop_policy in FINANCE_CORE_COMMAND_SPECS against
+  actual writer/validator behavior, eliminate the duplicate SCOPE_ACTIONS table
+  in commands.py, and wire both Finance writers and validators to consume the
+  spec—or remove the unconsumed EventRule stubs until Finance actually consumes
+  them so a wrong third copy does not sit in the codebase.
+
+[P1] 4.2 Expense categories writer does not consume EXPENSE_CATEGORY_COMMAND_SPECS and spec noop_policy is inaccurate
+Files:
+  - application/apps/server/app/modules/finance/application/expense_service.py:118-125, 178-185, 261-268
+  - application/apps/server/app/modules/finance/application/category_command_specs.py:14-24
+  - application/apps/server/app/modules/finance/infrastructure/category_command_validation.py:136-137, 177-287
+Finding:
+  expense_service.py never imports EXPENSE_CATEGORY_COMMAND_SPECS; all category
+  tx.record_change() calls hardcode entity_type="expense_category" and action
+  verbs (category_commands.py:41 only checks `self.action not in ...`).
+  category_command_validation.py retains its bespoke chain walker and never calls
+  validate_command_chain. category_command_specs.py:20 marks all 4 actions
+  noop_policy="derived" even though archive and restore reject no-ops
+  (category_command_validation.py:136-137).
+Action:
+  Fix noop_policy per action ("allowed" for patch, "never" for create/archive/
+  restore), route expense_service.py category audits through the spec, and either
+  adopt validate_command_chain or document the actual validation boundary.
+
+[P2] 4.3 finance/application/commands.py:validate_command_concurrency overwrites UUID error message
+Files:
+  - application/apps/server/app/modules/finance/application/commands.py:126-132
+Finding:
+  Catching CommandIdentityError around _platform_concurrency(expected_revision,
+  idempotency_key) unconditionally raises FinanceValidationError("Expected
+  financial revision must be a non-negative integer."), even when the failure was
+  an invalid idempotency_key UUID (which previously raised "Financial command
+  identities must be canonical UUIDs.").
+Action:
+  Preserve the distinct revision vs. UUID error messages (or re-raise with
+  str(error) / validate revision and canonical_uuid separately).
+
+================================================================================
+BOUNDARY 5: leases, portfolio, owner_management, tenants, files (Phase 3)
+================================================================================
+
+[P1] 5.1 None of the 8 Phase 3 modules call validate_command_chain, and 5 of them create "spec as third copy" tables unused by writers
+Files:
+  - application/apps/server/app/modules/leases/application/commands.py:13-50
+  - application/apps/server/app/modules/leases/infrastructure/command_validation.py:128-345
+  - application/apps/server/app/modules/portfolio/application/inventory_commands.py:12-30
+  - application/apps/server/app/modules/portfolio/infrastructure/inventory_validation.py:144-296
+  - application/apps/server/app/modules/files/application/service.py:318-323, 495-500, 547-552, 623-631
+  - application/apps/server/app/modules/files/infrastructure/command_validation.py:33-263
+  - application/apps/server/app/modules/owner_management/application/service.py:155-159, 233-237, 337-341, 691-714
+  - application/apps/server/app/modules/owner_management/infrastructure/command_validation.py:29, 75-80, 454-506
+  - application/apps/server/app/modules/tenants/infrastructure/command_validation.py:59-197
+Finding:
+  - Zero Phase 3 modules call validate_command_chain. Six of them (tenants,
+    leases, owner_management, portfolio, finance categories, finance core) only
+    construct a throwaway ChainValidatorConfig(...).declared_entity_types() for
+    SQL filtering while keeping their full bespoke chain walkers; vendors
+    categories and files do not even instantiate ChainValidatorConfig.
+  - Writers in leases, portfolio, files, owner_management, and finance (core +
+    expense categories) never read event_rules from their *_command_specs.py
+    files; leases (COMMAND_ACTIONS) and portfolio (INVENTORY_ACTIONS) even keep
+    separate action lists outside their spec modules.
+  - owner_management/infrastructure/command_validation.py:29, 454-506 still
+    hardcodes BUSINESS_ACTIONS, action-to-verb mapping, and `command.action !=
+    "patch"` instead of reading CONCERN_COMMAND_SPECS.
+  - files/infrastructure/command_validation.py still lacks orphan audit detection
+    for file / file_link / file_command_operation events.
+Action:
+  For each module intended to be spec-driven, wire both the writer (to emit
+  audits from the spec) and the validator (to enforce the spec's rules/variants/
+  noop_policy and orphan checks via the fixed kit). For modules whose bespoke
+  validator is intentionally kept, do not keep unconsumed spec tables that can
+  silently drift.
+
+[P1] 5.2 Factual drift and ignored variants in LEASE_COMMAND_SPECS, CONCERN_COMMAND_SPECS, and INVENTORY_COMMAND_SPECS
+Files:
+  - application/apps/server/app/modules/leases/application/command_specs.py:63-87
+  - application/apps/server/app/modules/leases/infrastructure/command_validation.py:26-31, 190-228, 247-248
+  - application/apps/server/app/modules/owner_management/application/command_specs.py:25-41
+  - application/apps/server/app/modules/owner_management/infrastructure/command_validation.py:497-504
+  - application/apps/server/app/modules/portfolio/application/inventory_command_specs.py:42-43
+Finding:
+  - LEASE_COMMAND_SPECS["void"] defines a `draft_void` CommandVariant
+    (lines 74-80) matching `res.get("executedOn") is None`, but
+    leases/infrastructure/command_validation.py:26-31 ignores `variants`
+    completely and hardcodes its own `draft_void` check at lines 190-195 using
+    `prior_snapshot.get("status") == "draft"`.
+  - LEASE_COMMAND_SPECS omits the `early_move_out` closure branch
+    (command_validation.py:197-202, which omits space_occupancy events) and the
+    `correct_start_date` timeline-changed branch (command_validation.py:221-227,
+    which adds ("space_occupancy", "corrected")), sets `target_kind="lease"` for
+    termination-case commands (line 67, vs. "termination_case" at
+    command_validation.py:247-248), and marks `create` as noop_policy="allowed"
+    (line 69).
+  - CONCERN_COMMAND_SPECS["create"] omits the optional second
+    ("owner_concern", "follow_up_created") audit emitted when `create` includes a
+    follow-up (command_validation.py:497-504).
+  - INVENTORY_COMMAND_SPECS declares the contradictory pair
+    `noop_policy="derived"` with `noop_events="unchanged_primary_snapshot"`
+    (lines 42-43).
+Action:
+  Reconcile every spec variant, target_kind, noop_policy, and event rule with
+  its writer/validator, and have leases/infrastructure/command_validation.py
+  actually evaluate spec variants instead of maintaining a parallel hardcoded
+  branch list.
+
+================================================================================
+BOUNDARY 6: docs/platform/command-history.md AND LINKED DOCS
+================================================================================
+
+[P1] 6.1 docs/platform/command-history.md and docs/DOCUMENT_INVENTORY.md overstate implementation status
+Files:
+  - docs/platform/command-history.md:3, 61, 83, 114-116
+  - docs/DOCUMENT_INVENTORY.md:92
+Finding:
+  Line 3 declares Phase 1, Phase 2, and Phase 3 ("all 8 table-driven modules")
+  implemented, and line 83 states the generic chain validator "replaces the four
+  near-copy chain walkers in leases, tenants, owner concerns, and owner
+  accounting, and the expectation tables in finance and files."
+  docs/DOCUMENT_INVENTORY.md:92 repeats this claim.
+  In reality: (1) no shared writer runner exists; (2) only owner_accounting
+  calls validate_command_chain; (3) all 8 Phase 3 modules still run bespoke
+  chain walkers; and (4) 5 of the 8 Phase 3 modules do not consume their specs
+  in writers.
+Action:
+  Update docs/platform/command-history.md and docs/DOCUMENT_INVENTORY.md to
+  reflect actual current state honestly (or finish the real Phase 1-3 migration
+  after resolving findings 1.1-5.2).
+
+[P1] 6.2 docs/platform/command-history.md reads as an unedited pre-implementation proposal with contradictory tense, stale operational notes, and inaccurate examples
+Files:
+  - docs/platform/command-history.md:1, 3, 52, 56, 89, 131, 144, 148-151
+Finding:
+  For a permanent architecture reference under docs/platform/ (compare
+  docs/platform/persistence.md):
+  - Line 1 & 3: titled "Shared Command-History Design" and says "This document
+    proposes a common pattern..." immediately after claiming Status: implemented.
+  - Line 52: says "Indicative shape (final field names to be settled in the
+    pilot)" instead of documenting the concrete implemented API and code entry
+    points.
+  - Line 148: retains "Target pilot notes (not yet implemented):" despite
+    marking the pilot implemented on line 3.
+  - Line 131: retains stale point-in-time prose ("The hosted fleet is
+    mid-rollout and the December 8 hardening code is not yet deployed.").
+  - Line 56: incorrectly uses `carry_over_deposit` as an example of a
+    multi-aggregate command emitting correlated events across transfer, source
+    account, and destination account/receipt (actual writer emits only
+    `security_deposit_transfer` on that correlation; see finding 4.1).
+  - Line 89: documents a `proof` hook signature receiving correlated events that
+    does not match CommandSpec.proof in spec.py:49-61.
+  - Line 144: claims app/platform/command_validation.py is consolidated, though
+    the shim still has 4 active callers.
+Action:
+  Rewrite docs/platform/command-history.md in the style of
+  docs/platform/persistence.md: clear "Current implementation" section with exact
+  module/API entry points, accurate examples verified against code, honest
+  adoption matrix per module, and a separate remaining-work / open-gaps section
+  (moving or removing stale pre-implementation proposal prose and rollout
+  snapshots).
+
+[P2] 6.3 Stale compiled bytecode remnants from renamed modules
+Files:
+  - application/apps/server/app/platform/command_history/__pycache__/chain.cpython-314.pyc
+  - application/apps/server/app/modules/owner_accounting/application/__pycache__/command_spec.cpython-314.pyc
+Finding:
+  Leftover .pyc files from earlier module names (`chain.py`, `command_spec.py`)
+  remain on disk and can mask broken imports locally.
+Action:
+  Remove stale .pyc files when updating the package.

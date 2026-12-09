@@ -317,6 +317,20 @@ For example, Caddy's `connect: connection refused` to the Operator address on po
    ```
 4. Have the operator open a fresh tab to `https://$WORKSPACE_SLUG.epmdemo.xyz/`, complete **Continue with Google**, and confirm Admin-lite reports **Active** and **Healthy** (or **Unchanged**).
 
+### Transfer Operator Email (Onboarding Handoff)
+
+When an operator workspace is initially provisioned and populated (properties, tenants, leases, balances) under an onboarding/admin Gmail and then handed off to the real owner's Gmail, run the interactive transfer wizard from your workstation:
+
+```bash
+bash application/scripts/epm-pilot0-transfer-email.sh
+```
+
+The wizard preserves the existing `workspace_id`, `workspace_slug`, and workspace data while walking through:
+1. Confirming the new owner's exact Google email is in the GCP **Google Auth Platform → Audience → Test users** allowlist and selecting the target `OPERATOR_ID` / `WORKSPACE_SLUG`.
+2. Capturing a fresh off-host backup via `/opt/epm/pilot0/operator_backup_runner.py` before restarting the container.
+3. Revoking active `access_sessions`, disabling `access_meta`, clearing the prior bound `subject`, updating `invited_email` / `email_key` in `admin.sqlite` (`setup_state = 'ready_for_claim'`) and `access.sqlite`, incrementing `access_epoch` / `session_generation` / `revision`, revoking prior open `invitations`, relaunching via `launch_operator.py`, and restarting `epm-h03-identity.service`.
+4. Issuing/delivering a new invitation in Admin-lite, syncing `assignment_revision`, binding the new owner's verified Firebase UID from `managed_identity_sessions` after their first Google sign-in, and verifying container health + public HTTPS ingress.
+
 ### Exception Handling (Safe Retry & Seed Failure)
 - **Lost-Response Create / Provision / Enable:** Never create a second assignment or slug. Inspect the original `operation_id` and `idempotency_key` in Admin-lite and retry with the exact original payload + `idempotency_key` (changed payload fails closed with `409 Conflict`).
 - **Interrupted Fresh Seed:** Keep business ingress **disabled (`held`)** and state **`needs_attention`**. Run deliberate cleanup and reseed using the original reviewed identities — never auto-replay a seed over live business data.

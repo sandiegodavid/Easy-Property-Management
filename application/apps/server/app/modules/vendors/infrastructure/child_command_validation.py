@@ -29,7 +29,7 @@ from app.modules.vendors.infrastructure.sqlalchemy_models import (
     ProviderReferenceModel,
     ProviderReputationLinkModel,
 )
-from app.platform.command_validation import canonical_uuid as _uuid, canonical_utc as _utc
+from app.platform.command_history import canonical_utc as _utc, canonical_uuid as _uuid
 
 SPECS = {
     "service": ("provider_service", ProviderService, ProviderServiceModel, ServiceCommand),

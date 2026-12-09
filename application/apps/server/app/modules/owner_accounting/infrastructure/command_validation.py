@@ -7,7 +7,10 @@ from dataclasses import replace
 
 from sqlalchemy import select
 
-from app.modules.owner_accounting.application.command_specs import OWNER_REPORT_COMMAND_SPECS
+from app.modules.owner_accounting.application.command_specs import (
+    OWNER_REPORT_COMMAND_SPECS,
+    OWNER_REPORT_RECEIPT_ADAPTER,
+)
 from app.modules.owner_accounting.domain.models import OwnerRentReport
 from app.modules.owner_accounting.infrastructure.sqlalchemy_models import (
     OwnerRentReportModel,
@@ -17,9 +20,29 @@ from app.platform.command_history import (
     ChainValidatorConfig,
     CommandIdentityError,
     CommandSpec,
+    ProofContext,
+    ValidationInputs,
     validate_command_chain,
 )
 from app.platform.migration_errors import MigrationSchemaError
+
+_REPORT_FIELDS: tuple[str, ...] = tuple(
+    field.split("_")[0] + "".join(part.title() for part in field.split("_")[1:])
+    for field in OwnerRentReport.__dataclass_fields__
+)
+
+
+class _OwnerReportReceiptStorage:
+    def load_ordered_receipts(self, connection):
+        return connection.execute(
+            select(OwnerRentReportOperationModel.__table__).order_by(
+                OwnerRentReportOperationModel.report_id,
+                OwnerRentReportOperationModel.result_revision,
+                OwnerRentReportOperationModel.effective.desc(),
+                OwnerRentReportOperationModel.created_at,
+                OwnerRentReportOperationModel.id,
+            )
+        ).mappings()
 
 
 def _strip_verification_evidence(snapshot: dict[str, object]) -> dict[str, object]:
@@ -44,20 +67,13 @@ def _validate_owner_request(
         raise ValueError("Owner command request or result was rewritten.")
 
 
-def _build_owner_proof(report_fields: tuple[str, ...]):
-    def _prove(
-        row: Mapping[str, object],
-        _request: Mapping[str, object],
-        response: Mapping[str, object],
-        _before: Mapping[str, object] | None,
-        after: Mapping[str, object] | None,
-    ) -> None:
-        if after is None or any(after[name] != response[name] for name in report_fields):
-            raise ValueError("Owner original response and correlated audit differ.")
-        if row["effective"] and after["updatedAt"] != row["created_at"]:
-            raise ValueError("Owner command effect or timestamp differs.")
-
-    return _prove
+def _prove_owner_report(ctx: ProofContext) -> None:
+    if ctx.raw_after is None or any(
+        ctx.raw_after[name] != ctx.response[name] for name in _REPORT_FIELDS
+    ):
+        raise ValueError("Owner original response and correlated audit differ.")
+    if ctx.effective and ctx.raw_after["updatedAt"] != ctx.row["created_at"]:
+        raise ValueError("Owner command effect or timestamp differs.")
 
 
 def validate_owner_commands(connection) -> None:
@@ -72,34 +88,19 @@ def _validate(connection) -> None:
         row["id"]: OwnerRentReport(**row).to_dict()
         for row in connection.execute(select(OwnerRentReportModel.__table__)).mappings()
     }
-    report_fields = tuple(OwnerRentReport(**row).to_dict().keys() for row in [])
-    if reports:
-        first = next(iter(reports.values()))
-        report_fields = tuple(first.keys())
-    proof = _build_owner_proof(report_fields)
     specs: dict[str, CommandSpec] = {
-        action: replace(spec, proof=proof) for action, spec in OWNER_REPORT_COMMAND_SPECS.items()
+        action: replace(spec, proof=_prove_owner_report)
+        for action, spec in OWNER_REPORT_COMMAND_SPECS.items()
     }
-    receipts = connection.execute(
-        select(OwnerRentReportOperationModel.__table__).order_by(
-            OwnerRentReportOperationModel.report_id,
-            OwnerRentReportOperationModel.result_revision,
-            OwnerRentReportOperationModel.effective.desc(),
-            OwnerRentReportOperationModel.created_at,
-            OwnerRentReportOperationModel.id,
-        )
-    ).mappings()
     config = ChainValidatorConfig(
         specs=specs,
-        operation_entity_type="owner_rent_report_operation",
-        aggregate_id_field="report_id",
-        revision_field="reportRevision",
+        adapter=OWNER_REPORT_RECEIPT_ADAPTER,
         snapshot_normalizer=_strip_verification_evidence,
         request_validator=_validate_owner_request,
     )
     validate_command_chain(
         connection,
         config=config,
-        current_states=reports,
-        receipts=receipts,
+        storage=_OwnerReportReceiptStorage(),
+        inputs=ValidationInputs(current_states=reports),
     )

@@ -15,13 +15,17 @@ from app.modules.leases.application.directory_cursor import (
     decode_cursor,
     encode_cursor,
 )
+from app.modules.leases.application.command_specs import (
+    LEASE_COMMAND_SPECS,
+    LEASE_RECEIPT_ADAPTER,
+)
 from app.modules.leases.application.commands import (
     LeaseCommandIdentity,
     LeaseCommandReceipt,
     canonical_json,
     fingerprint,
-    receipt_audit,
 )
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
 from app.modules.leases.application.ports import (
     LeaseConflictError,
     LeaseTransaction,
@@ -3449,7 +3453,28 @@ class LeaseService:
                         occupancy_ends_on=occ_ends.get(before.id),
                     ),
                 )
-            changed = mutation(tx)
+            spec = LEASE_COMMAND_SPECS[identity.action]
+            scope = SpecAuditScope(
+                spec=spec,
+                correlation_id=correlation,
+                record_change=tx.record_change,
+            )
+
+            class _ObservedLeaseTx:
+                def __getattr__(self, name):
+                    return getattr(tx, name)
+
+                def record_change(self, **kwargs):
+                    tx.record_change(**kwargs)
+                    scope.observe(
+                        EmittedAudit(
+                            entity_type=str(kwargs["entity_type"]),
+                            entity_id=str(kwargs["entity_id"]),
+                            action=str(kwargs["action"]),
+                        )
+                    )
+
+            changed = mutation(_ObservedLeaseTx())
             effective = not isinstance(changed, _UnchangedLease)
             source_operation = None
             if not effective:
@@ -3480,14 +3505,12 @@ class LeaseService:
             )
             if effective:
                 tx.replace_lease(revised)
-            tx.record_change(
-                entity_type="lease",
-                entity_id=revised.id,
-                action="command_applied",
-                before=None if before is None else before.to_dict(),
+            before_dict = None if before is None else before.to_dict()
+            scope.emit_chain_snapshot(
+                revised.id,
+                before=before_dict,
                 after=revised.to_dict(),
                 reason="lease_command_committed",
-                correlation_id=correlation,
             )
             if source_operation is not None:
                 response = self._store_source_response(tx, revised.id, source_operation)[
@@ -3536,13 +3559,30 @@ class LeaseService:
                 "correlation_id": correlation,
                 "created_at": now,
             }
+            early_moves = (
+                {revised.id: before_dict["earlyMoveOutOn"]}
+                if before_dict is not None and before_dict.get("earlyMoveOutOn")
+                else {}
+            )
+            vctx = VariantContext(
+                row=receipt,
+                request=loads(request),
+                response=response,
+                previous=before_dict,
+                extra={"early_moves": early_moves},
+            )
+            scope.verify_before_commit(
+                effective=effective,
+                aggregate_entity_id=revised.id,
+                ctx=vctx,
+            )
             tx.insert_command_operation(receipt)
             tx.record_change(
-                entity_type="lease_command_operation",
+                entity_type=LEASE_RECEIPT_ADAPTER.operation_entity_type,
                 entity_id=operation_id,
-                action="recorded",
+                action=LEASE_RECEIPT_ADAPTER.operation_audit_action,
                 before=None,
-                after=receipt_audit(receipt),
+                after=dict(LEASE_RECEIPT_ADAPTER.marker_snapshot_fn(receipt)),
                 reason="lease_command_recorded",
                 correlation_id=correlation,
             )

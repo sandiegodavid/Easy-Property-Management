@@ -20,8 +20,7 @@ from app.modules.finance.application.commands import (
 from app.modules.finance.application.expense_ports import ExpenseUnitOfWork
 from app.modules.finance.application.category_commands import (
     ExpenseCategoryCommand,
-    start_category,
-    finish_category,
+    execute_expense_category_command,
 )
 from app.modules.finance.application.commands import canonical_uuid
 from app.modules.finance.domain.expense_models import (
@@ -96,35 +95,32 @@ class ExpenseService:
         )
 
         def operation(tx):
-            prior = start_category(tx, receipt)
-            if prior is not None:
-                return prior
-            normalized = category_normalized_name(command.display_name)
-            if tx.category_by_name(normalized) is not None:
-                raise FinanceConflictError("An expense category with this name already exists.")
             stamp = _stamp(self.now())
-            correlation = str(uuid4())
-            item = ExpenseCategory(
-                str(uuid4()),
-                command.display_name,
-                normalized,
-                command.description,
-                command.display_order,
-                None,
-                stamp,
-                stamp,
-            )
-            tx.insert_category(item)
-            tx.record_change(
-                entity_type="expense_category",
-                entity_id=item.id,
-                action="created",
-                before=None,
-                after=item.to_dict(),
-                reason=None,
-                correlation_id=correlation,
-            )
-            return finish_category(tx, receipt, item, stamp, correlation)
+
+            def mutate(scope, _before, _correlation):
+                normalized = category_normalized_name(command.display_name)
+                if tx.category_by_name(normalized) is not None:
+                    raise FinanceConflictError("An expense category with this name already exists.")
+                item = ExpenseCategory(
+                    str(uuid4()),
+                    command.display_name,
+                    normalized,
+                    command.description,
+                    command.display_order,
+                    None,
+                    stamp,
+                    stamp,
+                )
+                tx.insert_category(item)
+                scope.emit_chain_snapshot(
+                    item.id,
+                    before=None,
+                    after=item.to_dict(),
+                    reason=None,
+                )
+                return item, True
+
+            return execute_expense_category_command(tx, receipt, stamp=stamp, mutate=mutate)
 
         return self.unit_of_work.write(operation)
 
@@ -145,46 +141,49 @@ class ExpenseService:
         )
 
         def operation(tx):
-            prior = start_category(tx, receipt)
-            if prior is not None:
-                return prior
-            old = tx.category(category_id)
-            if old is None:
-                raise FinanceNotFoundError("Expense category was not found.")
-            name = command.display_name if "display_name" in command.fields else old.display_name
-            description = (
-                command.description if "description" in command.fields else old.description
-            )
-            order = (
-                command.display_order if "display_order" in command.fields else old.display_order
-            )
-            normalized = category_normalized_name(name)
-            duplicate = tx.category_by_name(normalized)
-            if duplicate is not None and duplicate.id != old.id:
-                raise FinanceConflictError("An expense category with this name already exists.")
-            stamp, correlation = _stamp(self.now()), str(uuid4())
-            if (name, description, order) == (old.display_name, old.description, old.display_order):
-                return finish_category(tx, receipt, old, stamp, correlation)
-            new = replace(
-                old,
-                display_name=name,
-                normalized_name=normalized,
-                description=description,
-                display_order=order,
-                updated_at=stamp,
-                revision=old.revision + 1,
-            )
-            tx.replace_category(new)
-            tx.record_change(
-                entity_type="expense_category",
-                entity_id=new.id,
-                action="updated",
-                before=old.to_dict(),
-                after=new.to_dict(),
-                reason=None,
-                correlation_id=correlation,
-            )
-            return finish_category(tx, receipt, new, stamp, correlation)
+            stamp = _stamp(self.now())
+
+            def mutate(scope, old, _correlation):
+                name = (
+                    command.display_name if "display_name" in command.fields else old.display_name
+                )
+                description = (
+                    command.description if "description" in command.fields else old.description
+                )
+                order = (
+                    command.display_order
+                    if "display_order" in command.fields
+                    else old.display_order
+                )
+                normalized = category_normalized_name(name)
+                duplicate = tx.category_by_name(normalized)
+                if duplicate is not None and duplicate.id != old.id:
+                    raise FinanceConflictError("An expense category with this name already exists.")
+                if (name, description, order) == (
+                    old.display_name,
+                    old.description,
+                    old.display_order,
+                ):
+                    return old, False
+                new = replace(
+                    old,
+                    display_name=name,
+                    normalized_name=normalized,
+                    description=description,
+                    display_order=order,
+                    updated_at=stamp,
+                    revision=old.revision + 1,
+                )
+                tx.replace_category(new)
+                scope.emit_chain_snapshot(
+                    new.id,
+                    before=old.to_dict(),
+                    after=new.to_dict(),
+                    reason=None,
+                )
+                return new, True
+
+            return execute_expense_category_command(tx, receipt, stamp=stamp, mutate=mutate)
 
         return self.unit_of_work.write(operation)
 
@@ -232,42 +231,37 @@ class ExpenseService:
         )
 
         def operation(tx):
-            prior = start_category(tx, receipt)
-            if prior is not None:
-                return prior
-            old = tx.category(category_id)
-            if old is None:
-                raise FinanceNotFoundError("Expense category was not found.")
-            if archive == (old.archived_at is not None):
-                raise FinanceConflictError(
-                    f"Expense category is already {'archived' if archive else 'active'}."
+            stamp = _stamp(self.now())
+
+            def mutate(scope, old, _correlation):
+                if archive == (old.archived_at is not None):
+                    raise FinanceConflictError(
+                        f"Expense category is already {'archived' if archive else 'active'}."
+                    )
+                if not archive:
+                    duplicate = tx.category_by_name(old.normalized_name)
+                    if (
+                        duplicate is not None
+                        and duplicate.id != old.id
+                        and duplicate.archived_at is None
+                    ):
+                        raise FinanceConflictError("An active category already uses this name.")
+                new = replace(
+                    old,
+                    archived_at=stamp if archive else None,
+                    updated_at=stamp,
+                    revision=old.revision + 1,
                 )
-            if not archive:
-                duplicate = tx.category_by_name(old.normalized_name)
-                if (
-                    duplicate is not None
-                    and duplicate.id != old.id
-                    and duplicate.archived_at is None
-                ):
-                    raise FinanceConflictError("An active category already uses this name.")
-            stamp, correlation = _stamp(self.now()), str(uuid4())
-            new = replace(
-                old,
-                archived_at=stamp if archive else None,
-                updated_at=stamp,
-                revision=old.revision + 1,
-            )
-            tx.replace_category(new)
-            tx.record_change(
-                entity_type="expense_category",
-                entity_id=new.id,
-                action="archived" if archive else "restored",
-                before=old.to_dict(),
-                after={**new.to_dict(), "lifecycleReason": command.reason},
-                reason=None,
-                correlation_id=correlation,
-            )
-            return finish_category(tx, receipt, new, stamp, correlation)
+                tx.replace_category(new)
+                scope.emit_chain_snapshot(
+                    new.id,
+                    before=old.to_dict(),
+                    after={**new.to_dict(), "lifecycleReason": command.reason},
+                    reason=None,
+                )
+                return new, True
+
+            return execute_expense_category_command(tx, receipt, stamp=stamp, mutate=mutate)
 
         return self.unit_of_work.write(operation)
 

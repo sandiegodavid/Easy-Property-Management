@@ -1,15 +1,29 @@
 """Tenant-owned revision checks and immutable command receipts."""
 
-import json
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+import json
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.modules.parties.application.identity_commands import canonical, fingerprint, identifier
-from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
+from app.modules.parties.application.ports import ContactReferenceResolution
+from app.modules.tenants.application.command_specs import (
+    TENANT_COMMAND_SPECS,
+    TENANT_RECEIPT_ADAPTER,
+    tenant_receipt_marker,
+)
 from app.modules.tenants.application.errors import TenantConflictError, TenantError
 from app.modules.tenants.application.ports import TenantProfileTransaction
 from app.modules.tenants.domain.models import TenantProfile
-from app.modules.parties.application.ports import ContactReferenceResolution
+from app.platform.command_history import (
+    SpecAuditScope,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
+    execute_spec_command,
+)
 
 
 @dataclass(frozen=True)
@@ -70,13 +84,7 @@ def start(tx: TenantProfileTransaction, command: TenantCommand):
 
 
 def receipt_audit(operation):
-    return {
-        "id": operation["id"],
-        "partyId": operation["party_id"],
-        "action": operation["action"],
-        "expectedRevision": operation["expected_revision"],
-        "revision": operation["resulting_revision"],
-    }
+    return tenant_receipt_marker(operation)
 
 
 def finish(
@@ -115,6 +123,77 @@ def finish(
     return result
 
 
+def execute_tenant_command(
+    tx: TenantProfileTransaction,
+    command: TenantCommand,
+    *,
+    now: str,
+    correlation_id: str | None = None,
+    mutate: Callable[[SpecAuditScope, TenantProfile | None, str], tuple[TenantProfile, dict, bool]],
+) -> dict[str, object]:
+    """Execute one tenant profile command through the shared spec-enforcing runner."""
+    spec = TENANT_COMMAND_SPECS[command.action]
+    current_box: dict[str, TenantProfile | None] = {"value": None}
+
+    def load_current_revision() -> int:
+        if command.party_id is None:
+            return 0
+        profile = tx.profile(command.party_id)
+        current_box["value"] = profile
+        return profile.revision if profile is not None else 0
+
+    def run_mutate(
+        scope: SpecAuditScope, correlation: str, operation_id: str
+    ) -> SpecCommandOutcome:
+        before = current_box["value"]
+        profile, view, effective = mutate(scope, before, correlation)
+        result = {**view, "revision": profile.revision, "operationId": operation_id}
+        return SpecCommandOutcome(
+            response=result,
+            effective=effective,
+            aggregate_entity_id=profile.party_id,
+            operation_id=operation_id,
+            previous_snapshot=None if before is None else before.to_dict(),
+            receipt_extras={"party_id": profile.party_id},
+        )
+
+    def on_revision_conflict(_current_rev: int) -> Exception:
+        profile = current_box["value"]
+        return TenantConflictError(
+            "Tenant revision has changed.",
+            code="tenant_revision_conflict",
+            current=profile.to_dict() if profile is not None else None,
+        )
+
+    return execute_spec_command(
+        spec,
+        TENANT_RECEIPT_ADAPTER,
+        SpecCommandRequest(
+            action=command.action,
+            expected_revision=command.expected_revision,
+            idempotency_key=command.idempotency_key,
+            request_payload=command.request(),
+            committed_at=now,
+            correlation_id=correlation_id,
+        ),
+        SpecCommandHooks(
+            load_prior=tx.tenant_operation_by_key,
+            load_current_revision=load_current_revision,
+            record_change=tx.record_change,
+            mutate=run_mutate,
+            build_receipt=lambda base: base,
+            store_receipt=tx.insert_tenant_operation,
+            on_validation_error=lambda err: TenantError(str(err)),
+            on_idempotency_conflict=lambda _p: TenantConflictError(
+                "Idempotency key was used for another command.",
+                code="tenant_idempotency_conflict",
+            ),
+            on_revision_conflict=on_revision_conflict,
+            marker_reason="tenant_command_recorded",
+        ),
+    )
+
+
 def resolve_contact(
     tx: TenantProfileTransaction, resolution: ContactReferenceResolution, now: str, correlation: str
 ):
@@ -126,24 +205,28 @@ def resolve_contact(
         str(uuid5(NAMESPACE_URL, f"tenant-contact:{correlation}:{resolution.role_record_id}")),
         {"preferred_contact_method_id": resolution.replacement_contact_method_id},
     )
-    if replay := start(tx, command):
-        return replay
-    profile = tx.profile(command.party_id)
-    updated = replace(
-        profile,
-        preferred_contact_method_id=resolution.replacement_contact_method_id,
-        updated_at=now,
-        revision=profile.revision + 1,
-    )
-    tx.replace_profile(updated)
-    rule = TENANT_COMMAND_SPECS["resolve_contact"].event_rules[0]
-    tx.record_change(
-        entity_type=rule.entity_type,
-        entity_id=profile.party_id,
-        action=rule.action,
-        before=profile.to_dict(),
-        after=updated.to_dict(),
-        reason="preferred_contact_updated",
+
+    def mutate(scope: SpecAuditScope, profile: TenantProfile | None, _corr: str):
+        assert profile is not None
+        updated = replace(
+            profile,
+            preferred_contact_method_id=resolution.replacement_contact_method_id,
+            updated_at=now,
+            revision=profile.revision + 1,
+        )
+        tx.replace_profile(updated)
+        scope.emit_chain_snapshot(
+            profile.party_id,
+            before=profile.to_dict(),
+            after=updated.to_dict(),
+            reason="preferred_contact_updated",
+        )
+        return updated, updated.to_dict(), True
+
+    return execute_tenant_command(
+        tx,
+        command,
+        now=now,
         correlation_id=correlation,
+        mutate=mutate,
     )
-    return finish(tx, command, updated, updated.to_dict(), now, correlation)

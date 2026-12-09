@@ -1,234 +1,289 @@
-"""Declarative command specs for Finance core command history."""
+"""Declarative command specs and brownfield receipt adapter for Finance core."""
 
 from __future__ import annotations
 
-from app.platform.command_history import CommandSpec, EventRule
+from collections.abc import Mapping
 
-_RENT_LEDGER_EVENTS: dict[str, tuple[EventRule, ...]] = {
+from app.platform.command_history import CommandSpec, EventRule, ReceiptAdapter
+
+
+def _biz(
+    entity_type: str,
+    action: str,
+    *,
+    min_count: int = 1,
+    max_count: int | None = 1,
+    owned: bool = True,
+) -> EventRule:
+    return EventRule(
+        entity_type=entity_type,
+        action=action,
+        min_count=min_count,
+        max_count=max_count,
+        role="business",
+        match_scope="correlated",
+        owned=owned,
+    )
+
+
+def _scope_rules(*business_rules: EventRule) -> tuple[EventRule, ...]:
+    return (
+        EventRule("finance_command_scope", "command_applied", role="chain_snapshot"),
+        *business_rules,
+    )
+
+
+def finance_receipt_marker(row: Mapping[str, object]) -> dict[str, object]:
+    return {
+        key: value
+        for key, value in row.items()
+        if key not in {"request_json", "response_json", "sequence"}
+    }
+
+
+FINANCE_RECEIPT_ADAPTER = ReceiptAdapter(
+    operation_entity_type="finance_command_operation",
+    aggregate_key=lambda row: (str(row["scope_kind"]), str(row["scope_id"])),
+    aggregate_entity_id=lambda row: str(row["scope_id"]),
+    action_key=lambda row: f"{row['scope_kind']}:{row['action']}",
+    revision_field="revision",
+    marker_snapshot_fn=finance_receipt_marker,
+    allow_any_initial=True,
+)
+
+# Each entry maps action -> (noop_allowed, business_event_rules).
+_RENT_LEDGER_SPECS: dict[str, tuple[bool, tuple[EventRule, ...]]] = {
     "synchronize_expectations": (
-        EventRule("rent_expectation", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_coverage_extension", "recorded", min_count=0, max_count=None, role="child"),
+        True,
+        (
+            _biz("rent_expectation", "created", min_count=0, max_count=None),
+            _biz("rent_coverage_extension", "created", min_count=0, max_count=None),
+        ),
     ),
     "ensure_rent_schedule": (
-        EventRule("rent_expectation", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_coverage_extension", "recorded", min_count=0, max_count=None, role="child"),
+        True,
+        (
+            _biz("rent_expectation", "created", min_count=0, max_count=None),
+            _biz("rent_coverage_extension", "created", min_count=0, max_count=None),
+        ),
     ),
     "record_receipt": (
-        EventRule("rent_receipt", "created"),
-        EventRule("rent_receipt_allocation", "created", min_count=1, max_count=None, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-    ),
-    "void_receipt": (
-        EventRule("rent_receipt", "voided"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-    ),
-    "return_nsf": (
-        EventRule("rent_receipt", "returned_nsf"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-        EventRule(
-            "rent_expectation_adjustment", "created", min_count=0, max_count=None, role="child"
+        False,
+        (
+            _biz("rent_receipt", "recorded"),
+            _biz("rent_receipt_allocation", "created", min_count=1, max_count=None),
         ),
     ),
-    "void_expectation": (EventRule("rent_expectation", "voided"),),
-    "review_timeliness": (
-        EventRule("rent_expectation_timeliness_review", "recorded"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=1, role="child"),
-    ),
-    "create_adjustment": (
-        EventRule("rent_expectation_adjustment", "created"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=1, role="child"),
-    ),
-    "void_adjustment": (
-        EventRule("rent_expectation_adjustment", "voided"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=1, role="child"),
-    ),
+    "void_receipt": (False, (_biz("rent_receipt", "voided"),)),
+    "return_nsf": (False, (_biz("rent_receipt", "returned_nsf"),)),
+    "void_expectation": (False, (_biz("rent_expectation", "voided"),)),
+    "review_timeliness": (False, (_biz("rent_expectation_timeliness_review", "recorded"),)),
+    "create_adjustment": (False, (_biz("rent_expectation_adjustment", "created"),)),
+    "void_adjustment": (False, (_biz("rent_expectation_adjustment", "voided"),)),
     "apply_credit": (
-        EventRule("rent_receipt", "created"),
-        EventRule("rent_receipt_allocation", "created", min_count=1, max_count=None, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
+        False,
+        (_biz("rent_receipt_allocation", "created", min_count=1, max_count=None),),
     ),
     "create_prepaid_check": (
-        EventRule("prepaid_check", "created"),
-        EventRule("task", "created", min_count=0, max_count=1, role="child"),
-        EventRule("task_reminder", "created", min_count=0, max_count=1, role="child"),
+        False,
+        (
+            _biz("prepaid_check", "created"),
+            _biz("task", "created", owned=False),
+            _biz("task_reminder", "created", owned=False),
+        ),
     ),
     "deposit_prepaid_check": (
-        EventRule("prepaid_check", "deposited"),
-        EventRule("rent_receipt", "created", min_count=0, max_count=1, role="child"),
-        EventRule("rent_receipt_allocation", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-        EventRule("task", "completed", min_count=0, max_count=1, role="child"),
-        EventRule("task_reminder", "dismissed", min_count=0, max_count=1, role="child"),
+        False,
+        (
+            _biz("prepaid_check", "deposited"),
+            _biz("rent_receipt", "recorded", min_count=0, max_count=1),
+            _biz("rent_receipt_allocation", "created", min_count=0, max_count=None),
+            _biz("task", "status_changed", min_count=0, max_count=1, owned=False),
+            _biz("task", "task_waiting_cleared", min_count=0, max_count=1, owned=False),
+            _biz("task_reminder", "dismissed", min_count=0, max_count=None, owned=False),
+        ),
     ),
     "return_prepaid_check": (
-        EventRule("prepaid_check", "returned"),
-        EventRule("rent_receipt", "voided", min_count=0, max_count=1, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
+        False,
+        (
+            _biz("prepaid_check", "returned"),
+            _biz("rent_receipt", "voided"),
+            _biz("task", "status_changed", min_count=0, max_count=1, owned=False),
+            _biz("task", "task_waiting_cleared", min_count=0, max_count=1, owned=False),
+            _biz("task_reminder", "dismissed", min_count=0, max_count=None, owned=False),
+        ),
     ),
     "void_prepaid_check": (
-        EventRule("prepaid_check", "voided"),
-        EventRule("task", "cancelled", min_count=0, max_count=1, role="child"),
-        EventRule("task_reminder", "dismissed", min_count=0, max_count=1, role="child"),
+        False,
+        (
+            _biz("prepaid_check", "voided"),
+            _biz("task", "status_changed", min_count=0, max_count=1, owned=False),
+            _biz("task", "task_waiting_cleared", min_count=0, max_count=1, owned=False),
+            _biz("task_reminder", "dismissed", min_count=0, max_count=None, owned=False),
+        ),
     ),
     "replace_prepaid_check": (
-        EventRule("prepaid_check", "created"),
-        EventRule("prepaid_check", "replaced", role="child"),
-        EventRule("task", "created", min_count=0, max_count=1, role="child"),
-        EventRule("task", "cancelled", min_count=0, max_count=1, role="child"),
-        EventRule("task_reminder", "created", min_count=0, max_count=1, role="child"),
-        EventRule("task_reminder", "dismissed", min_count=0, max_count=1, role="child"),
+        False,
+        (
+            _biz("prepaid_check", "created"),
+            _biz("prepaid_check", "replaced"),
+            _biz("task", "created", owned=False),
+            _biz("task_reminder", "created", owned=False),
+        ),
     ),
     "create_late_fee_policy": (
-        EventRule("late_fee_policy_version", "created"),
-        EventRule("late_fee_policy_version", "superseded", min_count=0, max_count=1, role="child"),
-        EventRule("late_fee_policy_version", "voided", min_count=0, max_count=1, role="child"),
-    ),
-    "void_late_fee_policy": (EventRule("late_fee_policy_version", "voided"),),
-    "assess_late_fee": (EventRule("late_fee_assessment", "created"),),
-    "auto_assess_late_fees": (
-        EventRule("late_fee_assessment", "created", min_count=0, max_count=None, role="child"),
-    ),
-    "waive_late_fee": (
-        EventRule("late_fee_waiver", "created"),
-        EventRule("late_fee_assessment", "updated", min_count=0, max_count=1, role="child"),
-    ),
-    "void_late_fee_assessment": (EventRule("late_fee_assessment", "voided"),),
-    "create_lease_late_fee_waiver": (EventRule("late_fee_lease_waiver", "created"),),
-    "revoke_lease_late_fee_waiver": (EventRule("late_fee_lease_waiver", "revoked"),),
-    "record_late_fee_receipt": (
-        EventRule("late_fee_receipt", "created"),
-        EventRule(
-            "late_fee_receipt_allocation", "created", min_count=1, max_count=None, role="child"
+        False,
+        (
+            _biz("late_fee_policy_version", "created"),
+            _biz("late_fee_policy_version", "superseded", min_count=0, max_count=1),
+            _biz("late_fee_policy_version", "voided", min_count=0, max_count=1),
         ),
-        EventRule("late_fee_assessment", "updated", min_count=0, max_count=None, role="child"),
+    ),
+    "void_late_fee_policy": (False, (_biz("late_fee_policy_version", "voided"),)),
+    "assess_late_fee": (False, (_biz("late_fee_assessment", "assessed"),)),
+    "auto_assess_late_fees": (
+        True,
+        (_biz("late_fee_assessment", "auto_assessed", min_count=1, max_count=None),),
+    ),
+    "waive_late_fee": (False, (_biz("late_fee_waiver", "recorded"),)),
+    "void_late_fee_assessment": (False, (_biz("late_fee_assessment", "voided"),)),
+    "create_lease_late_fee_waiver": (
+        False,
+        (
+            _biz("late_fee_lease_waiver", "created"),
+            _biz("late_fee_waiver", "recorded", min_count=0, max_count=None),
+        ),
+    ),
+    "revoke_lease_late_fee_waiver": (False, (_biz("late_fee_lease_waiver", "revoked"),)),
+    "record_late_fee_receipt": (
+        False,
+        (
+            _biz("late_fee_receipt", "recorded"),
+            _biz("late_fee_receipt_allocation", "created", min_count=1, max_count=None),
+        ),
     ),
     "record_combined_receipt": (
-        EventRule("rent_receipt", "created", min_count=0, max_count=1, role="child"),
-        EventRule("rent_receipt_allocation", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-        EventRule("late_fee_receipt", "created", min_count=0, max_count=1, role="child"),
-        EventRule(
-            "late_fee_receipt_allocation", "created", min_count=0, max_count=None, role="child"
+        False,
+        (
+            _biz("rent_receipt", "recorded"),
+            _biz("rent_receipt_allocation", "created", min_count=1, max_count=None),
+            _biz("late_fee_receipt", "recorded"),
+            _biz("late_fee_receipt_allocation", "created", min_count=1, max_count=None),
         ),
-        EventRule("late_fee_assessment", "updated", min_count=0, max_count=None, role="child"),
     ),
-    "void_late_fee_receipt": (
-        EventRule("late_fee_receipt", "voided"),
-        EventRule("late_fee_assessment", "updated", min_count=0, max_count=None, role="child"),
-    ),
+    "void_late_fee_receipt": (False, (_biz("late_fee_receipt", "voided"),)),
     "apply_provider_payment_outcome": (
-        EventRule("rent_receipt", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_receipt_allocation", "created", min_count=0, max_count=None, role="child"),
-        EventRule("rent_expectation", "updated", min_count=0, max_count=None, role="child"),
-        EventRule("rent_receipt", "voided", min_count=0, max_count=None, role="child"),
-        EventRule("rent_receipt", "returned_nsf", min_count=0, max_count=None, role="child"),
+        True,
+        (
+            _biz("rent_receipt", "recorded", min_count=0, max_count=None),
+            _biz("rent_receipt_allocation", "created", min_count=0, max_count=None),
+            _biz("rent_receipt", "voided", min_count=0, max_count=None),
+            _biz("rent_receipt", "returned_nsf", min_count=0, max_count=None),
+            _biz("late_fee_receipt", "recorded", min_count=0, max_count=None),
+            _biz("late_fee_receipt_allocation", "created", min_count=0, max_count=None),
+            _biz("late_fee_receipt", "voided", min_count=0, max_count=None),
+        ),
     ),
 }
 
-_EXPENSE_EVENTS: dict[str, tuple[EventRule, ...]] = {
-    "record_expense": (EventRule("expense", "created"),),
-    "patch_expense": (EventRule("expense", "updated"),),
-    "void_expense": (EventRule("expense", "voided"),),
-    "record_refund": (
-        EventRule("expense_refund", "created"),
-        EventRule("expense", "updated", min_count=0, max_count=1, role="child"),
-    ),
-    "void_refund": (
-        EventRule("expense_refund", "voided"),
-        EventRule("expense", "updated", min_count=0, max_count=1, role="child"),
-    ),
+_EXPENSE_SPECS: dict[str, tuple[bool, tuple[EventRule, ...]]] = {
+    "record_expense": (False, (_biz("expense", "recorded"),)),
+    "patch_expense": (True, (_biz("expense", "updated"),)),
+    "void_expense": (False, (_biz("expense", "voided"),)),
+    "record_refund": (False, (_biz("expense_refund", "recorded"),)),
+    "void_refund": (False, (_biz("expense_refund", "voided"),)),
 }
 
-_DEPOSIT_EVENTS: dict[str, tuple[EventRule, ...]] = {
-    "create_account": (EventRule("security_deposit_account", "created"),),
-    "record_receipt": (EventRule("security_deposit_receipt", "created"),),
-    "void_receipt": (EventRule("security_deposit_receipt", "voided"),),
+_DEPOSIT_SPECS: dict[str, tuple[bool, tuple[EventRule, ...]]] = {
+    "create_account": (False, (_biz("security_deposit_account", "created"),)),
+    "record_receipt": (False, (_biz("security_deposit_receipt", "recorded"),)),
+    "void_receipt": (False, (_biz("security_deposit_receipt", "voided"),)),
     "create_settlement": (
-        EventRule("security_deposit_settlement", "created"),
-        EventRule(
-            "security_deposit_deduction", "created", min_count=0, max_count=None, role="child"
-        ),
-        EventRule("security_deposit_credit", "created", min_count=0, max_count=None, role="child"),
-        EventRule(
-            "security_deposit_deduction_source",
-            "snapshotted",
-            min_count=0,
-            max_count=None,
-            role="child",
+        False,
+        (
+            _biz("security_deposit_settlement", "draft_created"),
+            _biz("security_deposit_deduction", "created", min_count=0, max_count=None),
+            _biz("security_deposit_credit", "created", min_count=0, max_count=None),
+            _biz("security_deposit_deduction_source", "created", min_count=0, max_count=None),
         ),
     ),
-    "patch_settlement": (EventRule("security_deposit_settlement", "updated"),),
-    "add_deduction": (EventRule("security_deposit_deduction", "created"),),
-    "update_deduction": (EventRule("security_deposit_deduction", "updated"),),
+    "patch_settlement": (True, (_biz("security_deposit_settlement", "updated"),)),
+    "add_deduction": (False, (_biz("security_deposit_deduction", "created"),)),
+    "update_deduction": (True, (_biz("security_deposit_deduction", "updated"),)),
     "delete_deduction": (
-        EventRule("security_deposit_deduction", "deleted"),
-        EventRule(
-            "security_deposit_deduction_source",
-            "deleted",
-            min_count=0,
-            max_count=None,
-            role="child",
+        False,
+        (
+            _biz("security_deposit_deduction", "deleted"),
+            _biz("security_deposit_deduction_source", "deleted", min_count=0, max_count=None),
         ),
     ),
-    "add_credit": (EventRule("security_deposit_credit", "created"),),
-    "update_credit": (EventRule("security_deposit_credit", "updated"),),
-    "delete_credit": (EventRule("security_deposit_credit", "deleted"),),
-    "add_deduction_source": (EventRule("security_deposit_deduction_source", "created"),),
-    "delete_deduction_source": (EventRule("security_deposit_deduction_source", "deleted"),),
+    "add_credit": (False, (_biz("security_deposit_credit", "created"),)),
+    "update_credit": (True, (_biz("security_deposit_credit", "updated"),)),
+    "delete_credit": (False, (_biz("security_deposit_credit", "deleted"),)),
+    "add_deduction_source": (False, (_biz("security_deposit_deduction_source", "created"),)),
+    "delete_deduction_source": (False, (_biz("security_deposit_deduction_source", "deleted"),)),
     "approve_settlement": (
-        EventRule("security_deposit_settlement", "approved"),
-        EventRule(
-            "security_deposit_deduction_source",
-            "snapshotted",
-            min_count=0,
-            max_count=None,
-            role="child",
+        False,
+        (
+            _biz("security_deposit_settlement", "approved"),
+            _biz("security_deposit_deduction_source", "snapshotted", min_count=0, max_count=None),
         ),
     ),
-    "record_refund": (EventRule("security_deposit_refund", "created"),),
-    "void_refund": (EventRule("security_deposit_refund", "voided"),),
-    "complete_settlement": (EventRule("security_deposit_settlement", "completed"),),
+    "record_refund": (False, (_biz("security_deposit_refund", "recorded"),)),
+    "void_refund": (False, (_biz("security_deposit_refund", "voided"),)),
+    "complete_settlement": (False, (_biz("security_deposit_settlement", "completed"),)),
     "void_settlement": (
-        EventRule("security_deposit_settlement", "voided"),
-        EventRule(
-            "security_deposit_deduction_source",
-            "reversed",
-            min_count=0,
-            max_count=None,
-            role="child",
+        False,
+        (
+            _biz("security_deposit_settlement", "voided"),
+            _biz("security_deposit_deduction_source", "reversed", min_count=0, max_count=None),
         ),
     ),
-    "return_nsf_receipt": (EventRule("security_deposit_receipt", "returned_nsf"),),
-    "carry_over_deposit": (
-        EventRule("security_deposit_transfer", "created"),
-        EventRule("security_deposit_account", "created", min_count=0, max_count=1, role="child"),
-        EventRule("security_deposit_receipt", "created", min_count=0, max_count=1, role="child"),
+    "return_nsf_receipt": (False, (_biz("security_deposit_receipt", "returned_nsf"),)),
+    "carry_over_deposit": (False, (_biz("security_deposit_transfer", "created"),)),
+    "sync_agreed_amount": (True, (_biz("security_deposit_account", "agreed_amount_synced"),)),
+    "record_settlement_notice": (
+        True,
+        (_biz("security_deposit_settlement", "notice_recorded"),),
     ),
-    "sync_agreed_amount": (EventRule("security_deposit_account", "updated"),),
-    "record_settlement_notice": (EventRule("security_deposit_settlement", "updated"),),
-    "record_settlement_dispute": (EventRule("security_deposit_settlement", "updated"),),
-    "update_refund_delivery": (EventRule("security_deposit_refund", "updated"),),
+    "record_settlement_dispute": (
+        True,
+        (_biz("security_deposit_settlement", "dispute_updated"),),
+    ),
+    "update_refund_delivery": (True, (_biz("security_deposit_refund", "delivery_updated"),)),
 }
 
 
 def _build_specs() -> dict[str, CommandSpec]:
     specs: dict[str, CommandSpec] = {}
     for scope_kind, mapping in (
-        ("rent_ledger", _RENT_LEDGER_EVENTS),
-        ("expense", _EXPENSE_EVENTS),
-        ("deposit_account", _DEPOSIT_EVENTS),
+        ("rent_ledger", _RENT_LEDGER_SPECS),
+        ("expense", _EXPENSE_SPECS),
+        ("deposit_account", _DEPOSIT_SPECS),
     ):
-        for action, rules in mapping.items():
+        for action, (noop_allowed, rules) in mapping.items():
             specs[f"{scope_kind}:{action}"] = CommandSpec(
                 action=action,
-                scope_kind=scope_kind,
-                target_kind=scope_kind,
                 is_create=action in {"record_expense", "create_account"},
-                noop_policy="allowed",
-                noop_events="none",
-                event_rules=rules,
+                noop_policy="allowed" if noop_allowed else "never",
+                noop_events="unchanged_chain_snapshot" if noop_allowed else "none",
+                event_rules=_scope_rules(*rules),
             )
     return specs
 
 
 FINANCE_CORE_COMMAND_SPECS: dict[str, CommandSpec] = _build_specs()
+FINANCE_SCOPE_ACTIONS: dict[str, frozenset[str]] = {
+    "rent_ledger": frozenset(_RENT_LEDGER_SPECS),
+    "expense": frozenset(_EXPENSE_SPECS),
+    "deposit_account": frozenset(_DEPOSIT_SPECS),
+}
+FINANCE_TRACKED_ENTITY_TYPES: tuple[str, ...] = tuple(
+    sorted(
+        {
+            rule.entity_type
+            for spec in FINANCE_CORE_COMMAND_SPECS.values()
+            for rule in spec.all_event_rules()
+        }
+    )
+)

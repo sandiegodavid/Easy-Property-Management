@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from app.modules.portfolio.application.inventory_command_specs import (
+    INVENTORY_COMMAND_SPECS,
+    inventory_receipt_marker,
+)
 from app.modules.portfolio.application.ports import PropertyView
 from app.platform.command_history import canonical_json, fingerprint
 
@@ -28,7 +32,7 @@ InventoryAction = Literal[
     "archive_space",
     "restore_space",
 ]
-INVENTORY_ACTIONS = frozenset(InventoryAction.__args__)
+INVENTORY_ACTIONS = frozenset(INVENTORY_COMMAND_SPECS)
 
 
 def address_time_zone_changed(current, proposed):
@@ -59,9 +63,7 @@ class InventoryCommand:
 
 
 def receipt_audit(receipt: dict[str, object]) -> dict[str, object]:
-    return {
-        key: value for key, value in receipt.items() if key not in {"request_json", "response_json"}
-    }
+    return inventory_receipt_marker(receipt)
 
 
 def inventory_state(raw: PropertyView) -> dict[str, object]:

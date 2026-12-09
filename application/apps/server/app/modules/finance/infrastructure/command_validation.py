@@ -1,18 +1,20 @@
 """Validate immutable financial receipt history at open, export, and restore."""
 
+from collections.abc import Mapping
+from dataclasses import replace
 from json import loads
 
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import select, text
 
-from app.modules.finance.application.command_specs import FINANCE_CORE_COMMAND_SPECS
+from app.modules.finance.application.command_specs import (
+    FINANCE_CORE_COMMAND_SPECS,
+    FINANCE_RECEIPT_ADAPTER,
+)
 from app.modules.finance.application.commands import (
     SCOPE_REVISION_FIELDS,
     FinanceCommandIdentity,
     FinanceScope,
-    canonical_json,
     canonical_uuid,
-    fingerprint,
-    receipt_audit,
 )
 from app.modules.finance.domain.models import FinanceError
 from app.modules.finance.infrastructure.command_models import (
@@ -21,8 +23,38 @@ from app.modules.finance.infrastructure.command_models import (
     FinanceCommandRevisionModel,
 )
 from app.modules.finance.infrastructure.consumer_command_validation import validate_consumer_result
-from app.platform.command_history import ChainValidatorConfig, canonical_utc as _utc
+from app.platform.command_history import (
+    ChainValidatorConfig,
+    ProofContext,
+    ValidationInputs,
+    canonical_utc as _utc,
+    validate_command_chain,
+)
 from app.platform.migration_errors import MigrationSchemaError
+
+_RENT_CORE_ACTIONS = frozenset(
+    {
+        "synchronize_expectations",
+        "ensure_rent_schedule",
+        "record_receipt",
+        "void_receipt",
+        "return_nsf",
+        "void_expectation",
+        "review_timeliness",
+        "create_adjustment",
+        "void_adjustment",
+        "apply_credit",
+    }
+)
+
+
+class _FinanceReceiptStorage:
+    def load_ordered_receipts(self, connection):
+        return connection.execute(
+            select(FinanceCommandOperationModel.__table__).order_by(
+                FinanceCommandOperationModel.sequence
+            )
+        ).mappings()
 
 
 def _normalise(value: str) -> str:
@@ -51,154 +83,96 @@ def _triggers(connection):
         raise ValueError("Financial command receipts must be append-only.")
 
 
+def _is_owned_finance_event(event: Mapping[str, object]) -> bool:
+    return event["entity_type"] in {"finance_command_operation", "finance_command_scope"}
+
+
+def _validate_finance_request(row, request, response) -> None:
+    canonical_uuid(row["target_id"])
+    if set(request) != {
+        "scopeKind",
+        "scopeId",
+        "action",
+        "targetId",
+        "expectedRevision",
+        "payload",
+    }:
+        raise ValueError("Financial request shape differs.")
+    key = (row["scope_kind"], row["scope_id"])
+    identity = FinanceCommandIdentity(
+        FinanceScope(request["scopeKind"], request["scopeId"]),
+        request["action"],
+        request["targetId"],
+        request["expectedRevision"],
+        row["idempotency_key"],
+        request["payload"],
+    )
+    if (
+        identity.request_json != row["request_json"]
+        or (identity.scope.kind, identity.scope.id) != key
+        or identity.action != row["action"]
+        or identity.target_id != row["target_id"]
+        or identity.expected_revision != row["expected_revision"]
+    ):
+        raise ValueError("Financial command payload was rewritten.")
+    rev_field = SCOPE_REVISION_FIELDS[key[0]]
+    if (
+        type(response.get(rev_field)) is not int
+        or response[rev_field] != row["result_revision"]
+        or response.get("operationId") != row["id"]
+    ):
+        raise ValueError("Financial revision chain or original result is invalid.")
+
+
 def _history(connection):
     _required_roots(connection)
-    scopes = {
-        (row["scope_kind"], row["scope_id"]): row
-        for row in connection.execute(select(FinanceCommandRevisionModel.__table__)).mappings()
-    }
-    operation_events = {}
-    effects = {}
-    business = {}
-    for event in connection.execute(
-        text(
-            "SELECT * FROM audit_events WHERE entity_type IN ('finance_command_operation', 'finance_command_scope')"
-        )
-    ).mappings():
-        if event["entity_type"] == "finance_command_operation":
-            operation_events.setdefault(event["entity_id"], []).append(event)
-        else:
-            after = loads(event["after_snapshot"])
-            key = (after["scope_kind"], event["entity_id"], event["correlation_id"])
-            effects.setdefault(key, []).append(event)
-    business_entity_types = sorted(
-        set(
-            ChainValidatorConfig(
-                specs=FINANCE_CORE_COMMAND_SPECS,
-                operation_entity_type="finance_command_operation",
-                aggregate_id_field="scope_id",
-                revision_field="revision",
-            ).declared_entity_types()
-        )
-        - {"finance_command_operation"}
-    )
-    for event in connection.execute(
-        text("SELECT * FROM audit_events WHERE entity_type IN :entity_types").bindparams(
-            bindparam("entity_types", expanding=True)
-        ),
-        {"entity_types": business_entity_types},
-    ).mappings():
-        business.setdefault(event["correlation_id"], []).append(event)
-    prior_states = {}
-    recorded_ids = set()
-    rows = connection.execute(
-        select(FinanceCommandOperationModel.__table__).order_by(
-            FinanceCommandOperationModel.sequence
-        )
-    ).mappings()
-    for row in rows:
+    scopes = {}
+    for row in connection.execute(select(FinanceCommandRevisionModel.__table__)).mappings():
+        _utc(row["updated_at"])
+        scopes[(row["scope_kind"], row["scope_id"])] = {
+            "scope_kind": row["scope_kind"],
+            "scope_id": row["scope_id"],
+            "revision": row["revision"],
+            "updated_at": row["updated_at"],
+        }
+
+    def prove(ctx: ProofContext) -> None:
+        row, response, prior, after = ctx.row, ctx.response, ctx.previous, ctx.after
         receipt = {key: value for key, value in row.items() if key != "sequence"}
-        recorded_ids.add(receipt["id"])
-        for column in ("id", "scope_id", "target_id", "idempotency_key", "correlation_id"):
-            canonical_uuid(receipt[column])
-        _utc(receipt["created_at"])
-        key = (receipt["scope_kind"], receipt["scope_id"])
-        request = loads(receipt["request_json"])
-        response = loads(receipt["response_json"])
-        if set(request) != {
-            "scopeKind",
-            "scopeId",
-            "action",
-            "targetId",
-            "expectedRevision",
-            "payload",
-        }:
-            raise ValueError("Financial request shape differs.")
-        identity = FinanceCommandIdentity(
-            FinanceScope(request["scopeKind"], request["scopeId"]),
-            request["action"],
-            request["targetId"],
-            request["expectedRevision"],
-            receipt["idempotency_key"],
-            request["payload"],
-        )
-        if (
-            identity.request_json != receipt["request_json"]
-            or fingerprint(identity.request_json) != receipt["request_fingerprint"]
-            or canonical_json(response) != receipt["response_json"]
-            or fingerprint(receipt["response_json"]) != receipt["response_fingerprint"]
-            or (identity.scope.kind, identity.scope.id) != key
-            or identity.action != receipt["action"]
-            or identity.target_id != receipt["target_id"]
-            or identity.expected_revision != receipt["expected_revision"]
-        ):
-            raise ValueError("Financial command payload was rewritten.")
-        prior = prior_states.get(key)
-        expected = 0 if prior is None else prior["revision"]
-        revision = receipt["result_revision"]
-        effective = receipt["effective"]
-        if (
-            type(effective) is not int
-            or effective not in {0, 1}
-            or receipt["expected_revision"] != expected
-            or revision != expected + effective
-            or not isinstance(response, dict)
-            or type(response.get(SCOPE_REVISION_FIELDS[key[0]])) is not int
-            or response[SCOPE_REVISION_FIELDS[key[0]]] != revision
-            or response.get("operationId") != receipt["id"]
-        ):
-            raise ValueError("Financial revision chain or original result is invalid.")
-        if key[0] == "rent_ledger" and receipt["action"] in {
-            "synchronize_expectations",
-            "ensure_rent_schedule",
-            "record_receipt",
-            "void_receipt",
-            "return_nsf",
-            "void_expectation",
-            "review_timeliness",
-            "create_adjustment",
-            "void_adjustment",
-            "apply_credit",
-        }:
-            _rent_result(receipt, response, business.get(receipt["correlation_id"], []))
+        business_events = [
+            ev for ev in ctx.correlated_events if ev["entity_type"] != "finance_command_scope"
+        ]
+        if receipt["scope_kind"] == "rent_ledger" and receipt["action"] in _RENT_CORE_ACTIONS:
+            _rent_result(receipt, response, business_events)
         else:
-            validate_consumer_result(
-                connection, receipt, response, business.get(receipt["correlation_id"], [])
-            )
-        state = {
-            "scope_kind": key[0],
-            "scope_id": key[1],
-            "revision": revision,
+            validate_consumer_result(connection, receipt, response, business_events)
+        expected_state = {
+            "scope_kind": receipt["scope_kind"],
+            "scope_id": receipt["scope_id"],
+            "revision": receipt["result_revision"],
             "updated_at": receipt["created_at"]
-            if prior is None or effective
+            if prior is None or ctx.effective
             else prior["updated_at"],
         }
-        events = operation_events.get(receipt["id"], [])
-        correlated = effects.pop((*key, receipt["correlation_id"]), [])
-        if (
-            len(events) != 1
-            or events[0]["action"] != "recorded"
-            or events[0]["correlation_id"] != receipt["correlation_id"]
-            or events[0]["before_snapshot"] is not None
-            or loads(events[0]["after_snapshot"]) != receipt_audit(receipt)
-            or len(correlated) != 1
-            or correlated[0]["action"] != "command_applied"
-            or loads(correlated[0]["after_snapshot"]) != state
-            or (
-                None
-                if correlated[0]["before_snapshot"] is None
-                else loads(correlated[0]["before_snapshot"])
-            )
-            != prior
-        ):
+        if after != expected_state:
             raise ValueError("Correlated financial command audit history is invalid.")
-        prior_states[key] = state
-    if set(scopes) != set(prior_states) or set(operation_events) != recorded_ids or effects:
-        raise ValueError("Financial receipt history has unsupported or missing records.")
-    for key, row in scopes.items():
-        _utc(row["updated_at"])
-        if {column: row[column] for column in prior_states[key]} != prior_states[key]:
-            raise ValueError("Current financial revision differs from recorded history.")
+
+    specs = {
+        action_key: replace(spec, proof=prove)
+        for action_key, spec in FINANCE_CORE_COMMAND_SPECS.items()
+    }
+    config = ChainValidatorConfig(
+        specs=specs,
+        adapter=FINANCE_RECEIPT_ADAPTER,
+        request_validator=_validate_finance_request,
+        owned_event_predicate=_is_owned_finance_event,
+    )
+    validate_command_chain(
+        connection,
+        config=config,
+        storage=_FinanceReceiptStorage(),
+        inputs=ValidationInputs(current_states=scopes),
+    )
 
 
 def _required_roots(connection):

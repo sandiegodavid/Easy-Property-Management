@@ -1,4 +1,4 @@
-"""Shared command envelope, canonicalization, and concurrency primitives."""
+"""Shared command envelope, canonicalization, identity, and receipt-schema primitives."""
 
 from __future__ import annotations
 
@@ -15,15 +15,24 @@ class CommandIdentityError(ValueError):
     """Raised when command identities, canonical payloads, or concurrency fields are invalid."""
 
 
-def canonical_json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+def canonical_json(value: object, *, ensure_ascii: bool = True) -> str:
+    """Serialize a JSON value deterministically with sorted keys and compact separators."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=ensure_ascii,
+        allow_nan=False,
+    )
 
 
 def fingerprint(value: str) -> str:
+    """Return the lowercase SHA-256 hex digest of a canonical UTF-8 string."""
     return sha256(value.encode("utf-8")).hexdigest()
 
 
-def canonical_uuid(value: str) -> str:
+def canonical_uuid(value: object) -> str:
+    """Validate that value is a lowercase canonical UUID string."""
     try:
         if not isinstance(value, str) or str(UUID(value)) != value:
             raise ValueError
@@ -32,24 +41,50 @@ def canonical_uuid(value: str) -> str:
     return value
 
 
-def canonical_utc(value: str) -> datetime:
+def bounded_nonblank_key(
+    value: object,
+    *,
+    max_length: int = 200,
+    require_trimmed: bool = True,
+) -> str:
+    """Validate a bounded nonblank string idempotency key (used by leases and portfolio)."""
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > max_length
+        or (require_trimmed and value != value.strip())
+    ):
+        raise CommandIdentityError(
+            f"Idempotency key must be a nonblank string of at most {max_length} characters."
+        )
+    return value
+
+
+def canonical_utc(value: object, *, strict_isoformat: bool = True) -> datetime:
+    """Validate an aware UTC ISO-8601 timestamp string."""
+    if not isinstance(value, str):
+        raise CommandIdentityError("Noncanonical UTC timestamp.")
     try:
         instant = datetime.fromisoformat(value)
     except (ValueError, TypeError) as error:
         raise CommandIdentityError("Noncanonical UTC timestamp.") from error
-    if (
-        instant.tzinfo is None
-        or instant.utcoffset() != UTC.utcoffset(instant)
-        or instant.isoformat() != value
-    ):
+    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(instant):
+        raise CommandIdentityError("Noncanonical UTC timestamp.")
+    if strict_isoformat and instant.isoformat() != value:
         raise CommandIdentityError("Noncanonical UTC timestamp.")
     return instant
 
 
-def validate_command_concurrency(expected_revision: int, idempotency_key: str) -> None:
+def validate_command_concurrency(
+    expected_revision: int,
+    idempotency_key: str,
+    *,
+    key_validator: Callable[[object], str] = canonical_uuid,
+) -> None:
+    """Validate expected revision (non-negative int, not bool) and idempotency key."""
     if type(expected_revision) is not int or expected_revision < 0:
         raise CommandIdentityError("Expected revision must be a non-negative integer.")
-    canonical_uuid(idempotency_key)
+    key_validator(idempotency_key)
 
 
 def receipt_payload(

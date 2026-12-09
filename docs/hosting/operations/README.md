@@ -66,6 +66,9 @@ bash application/scripts/epm-pilot0-release-cleanup.sh [cleanup|inspect]
 # Guided Pilot 0 manual operator admission (Steps 1–4 with resumable state)
 bash application/scripts/epm-pilot0-add-operator.sh
 
+# Guided Pilot 0 operator email transfer (e.g. onboarding/import Gmail -> real owner's Gmail)
+bash application/scripts/epm-pilot0-transfer-email.sh
+
 # Standalone Operator post-deploy workflow smoke suite (local Docker or live canary)
 cd application && npm run test:smoke
 ```

@@ -11,13 +11,16 @@ from json import loads
 from typing import Literal, Protocol, TypedDict
 from uuid import uuid4
 
+from app.modules.finance.application.command_specs import (
+    FINANCE_SCOPE_ACTIONS,
+    finance_receipt_marker,
+)
 from app.modules.finance.domain.models import FinanceConflictError, FinanceValidationError
 from app.platform.command_history import (
     CommandIdentityError,
     canonical_json,
     canonical_uuid as _platform_uuid,
     fingerprint,
-    validate_command_concurrency as _platform_concurrency,
 )
 
 FinanceScopeKind = Literal["rent_ledger", "expense", "deposit_account"]
@@ -26,70 +29,7 @@ SCOPE_REVISION_FIELDS = {
     "expense": "expenseRevision",
     "deposit_account": "depositAccountRevision",
 }
-SCOPE_ACTIONS = {
-    "rent_ledger": frozenset(
-        {
-            "synchronize_expectations",
-            "ensure_rent_schedule",
-            "record_receipt",
-            "void_receipt",
-            "return_nsf",
-            "void_expectation",
-            "review_timeliness",
-            "create_adjustment",
-            "void_adjustment",
-            "apply_credit",
-            "create_prepaid_check",
-            "deposit_prepaid_check",
-            "return_prepaid_check",
-            "void_prepaid_check",
-            "replace_prepaid_check",
-            "create_late_fee_policy",
-            "void_late_fee_policy",
-            "assess_late_fee",
-            "auto_assess_late_fees",
-            "waive_late_fee",
-            "void_late_fee_assessment",
-            "create_lease_late_fee_waiver",
-            "revoke_lease_late_fee_waiver",
-            "record_late_fee_receipt",
-            "record_combined_receipt",
-            "void_late_fee_receipt",
-            "apply_provider_payment_outcome",
-        }
-    ),
-    "expense": frozenset(
-        {"record_expense", "patch_expense", "void_expense", "record_refund", "void_refund"}
-    ),
-    "deposit_account": frozenset(
-        {
-            "create_account",
-            "record_receipt",
-            "void_receipt",
-            "create_settlement",
-            "patch_settlement",
-            "add_deduction",
-            "update_deduction",
-            "delete_deduction",
-            "add_credit",
-            "update_credit",
-            "delete_credit",
-            "add_deduction_source",
-            "delete_deduction_source",
-            "approve_settlement",
-            "record_refund",
-            "void_refund",
-            "complete_settlement",
-            "void_settlement",
-            "return_nsf_receipt",
-            "carry_over_deposit",
-            "sync_agreed_amount",
-            "record_settlement_notice",
-            "record_settlement_dispute",
-            "update_refund_delivery",
-        }
-    ),
-}
+SCOPE_ACTIONS = FINANCE_SCOPE_ACTIONS
 
 
 def recovery_request_fingerprint(
@@ -124,12 +64,9 @@ def canonical_uuid(value: str) -> str:
 
 
 def validate_command_concurrency(expected_revision: int, idempotency_key: str) -> None:
-    try:
-        _platform_concurrency(expected_revision, idempotency_key)
-    except CommandIdentityError as error:
-        raise FinanceValidationError(
-            "Expected financial revision must be a non-negative integer."
-        ) from error
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise FinanceValidationError("Expected financial revision must be a non-negative integer.")
+    canonical_uuid(idempotency_key)
 
 
 @dataclass(frozen=True)
@@ -236,9 +173,7 @@ class FinanceCommandReceipt(TypedDict):
 
 
 def receipt_audit(receipt: FinanceCommandReceipt) -> dict[str, object]:
-    return {
-        key: value for key, value in receipt.items() if key not in {"request_json", "response_json"}
-    }
+    return finance_receipt_marker(receipt)
 
 
 class FinanceCommandTransaction(Protocol):

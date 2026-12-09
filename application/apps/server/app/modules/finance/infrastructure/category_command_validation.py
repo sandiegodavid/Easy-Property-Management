@@ -1,18 +1,16 @@
 """Reconstruct expense category receipts from original requests and audit evidence."""
 
-from collections import defaultdict
-from dataclasses import asdict
-from json import loads
+from __future__ import annotations
 
-from sqlalchemy import bindparam, text
+from dataclasses import asdict, replace
+
+from sqlalchemy import text
 
 from app.modules.finance.application.category_command_specs import (
     EXPENSE_CATEGORY_COMMAND_SPECS,
+    EXPENSE_CATEGORY_RECEIPT_ADAPTER,
 )
-from app.modules.finance.application.category_commands import (
-    ExpenseCategoryCommand,
-    category_receipt_audit,
-)
+from app.modules.finance.application.category_commands import ExpenseCategoryCommand
 from app.modules.finance.domain.category_seeds import (
     EXPENSE_CATEGORY_SEEDS,
     EXPENSE_CATEGORY_SEED_TIMESTAMP,
@@ -31,19 +29,30 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
 )
 from app.platform.command_history import (
     ChainValidatorConfig,
+    ProofContext,
+    ValidationInputs,
     canonical_json,
     canonical_utc as _utc,
     canonical_uuid,
-    fingerprint,
+    validate_command_chain,
 )
 from app.platform.migration_errors import MigrationSchemaError
+
+
+class _ExpenseCategoryReceiptStorage:
+    def load_ordered_receipts(self, connection):
+        return connection.execute(
+            ExpenseCategoryCommandOperationModel.__table__.select().order_by(text("rowid"))
+        ).mappings()
 
 
 def validate_category_triggers(connection):
     actual = dict(
         connection.execute(
             text(
-                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name = 'expense_category_command_operations'"
+                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                "AND name NOT LIKE 'epm_closed_%' "
+                "AND tbl_name = 'expense_category_command_operations'"
             )
         ).all()
     )
@@ -68,6 +77,11 @@ def validate_category_commands(connection):
 def _same(actual, expected):
     if canonical_json(actual) != canonical_json(expected):
         raise ValueError("Expense category evidence differs from original command.")
+
+
+def _strip_lifecycle_reason(snapshot: dict[str, object]) -> dict[str, object]:
+    snapshot.pop("lifecycleReason", None)
+    return snapshot
 
 
 def _state(state):
@@ -141,18 +155,22 @@ def _transition(command, previous, category_id, stamp):
     return state
 
 
-def _audit(event, row, *, entity_type, entity_id, action, before, after):
-    _utc(event["occurred_at"])
-    if (
-        event["entity_type"] != entity_type
-        or event["entity_id"] != entity_id
-        or event["action"] != action
-        or event["correlation_id"] != row["correlation_id"]
-        or event["schema_version"] != 1
+def _validate_request(row, request, _result) -> None:
+    if set(request) != {"action", "categoryId", "expectedRevision", "payload"} or not isinstance(
+        request["payload"], dict
     ):
-        raise ValueError("Category audit identity differs.")
-    _same(loads(event["before_snapshot"]) if event["before_snapshot"] is not None else None, before)
-    _same(loads(event["after_snapshot"]) if event["after_snapshot"] is not None else None, after)
+        raise ValueError("Category request or result is not canonical.")
+    command = ExpenseCategoryCommand(
+        request["action"],
+        request["categoryId"],
+        request["expectedRevision"],
+        row["idempotency_key"],
+        request["payload"],
+    )
+    if command.action != row["action"] or command.category_id != (
+        None if command.action == "create" else row["category_id"]
+    ):
+        raise ValueError("Category revision lineage differs.")
 
 
 def _history(connection):
@@ -160,7 +178,7 @@ def _history(connection):
         row["id"]: ExpenseCategory(**row).to_dict()
         for row in connection.execute(ExpenseCategoryModel.__table__.select()).mappings()
     }
-    tips = {
+    seeds = {
         seed[0]: ExpenseCategory(
             id=seed[0],
             display_name=seed[1],
@@ -174,55 +192,11 @@ def _history(connection):
         ).to_dict()
         for order, seed in enumerate(EXPENSE_CATEGORY_SEEDS)
     }
-    spec_entity_types = ChainValidatorConfig(
-        specs=EXPENSE_CATEGORY_COMMAND_SPECS,
-        operation_entity_type="expense_category_command_operation",
-        aggregate_id_field="category_id",
-        revision_field="revision",
-    ).declared_entity_types()
-    audits = (
-        connection.execute(
-            text(
-                "SELECT rowid AS position, * FROM audit_events "
-                "WHERE entity_type IN :entity_types ORDER BY rowid"
-            ).bindparams(bindparam("entity_types", expanding=True)),
-            {"entity_types": list(spec_entity_types)},
-        )
-        .mappings()
-        .all()
-    )
-    correlated = defaultdict(list)
-    for event in audits:
-        correlated[event["correlation_id"]].append(event)
-    seen, correlations, ids, keys = set(), set(), set(), set()
-    operations = connection.execute(
-        ExpenseCategoryCommandOperationModel.__table__.select().order_by(text("rowid"))
-    ).mappings()
-    last_position = 0
-    for row in operations:
-        for field in ("id", "category_id", "idempotency_key", "correlation_id"):
-            canonical_uuid(row[field])
-        _utc(row["created_at"])
-        if (
-            row["id"] in ids
-            or row["idempotency_key"] in keys
-            or row["correlation_id"] in correlations
-        ):
-            raise ValueError("Category command identity is reused.")
-        ids.add(row["id"])
-        keys.add(row["idempotency_key"])
-        correlations.add(row["correlation_id"])
-        request, result = loads(row["request_json"]), loads(row["result_json"])
-        if (
-            not isinstance(request, dict)
-            or set(request) != {"action", "categoryId", "expectedRevision", "payload"}
-            or not isinstance(request["payload"], dict)
-            or canonical_json(request) != row["request_json"]
-            or fingerprint(row["request_json"]) != row["request_fingerprint"]
-            or not isinstance(result, dict)
-            or canonical_json(result) != row["result_json"]
-        ):
-            raise ValueError("Category request or result is not canonical.")
+    tips = dict(seeds)
+    order_state = {"last_position": 0}
+
+    def prove(ctx: ProofContext) -> None:
+        row, request, result = ctx.row, ctx.request, ctx.response
         command = ExpenseCategoryCommand(
             request["action"],
             request["categoryId"],
@@ -230,17 +204,7 @@ def _history(connection):
             row["idempotency_key"],
             request["payload"],
         )
-        previous = tips.get(row["category_id"])
-        if (
-            command.action != row["action"]
-            or command.category_id != (None if command.action == "create" else row["category_id"])
-            or type(row["expected_revision"]) is not int
-            or command.expected_revision != row["expected_revision"]
-            or command.expected_revision != (previous["revision"] if previous else 0)
-            or type(row["resulting_revision"]) is not int
-        ):
-            raise ValueError("Category revision lineage differs.")
-        state = _transition(command, previous, row["category_id"], row["created_at"])
+        state = _transition(command, ctx.previous, row["category_id"], row["created_at"])
         _state(state)
         _same(result, {**state, "operationId": row["id"]})
         if state["revision"] != row["resulting_revision"]:
@@ -252,36 +216,42 @@ def _history(connection):
             for item in tips.values()
         ):
             raise ValueError("Category command duplicates an active name.")
-        events = correlated[row["correlation_id"]]
-        changed = state != previous
-        if len(events) != (2 if changed else 1) or events[0]["position"] <= last_position:
-            raise ValueError("Category correlated audit count or order differs.")
-        if changed:
-            rule = EXPENSE_CATEGORY_COMMAND_SPECS[command.action].event_rules[0]
-            after = dict(state)
+        op_pos = int(ctx.operation_event["_audit_position"])
+        _utc(ctx.operation_event["occurred_at"])
+        if ctx.operation_event["schema_version"] != 1:
+            raise ValueError("Category audit identity differs.")
+        if ctx.effective:
+            ev = ctx.correlated_events[0]
+            ev_pos = int(ev["_audit_position"])
+            _utc(ev["occurred_at"])
+            if (
+                ev["schema_version"] != 1
+                or ev_pos <= order_state["last_position"]
+                or ev_pos >= op_pos
+            ):
+                raise ValueError("Category correlated audit count or order differs.")
+            expected_after = dict(state)
             if command.action in {"archive", "restore"}:
-                after["lifecycleReason"] = command.payload["reason"]
-            _audit(
-                events[0],
-                row,
-                entity_type=rule.entity_type,
-                entity_id=state["id"],
-                action=rule.action,
-                before=previous,
-                after=after,
-            )
-        _audit(
-            events[-1],
-            row,
-            entity_type="expense_category_command_operation",
-            entity_id=row["id"],
-            action="recorded",
-            before=None,
-            after=category_receipt_audit(row),
-        )
-        last_position = events[-1]["position"]
-        seen.update(event["id"] for event in events)
+                expected_after["lifecycleReason"] = command.payload["reason"]
+            _same(ctx.raw_after, expected_after)
+        elif op_pos <= order_state["last_position"]:
+            raise ValueError("Category correlated audit count or order differs.")
+        order_state["last_position"] = op_pos
         tips[state["id"]] = state
-    _same(current, tips)
-    if seen != {event["id"] for event in audits}:
-        raise ValueError("Category audit lacks its command receipt.")
+
+    specs = {
+        action: replace(spec, proof=prove)
+        for action, spec in EXPENSE_CATEGORY_COMMAND_SPECS.items()
+    }
+    config = ChainValidatorConfig(
+        specs=specs,
+        adapter=EXPENSE_CATEGORY_RECEIPT_ADAPTER,
+        snapshot_normalizer=_strip_lifecycle_reason,
+        request_validator=_validate_request,
+    )
+    validate_command_chain(
+        connection,
+        config=config,
+        storage=_ExpenseCategoryReceiptStorage(),
+        inputs=ValidationInputs(initial_states=seeds, current_states=current),
+    )

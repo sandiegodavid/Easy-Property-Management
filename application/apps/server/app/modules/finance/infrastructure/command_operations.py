@@ -2,9 +2,16 @@
 
 from collections.abc import Iterable
 
-from sqlalchemy import select
+from json import loads
+
+from sqlalchemy import bindparam, select, text
 
 from app.modules.audit.application.recorder import AuditRecorder
+from app.modules.finance.application.command_specs import (
+    FINANCE_CORE_COMMAND_SPECS,
+    FINANCE_RECEIPT_ADAPTER,
+    FINANCE_TRACKED_ENTITY_TYPES,
+)
 from app.modules.finance.application.commands import (
     FinanceCommandReceipt,
     FinanceScope,
@@ -15,6 +22,7 @@ from app.modules.finance.infrastructure.command_models import (
     FinanceCommandOperationModel,
     FinanceCommandRevisionModel,
 )
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
 
 
 class SQLiteFinanceCommandTransaction:
@@ -117,12 +125,49 @@ class SQLiteFinanceCommandTransaction:
             after=after,
             **common,
         )
+        self._verify_spec_before_marker(receipt, before, after)
         self.recorder.record_change(
             self.connection.connection.driver_connection,
-            entity_type="finance_command_operation",
+            entity_type=FINANCE_RECEIPT_ADAPTER.operation_entity_type,
             entity_id=receipt["id"],
-            action="recorded",
+            action=FINANCE_RECEIPT_ADAPTER.operation_audit_action,
             before=None,
             after=receipt_audit(receipt),
             **common,
+        )
+
+    def _verify_spec_before_marker(self, receipt: FinanceCommandReceipt, before, after) -> None:
+        spec = FINANCE_CORE_COMMAND_SPECS[f"{receipt['scope_kind']}:{receipt['action']}"]
+        scope = SpecAuditScope(
+            spec=spec,
+            correlation_id=receipt["correlation_id"],
+            record_change=lambda **_kw: None,
+        )
+        stmt = text(
+            "SELECT entity_type, entity_id, action FROM audit_events "
+            "WHERE correlation_id = :corr AND entity_type IN :entity_types"
+        ).bindparams(bindparam("entity_types", expanding=True))
+        for ev in self.connection.execute(
+            stmt,
+            {
+                "corr": receipt["correlation_id"],
+                "entity_types": list(FINANCE_TRACKED_ENTITY_TYPES),
+            },
+        ).mappings():
+            scope.observe(
+                EmittedAudit(
+                    entity_type=str(ev["entity_type"]),
+                    entity_id=str(ev["entity_id"]),
+                    action=str(ev["action"]),
+                )
+            )
+        scope.verify_before_commit(
+            effective=bool(receipt["effective"]),
+            aggregate_entity_id=receipt["scope_id"],
+            ctx=VariantContext(
+                row=receipt,
+                request=loads(receipt["request_json"]),
+                response=loads(receipt["response_json"]),
+                previous=None if before is None else {key: before[key] for key in after},
+            ),
         )

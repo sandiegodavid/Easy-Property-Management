@@ -3,7 +3,6 @@
 import json
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from uuid import uuid4
 
 from app.modules.parties.application.service import (
     ContactMethodCommand,
@@ -17,8 +16,8 @@ from app.modules.tenants.application.ports import TenantTransaction, TenantUnitO
 from app.modules.tenants.domain.models import TenantProfile
 from app.modules.parties.domain.official_ids import OfficialId, official_ids, official_ids_from_api
 
-from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
-from app.modules.tenants.application.commands import TenantCommand, finish, start
+from app.modules.tenants.application.commands import TenantCommand, execute_tenant_command
+from app.platform.command_history import EmittedAudit
 from app.modules.tenants.application.errors import (
     TenantConflictError,
     TenantError,
@@ -126,67 +125,66 @@ class TenantService:
         identity = TenantCommand(
             "create", None, expected_revision, idempotency_key, asdict(command)
         )
-        now, correlation = _now(), str(uuid4())
+        now = _now()
 
         def write(tx: TenantTransaction):
-            if replay := start(tx, identity):
-                return replay
-            try:
-                party = self.party_factory.create(
-                    PartyCreateCommand(command.party_kind, command.display_name), now
+            def mutate(scope, _before, _correlation):
+                try:
+                    party = self.party_factory.create(
+                        PartyCreateCommand(command.party_kind, command.display_name), now
+                    )
+                except PartyValidationError as error:
+                    raise TenantError(str(error)) from error
+                profile = TenantProfile(
+                    party.id,
+                    None,
+                    command.do_not_contact,
+                    command.notes,
+                    now,
+                    now,
+                    None,
+                    official_ids=command.official_ids,
                 )
-            except PartyValidationError as error:
-                raise TenantError(str(error)) from error
-            profile = TenantProfile(
-                party.id,
-                None,
-                command.do_not_contact,
-                command.notes,
-                now,
-                now,
-                None,
-                official_ids=command.official_ids,
-            )
-            try:
-                methods = prepare_contact_methods(party.id, command.contacts, now)
-            except PartyConflictError as error:
-                raise TenantConflictError(str(error)) from error
-            duplicates = tx.duplicate_party_ids(methods, 10)
-            if duplicates and not command.confirmed_new_party:
-                raise PossibleDuplicatePartyError(duplicates)
-            tx.insert_party(party)
-            tx.insert_profile(profile)
-            tx.record_change(
-                entity_type="party",
-                entity_id=party.id,
-                action="created",
-                before=None,
-                after=party.identity_snapshot(),
-                reason="tenant_created",
-                correlation_id=correlation,
-            )
-            rule = TENANT_COMMAND_SPECS["create"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=party.id,
-                action=rule.action,
-                before=None,
-                after=profile.to_dict(),
-                reason="tenant_created",
-                correlation_id=correlation,
-            )
-            for item in methods:
-                tx.insert_method(item)
-                tx.record_change(
-                    entity_type="party_contact_method",
-                    entity_id=item.id,
-                    action="created",
+                try:
+                    methods = prepare_contact_methods(party.id, command.contacts, now)
+                except PartyConflictError as error:
+                    raise TenantConflictError(str(error)) from error
+                duplicates = tx.duplicate_party_ids(methods, 10)
+                if duplicates and not command.confirmed_new_party:
+                    raise PossibleDuplicatePartyError(duplicates)
+                tx.insert_party(party)
+                tx.insert_profile(profile)
+                scope.emit(
+                    EmittedAudit(
+                        entity_type="party",
+                        entity_id=party.id,
+                        action="created",
+                        before=None,
+                        after=party.identity_snapshot(),
+                    ),
+                    reason="tenant_created",
+                )
+                scope.emit_chain_snapshot(
+                    party.id,
                     before=None,
-                    after=item.to_audit_dict(),
-                    reason="party_contact_created",
-                    correlation_id=correlation,
+                    after=profile.to_dict(),
+                    reason="tenant_created",
                 )
-            return finish(tx, identity, profile, _view(party, profile, methods), now, correlation)
+                for item in methods:
+                    tx.insert_method(item)
+                    scope.emit(
+                        EmittedAudit(
+                            entity_type="party_contact_method",
+                            entity_id=item.id,
+                            action="created",
+                            before=None,
+                            after=item.to_audit_dict(),
+                        ),
+                        reason="party_contact_created",
+                    )
+                return profile, _view(party, profile, methods), True
+
+            return execute_tenant_command(tx, identity, now=now, mutate=mutate)
 
         return self.unit_of_work.write(write)
 
@@ -198,37 +196,32 @@ class TenantService:
         idempotency_key: str,
         notes: str | None = None,
     ) -> dict[str, object]:
-        now, correlation = _now(), str(uuid4())
+        now = _now()
         notes = _optional(notes, "Notes", 4000)
         identity = TenantCommand(
             "designate", party_id, expected_revision, idempotency_key, {"notes": notes}
         )
 
         def write(tx: TenantTransaction):
-            if replay := start(tx, identity):
-                return replay
-            party = tx.party(party_id)
-            if party is None:
-                raise KeyError
-            if party.archived_at is not None:
-                raise TenantConflictError("An archived party cannot become a tenant.")
-            if tx.profile(party_id) is not None:
-                raise TenantConflictError("Party already has a tenant profile.")
-            profile = TenantProfile(party_id, None, False, notes, now, now, None)
-            tx.insert_profile(profile)
-            rule = TENANT_COMMAND_SPECS["designate"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=party_id,
-                action=rule.action,
-                before=None,
-                after=profile.to_dict(),
-                reason="tenant_designated",
-                correlation_id=correlation,
-            )
-            return finish(
-                tx, identity, profile, _view(party, profile, tx.methods(party_id)), now, correlation
-            )
+            def mutate(scope, _before, _correlation):
+                party = tx.party(party_id)
+                if party is None:
+                    raise KeyError
+                if party.archived_at is not None:
+                    raise TenantConflictError("An archived party cannot become a tenant.")
+                if tx.profile(party_id) is not None:
+                    raise TenantConflictError("Party already has a tenant profile.")
+                profile = TenantProfile(party_id, None, False, notes, now, now, None)
+                tx.insert_profile(profile)
+                scope.emit_chain_snapshot(
+                    party_id,
+                    before=None,
+                    after=profile.to_dict(),
+                    reason="tenant_designated",
+                )
+                return profile, _view(party, profile, tx.methods(party_id)), True
+
+            return execute_tenant_command(tx, identity, now=now, mutate=mutate)
 
         return self._write(write)
 
@@ -260,7 +253,7 @@ class TenantService:
     ) -> dict[str, object]:
         if not isinstance(command, TenantProfilePatchCommand):
             raise TenantError("A valid tenant profile patch is required.")
-        now, correlation = _now(), str(uuid4())
+        now = _now()
         payload = {
             name: value
             for name, value in asdict(command).items()
@@ -269,58 +262,47 @@ class TenantService:
         identity = TenantCommand("patch", party_id, expected_revision, idempotency_key, payload)
 
         def write(tx: TenantTransaction):
-            if replay := start(tx, identity):
-                return replay
-            profile = tx.profile(party_id)
-            if profile is None:
-                raise KeyError
-            _require_active(profile)
-            methods = tx.methods(party_id)
-            preferred = (
-                profile.preferred_contact_method_id
-                if command.preferred_contact_method_id is _UNSET
-                else command.preferred_contact_method_id
-            )
-            if preferred is not None and not any(
-                item.id == preferred and item.status == "active" for item in methods
-            ):
-                raise TenantError(
-                    "Preferred contact method must be an active method for this tenant."
+            def mutate(scope, profile, _correlation):
+                if profile is None:
+                    raise KeyError
+                _require_active(profile)
+                methods = tx.methods(party_id)
+                preferred = (
+                    profile.preferred_contact_method_id
+                    if command.preferred_contact_method_id is _UNSET
+                    else command.preferred_contact_method_id
                 )
-            updated = replace(
-                profile,
-                preferred_contact_method_id=preferred,
-                do_not_contact=profile.do_not_contact
-                if command.do_not_contact is _UNSET
-                else command.do_not_contact,
-                notes=profile.notes if command.notes is _UNSET else command.notes,
-                official_ids=profile.official_ids
-                if command.official_ids is _UNSET
-                else command.official_ids,
-            )
-            if updated == profile:
-                return finish(
-                    tx,
-                    identity,
+                if preferred is not None and not any(
+                    item.id == preferred and item.status == "active" for item in methods
+                ):
+                    raise TenantError(
+                        "Preferred contact method must be an active method for this tenant."
+                    )
+                updated = replace(
                     profile,
-                    _view(tx.party(party_id), profile, methods),
-                    now,
-                    correlation,
+                    preferred_contact_method_id=preferred,
+                    do_not_contact=profile.do_not_contact
+                    if command.do_not_contact is _UNSET
+                    else command.do_not_contact,
+                    notes=profile.notes if command.notes is _UNSET else command.notes,
+                    official_ids=profile.official_ids
+                    if command.official_ids is _UNSET
+                    else command.official_ids,
                 )
-            updated = replace(updated, updated_at=now, revision=profile.revision + 1)
-            tx.replace_profile(updated)
-            rule = TENANT_COMMAND_SPECS["patch"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=party_id,
-                action=rule.action,
-                before=profile.to_dict(),
-                after=updated.to_dict(),
-                reason="tenant_profile_updated",
-                correlation_id=correlation,
-            )
-            party = tx.party(party_id)
-            return finish(tx, identity, updated, _view(party, updated, methods), now, correlation)
+                if updated == profile:
+                    return profile, _view(tx.party(party_id), profile, methods), False
+                updated = replace(updated, updated_at=now, revision=profile.revision + 1)
+                tx.replace_profile(updated)
+                scope.emit_chain_snapshot(
+                    party_id,
+                    before=profile.to_dict(),
+                    after=updated.to_dict(),
+                    reason="tenant_profile_updated",
+                )
+                party = tx.party(party_id)
+                return updated, _view(party, updated, methods), True
+
+            return execute_tenant_command(tx, identity, now=now, mutate=mutate)
 
         return self._write(write)
 
@@ -343,7 +325,7 @@ class TenantService:
     def _set_archived(self, party_id, confirmed, archive, expected_revision, idempotency_key):
         if confirmed is not True:
             raise TenantError("Archiving a tenant requires explicit confirmation.")
-        now, correlation = _now(), str(uuid4())
+        now = _now()
         identity = TenantCommand(
             "archive" if archive else "restore",
             party_id,
@@ -353,43 +335,32 @@ class TenantService:
         )
 
         def write(tx: TenantTransaction):
-            if replay := start(tx, identity):
-                return replay
-            profile = tx.profile(party_id)
-            if profile is None:
-                raise KeyError
-            if archive == (profile.archived_at is not None):
-                state = "archived" if archive else "active"
-                raise TenantConflictError(f"Tenant profile is already {state}.")
-            if archive and tx.open_lease_participation(party_id):
-                raise TenantConflictError(
-                    "A tenant with current or scheduled lease participation cannot be archived."
+            def mutate(scope, profile, _correlation):
+                if profile is None:
+                    raise KeyError
+                if archive == (profile.archived_at is not None):
+                    state = "archived" if archive else "active"
+                    raise TenantConflictError(f"Tenant profile is already {state}.")
+                if archive and tx.open_lease_participation(party_id):
+                    raise TenantConflictError(
+                        "A tenant with current or scheduled lease participation cannot be archived."
+                    )
+                updated = replace(
+                    profile,
+                    archived_at=now if archive else None,
+                    updated_at=now,
+                    revision=profile.revision + 1,
                 )
-            updated = replace(
-                profile,
-                archived_at=now if archive else None,
-                updated_at=now,
-                revision=profile.revision + 1,
-            )
-            tx.replace_profile(updated)
-            rule = TENANT_COMMAND_SPECS[identity.action].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=party_id,
-                action=rule.action,
-                before=profile.to_dict(),
-                after=updated.to_dict(),
-                reason="tenant_archived" if archive else "tenant_restored",
-                correlation_id=correlation,
-            )
-            return finish(
-                tx,
-                identity,
-                updated,
-                _view(tx.party(party_id), updated, tx.methods(party_id)),
-                now,
-                correlation,
-            )
+                tx.replace_profile(updated)
+                scope.emit_chain_snapshot(
+                    party_id,
+                    before=profile.to_dict(),
+                    after=updated.to_dict(),
+                    reason="tenant_archived" if archive else "tenant_restored",
+                )
+                return updated, _view(tx.party(party_id), updated, tx.methods(party_id)), True
+
+            return execute_tenant_command(tx, identity, now=now, mutate=mutate)
 
         return self._write(write)
 

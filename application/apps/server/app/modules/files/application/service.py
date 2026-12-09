@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from app.modules.files.application.errors import (
     normalize_filename,
     normalize_media_type,
 )
+from app.modules.files.application.command_specs import FILE_COMMAND_SPECS
 from app.modules.files.application.commands import (
     FileCommandReceipt,
     FileRevisionConflict,
@@ -28,6 +29,7 @@ from app.modules.files.application.commands import (
     archive_request,
     link_fields as _link_fields,
 )
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
 from app.modules.files.application.ports import (
     FileAuditChange,
     FileContentStore,
@@ -235,10 +237,19 @@ class FileService:
                     result = existing.replay("upload", request)
                     replayed = True
                     return result
+                changes = self._audit_changes(item, linked, correlation)
+                spec = FILE_COMMAND_SPECS["upload"]
+                scope = SpecAuditScope(
+                    spec=spec,
+                    correlation_id=correlation,
+                    record_change=lambda **_kw: None,
+                )
+                for change in changes:
+                    scope.observe(EmittedAudit(change.entity_type, change.entity_id, change.action))
                 tx.write_file(
                     item,
                     linked,
-                    self._audit_changes(item, linked, correlation),
+                    changes,
                     validator.validate_create,
                 )
                 result = replace(
@@ -246,6 +257,11 @@ class FileService:
                 ).to_dict()
                 receipt = self._receipt(
                     key, "upload", request, item.id, linked.id, result, correlation
+                )
+                scope.verify_before_commit(
+                    effective=True,
+                    aggregate_entity_id=linked.id,
+                    ctx=VariantContext(row=asdict(receipt), request=request, response=result),
                 )
                 tx.record_operation(receipt)
                 return receipt.result()
@@ -315,15 +331,23 @@ class FileService:
             validator = self._validator(current.entity_type, generic_upload=False)
             archived = replace(current, archived_at=_now(), archive_reason=reason)
             correlation = str(uuid4())
+            spec = FILE_COMMAND_SPECS["archive_link"]
+            link_rule = spec.rule_for("file_link")
             change = FileAuditChange(
-                "file_link",
+                link_rule.entity_type,
                 link_id,
-                "archived",
+                link_rule.action,
                 _link_snapshot(archived),
                 "file_link_archived",
                 correlation,
                 _link_snapshot(current),
             )
+            scope = SpecAuditScope(
+                spec=spec,
+                correlation_id=correlation,
+                record_change=lambda **_kw: None,
+            )
+            scope.observe(EmittedAudit(change.entity_type, change.entity_id, change.action))
             tx.archive_link(archived, change, validator.validate_archive)
             result = _link_snapshot(archived) | {
                 "id": link_id,
@@ -332,6 +356,11 @@ class FileService:
             }
             receipt = self._receipt(
                 key, "archive_link", request, current.file_id, link_id, result, correlation
+            )
+            scope.verify_before_commit(
+                effective=True,
+                aggregate_entity_id=link_id,
+                ctx=VariantContext(row=asdict(receipt), request=request, response=result),
             )
             tx.record_operation(receipt)
             return receipt.result()
@@ -619,14 +648,22 @@ class FileService:
         self, item: StoredFile, link: FileLink, correlation_id: str
     ) -> list[FileAuditChange]:
         linked = _link_for_file(link, item.id)
+        spec = FILE_COMMAND_SPECS["upload"]
+        file_rule = spec.rule_for("file")
+        link_rule = spec.rule_for("file_link")
         return [
             FileAuditChange(
-                "file", item.id, "created", item.to_dict(), "file_stored", correlation_id
+                file_rule.entity_type,
+                item.id,
+                file_rule.action,
+                item.to_dict(),
+                "file_stored",
+                correlation_id,
             ),
             FileAuditChange(
-                "file_link",
+                link_rule.entity_type,
                 linked.id,
-                "created",
+                link_rule.action,
                 _link_snapshot(linked),
                 "file_linked",
                 correlation_id,

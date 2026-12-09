@@ -177,6 +177,18 @@ stage_pre_admission_gate() {
   stage "Connection & Pre-Admission Gate"
   for tool in gcloud curl; do need "$tool"; done
 
+  if ! confirm "Confirm the operator's exact Google email has been added to the Google OAuth Testing Allowlist?"; then
+    local project_hint
+    project_hint=$(_existing GCP_PROJECT || true)
+    project_hint="${project_hint:-$DEFAULT_PROJECT}"
+    warn "Add the invited operator's exact Google email to GCP Console -> Google Auth Platform -> Audience -> Test users."
+    if confirm "Open GCP Google Auth Platform Audience (Test users) in your browser?"; then
+      open_url "https://console.cloud.google.com/auth/audience?project=$project_hint"
+    fi
+    confirm "Confirm the operator's email has now been added to the Google OAuth Testing Allowlist?" \
+      || die "Add the operator's email to the Google OAuth Testing Allowlist before continuing."
+  fi
+
   ask GCP_PROJECT "GCP Project ID:" "$DEFAULT_PROJECT"
   valid_gcp_ident "$GCP_PROJECT" || die "Invalid GCP Project ID: $GCP_PROJECT"
   ask GCP_ZONE "GCP Zone:" "$DEFAULT_ZONE"
@@ -193,7 +205,7 @@ stage_pre_admission_gate() {
   printf '\n'
   say "Pre-Admission Gate (Section 1 of pilot0-admission-and-incidents.md):"
   step "1. Verified Capacity Headroom: check Admin-lite Cohort Overview & host metrics (never overcommit)."
-  step "2. Google OAuth Testing Allowlist: add the invited operator's exact Google email in GCP Console."
+  step "2. Google OAuth Testing Allowlist: confirmed."
   step "3. Pilot 0 Disclosure: Free, invitation-only, best-effort, 24h nightly backup objective, platform-managed keys, no SLA."
   printf '\n'
 
@@ -201,11 +213,7 @@ stage_pre_admission_gate() {
     vm_ssh 'df -h / /srv/epm/data && echo "--- inodes ---" && df -i /srv/epm/data && echo "--- memory ---" && free -h'
   fi
 
-  if confirm "Open GCP Google Auth Platform Audience (Test users) in your browser?"; then
-    open_url "https://console.cloud.google.com/auth/audience?project=$GCP_PROJECT"
-  fi
-
-  confirm "Confirm all 3 pre-admission gates (capacity headroom, OAuth allowlist, Pilot 0 disclosure) are satisfied?" \
+  confirm "Confirm the remaining pre-admission gates (capacity headroom, Pilot 0 disclosure) are satisfied?" \
     || die "Complete the pre-admission gates before admitting a Pilot 0 operator."
 }
 

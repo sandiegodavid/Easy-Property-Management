@@ -1,17 +1,32 @@
 """Concern revision checks and immutable command results."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
 from json import loads
 from uuid import uuid4
 
-from app.modules.owner_management.application.command_specs import CONCERN_COMMAND_SPECS
+from app.modules.owner_management.application.command_specs import (
+    CONCERN_COMMAND_SPECS,
+    CONCERN_RECEIPT_ADAPTER,
+    concern_receipt_marker,
+)
 from app.modules.owner_management.domain.models import (
     OwnerConcernConflictError,
     OwnerConcernError,
     OwnerConcernNotFoundError,
     uuid,
 )
-from app.platform.command_history import canonical_json as canonical, fingerprint as _fingerprint
+from app.platform.command_history import (
+    SpecAuditScope,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
+    canonical_json as canonical,
+    execute_spec_command,
+    fingerprint as _fingerprint,
+)
 
 
 def fingerprint(value):
@@ -73,13 +88,7 @@ def start(tx, command, view):
 
 
 def receipt_audit(row):
-    return {
-        "id": row["id"],
-        "concernId": row["concern_id"],
-        "action": row["action"],
-        "expectedRevision": row["expected_revision"],
-        "revision": row["resulting_revision"],
-    }
+    return concern_receipt_marker(row)
 
 
 def finish(tx, command, concern, result, stamp, correlation, task=None):
@@ -111,3 +120,81 @@ def finish(tx, command, concern, result, stamp, correlation, task=None):
         correlation_id=correlation,
     )
     return result
+
+
+def execute_concern_command(
+    tx,
+    command: ConcernCommand,
+    *,
+    view,
+    stamp: str,
+    mutate: Callable[
+        [SpecAuditScope, object | None, str], tuple[object, dict, bool, object | None]
+    ],
+) -> dict[str, object]:
+    """Execute one owner concern command through the shared spec-enforcing runner."""
+    spec = CONCERN_COMMAND_SPECS[command.action]
+    current_box: dict[str, object | None] = {"value": None}
+
+    def load_current_revision() -> int:
+        if command.concern_id is None:
+            return 0
+        current = tx.concern(command.concern_id)
+        if current is None:
+            raise OwnerConcernNotFoundError("Owner concern was not found.")
+        current_box["value"] = current
+        return current.revision
+
+    def run_mutate(
+        scope: SpecAuditScope, correlation: str, operation_id: str
+    ) -> SpecCommandOutcome:
+        before = current_box["value"]
+        concern, result_view, effective, task = mutate(scope, before, correlation)
+        result = {**result_view, "revision": concern.revision, "operationId": operation_id}
+        if task is not None:
+            result["followUpTask"] = task.to_dict()
+        return SpecCommandOutcome(
+            response=result,
+            effective=effective,
+            aggregate_entity_id=concern.id,
+            operation_id=operation_id,
+            previous_snapshot=None if before is None else before.to_dict(),
+            receipt_extras={"concern_id": concern.id},
+        )
+
+    def on_revision_conflict(_current_rev: int) -> Exception:
+        current = current_box["value"]
+        return OwnerConcernConflictError(
+            "Concern revision has changed.",
+            "owner_concern_revision_conflict",
+            {
+                "current": view(tx, current),
+                "currentRevision": current.revision,
+            },
+        )
+
+    return execute_spec_command(
+        spec,
+        CONCERN_RECEIPT_ADAPTER,
+        SpecCommandRequest(
+            action=command.action,
+            expected_revision=command.expected_revision,
+            idempotency_key=command.idempotency_key,
+            request_payload=command.request(),
+            committed_at=stamp,
+        ),
+        SpecCommandHooks(
+            load_prior=tx.command_operation_by_key,
+            load_current_revision=load_current_revision,
+            record_change=tx.record_change,
+            mutate=run_mutate,
+            build_receipt=lambda base: base,
+            store_receipt=tx.insert_command_operation,
+            on_validation_error=lambda err: OwnerConcernError(str(err)),
+            on_idempotency_conflict=lambda _p: OwnerConcernConflictError(
+                "Key was used for a different concern command.", "idempotency_conflict"
+            ),
+            on_revision_conflict=on_revision_conflict,
+            marker_reason="owner_concern_command_recorded",
+        ),
+    )

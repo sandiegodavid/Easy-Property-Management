@@ -211,11 +211,16 @@ class ExpenseCommandTests(unittest.TestCase):
                         if code.startswith("2")
                     )
                     response = response["content"]["application/json"]["schema"]
-                    response = schemas[response["$ref"].split("/")[-1]]
-                    self.assertTrue({revision_field, "operationId"} <= set(response["required"]))
-                    if name == "verifyOwnerRentReport":
-                        self.assertIn("expectedRentLedgerRevision", request["required"])
-                        self.assertIn("rentLedgerRevision", response["required"])
+                    response_variants = (
+                        [schemas[item["$ref"].split("/")[-1]] for item in response["anyOf"]]
+                        if "anyOf" in response
+                        else [schemas[response["$ref"].split("/")[-1]]]
+                    )
+                    for variant in response_variants:
+                        self.assertTrue({revision_field, "operationId"} <= set(variant["required"]))
+                        if name == "verifyOwnerRentReport":
+                            self.assertIn("expectedRentLedgerRevision", request["required"])
+                            self.assertIn("rentLedgerRevision", variant["required"])
 
     def test_missing_correlated_expense_audit_is_rejected(self):
         engine = self.expenses.unit_of_work.engine

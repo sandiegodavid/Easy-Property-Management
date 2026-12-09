@@ -15,12 +15,10 @@ from app.modules.parties.application.service import (
     PartyConflictError,
     prepare_contact_methods,
 )
-from app.modules.vendors.application.category_command_specs import CATEGORY_COMMAND_SPECS
 from app.modules.vendors.application.category_commands import (
     CategoryCommand,
-    start_category,
-    finish_category,
     check_category_revision,
+    execute_category_command,
 )
 from app.modules.vendors.application.commands import ProviderCommand, finish, start, identifier
 from app.modules.vendors.application.errors import (
@@ -592,52 +590,45 @@ class ProviderService:
             command.idempotency_key,
             {key: value for key, value in asdict(command).items() if key != "idempotency_key"},
         )
-        now, correlation, fingerprint = (
-            _now(),
-            str(uuid4()),
-            _fingerprint(command.display_name, command.description, command.display_order),
-        )
+        now = _now()
+        fp = _fingerprint(command.display_name, command.description, command.display_order)
 
         def write(tx):
-            replay = start_category(tx, identity)
-            if replay is not None:
-                return replay
-            active = next(
-                (
-                    item
-                    for item in tx.categories("active")
-                    if item.normalized_name
-                    == normalize_provider_category_name(command.display_name)
-                ),
-                None,
-            )
-            if active:
-                raise ProviderLifecycleConflict("An active category already uses this name.")
-            item = ProviderCategory(
-                str(uuid4()),
-                command.display_name,
-                normalize_provider_category_name(command.display_name),
-                command.description,
-                command.display_order,
-                now,
-                now,
-                None,
-                None,
-                command.idempotency_key,
-                fingerprint,
-            )
-            tx.insert_category(item)
-            rule = CATEGORY_COMMAND_SPECS["create"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=item.id,
-                action=rule.action,
-                before=None,
-                after=item.to_dict(),
-                reason="provider_category_created",
-                correlation_id=correlation,
-            )
-            return finish_category(tx, identity, item, now, correlation)
+            def mutate(scope, _before, _correlation):
+                active = next(
+                    (
+                        item
+                        for item in tx.categories("active")
+                        if item.normalized_name
+                        == normalize_provider_category_name(command.display_name)
+                    ),
+                    None,
+                )
+                if active:
+                    raise ProviderLifecycleConflict("An active category already uses this name.")
+                item = ProviderCategory(
+                    str(uuid4()),
+                    command.display_name,
+                    normalize_provider_category_name(command.display_name),
+                    command.description,
+                    command.display_order,
+                    now,
+                    now,
+                    None,
+                    None,
+                    command.idempotency_key,
+                    fp,
+                )
+                tx.insert_category(item)
+                scope.emit_chain_snapshot(
+                    item.id,
+                    before=None,
+                    after=item.to_dict(),
+                    reason="provider_category_created",
+                )
+                return item, True
+
+            return execute_category_command(tx, identity, now=now, mutate=mutate)
 
         return self._command_write(write)
 
@@ -658,59 +649,52 @@ class ProviderService:
             idempotency_key,
             {key: value for key, value in command.__dict__.items() if value is not UNSET},
         )
-        now, correlation = _now(), str(uuid4())
+        now = _now()
 
         def write(tx):
-            replay = start_category(tx, identity)
-            if replay is not None:
-                return replay
-            current = tx.category(category_id)
-            if current is None:
-                raise KeyError
-            if current.archived_at is not None:
-                raise ProviderLifecycleConflict("An archived category cannot be edited.")
-            requested = replace(
-                current,
-                display_name=current.display_name
-                if command.display_name is UNSET
-                else command.display_name,
-                normalized_name=(
-                    current.normalized_name
+            def mutate(scope, current, _correlation):
+                if current.archived_at is not None:
+                    raise ProviderLifecycleConflict("An archived category cannot be edited.")
+                requested = replace(
+                    current,
+                    display_name=current.display_name
                     if command.display_name is UNSET
-                    else normalize_provider_category_name(command.display_name)
-                ),
-                description=current.description
-                if command.description is UNSET
-                else command.description,
-                display_order=current.display_order
-                if command.display_order is UNSET
-                else command.display_order,
-            )
-            if requested == current:
-                return finish_category(tx, identity, current, now, correlation)
-            updated = replace(requested, updated_at=now, revision=current.revision + 1)
-            conflict = next(
-                (
-                    item
-                    for item in tx.categories("active")
-                    if item.id != current.id and item.normalized_name == updated.normalized_name
-                ),
-                None,
-            )
-            if conflict:
-                raise ProviderLifecycleConflict("An active category already uses this name.")
-            tx.replace_category(updated)
-            rule = CATEGORY_COMMAND_SPECS["patch"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=current.id,
-                action=rule.action,
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="provider_category_updated",
-                correlation_id=correlation,
-            )
-            return finish_category(tx, identity, updated, now, correlation)
+                    else command.display_name,
+                    normalized_name=(
+                        current.normalized_name
+                        if command.display_name is UNSET
+                        else normalize_provider_category_name(command.display_name)
+                    ),
+                    description=current.description
+                    if command.description is UNSET
+                    else command.description,
+                    display_order=current.display_order
+                    if command.display_order is UNSET
+                    else command.display_order,
+                )
+                if requested == current:
+                    return current, False
+                updated = replace(requested, updated_at=now, revision=current.revision + 1)
+                conflict = next(
+                    (
+                        item
+                        for item in tx.categories("active")
+                        if item.id != current.id and item.normalized_name == updated.normalized_name
+                    ),
+                    None,
+                )
+                if conflict:
+                    raise ProviderLifecycleConflict("An active category already uses this name.")
+                tx.replace_category(updated)
+                scope.emit_chain_snapshot(
+                    current.id,
+                    before=current.to_dict(),
+                    after=updated.to_dict(),
+                    reason="provider_category_updated",
+                )
+                return updated, True
+
+            return execute_category_command(tx, identity, now=now, mutate=mutate)
 
         return self._command_write(write)
 
@@ -733,40 +717,33 @@ class ProviderService:
             idempotency_key,
             {"confirmed": confirmed, "reason": reason},
         )
-        now, correlation = _now(), str(uuid4())
+        now = _now()
 
         def write(tx):
-            replay = start_category(tx, identity)
-            if replay is not None:
-                return replay
-            current = tx.category(category_id)
-            if current is None:
-                raise KeyError
-            if current.archived_at is not None:
-                if current.archive_reason != reason:
-                    raise ProviderLifecycleConflict(
-                        "An archived category cannot be retried with a different archive reason."
-                    )
-                return finish_category(tx, identity, current, now, correlation)
-            updated = replace(
-                current,
-                archived_at=now,
-                archive_reason=reason,
-                updated_at=now,
-                revision=current.revision + 1,
-            )
-            tx.replace_category(updated)
-            rule = CATEGORY_COMMAND_SPECS["archive"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=current.id,
-                action=rule.action,
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="provider_category_archived",
-                correlation_id=correlation,
-            )
-            return finish_category(tx, identity, updated, now, correlation)
+            def mutate(scope, current, _correlation):
+                if current.archived_at is not None:
+                    if current.archive_reason != reason:
+                        raise ProviderLifecycleConflict(
+                            "An archived category cannot be retried with a different archive reason."
+                        )
+                    return current, False
+                updated = replace(
+                    current,
+                    archived_at=now,
+                    archive_reason=reason,
+                    updated_at=now,
+                    revision=current.revision + 1,
+                )
+                tx.replace_category(updated)
+                scope.emit_chain_snapshot(
+                    current.id,
+                    before=current.to_dict(),
+                    after=updated.to_dict(),
+                    reason="provider_category_archived",
+                )
+                return updated, True
+
+            return execute_category_command(tx, identity, now=now, mutate=mutate)
 
         return self._command_write(write)
 
@@ -778,41 +755,34 @@ class ProviderService:
         identity = CategoryCommand(
             "restore", category_id, expected_revision, idempotency_key, {"confirmed": confirmed}
         )
-        now, correlation = _now(), str(uuid4())
+        now = _now()
 
         def write(tx):
-            replay = start_category(tx, identity)
-            if replay is not None:
-                return replay
-            current = tx.category(category_id)
-            if current is None:
-                raise KeyError
-            if current.archived_at is None:
-                return finish_category(tx, identity, current, now, correlation)
-            if any(
-                item.id != current.id and item.normalized_name == current.normalized_name
-                for item in tx.categories("active")
-            ):
-                raise ProviderLifecycleConflict("An active category already uses this name.")
-            updated = replace(
-                current,
-                archived_at=None,
-                archive_reason=None,
-                updated_at=now,
-                revision=current.revision + 1,
-            )
-            tx.replace_category(updated)
-            rule = CATEGORY_COMMAND_SPECS["restore"].event_rules[0]
-            tx.record_change(
-                entity_type=rule.entity_type,
-                entity_id=current.id,
-                action=rule.action,
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="provider_category_restored",
-                correlation_id=correlation,
-            )
-            return finish_category(tx, identity, updated, now, correlation)
+            def mutate(scope, current, _correlation):
+                if current.archived_at is None:
+                    return current, False
+                if any(
+                    item.id != current.id and item.normalized_name == current.normalized_name
+                    for item in tx.categories("active")
+                ):
+                    raise ProviderLifecycleConflict("An active category already uses this name.")
+                updated = replace(
+                    current,
+                    archived_at=None,
+                    archive_reason=None,
+                    updated_at=now,
+                    revision=current.revision + 1,
+                )
+                tx.replace_category(updated)
+                scope.emit_chain_snapshot(
+                    current.id,
+                    before=current.to_dict(),
+                    after=updated.to_dict(),
+                    reason="provider_category_restored",
+                )
+                return updated, True
+
+            return execute_category_command(tx, identity, now=now, mutate=mutate)
 
         return self._command_write(write)
 

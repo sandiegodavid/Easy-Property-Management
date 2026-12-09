@@ -22,7 +22,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError
 
-from app.platform.command_validation import (
+from app.platform.command_history import (
     canonical_utc,
     canonical_uuid,
     profile_timestamps,
@@ -140,7 +140,7 @@ def test_noncanonical_timestamp_is_rejected(value):
 def test_canonical_identity_and_profile_timestamps():
     key = str(UUID("abcdef01-0000-4000-8000-000000000001"))
     canonical_uuid(key)
-    with pytest.raises(ValueError, match="Noncanonical UUID"):
+    with pytest.raises(ValueError, match="canonical UUID"):
         canonical_uuid(key.upper())
     now = datetime(2026, 1, 2, tzinfo=UTC)
     created = "2026-01-01T00:00:00+00:00"

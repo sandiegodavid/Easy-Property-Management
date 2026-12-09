@@ -9,7 +9,7 @@ from sqlalchemy import CheckConstraint, String, select, UniqueConstraint, inspec
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.platform.sqlalchemy_models import LocalBase
-from app.platform.command_validation import validate_receipt_schema, canonical_uuid, canonical_utc
+from app.platform.command_history import canonical_utc, canonical_uuid, validate_receipt_schema
 
 
 FENCE_TABLE = "command_attempt_fences"
