@@ -211,6 +211,10 @@ class FileService:
         prior = self.unit_of_work.command_receipt(key=key)
         if prior is not None:
             return prior.replay("upload", request)
+        if len(name.encode("utf-8")) > 180 or "#" in name or "%" in name:
+            raise FileError(
+                "Filename must be at most 180 bytes and cannot contain #, %, slashes, or control characters."
+            )
         validator = self._validator(entity_type, generic_upload=True)
         link = self._new_link(entity_type, entity_id, purpose)
         correlation = str(uuid4())

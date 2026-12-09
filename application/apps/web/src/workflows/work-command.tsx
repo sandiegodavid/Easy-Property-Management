@@ -846,11 +846,22 @@ export function WorkCommand() {
           </div>
         )}
       {!completed &&
-      definition.formKey === "maintenance.expense.link" &&
       !resume &&
-      target &&
-      !transferExpenseLink &&
-      expenseLinkMode === "record" ? (
+      definition.formKey === "task.delete" &&
+      scalar(context.value.status) !== "open" ? (
+        <p role="alert">Only open tasks can be deleted.</p>
+      ) : !completed &&
+        !resume &&
+        definition.formKey === "task.reminder.dismiss" &&
+        child &&
+        scalar(context.children.find((item) => item.id === child)?.status) !== "pending" ? (
+        <p role="alert">Only pending reminders can be dismissed.</p>
+      ) : !completed &&
+        definition.formKey === "maintenance.expense.link" &&
+        !resume &&
+        target &&
+        !transferExpenseLink &&
+        expenseLinkMode === "record" ? (
         <IssueRecordAndLinkExpense
           key={target}
           issueId={target}
@@ -1362,33 +1373,16 @@ export function WorkCommand() {
                                       </div>
                                     );
                                   }
-                                : definition.formKey === "maintenance.appointment.update"
-                                  ? (values) => {
-                                      const startsChanged =
-                                        scalar(values.startsAtUtc) !== scalar(initial.startsAtUtc);
-                                      const endsChanged =
-                                        scalar(values.endsAtUtc) !== scalar(initial.endsAtUtc);
-                                      return (startsChanged || endsChanged) &&
-                                        !scalar(values.rescheduleReason).trim()
-                                        ? "Enter a reschedule reason when changing appointment times."
-                                        : undefined;
-                                    }
-                                  : definition.formKey === "maintenance.issue.resolve" ||
-                                      definition.formKey === "maintenance.issue.cancel"
-                                    ? () =>
-                                        upcomingAppointments.length > 0
-                                          ? `Complete or cancel the upcoming scheduled appointment before ${definition.formKey === "maintenance.issue.resolve" ? "resolving" : "cancelling"} this issue.`
-                                          : undefined
-                                    : definition.formKey === "maintenance.expense.link"
-                                      ? (values, locked, onChange) => (
-                                          <IssueExpensePicker
-                                            issue={context.value}
-                                            values={values}
-                                            disabled={locked}
-                                            onChange={onChange}
-                                          />
-                                        )
-                                      : undefined
+                                : definition.formKey === "maintenance.expense.link"
+                                  ? (values, locked, onChange) => (
+                                      <IssueExpensePicker
+                                        issue={context.value}
+                                        values={values}
+                                        disabled={locked}
+                                        onChange={onChange}
+                                      />
+                                    )
+                                  : undefined
           }
           choicesForValues={resolveChoicesForValues}
           renderContext={(values, locked, onChange, openProviderSetup) =>

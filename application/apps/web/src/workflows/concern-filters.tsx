@@ -282,21 +282,21 @@ export function ConcernFilters() {
         new FormData(event.currentTarget).forEach((value, key) => {
           if (typeof value === "string" && value) next.set(key, value);
         });
-        if (next.get("propertyId") !== params.get("propertyId")) {
+        if ((next.get("propertyId") ?? "") !== propertyId) {
           next.delete("spaceId");
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }
-        if (next.get("ownerId") !== ownerId) {
+        if ((next.get("ownerId") ?? "") !== ownerId) {
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }
-        if (next.get("spaceId") !== params.get("spaceId")) {
+        if ((next.get("spaceId") ?? "") !== spaceId) {
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }
-        if (next.get("leaseId") !== params.get("leaseId")) next.delete("tenantPartyId");
-        if (next.get("concernType") !== params.get("concernType")) {
+        if ((next.get("leaseId") ?? "") !== leaseId) next.delete("tenantPartyId");
+        if ((next.get("concernType") ?? "") !== type) {
           next.delete("leaseId");
           next.delete("tenantPartyId");
         }

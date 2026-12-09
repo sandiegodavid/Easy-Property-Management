@@ -1721,7 +1721,18 @@ function CommandEditor({
             ownershipShareProblem(values.ownerships)
           )
             return;
+          const formElement = event.currentTarget;
           void action(async () => {
+            for (const element of Array.from(formElement.elements)) {
+              if (
+                (element instanceof HTMLInputElement ||
+                  element instanceof HTMLSelectElement ||
+                  element instanceof HTMLTextAreaElement) &&
+                element.validity.customError
+              ) {
+                throw new Error(element.validationMessage);
+              }
+            }
             if (evidence && !attachment)
               throw new Error("Select the evidence file before submitting.");
             if (portfolioLocalDate) {
@@ -2453,10 +2464,12 @@ async function evidenceMetadata(file: File): Promise<Record<string, unknown>> {
   if (
     !originalName ||
     [".", ".."].includes(originalName) ||
-    /[/\\\p{Cc}]/u.test(originalName) ||
-    new TextEncoder().encode(originalName).length > 255
+    /[#%/\\\p{Cc}]/u.test(originalName) ||
+    new TextEncoder().encode(originalName).length > 180
   )
-    throw new Error("Evidence needs a safe display filename of at most 255 UTF-8 bytes.");
+    throw new Error(
+      "Evidence needs a safe display filename of at most 180 UTF-8 bytes without #, %, slashes, or control characters.",
+    );
   const declaredType = file.type.trim().toLowerCase();
   const mediaType =
     /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:;[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*$/.test(

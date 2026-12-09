@@ -53,20 +53,39 @@ docker compose -p epm-h02-dev -f deploy/hosted-mvp/lab/compose.yaml down
 
 ### Interactive Local Hosting Test Containers (Admin + Operator Only)
 
-For local browser and API testing of the real compiled Admin-lite and Operator UIs without Caddy, Cloudflare Tunnel, Firebase, `epm-backup-proxy`, `epm-egress-proxy`, or `epm-host-guardian`, see [deploy/hosted-mvp/local-test/README.md](../../../application/deploy/hosted-mvp/local-test/README.md):
+Runs interactive local Docker containers for **Admin** and **Operator** with their real compiled React UIs, real FastAPI routers, and schema-validated SQLite stores (`admin.sqlite`, `hosted-access.sqlite`, `property-management.sqlite`), while intentionally skipping Caddy, Cloudflare Tunnel, Firebase, `epm-backup-proxy`, `epm-egress-proxy`, `epm-host-guardian`, and Ops Agent.
 
-```bash
-# From application/ — rebuild frontend bundles first if UI changed:
-npm run build && npm run build:admin
-docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build
-# Start only Operator or Admin:
-# docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build operator
-# Admin UI:    http://localhost:18801
-# Operator UI: http://localhost:18802
-docker compose -f deploy/hosted-mvp/local-test/compose.yaml down
-# Wipe synthetic SQLite volumes to re-seed cleanly after schema changes:
-# docker compose -f deploy/hosted-mvp/local-test/compose.yaml down -v
-```
+> **Test-only environment:** Production builds and host deployments continue to use `Dockerfile.admin`, `Dockerfile.operator`, `shared_identity_entry.py`, and `operator_entry.py`.
+
+1. **Build compiled frontend bundles** (required whenever frontend code changes) from `application/`:
+   ```bash
+   npm run build && npm run build:admin && npm run build:central
+   ```
+2. **Start, inspect, or reset containers** from `application/`:
+   ```bash
+   # Build and start Admin + Operator containers
+   docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build
+   # Or start only Operator or Admin:
+   # docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build operator
+
+   # Check container health
+   docker compose -f deploy/hosted-mvp/local-test/compose.yaml ps
+
+   # Stop containers (keeps seeded SQLite volumes)
+   docker compose -f deploy/hosted-mvp/local-test/compose.yaml down
+
+   # Wipe synthetic SQLite volumes to re-seed cleanly after schema changes
+   docker compose -f deploy/hosted-mvp/local-test/compose.yaml down -v
+   ```
+3. **Local URLs:**
+   - **Admin** (`epm-local-admin`): `http://localhost:18801` — Real Admin-lite UI & APIs backed by `admin.sqlite` (Free v1 policy, capacity snapshot, seeded `demo` operator)
+   - **Operator** (`epm-local-operator`): `http://localhost:18802` — Real Operator UI & APIs backed by `hosted-access.sqlite` + synthetic `demo/seed.py` business workspace
+4. **Local auth & health helper routes:**
+   - By default (`EPM_LOCAL_AUTO_LOGIN=1`), visiting `/` automatically mints a real SQLite-backed session cookie and loads the authenticated UI. Set `EPM_LOCAL_AUTO_LOGIN=0` to start unauthenticated and sign in manually via `/__local__/sign-in`.
+   - `GET /__local__/sign-in` — Mint a fresh real session cookie and redirect to `/`.
+   - `GET /__local__/sign-out` — Revoke the current session cookie and redirect to `/?signed_out=1`.
+   - `GET /__local__/status` — Inspect container status, IDs, and session state.
+   - `GET /health/live` and `GET /health/ready` — Liveness and readiness probes.
 
 ---
 

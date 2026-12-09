@@ -7,7 +7,7 @@ Covers **every route, sub-tab, workflow form, conditional branch, guard/blocker,
 ## 1. Scope, Target Environments & Baseline
 
 - **Local Operator (`[Local]`)**: `http://127.0.0.1:8001` (redirects to `/home?horizonDays=7&fromOn=<month-start>&throughOn=<month-end>`).
-- **Local Docker Hosted (`[Hosted]` / `[Managed Hosted]`)**: `http://localhost:18802` (auto-login enabled by default; see [deploy/hosted-mvp/local-test/README.md](../../application/deploy/hosted-mvp/local-test/README.md)).
+- **Local Docker Hosted (`[Hosted]` / `[Managed Hosted]`)**: `http://localhost:18802` (auto-login enabled by default; see [Local Development & Qualification](../hosting/operations/local-dev-and-qualification.md#interactive-local-hosting-test-containers-admin--operator-only)).
 - Cases tagged `[Local]` apply to local workspaces only; cases tagged `[Hosted]` or `[Managed Hosted]` apply to hosted deployments (or local Docker hosting test containers). Untagged cases apply to **both**.
 
 | Area | Observed Demo Baseline |

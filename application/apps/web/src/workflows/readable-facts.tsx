@@ -98,6 +98,10 @@ export function ReadableFacts({ value, fields }: { value: unknown; fields: strin
               "category",
               "reason",
               "occupancyStatus",
+              "concernType",
+              "selectionStatus",
+              "contextKind",
+              "waitingForKind",
             ].includes(key);
           return (
             <div key={key}>

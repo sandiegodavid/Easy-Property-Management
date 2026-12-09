@@ -31,12 +31,15 @@ export function DynamicFilterForm({ children, onChange, onSubmit, onReset, ...pr
   const location = useLocation();
   const navigationType = useNavigationType();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [pendingReset, setPendingReset] = useState(false);
   const [navigation, setNavigation] = useState({ key: location.key, reset: 0 });
   const [error, setError] = useState("");
   if (navigation.key !== location.key) {
+    const shouldReset = pendingReset || navigationType === NavigationType.Pop;
+    if (pendingReset) setPendingReset(false);
     setNavigation({
       key: location.key,
-      reset: navigation.reset + (navigationType === NavigationType.Pop ? 1 : 0),
+      reset: navigation.reset + (shouldReset ? 1 : 0),
     });
     if (error) setError("");
   }
@@ -69,6 +72,7 @@ export function DynamicFilterForm({ children, onChange, onSubmit, onReset, ...pr
       }}
       onReset={(event) => {
         clearTimeout(timer.current);
+        setPendingReset(true);
         onReset?.(event);
       }}
     >

@@ -1092,7 +1092,7 @@ export function SavedCommand({
             <Link
               className="button-link"
               state={{ returnTo: savedDestination?.to ?? back }}
-              to={`/money?workflow=file.upload&entityType=maintenance_work_journal_entry&entityId=${scalar(record(result.data).id)}&purpose=work_evidence`}
+              to={`/money?workflow=file.upload&entityType=maintenance_work_journal_entry&entityId=${scalar(record(result.data).id)}&purpose=supporting_document`}
             >
               Attach evidence
             </Link>

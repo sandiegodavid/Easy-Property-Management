@@ -4,7 +4,7 @@ import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
-import { workflows } from "@epm/contracts/workflows";
+import { workflows, record } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { useSearchParams } from "react-router-dom";
 import { CommandLoader } from "./command";
@@ -16,6 +16,7 @@ export function ExpenseEvidenceArchive() {
   const target = params.get("target");
   const report = params.get("reportEvidence") === "true";
   const { scope } = useWorkspace();
+  const [completed, setCompleted] = useState(false);
   const result = useQuery({
     queryKey: scope.key("expense-evidence-archive-source", target, report),
     enabled: !!target,
@@ -28,40 +29,64 @@ export function ExpenseEvidenceArchive() {
       );
       if (link.entityType !== (report ? "owner_rent_report" : "expense"))
         throw new Error("Select evidence from its owning money record.");
-      if (report)
-        readResult(
-          await api.GET("/api/owner-rent-reports/{report_id}", {
-            signal,
-            params: { path: { report_id: link.entityId } },
-          }),
+      let reportBlocked = false;
+      if (report) {
+        const ownerReport = record(
+          readResult(
+            await api.GET("/api/owner-rent-reports/{report_id}", {
+              signal,
+              params: { path: { report_id: link.entityId } },
+            }),
+          ),
         );
-      else
+        const evidence = Array.isArray(ownerReport.evidence) ? ownerReport.evidence : [];
+        const activeCount = evidence.filter((entry) => {
+          const item = record(entry);
+          return !item.archivedAt && item.storageState === "available";
+        }).length;
+        reportBlocked = ownerReport.status === "verified" && activeCount <= 1;
+      } else {
         readResult(
           await api.GET("/api/expenses/{expense_id}", {
             signal,
             params: { path: { expense_id: link.entityId } },
           }),
         );
-      return link;
+      }
+      return { link, reportBlocked };
     },
   });
   if (!target)
     return <p role="alert">Select an evidence association from its owning money record first.</p>;
   if (result.isPending) return <p role="status">Loading evidence association…</p>;
   if (result.error) return <p role="alert">{result.error.message}</p>;
-  const link = result.data;
+  const { link, reportBlocked } = result.data;
+  if (!completed && !params.has("resume") && reportBlocked)
+    return (
+      <>
+        <ParentBackLink to={`/money?record=report&id=${link.entityId}`} />
+        <p role="alert">Keep at least one available attachment on a verified owner report.</p>
+      </>
+    );
   return (
     <>
-      <ParentBackLink to={`/money?record=${report ? "report" : "expense"}&id=${link.entityId}`} />
-      {link.archivedAt && (
-        <p>
-          This association is already archived. Its history remains retained; reconcile the original
-          attempt rather than archiving again.
-        </p>
+      {!completed && (
+        <>
+          <ParentBackLink
+            to={`/money?record=${report ? "report" : "expense"}&id=${link.entityId}`}
+          />
+          {link.archivedAt && (
+            <p>
+              This association is already archived. Its history remains retained; reconcile the
+              original attempt rather than archiving again.
+            </p>
+          )}
+          <p>The file stays in history after you remove this link.</p>
+          {report && <p>Keep at least one available attachment on a verified owner report.</p>}
+        </>
       )}
-      <p>The file stays in history after you remove this link.</p>
-      {report && <p>Keep at least one available attachment on a verified owner report.</p>}
       <CommandLoader
+        onSaved={() => setCompleted(true)}
         showParentLink={false}
         definition={workflows.find((item) => item.formKey === "file.link.archive")!}
         sourceId={target}

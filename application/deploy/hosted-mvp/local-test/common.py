@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 import os
 from time import time_ns
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from starlette.responses import JSONResponse, RedirectResponse
 
@@ -85,10 +85,16 @@ class LocalBrowserBridge:
         self.canonical_origin = hooks.canonical_origin.encode("ascii")
         self.auto_login = os.environ.get("EPM_LOCAL_AUTO_LOGIN", "1") == "1"
 
-    def _mint_redirect(self) -> RedirectResponse:
+    def _mint_redirect(self, query_string: bytes = b"") -> RedirectResponse:
         token, max_age = self.hooks.mint_session()
         is_host_cookie = self.hooks.cookie_name.startswith("__Host-")
-        response = RedirectResponse(url="/", status_code=302)
+        target = "/"
+        if query_string:
+            query = parse_qs(query_string.decode("utf-8", errors="ignore"))
+            requested = query.get("returnTo", [""])[0]
+            if requested.startswith("/") and not requested.startswith("//"):
+                target = requested
+        response = RedirectResponse(url=target, status_code=302)
         response.set_cookie(
             self.hooks.cookie_name,
             token,
@@ -142,6 +148,7 @@ class LocalBrowserBridge:
             "/health/ready": lambda: JSONResponse(
                 {"status": "ready", "component": self.hooks.component}
             ),
+            "/auth/start": lambda: self._mint_redirect(scope.get("query_string", b"")),
             "/__local__/status": lambda: self._status_response(headers),
             "/__local__/sign-in": self._mint_redirect,
             "/__local__/sign-out": lambda: self._sign_out_response(headers),
