@@ -280,8 +280,59 @@ function text(
     tenant: "Tenant",
     manager: "Manager",
     staff: "Staff",
+    vacancy: "Vacancy",
+    active: "Active",
+    archived: "Archived",
+    draft: "Draft",
+    void: "Void",
+    voided: "Voided",
+    recorded: "Recorded",
+    withdrawn: "Withdrawn",
+    declined: "Declined",
+    accepted: "Accepted",
+    superseded: "Superseded",
+    discarded: "Discarded",
+    processed: "Processed",
+    vendor_invoice: "Vendor invoice",
+    provider_quote: "Provider quote",
+    external_item: "External item",
+    third_party: "Third party",
+    government_agency: "Government agency",
+    insurance: "Insurance",
+    hoa: "HOA",
+    individual: "Individual",
+    organization: "Organization",
+    business: "Business",
+    residential: "Residential",
+    office: "Office",
+    monthly: "Monthly",
+    weekly: "Weekly",
+    quarterly: "Quarterly",
+    annual: "Annual",
+    one_time: "One-time",
+    check: "Check",
+    cash: "Cash",
+    wire: "Wire",
+    card: "Card",
+    inbound: "Inbound",
+    outbound: "Outbound",
+    occupied: "Occupied",
+    vacant: "Vacant",
+    owner_occupied: "Owner-occupied",
   };
-  return words[String(value)] ?? String(value).replaceAll("_", " ");
+  const rawText = String(value);
+  if (words[rawText]) return words[rawText];
+  const isEnumKey =
+    /(?:Status|State|Kind|Type|Role|Outcome|Disposition|Category|Channel|Direction|Priority)(?:Snapshot)?$/i.test(
+      key,
+    ) ||
+    /^(?:status|state|kind|type|role|outcome|disposition|category|channel|direction|priority|purpose|source|method|mode|scope|frequency|behavior)$/i.test(
+      key,
+    );
+  if (isEnumKey && /^[a-z][a-z0-9_]*$/.test(rawText)) {
+    return label(rawText.replaceAll("_", " "));
+  }
+  return rawText.replaceAll("_", " ");
 }
 
 /** Render only saved business data, never technical identifiers or unrestricted JSON. */

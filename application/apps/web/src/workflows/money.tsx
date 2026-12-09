@@ -1084,8 +1084,8 @@ function MoneyDirectory({
                     "cursor",
                   ])
                     next.delete(key);
+                  setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
                   setFilterReset((count) => count + 1);
-                  setParams(next, { replace: true, preventScrollReset: true });
                 }}
               >
                 Clear filters

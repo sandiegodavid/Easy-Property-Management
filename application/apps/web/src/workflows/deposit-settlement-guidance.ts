@@ -1,3 +1,5 @@
+import { heldDepositMinor } from "./deposit-settlement-state";
+
 const timingHints = {
   settlementDueOn: "Use the deadline you have determined for this deposit return.",
   legalRuleReference:
@@ -42,7 +44,11 @@ const formHints: Partial<Record<string, Record<string, string>>> = {
 
 export function depositSettlementFieldHints(formKey: string, account: Record<string, unknown>) {
   const hints = formHints[formKey];
-  if (formKey === "finance.deposit_settlement.approve" && account.activeReceivedAmount === "0.00")
+  const held = heldDepositMinor(account);
+  if (
+    formKey === "finance.deposit_settlement.approve" &&
+    (held === undefined ? account.activeReceivedAmount === "0.00" : held === 0n)
+  )
     return {
       ...hints,
       zeroDollarClosureConfirmed:

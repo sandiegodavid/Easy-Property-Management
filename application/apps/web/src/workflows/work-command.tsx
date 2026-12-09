@@ -12,7 +12,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
 import { IdentityLookup, readResult } from "./reads";
-import { Fields, type Choices } from "./fields";
+import { Fields, label, type Choices } from "./fields";
 import { loadWorkRecord, workChildren } from "./work-records";
 import { workUrl, type WorkKind } from "./work-links";
 import { CommunicationContext } from "./communication-context";
@@ -123,7 +123,7 @@ async function source(
         .filter((item) => !!item.voidedAt)
         .map((item) => ({
           id: scalar(item.id),
-          label: `${scalar(item.label)} · ${scalar(item.contextKind).replaceAll("_", " ")}`,
+          label: `${scalar(item.label)} · ${label(scalar(item.contextKind).replaceAll("_", " "))}`,
         }));
       if (definition.formKey === "maintenance.journal.record") {
         const page = readResult(

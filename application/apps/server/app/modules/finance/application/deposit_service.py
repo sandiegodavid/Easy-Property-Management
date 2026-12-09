@@ -458,6 +458,7 @@ class DepositService:
                     if settlement and settlement["status"] == "draft"
                 ]
             )
+            in_totals, out_totals = tx.transfer_totals([item["id"] for item, _, _, _ in accounts])
             for item, settlement, replacement, context in accounts:
                 view = self._queue_account_view(
                     tx,
@@ -468,6 +469,8 @@ class DepositService:
                     instant,
                     revisions[FinanceScope("deposit_account", item["id"])],
                     draft_data,
+                    transferred_in=in_totals.get(item["id"], 0),
+                    transferred_out=out_totals.get(item["id"], 0),
                 )
                 if settlement_state is not None and view["settlementStatus"] != settlement_state:
                     continue
@@ -557,7 +560,9 @@ class DepositService:
             active_total = sum(
                 row["amount_minor"] for row in tx.receipts(account_id, active_only=True)
             )
-            has_overage = active_total + command.amount_minor > account["agreed_amount_minor"]
+            in_totals, _ = tx.transfer_totals([account_id])
+            collected_total = active_total + in_totals.get(account_id, 0)
+            has_overage = collected_total + command.amount_minor > account["agreed_amount_minor"]
             if has_overage and not command.overage_confirmed:
                 raise FinanceConflictError("Deposit overage requires confirmation and reason.")
             if not has_overage and command.overage_confirmed:
@@ -1662,7 +1667,12 @@ class DepositService:
                 tx.account(old["account_id"]), "Security-deposit account was not found."
             )
             self._validate_settlement_timing(tx, account, old)
-            if not receipts and not zero_dollar_closure_confirmed:
+            in_totals, out_totals = tx.transfer_totals([old["account_id"]])
+            transferred_net = in_totals.get(old["account_id"], 0) - out_totals.get(
+                old["account_id"], 0
+            )
+            receipt_total = sum(row["amount_minor"] for row in receipts) + transferred_net
+            if receipt_total <= 0 and not zero_dollar_closure_confirmed:
                 raise FinanceConflictError("Zero-dollar closure requires explicit confirmation.")
             for deduction in deductions:
                 sources = tx.deduction_sources(deduction["id"])
@@ -1749,7 +1759,6 @@ class DepositService:
                                 _source_view(refreshed),
                                 command_context.correlation_id,
                             )
-            receipt_total = sum(row["amount_minor"] for row in receipts)
             credit_total = sum(row["amount_minor"] for row in credits)
             deduction_total = sum(row["amount_minor"] for row in deductions)
             net_balance = receipt_total + credit_total - deduction_total
@@ -2614,7 +2623,7 @@ class DepositService:
         in_totals, out_totals = tx.transfer_totals([item["id"]])
         transferred_in = in_totals.get(item["id"], 0)
         transferred_out = out_totals.get(item["id"], 0)
-        variance = received + transferred_in - transferred_out - item["agreed_amount_minor"]
+        variance = received + transferred_in - item["agreed_amount_minor"]
         captured = tx.settlement_receipt_ids(settlement["id"]) if settlement else set()
         unsettled = sum(row["amount_minor"] for row in receipts if row["id"] not in captured)
         remaining = (
@@ -2648,7 +2657,7 @@ class DepositService:
             else None,
             leaseStatus=context["status"],
             unresolvedBalance=(
-                bool(receipts or refunds)
+                bool(received + transferred_in - transferred_out > 0 or refunds)
                 if settlement is None
                 else settlement["status"] != "completed" or unsettled > 0 or remaining != 0
             ),
@@ -2671,12 +2680,25 @@ class DepositService:
         return view
 
     def _queue_account_view(
-        self, tx, item, settlement, replacement, context, instant, revision, draft_data
+        self,
+        tx,
+        item,
+        settlement,
+        replacement,
+        context,
+        instant,
+        revision,
+        draft_data,
+        *,
+        transferred_in: int = 0,
+        transferred_out: int = 0,
     ):
         context = _required(context, "Lease context was not found.")
         today = instant.astimezone(ZoneInfo(context["timeZone"])).date().isoformat()
         received, refunded, unsettled = (item["received"], item["refunded"], item["unsettled"])
-        variance = received - item["agreed_amount_minor"]
+        collected = received + transferred_in
+        held = max(0, collected - transferred_out)
+        variance = collected - item["agreed_amount_minor"]
         status = settlement["status"] if settlement else None
         approved_refund = settlement["refund_due_minor"] if settlement else None
         remaining = approved_refund - refunded if approved_refund is not None else None
@@ -2690,7 +2712,7 @@ class DepositService:
                 settlement,
                 deductions,
                 draft_data["credits"].get(settlement["id"], []),
-                received,
+                held,
                 refunded,
             )
         stage, reason, amount = deposit_queue_step(
@@ -2698,7 +2720,7 @@ class DepositService:
             settlement,
             replacement,
             variance,
-            received,
+            held,
             refunded,
             unsettled,
             remaining,
@@ -2724,6 +2746,8 @@ class DepositService:
             "depositAccountRevision": revision,
             "activeReceivedAmount": money(received),
             "activeRefundedAmount": money(refunded),
+            "transferredInAmount": money(transferred_in),
+            "transferredOutAmount": money(transferred_out),
             "varianceAmount": signed_money(variance),
             "settlementId": settlement["id"] if settlement else None,
             "settlementStatus": status,
@@ -2731,7 +2755,7 @@ class DepositService:
             "deadlineState": deadline_state,
             "actualMoveOutOn": context["actualMoveOutOn"],
             "leaseStatus": context["status"],
-            "unresolvedBalance": bool(received or refunded)
+            "unresolvedBalance": bool(held > 0 or refunded)
             if settlement is None
             else status != "completed" or unsettled > 0 or remaining != 0,
             "propertyName": context["propertyName"],
@@ -2877,6 +2901,10 @@ class DepositService:
             "Lease context was not found.",
         )
         received = sum(row["amount_minor"] for row in receipts)
+        in_totals, out_totals = tx.transfer_totals([item["account_id"]])
+        held = (
+            received + in_totals.get(item["account_id"], 0) - out_totals.get(item["account_id"], 0)
+        )
         refunded = sum(
             int(row["amount"].replace(".", "")) for row in view["refunds"] if not row["voidedAt"]
         )
@@ -2899,9 +2927,9 @@ class DepositService:
             leaseStartsOn=context["leaseStartsOn"],
             leaseEndsOn=context["leaseEndsOn"],
             propertyTimeZone=context["timeZone"],
-            proposedReceiptTotal=money(received) if draft else None,
+            proposedReceiptTotal=money(held) if draft else None,
             approvalBlockers=draft_approval_blockers(
-                context, item, view["deductions"], credits, received, refunded
+                context, item, view["deductions"], credits, held, refunded
             )
             if draft
             else [],

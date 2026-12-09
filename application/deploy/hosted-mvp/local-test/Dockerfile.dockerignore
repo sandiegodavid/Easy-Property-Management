@@ -1,4 +1,4 @@
-node_modules
+**/node_modules
 .venv
 .pytest_cache
 .ruff_cache
@@ -7,7 +7,10 @@ dist
 .DS_Store
 **/__pycache__
 **/*.pyc
-apps/web/src
+apps/web/dist
+apps/web/dist-admin
+apps/web/component-tests
+apps/web/hosted-status-tests
 apps/web/tests
-apps/web/node_modules
-packages
+apps/web/tests-demo
+apps/web/tests-hosted

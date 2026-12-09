@@ -830,6 +830,7 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
                       state: navigationState,
                       replace: true,
                       preventScrollReset: true,
+                      flushSync: true,
                     });
                     setFilterReset((value) => value + 1);
                   }}

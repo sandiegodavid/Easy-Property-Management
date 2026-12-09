@@ -326,8 +326,8 @@ export function ExpenseFilters() {
           onClick={() => {
             const next = new URLSearchParams(params);
             for (const key of [...allFilterKeys, "cursor"]) next.delete(key);
+            setParams(next, { replace: true, preventScrollReset: true, flushSync: true });
             setResetCount((count) => count + 1);
-            setParams(next, { replace: true, preventScrollReset: true });
           }}
         >
           Clear filters

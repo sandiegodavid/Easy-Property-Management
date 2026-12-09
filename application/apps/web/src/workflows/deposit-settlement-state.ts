@@ -5,6 +5,21 @@ function minor(value: unknown) {
   return /^\d+\.\d{2}$/.test(amount) ? BigInt(amount.replace(".", "")) : undefined;
 }
 
+export function collectedDepositMinor(account: Record<string, unknown>) {
+  const received = minor(account.activeReceivedAmount);
+  if (received === undefined) return undefined;
+  const transferredIn = minor(account.transferredInAmount) ?? 0n;
+  return received + transferredIn;
+}
+
+export function heldDepositMinor(account: Record<string, unknown>) {
+  const collected = collectedDepositMinor(account);
+  if (collected === undefined) return undefined;
+  const transferredOut = minor(account.transferredOutAmount) ?? 0n;
+  const net = collected - transferredOut;
+  return net > 0n ? net : 0n;
+}
+
 export function depositDraftTotals(settlement: Record<string, unknown>) {
   const received = minor(settlement.proposedReceiptTotal);
   const total = (key: string) =>

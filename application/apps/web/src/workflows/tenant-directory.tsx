@@ -97,8 +97,8 @@ export function TenantDirectory() {
             className="secondary-button"
             onClick={() => {
               setEntry({ key: "", value: "" });
+              setParams({}, { replace: true, preventScrollReset: true, flushSync: true });
               setResetCount((count) => count + 1);
-              setParams({}, { replace: true, preventScrollReset: true });
             }}
           >
             Clear filters

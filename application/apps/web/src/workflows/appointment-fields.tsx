@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { TimeZoneSelect, ZonedDateTimeInput } from "../shared/zoned-date-time";
 import { useDefaultTimeZone } from "../shared/form-time-zone";
@@ -194,9 +195,14 @@ export function AppointmentFinishFields({
   disabled: boolean;
   appointment?: Record<string, unknown>;
 }) {
+  const [renderedAt] = useState(() => Date.now());
+  const futureWarningId = useId();
   const cancelled = value.cancelled === true;
   const confirmed = value.confirmed === true;
   const reason = scalar(value.reason);
+  const startsAtUtc = scalar(appointment?.startsAtUtc);
+  const startsAtMs = startsAtUtc ? Date.parse(startsAtUtc) : Number.NaN;
+  const isFutureAppointment = !cancelled && Number.isFinite(startsAtMs) && startsAtMs > renderedAt;
 
   return (
     <div className="tidy-form-sections">
@@ -218,6 +224,20 @@ export function AppointmentFinishFields({
         </section>
       )}
       <section className="tidy-form-section" aria-label="Appointment outcome">
+        {isFutureAppointment && (
+          <p id={futureWarningId} className="task-waiting-callout" role="alert">
+            This appointment is scheduled for{" "}
+            <strong>
+              {formatAppointmentRange(
+                startsAtUtc,
+                scalar(appointment?.endsAtUtc),
+                scalar(appointment?.scheduledTimezone, ""),
+              )}
+            </strong>
+            , which is still in the future. Confirm completion only if the visit already took place
+            early.
+          </p>
+        )}
         <fieldset className="appointment-outcome-toggle">
           <legend>Outcome</legend>
           <label>
@@ -265,6 +285,7 @@ export function AppointmentFinishFields({
               type="checkbox"
               checked={confirmed}
               disabled={disabled}
+              aria-describedby={isFutureAppointment ? futureWarningId : undefined}
               onChange={(event) => onChange({ ...value, confirmed: event.target.checked })}
             />
             I confirm this lifecycle change

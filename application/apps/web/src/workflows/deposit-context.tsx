@@ -10,9 +10,11 @@ import { Fields, label as labelText, normalizeDollarString } from "./fields";
 import { readResult } from "./reads";
 import { DeductionEvidenceStatus, deductionEvidenceIssues } from "./deduction-evidence";
 import {
+  collectedDepositMinor,
   depositDraftTotals,
   depositQueueStages,
   depositSettlementState,
+  heldDepositMinor,
 } from "./deposit-settlement-state";
 import { cents, MoneyFacts } from "./money-presentation";
 import { moneyRecordUrl } from "./money-records";
@@ -657,12 +659,12 @@ export function depositPaymentProblem(
       return "Enter an amount within the remaining approved refund.";
   }
   const agreed = minor(account.agreedAmount);
-  const received = minor(account.activeReceivedAmount);
+  const collected = collectedDepositMinor(account);
   if (
     receipt &&
     agreed !== undefined &&
-    received !== undefined &&
-    received + amount > agreed &&
+    collected !== undefined &&
+    collected + amount > agreed &&
     !(values.overageConfirmed === true && scalar(values.overageReason).trim())
   )
     return "Confirm and explain the deposit overage.";
@@ -750,13 +752,13 @@ function ReplacementSettlementItems({
     rows
       .filter((row) => selected(key).includes(scalar(row.id)))
       .reduce((total, row) => total + (minor(row.amount) ?? 0n), 0n);
-  const received = minor(account.activeReceivedAmount);
+  const held = heldDepositMinor(account);
   const oldRefunds = minor(account.activeRefundedAmount);
   const chosenCredits = sum(credits, "copyCreditIds");
   const chosenDeductionAmount = sum(deductions, "copyDeductionIds");
   const difference =
-    received !== undefined && oldRefunds !== undefined
-      ? received + chosenCredits - chosenDeductionAmount - oldRefunds
+    held !== undefined && oldRefunds !== undefined
+      ? held + chosenCredits - chosenDeductionAmount - oldRefunds
       : undefined;
   const toggle = (
     key: CopyField,
@@ -782,14 +784,14 @@ function ReplacementSettlementItems({
       <h4>Replacement draft preview</h4>
       <MoneyFacts
         value={{
-          received: account.activeReceivedAmount,
+          received: held !== undefined ? cents(held) : account.activeReceivedAmount,
           copiedCredits: cents(chosenCredits),
           copiedDeductions: cents(chosenDeductionAmount),
           alreadyRefunded: account.activeRefundedAmount,
           remaining: difference !== undefined && difference >= 0n ? cents(difference) : undefined,
         }}
         fields={["received", "copiedCredits", "copiedDeductions", "alreadyRefunded", "remaining"]}
-        labels={{ received: "Current receipts", remaining: "Proposed remaining refund" }}
+        labels={{ received: "Current deposit held", remaining: "Proposed remaining refund" }}
       />
       {difference !== undefined && difference < 0n && (
         <p>
@@ -947,7 +949,7 @@ export function DepositContext({
       return record(original);
     },
   });
-  const received = minor(account.activeReceivedAmount) ?? 0n;
+  const received = heldDepositMinor(account) ?? 0n;
   const payment =
     formKey === "finance.deposit_receipt.create" ||
     formKey === "finance.deposit_receipt.create_for_lease" ||
@@ -971,16 +973,30 @@ export function DepositContext({
       {!payment && formKey !== "finance.deposit_settlement.approve" && (
         <>
           <MoneyFacts
-            value={account}
+            value={{
+              ...account,
+              transferredInAmount:
+                account.transferredInAmount && account.transferredInAmount !== "0.00"
+                  ? account.transferredInAmount
+                  : undefined,
+              transferredOutAmount:
+                account.transferredOutAmount && account.transferredOutAmount !== "0.00"
+                  ? account.transferredOutAmount
+                  : undefined,
+            }}
             fields={[
               "agreedAmount",
               "activeReceivedAmount",
+              "transferredInAmount",
+              "transferredOutAmount",
               "activeRefundedAmount",
               "varianceAmount",
             ]}
             labels={{
               agreedAmount: "Agreed deposit",
               activeReceivedAmount: "Deposit received",
+              transferredInAmount: "Transferred in",
+              transferredOutAmount: "Transferred out",
               activeRefundedAmount: "Already refunded",
               varianceAmount: "Difference from agreed deposit",
             }}
@@ -1788,11 +1804,11 @@ export function DepositReceiptFields({
     ),
   );
   const agreedMinor = minor(account.agreedAmount);
-  const receivedMinor = minor(account.activeReceivedAmount);
+  const collectedMinor = collectedDepositMinor(account);
   const remainingMinor =
-    agreedMinor === undefined || receivedMinor === undefined
+    agreedMinor === undefined || collectedMinor === undefined
       ? undefined
-      : agreedMinor - receivedMinor;
+      : agreedMinor - collectedMinor;
   const enteredMinor = minor(normalizeDollarString(scalar(values.amount)));
   const isOverage =
     (remainingMinor !== undefined && enteredMinor !== undefined && enteredMinor > remainingMinor) ||
@@ -2457,11 +2473,8 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
   const agreed = minor(account.agreedAmount);
   const received = minor(account.activeReceivedAmount);
   const transferredIn = minor(account.transferredInAmount) ?? 0n;
-  const transferredOut = minor(account.transferredOutAmount) ?? 0n;
   const variance =
-    agreed !== undefined && received !== undefined
-      ? received + transferredIn - transferredOut - agreed
-      : undefined;
+    agreed !== undefined && received !== undefined ? received + transferredIn - agreed : undefined;
   const hasShortfall = variance !== undefined && variance < 0n;
   const extraPayment = variance !== undefined && variance >= 0n;
   const currentSettlement =

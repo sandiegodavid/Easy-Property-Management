@@ -268,8 +268,13 @@ export function ConcernFilters() {
     const next = new URLSearchParams({ tab: "concerns" });
     if (keepScope && ownerId) next.set("ownerId", ownerId);
     if (keepScope && propertyId) next.set("propertyId", propertyId);
+    setParams(next, {
+      replace: true,
+      preventScrollReset: true,
+      flushSync: true,
+      state: location.state as unknown,
+    });
     setResetCount((count) => count + 1);
-    setParams(next, { replace: true, preventScrollReset: true, state: location.state as unknown });
   }
   return (
     <DynamicFilterForm

@@ -1352,9 +1352,10 @@ function LinkedExpenseCard({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const expenseId = scalar(item.expenseId);
   const summary = record(item.expense);
+  const isVoidedLink = active && !item.archivedAt && scalar(summary.lifecycleStatus) === "voided";
   const detail = useQuery({
     queryKey: scope.key("linked-expense-detail", expenseId),
-    enabled: detailsOpen && !!expenseId,
+    enabled: (detailsOpen || isVoidedLink) && !!expenseId,
     retry: false,
     queryFn: async ({ signal }) =>
       readResult(
@@ -1401,6 +1402,17 @@ function LinkedExpenseCard({
         fields={["netAmountMinor", "occurredOn"]}
         labels={{ netAmountMinor: "Net expense", occurredOn: "Paid on" }}
       />
+      {active && !item.archivedAt && !!replacement?.id && (
+        <p className="field-hint">
+          This linked expense was voided and replaced.{" "}
+          <Link
+            className="button-link"
+            to={`${workflowUrl("maintenance.expense.link", issueId)}&replacesLinkId=${scalar(item.id)}&expenseId=${scalar(replacement.id)}`}
+          >
+            Review replacement link
+          </Link>
+        </p>
+      )}
       <details onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
         <summary>Payment details</summary>
         {detailsOpen && detail.isPending && <p role="status">Loading payment details…</p>}
@@ -1425,14 +1437,6 @@ function LinkedExpenseCard({
             ]}
             labels={{ amount: "Paid", activeRefundedAmount: "Refunded", netAmount: "Net expense" }}
           />
-        )}
-        {active && !item.archivedAt && !!replacement?.id && (
-          <Link
-            className="button-link"
-            to={`${workflowUrl("maintenance.expense.link", issueId)}&replacesLinkId=${scalar(item.id)}&expenseId=${scalar(replacement.id)}`}
-          >
-            Review replacement link
-          </Link>
         )}
       </details>
       {!!item.archivedAt && <ReadableFacts value={item} fields={["archivedAt", "archiveReason"]} />}

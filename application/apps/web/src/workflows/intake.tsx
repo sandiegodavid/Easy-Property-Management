@@ -162,7 +162,10 @@ function SourceDirectory() {
         aria-label="Retained source filters"
         onReset={(event) => {
           event.preventDefault();
-          setParams({ intake: "true" }, { replace: true, preventScrollReset: true });
+          setParams(
+            { intake: "true" },
+            { replace: true, preventScrollReset: true, flushSync: true },
+          );
           setFilterReset((value) => value + 1);
         }}
         onSubmit={(event) => {

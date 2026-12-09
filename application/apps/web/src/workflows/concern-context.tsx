@@ -110,8 +110,8 @@ export function ConcernContext({
     [
       "Concern type",
       "concernType",
-      prior?.concernType && label(scalar(prior.concernType)),
-      values.concernType && label(scalar(values.concernType)),
+      prior?.concernType && label(scalar(prior.concernType).replaceAll("_", " ")),
+      values.concernType && label(scalar(values.concernType).replaceAll("_", " ")),
     ],
     [
       "Original conversation",

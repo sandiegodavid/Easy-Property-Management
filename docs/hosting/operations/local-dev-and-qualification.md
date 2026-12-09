@@ -57,11 +57,7 @@ Runs interactive local Docker containers for **Admin** and **Operator** with the
 
 > **Test-only environment:** Production builds and host deployments continue to use `Dockerfile.admin`, `Dockerfile.operator`, `shared_identity_entry.py`, and `operator_entry.py`.
 
-1. **Build compiled frontend bundles** (required whenever frontend code changes) from `application/`:
-   ```bash
-   npm run build && npm run build:admin && npm run build:central
-   ```
-2. **Start, inspect, or reset containers** from `application/`:
+1. **Start, inspect, or reset containers** from `application/` (`local-test/Dockerfile` automatically compiles both Operator and Admin React bundles inside its `web-builder` stage whenever `--build` is passed):
    ```bash
    # Build and start Admin + Operator containers
    docker compose -f deploy/hosted-mvp/local-test/compose.yaml up -d --build

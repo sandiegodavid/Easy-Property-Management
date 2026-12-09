@@ -56,9 +56,11 @@ import { leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { depositSettlementFieldHints } from "./deposit-settlement-guidance";
 import {
+  collectedDepositMinor,
   depositCompletionProblem,
   depositDraftTotals,
   depositSettlementState,
+  heldDepositMinor,
 } from "./deposit-settlement-state";
 import { cents, rentPeriodLabel } from "./money-presentation";
 import {
@@ -1238,14 +1240,15 @@ export function MoneyCommand() {
     definition.formKey === "finance.deposit_receipt.create_for_lease"
   ) {
     const agreedAmount = scalar(state.value.agreedAmount);
-    const activeReceived = scalar(state.value.activeReceivedAmount);
+    const agreedMinor = /^\d+\.\d{2}$/.test(agreedAmount)
+      ? BigInt(agreedAmount.replace(".", ""))
+      : undefined;
+    const collectedMinor = collectedDepositMinor(state.value) ?? 0n;
+    const remainingToCollect =
+      agreedMinor !== undefined && agreedMinor > collectedMinor ? agreedMinor - collectedMinor : 0n;
     const prefillAmount =
-      !resume &&
-      !params.has("replacesReceiptId") &&
-      (!activeReceived || activeReceived === "0.00") &&
-      agreedAmount &&
-      agreedAmount !== "0.00"
-        ? agreedAmount
+      !resume && !params.has("replacesReceiptId") && remainingToCollect > 0n
+        ? cents(remainingToCollect)
         : undefined;
     const primaryTenantId =
       !resume && !params.has("replacesReceiptId")
@@ -1273,7 +1276,9 @@ export function MoneyCommand() {
       typeof state.value.depositInterestRateBasisPoints === "number" &&
       state.value.depositInterestRateBasisPoints > 0
     ) {
-      const principal = scalar(state.value.activeReceivedAmount);
+      const heldMinor = heldDepositMinor(state.value);
+      const principal =
+        heldMinor !== undefined ? cents(heldMinor) : scalar(state.value.activeReceivedAmount);
       const activeReceiptDates = state.children
         .filter((item) => !item.voidedAt && typeof item.receivedOn === "string" && item.receivedOn)
         .map((item) => scalar(item.receivedOn))

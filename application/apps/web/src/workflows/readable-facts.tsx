@@ -76,7 +76,7 @@ export function ReadableFacts({ value, fields }: { value: unknown; fields: strin
           const text = scalar(raw);
           const instant = /(?:AtUtc|At|_at)$/.test(key) && /^\d{4}-\d{2}-\d{2}T/.test(text);
           const enumeration =
-            /(?:Status|State|Kind)$/.test(key) ||
+            /(?:Status|State|Kind)(?:Snapshot)?$/.test(key) ||
             [
               "status",
               "priority",

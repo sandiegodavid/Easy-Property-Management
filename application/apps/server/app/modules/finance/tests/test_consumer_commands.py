@@ -485,6 +485,71 @@ class DepositCarryOverValidationTests(unittest.TestCase):
         self.assertEqual(transfer["amount"], amount)
         self.assertEqual(transfer["fromLeaseId"], self.lease["id"])
         self.assertEqual(transfer["toLeaseId"], successor["id"])
+
+        # Predecessor queue view must NOT revert to to_collect after transfer-out,
+        # and extra receipts against it must still require overage confirmation.
+        predecessor_queue = self.deposits.list_accounts(lease_id=self.lease["id"])["items"][0]
+        self.assertEqual(predecessor_queue["queueStage"], "holding")
+        self.assertEqual(predecessor_queue["varianceAmount"], "0.00")
+        self.assertEqual(predecessor_queue["transferredOutAmount"], amount)
+        self.assertFalse(predecessor_queue["unresolvedBalance"])
+        with self.assertRaises(FinanceConflictError):
+            self.deposits.record_receipt(
+                predecessor_queue["id"],
+                DepositReceiptCommand(
+                    amount_minor=2500,
+                    currency_code="USD",
+                    received_on=date.today().isoformat(),
+                    payment_method_kind="ach",
+                    received_from_party_id=self.tenant["id"],
+                ),
+                expected_revision=predecessor_queue["depositAccountRevision"],
+                idempotency_key=str(uuid4()),
+            )
+
+        # Queue view must reflect transferred-in funds (holding, not to_collect).
+        successor_queue = self.deposits.list_accounts(lease_id=successor["id"])["items"][0]
+        self.assertEqual(successor_queue["queueStage"], "holding")
+        self.assertEqual(successor_queue["varianceAmount"], "0.00")
+        self.assertEqual(successor_queue["transferredInAmount"], amount)
+
+        # Additional receipt against a fully transferred account requires overage confirmation.
+        with self.assertRaises(FinanceConflictError):
+            self.deposits.record_receipt(
+                successor_queue["id"],
+                DepositReceiptCommand(
+                    amount_minor=2500,
+                    currency_code="USD",
+                    received_on=date.today().isoformat(),
+                    payment_method_kind="ach",
+                    received_from_party_id=self.tenant["id"],
+                ),
+                expected_revision=successor_queue["depositAccountRevision"],
+                idempotency_key=str(uuid4()),
+            )
+
+        # Draft and approved settlement must count transferred-in funds as held deposit.
+        draft = self.deposits.create_settlement(
+            successor_queue["id"],
+            SettlementCreateCommand(
+                settlement_due_on=(date.today() + timedelta(days=30)).isoformat(),
+                legal_rule_reference="Renewal deposit settlement check",
+                eligibility_override_confirmed=True,
+                eligibility_override_reason="Verify transferred-in settlement totals",
+            ),
+            expected_revision=successor_queue["depositAccountRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(draft["proposedReceiptTotal"], amount)
+        approved = self.deposits.approve_settlement(
+            draft["id"],
+            confirmed=True,
+            expected_revision=draft["depositAccountRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(approved["refundDue"], amount)
+        self.assertEqual(approved["tenantOwes"], "0.00")
+
         # The assertion that failed before the fix: full workspace
         # validation (the same gate the server runs at startup) must
         # accept a history that contains a deposit carry-over.
