@@ -15,7 +15,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { formatHomeTime } from "../shared/home-time";
 import { formatDate, formatUsd } from "../shared/presentation";
 import { isStorageQuotaRejection, MutationFailure, normalizeApiError } from "../shared/mutations";
-import { recoveryApi } from "../shared/recovery";
+import { claimHostedDraftLease, recoveryApi } from "../shared/recovery";
 import {
   cents,
   comparePropertyNames,
@@ -322,6 +322,7 @@ function useOpsRecoveryCommand(
     recoveryPayload: Record<string, unknown>;
     dispatch: (
       idempotencyKey: string,
+      headers?: Record<string, string>,
     ) => Promise<{ data?: T; error?: unknown; response: Response }>;
   }): Promise<{ ok: true; data?: T; attemptKey: string } | { ok: false; error?: unknown }> {
     if (status === "outcome_unknown" || activeAttemptRef.current !== null || unresolvedAttempt) {
@@ -362,22 +363,32 @@ function useOpsRecoveryCommand(
     const recordId = crypto.randomUUID();
     const attemptKey = crypto.randomUUID();
     let prepared: components["schemas"]["RecoveryResponse"];
+    let leaseToken: string | undefined;
     try {
-      const saved = await recoveryApi.save(recordId, {
-        formKey,
-        schemaVersion: 1,
-        sourceKind: "lease",
-        sourceId: leaseId,
-        baseSourceRevision: String(expectedRevision),
-        expectedRevision: 0,
-        idempotencyKey: crypto.randomUUID(),
-        payload: recoveryPayload,
-      });
-      prepared = await recoveryApi.prepare(recordId, {
-        expectedRevision: saved.revision,
-        idempotencyKey: crypto.randomUUID(),
-        attemptKey,
-      });
+      leaseToken = await claimHostedDraftLease(recordId, 0);
+      const saved = await recoveryApi.save(
+        recordId,
+        {
+          formKey,
+          schemaVersion: 1,
+          sourceKind: "lease",
+          sourceId: leaseId,
+          baseSourceRevision: String(expectedRevision),
+          expectedRevision: 0,
+          idempotencyKey: crypto.randomUUID(),
+          payload: recoveryPayload,
+        },
+        leaseToken,
+      );
+      prepared = await recoveryApi.prepare(
+        recordId,
+        {
+          expectedRevision: saved.revision,
+          idempotencyKey: crypto.randomUUID(),
+          attemptKey,
+        },
+        leaseToken,
+      );
     } catch (error) {
       setStatus("rejected");
       setErrorMessage(extractApiError(error));
@@ -393,7 +404,10 @@ function useOpsRecoveryCommand(
     void queryClient.invalidateQueries({ queryKey: scope.key("lease-late-fee-recovery", leaseId) });
 
     try {
-      const response = await dispatch(dispatchedKey);
+      const dispatchHeaders = leaseToken
+        ? { "X-EPM-Draft-Lease": leaseToken, "X-EPM-Prepared-Form": prepared.id }
+        : undefined;
+      const response = await dispatch(dispatchedKey, dispatchHeaders);
       if (response.error) {
         const problem = normalizeApiError(response.response.status, response.error);
         if (
@@ -403,14 +417,22 @@ function useOpsRecoveryCommand(
           throw new Error(problem.message);
         }
         try {
-          const editable = await recoveryApi.returnToEditing(prepared.id, {
-            expectedRevision: prepared.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
-          await recoveryApi.discard(prepared.id, {
-            expectedRevision: editable.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
+          const editable = await recoveryApi.returnToEditing(
+            prepared.id,
+            {
+              expectedRevision: prepared.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
+          await recoveryApi.discard(
+            prepared.id,
+            {
+              expectedRevision: editable.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
         } catch {
           // Non-fatal cleanup; server remains authoritative.
         }
@@ -435,10 +457,14 @@ function useOpsRecoveryCommand(
         return { ok: false, error: response.error };
       }
       try {
-        await recoveryApi.reconcile(prepared.id, {
-          expectedRevision: prepared.revision,
-          idempotencyKey: crypto.randomUUID(),
-        });
+        await recoveryApi.reconcile(
+          prepared.id,
+          {
+            expectedRevision: prepared.revision,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          leaseToken,
+        );
       } catch {
         // Finance already committed; OPS record will reconcile cleanly if checked later.
       }
@@ -474,11 +500,17 @@ function useOpsRecoveryCommand(
         : null);
     if (!active) return;
     setErrorMessage(null);
+    let leaseToken: string | undefined;
     try {
-      const reconciled = await recoveryApi.reconcile(active.recordId, {
-        expectedRevision: active.revision,
-        idempotencyKey: crypto.randomUUID(),
-      });
+      leaseToken = await claimHostedDraftLease(active.recordId, active.revision, true);
+      const reconciled = await recoveryApi.reconcile(
+        active.recordId,
+        {
+          expectedRevision: active.revision,
+          idempotencyKey: crypto.randomUUID(),
+        },
+        leaseToken,
+      );
       if (reconciled.status === "reconciled") {
         activeAttemptRef.current = null;
         setStatus("editing");
@@ -492,15 +524,23 @@ function useOpsRecoveryCommand(
       if (reconciled.status === "active" || reconciled.status === "outcome_unknown") {
         const editable =
           reconciled.status === "outcome_unknown"
-            ? await recoveryApi.returnToEditing(active.recordId, {
-                expectedRevision: reconciled.revision,
-                idempotencyKey: crypto.randomUUID(),
-              })
+            ? await recoveryApi.returnToEditing(
+                active.recordId,
+                {
+                  expectedRevision: reconciled.revision,
+                  idempotencyKey: crypto.randomUUID(),
+                },
+                leaseToken,
+              )
             : reconciled;
-        await recoveryApi.discard(active.recordId, {
-          expectedRevision: editable.revision,
-          idempotencyKey: crypto.randomUUID(),
-        });
+        await recoveryApi.discard(
+          active.recordId,
+          {
+            expectedRevision: editable.revision,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          leaseToken,
+        );
         activeAttemptRef.current = null;
         setStatus("editing");
         void queryClient.invalidateQueries({
@@ -519,14 +559,22 @@ function useOpsRecoveryCommand(
     } catch (error) {
       if (error instanceof MutationFailure && error.status === 409) {
         try {
-          const editable = await recoveryApi.returnToEditing(active.recordId, {
-            expectedRevision: active.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
-          await recoveryApi.discard(active.recordId, {
-            expectedRevision: editable.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
+          const editable = await recoveryApi.returnToEditing(
+            active.recordId,
+            {
+              expectedRevision: active.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
+          await recoveryApi.discard(
+            active.recordId,
+            {
+              expectedRevision: editable.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
           activeAttemptRef.current = null;
           setStatus("editing");
           void queryClient.invalidateQueries({
@@ -967,11 +1015,17 @@ export function LeasePendingRecoveryBanner({
   async function verifyOp(item: { id: string; revision: number }) {
     setChecking(true);
     setMessage(null);
+    let leaseToken: string | undefined;
     try {
-      const reconciled = await recoveryApi.reconcile(item.id, {
-        expectedRevision: item.revision,
-        idempotencyKey: crypto.randomUUID(),
-      });
+      leaseToken = await claimHostedDraftLease(item.id, item.revision, true);
+      const reconciled = await recoveryApi.reconcile(
+        item.id,
+        {
+          expectedRevision: item.revision,
+          idempotencyKey: crypto.randomUUID(),
+        },
+        leaseToken,
+      );
       if (reconciled.status === "reconciled") {
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
@@ -981,15 +1035,23 @@ export function LeasePendingRecoveryBanner({
       } else if (reconciled.status === "active" || reconciled.status === "outcome_unknown") {
         const editable =
           reconciled.status === "outcome_unknown"
-            ? await recoveryApi.returnToEditing(item.id, {
-                expectedRevision: reconciled.revision,
-                idempotencyKey: crypto.randomUUID(),
-              })
+            ? await recoveryApi.returnToEditing(
+                item.id,
+                {
+                  expectedRevision: reconciled.revision,
+                  idempotencyKey: crypto.randomUUID(),
+                },
+                leaseToken,
+              )
             : reconciled;
-        await recoveryApi.discard(item.id, {
-          expectedRevision: editable.revision,
-          idempotencyKey: crypto.randomUUID(),
-        });
+        await recoveryApi.discard(
+          item.id,
+          {
+            expectedRevision: editable.revision,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          leaseToken,
+        );
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
@@ -1003,14 +1065,22 @@ export function LeasePendingRecoveryBanner({
     } catch (error) {
       if (error instanceof MutationFailure && error.status === 409) {
         try {
-          const editable = await recoveryApi.returnToEditing(item.id, {
-            expectedRevision: item.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
-          await recoveryApi.discard(item.id, {
-            expectedRevision: editable.revision,
-            idempotencyKey: crypto.randomUUID(),
-          });
+          const editable = await recoveryApi.returnToEditing(
+            item.id,
+            {
+              expectedRevision: item.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
+          await recoveryApi.discard(
+            item.id,
+            {
+              expectedRevision: editable.revision,
+              idempotencyKey: crypto.randomUUID(),
+            },
+            leaseToken,
+          );
           void queryClient.invalidateQueries({
             queryKey: scope.key("lease-late-fee-recovery", leaseId),
           });
@@ -1642,10 +1712,11 @@ function ConfigurePolicyForm({
     const result = await recovery.execute({
       expectedRevision,
       recoveryPayload: payloadBody,
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/late-fee-policies", {
           params: { path: { lease_id: leaseId } },
           body: { ...payloadBody, idempotencyKey },
+          headers,
         }),
     });
     if (result.ok) onCommitted();
@@ -1989,10 +2060,11 @@ function VoidPolicyControl({
         confirmed: true,
         reason: reason.trim(),
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/late-fee-policies/{policy_version_id}/void", {
           params: { path: { lease_id: leaseId, policy_version_id: policy.id } },
           body: { expectedRevision, idempotencyKey, confirmed: true, reason: reason.trim() },
+          headers,
         }),
     });
     if (result.ok) {
@@ -2559,10 +2631,11 @@ function RecordStandaloneFeePaymentForm({
     const result = await recovery.execute({
       expectedRevision,
       recoveryPayload: payloadBody,
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/late-fee-receipts", {
           params: { path: { lease_id: assessment.leaseId } },
           body: { ...payloadBody, idempotencyKey },
+          headers,
         }),
     });
     if (result.ok) onCommitted(result.data?.id);
@@ -2724,7 +2797,7 @@ function WaiveAssessmentForm({
         confirmed: true,
         internalNotes: null,
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/late-fee-assessments/{assessment_id}/waive", {
           params: { path: { assessment_id: assessment.id } },
           body: {
@@ -2736,6 +2809,7 @@ function WaiveAssessmentForm({
             confirmed: true,
             internalNotes: null,
           },
+          headers,
         }),
     });
     if (result.ok) onCommitted();
@@ -2839,10 +2913,11 @@ function VoidAssessmentForm({
         confirmed: true,
         reason: reason.trim(),
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/late-fee-assessments/{assessment_id}/void", {
           params: { path: { assessment_id: assessment.id } },
           body: { expectedRevision, idempotencyKey, confirmed: true, reason: reason.trim() },
+          headers,
         }),
     });
     if (result.ok) onCommitted();
@@ -3128,10 +3203,11 @@ export function CombinedReceiptForm({
     const result = await recovery.execute({
       expectedRevision,
       recoveryPayload: payloadBody,
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/combined-receipts", {
           params: { path: { lease_id: leaseId } },
           body: { ...payloadBody, idempotencyKey },
+          headers,
         }),
     });
     if (!result.ok) {
@@ -3542,7 +3618,7 @@ export function LateFeeReceiptActions({
         confirmed: true,
         reason: reason.trim(),
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/late-fee-receipts/{receipt_id}/void", {
           params: { path: { receipt_id: receiptId } },
           body: {
@@ -3551,6 +3627,7 @@ export function LateFeeReceiptActions({
             confirmed: true,
             reason: reason.trim(),
           },
+          headers,
         }),
     });
     if (result.ok) {
@@ -4171,7 +4248,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
         waiveOpenAssessments: waiveOpen,
         confirmed: true,
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/late-fee-waiver", {
           params: { path: { lease_id: leaseId } },
           body: {
@@ -4182,6 +4259,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             internalNotes: null,
             confirmed: true,
           },
+          headers,
         }),
     });
     if (result.ok) {
@@ -4207,7 +4285,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
         reason: reason.trim(),
         confirmed: true,
       },
-      dispatch: (idempotencyKey) =>
+      dispatch: (idempotencyKey, headers) =>
         api.POST("/api/leases/{lease_id}/late-fee-waiver/revoke", {
           params: { path: { lease_id: leaseId } },
           body: {
@@ -4216,6 +4294,7 @@ function LeaseLevelWaiverPanel({ leaseId, onMutated }: { leaseId: string; onMuta
             reason: reason.trim(),
             confirmed: true,
           },
+          headers,
         }),
     });
     if (result.ok) {

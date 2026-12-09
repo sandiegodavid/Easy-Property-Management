@@ -552,25 +552,48 @@ def create_app(  # noqa: C901, PLR0915
     work_journal = WorkJournalService(maintenance_unit_of_work)
     leases = LeaseService(lease_unit_of_work, inspections.attention_for_lease)
 
+    def start_workspace_runtime() -> asyncio.Task[None] | None:
+        try:
+            runtime.start()
+        except Exception:
+            app.state.epm_ready = False
+            logger.exception("Workspace runtime startup check failed; continuing in degraded mode.")
+            return None
+        if not runtime.ready:
+            app.state.epm_ready = False
+        is_hosted = hosted is not None or operator_identity_inputs is not None
+        if is_hosted and not runtime.ready:
+            logger.error(
+                "Hosted workspace could not acquire its validated single-writer runtime."
+                " Reason: %s. Error: %s",
+                runtime.reason_code,
+                runtime.error,
+            )
+            return None
+        if not is_hosted and runtime.ready:
+            try:
+                ai_generation.recover_interrupted()
+            except Exception:
+                logger.exception("AI generation recovery check failed during startup.")
+        if not is_hosted and runtime.writer_lock_acquired:
+            return asyncio.create_task(_automatic_backup_scheduler(backups, runtime))
+        if runtime.error:
+            logger.warning("Workspace is not ready: %s", runtime.error)
+        return None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        runtime.start()
-        scheduler: asyncio.Task[None] | None = None
+        scheduler = start_workspace_runtime()
         try:
-            if (hosted is not None or operator_identity_inputs is not None) and not runtime.ready:
-                raise HostedConfigurationError(
-                    "Hosted workspace could not acquire its validated single-writer runtime."
-                    f" Reason: {runtime.reason_code}. Error: {runtime.error}"
-                )
-            if runtime.ready and hosted is None and operator_identity_inputs is None:
-                ai_generation.recover_interrupted()
-            if runtime.writer_lock_acquired and hosted is None and operator_identity_inputs is None:
-                scheduler = asyncio.create_task(_automatic_backup_scheduler(backups, runtime))
-            elif runtime.error:
-                logger.warning("Workspace is not ready: %s", runtime.error)
             async with AsyncExitStack() as stack:
                 if operator_identity_inputs is not None:
-                    await stack.enter_async_context(serve_operator_identity())
+                    try:
+                        await stack.enter_async_context(serve_operator_identity())
+                    except Exception:
+                        app.state.epm_ready = False
+                        logger.exception(
+                            "Operator identity runtime startup failed; continuing in degraded mode."
+                        )
                 yield
         finally:
             try:

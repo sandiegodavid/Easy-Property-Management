@@ -784,3 +784,27 @@ class InspectionWorkflowTests(unittest.TestCase):
                 idempotency_key=str(uuid4()),
                 is_completed=False,
             )
+
+    def test_archived_template_can_be_restored(self):
+        created = inspection_command(
+            self.inspections,
+            "create_template",
+            display_name="Restorable Template",
+            applicability="residential",
+            areas=self.checklist,
+        )
+        archived = self.inspections.patch_template(
+            created["id"],
+            expected_revision=created["revision"],
+            idempotency_key=str(uuid4()),
+            archived=True,
+        )
+        self.assertIsNotNone(archived["archivedAt"])
+
+        restored = self.inspections.patch_template(
+            created["id"],
+            expected_revision=archived["revision"],
+            idempotency_key=str(uuid4()),
+            archived=False,
+        )
+        self.assertIsNone(restored["archivedAt"])

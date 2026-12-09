@@ -145,6 +145,18 @@ export function PropertyEditFields({
               value={scalar(value.postalCode)}
               disabled={disabled}
               maxLength={maxLen("postalCode")}
+              pattern={
+                typeof value.countryCode !== "string" ||
+                value.countryCode.trim().toUpperCase() === "US"
+                  ? "^\\d{5}(-\\d{4})?$"
+                  : undefined
+              }
+              title={
+                typeof value.countryCode !== "string" ||
+                value.countryCode.trim().toUpperCase() === "US"
+                  ? "Enter a 5-digit US ZIP code or ZIP+4 (e.g., 94105 or 94105-1234)."
+                  : undefined
+              }
               onChange={(event) => updateField("postalCode", event.target.value)}
             />
           </div>

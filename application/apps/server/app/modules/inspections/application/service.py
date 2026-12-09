@@ -462,7 +462,7 @@ class InspectionService:
 
         def write(tx):
             template = tx.template(template_id)
-            if template is None or template.archived_at is not None:
+            if template is None or (template.archived_at is not None and archived is not False):
                 raise InspectionNotFoundError("Checklist template was not found.")
             name = (
                 template.display_name
@@ -479,7 +479,9 @@ class InspectionService:
                 normalized_name=name.casefold(),
                 applicability=kind,
                 notes=template.notes if not notes_provided else _text(notes, "Template notes"),
-                archived_at=now if archived is True else template.archived_at,
+                archived_at=now
+                if archived is True
+                else (None if archived is False else template.archived_at),
                 updated_at=now,
             )
             if tx.template_name_exists(updated.normalized_name, excluding_id=template.id):

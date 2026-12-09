@@ -765,28 +765,35 @@ function RenewalMoneyReview({
             </button>
           ) : deposit.data ? (
             <>
-              <p>
-                Prior deposit received {formatUsd(deposit.data.activeReceivedAmount)}. Refunded{" "}
-                {formatUsd(deposit.data.activeRefundedAmount)}.{" "}
-                {deposit.data.unresolvedBalance && "Prior deposit needs review. "}
-                <Link to={`/money?record=deposit&id=${deposit.data.id}`}>
-                  Review prior deposit balance
-                </Link>
-              </p>
               {(() => {
                 const held =
                   Number(deposit.data.activeReceivedAmount) +
                   Number(deposit.data.transferredInAmount ?? 0) -
                   Number(deposit.data.transferredOutAmount ?? 0) -
                   Number(deposit.data.activeRefundedAmount);
-                return held > 0 ? (
-                  <RenewalDepositCarryOver
-                    fromLeaseId={predecessorId}
-                    toLeaseId={lease.id}
-                    availableAmount={held.toFixed(2)}
-                    defaultDate={lease.contractStartsOn}
-                  />
-                ) : null;
+                return (
+                  <>
+                    <p>
+                      Prior deposit received {formatUsd(deposit.data.activeReceivedAmount)}.
+                      Refunded {formatUsd(deposit.data.activeRefundedAmount)}.{" "}
+                      {deposit.data.transferredOutAmount &&
+                        deposit.data.transferredOutAmount !== "0.00" &&
+                        `Transferred out ${formatUsd(deposit.data.transferredOutAmount)}. `}
+                      {deposit.data.unresolvedBalance && held > 0 && "Prior deposit needs review. "}
+                      <Link to={`/money?record=deposit&id=${deposit.data.id}`}>
+                        Review prior deposit balance
+                      </Link>
+                    </p>
+                    {held > 0 ? (
+                      <RenewalDepositCarryOver
+                        fromLeaseId={predecessorId}
+                        toLeaseId={lease.id}
+                        availableAmount={held.toFixed(2)}
+                        defaultDate={lease.contractStartsOn}
+                      />
+                    ) : null}
+                  </>
+                );
               })()}
             </>
           ) : deposit.data === null ? (
@@ -1502,6 +1509,12 @@ function LeaseRecord({ id }: { id: string }) {
                       <p>
                         Agreed {formatUsd(depositAccount.data.agreedAmount)} · Received{" "}
                         {formatUsd(depositAccount.data.activeReceivedAmount)}
+                        {depositAccount.data.transferredInAmount &&
+                          depositAccount.data.transferredInAmount !== "0.00" &&
+                          ` · Transferred in ${formatUsd(depositAccount.data.transferredInAmount)}`}
+                        {depositAccount.data.transferredOutAmount &&
+                          depositAccount.data.transferredOutAmount !== "0.00" &&
+                          ` · Transferred out ${formatUsd(depositAccount.data.transferredOutAmount)}`}
                         {depositAccount.data.activeRefundedAmount !== "0.00" &&
                           ` · Refunded ${formatUsd(depositAccount.data.activeRefundedAmount)}`}
                         {depositAccount.data.settlementStatus &&

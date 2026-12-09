@@ -2456,7 +2456,12 @@ export function DepositDetailContext({ account }: { account: Record<string, unkn
   });
   const agreed = minor(account.agreedAmount);
   const received = minor(account.activeReceivedAmount);
-  const variance = agreed !== undefined && received !== undefined ? received - agreed : undefined;
+  const transferredIn = minor(account.transferredInAmount) ?? 0n;
+  const transferredOut = minor(account.transferredOutAmount) ?? 0n;
+  const variance =
+    agreed !== undefined && received !== undefined
+      ? received + transferredIn - transferredOut - agreed
+      : undefined;
   const hasShortfall = variance !== undefined && variance < 0n;
   const extraPayment = variance !== undefined && variance >= 0n;
   const currentSettlement =

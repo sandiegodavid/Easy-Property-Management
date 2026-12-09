@@ -472,7 +472,7 @@ class DepositCarryOverValidationTests(unittest.TestCase):
             successor["id"],
             from_lease_id=self.lease["id"],
             amount_minor=amount_minor,
-            transferred_on=yesterday,
+            transferred_on=(date.today() + timedelta(days=30)).isoformat(),
             confirmed=True,
             expected_revision=0,
             idempotency_key=str(uuid4()),

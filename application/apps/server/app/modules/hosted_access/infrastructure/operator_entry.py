@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from ipaddress import IPv4Address
 import json
+import logging
 import os
 from pathlib import Path
 from time import time_ns
@@ -62,6 +63,8 @@ from app.platform.hosted_schema import validate_schema
 from app.platform.hosted_writer_lock import HostedWriterLock
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+
+logger = logging.getLogger(__name__)
 
 
 class OperatorDeployment(Contract):
@@ -370,11 +373,17 @@ def candidate(configuration):
                     source_lifecycle=recovery_lifecycle,
                     close_business_connections=_close_business_connections,
                 )
-                recovery_service.reconcile_startup()
-                startup = recovery_service.detect_startup_mode(
-                    force_recovery_mode=startup_recovery_mode
-                )
-                startup_recovery_mode = startup.mode == "recovery"
+                try:
+                    recovery_service.reconcile_startup()
+                    startup = recovery_service.detect_startup_mode(
+                        force_recovery_mode=startup_recovery_mode
+                    )
+                    startup_recovery_mode = startup.mode == "recovery"
+                except Exception:
+                    logger.exception(
+                        "Workspace recovery startup check failed; continuing in recovery mode."
+                    )
+                    startup_recovery_mode = True
 
         try:
             with owned_identity_socket(

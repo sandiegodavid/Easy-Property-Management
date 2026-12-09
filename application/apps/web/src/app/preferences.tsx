@@ -126,6 +126,20 @@ function usePreferenceState() {
       setPending(false);
     }
   }
+  function restoreDefaults() {
+    setDraft({ ...defaults, revision: saved?.revision ?? draft.revision });
+    setAttempt(null);
+    setConflict(false);
+    setHomeRefreshMinutes(5);
+    setMessage("Defaults loaded. Click Save preferences to apply.");
+  }
+
+  const hasUnsavedChanges =
+    saved !== null &&
+    (draft.appearance !== saved.appearance ||
+      draft.destinationOrder.join(",") !== saved.destinationOrder.join(",") ||
+      draft.hiddenDestinationIds.join(",") !== saved.hiddenDestinationIds.join(","));
+
   return {
     draft,
     setDraft,
@@ -134,8 +148,10 @@ function usePreferenceState() {
     message,
     conflict,
     attempt,
+    hasUnsavedChanges,
     save,
     loadCurrent,
+    restoreDefaults,
     homeRefreshMinutes,
     setHomeRefreshMinutes,
     homeRefreshMessage,
@@ -161,8 +177,10 @@ export function PreferenceSettings() {
     message,
     conflict,
     attempt,
+    hasUnsavedChanges,
     save,
     loadCurrent,
+    restoreDefaults,
     homeRefreshMinutes,
     setHomeRefreshMinutes,
     homeRefreshMessage,
@@ -291,21 +309,12 @@ export function PreferenceSettings() {
             </li>
           ))}
         </ol>
-        <div className="settings-card-actions">
-          <button
-            type="button"
-            onClick={() => {
-              setDraft({ ...defaults, revision: draft.revision });
-              setHomeRefreshMinutes(5);
-            }}
-          >
-            Restore defaults
-          </button>
-        </div>
       </fieldset>
       <div className="settings-save-bar">
         <p className="ui-muted">
-          Use Save preferences to save your appearance and navigation choices.
+          {hasUnsavedChanges
+            ? "You have unsaved appearance or navigation changes. Click Save preferences to apply them."
+            : "Use Save preferences to save your appearance and navigation choices."}
         </p>
         <div className="settings-card-actions">
           <button
@@ -315,6 +324,9 @@ export function PreferenceSettings() {
             onClick={() => void save()}
           >
             {pending ? "Saving…" : attempt ? "Retry save" : "Save preferences"}
+          </button>
+          <button type="button" disabled={!editable} onClick={restoreDefaults}>
+            Restore defaults
           </button>
           {conflict && (
             <button type="button" disabled={pending} onClick={() => void loadCurrent()}>

@@ -176,7 +176,7 @@ def inspection_form_state(form, state, payload):
     elif form == "inspection.comparison.review":
         allowed = {"executed", "ended", "terminated"}
     elif form.endswith("template.patch"):
-        allowed = {"active"}
+        allowed = {"archived"} if payload.get("archived") is False else {"active"}
     else:
         allowed = {"finalized"} if form.endswith(".correct") else {"draft"}
     return "available" if state["status"] in allowed else "source_unavailable"

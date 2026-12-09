@@ -29,7 +29,7 @@ services:
           "/opt/epm/venv/bin/python",
           "-B",
           "-c",
-          "import http.client; c=http.client.HTTPConnection('127.0.0.1',8081,timeout=2); c.request('GET','/health/live'); assert c.getresponse().status==200",
+          "import http.client; c=http.client.HTTPConnection('127.0.0.1',8081,timeout=2); c.request('GET','/health/ready'); assert c.getresponse().status==200",
         ]
       interval: 10s
       timeout: 3s
@@ -63,7 +63,7 @@ services:
           "/opt/epm/venv/bin/python",
           "-B",
           "-c",
-          "import http.client; c=http.client.HTTPConnection('127.0.0.1',8081,timeout=2); c.request('GET','/health/live'); assert c.getresponse().status==200",
+          "import http.client; c=http.client.HTTPConnection('127.0.0.1',8081,timeout=2); c.request('GET','/health/ready'); assert c.getresponse().status==200",
         ]
       interval: 10s
       timeout: 3s

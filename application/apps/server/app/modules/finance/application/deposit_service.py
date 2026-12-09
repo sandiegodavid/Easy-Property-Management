@@ -2160,13 +2160,10 @@ class DepositService:
                 to_account = _required(
                     tx.account(to_account_id), "Successor security deposit was not found."
                 )
-                context = _required(
+                _required(
                     tx.lease_context(to_account["lease_id"], to_account["lease_term_id"]),
                     "Lease context was not found.",
                 )
-                today = instant.astimezone(ZoneInfo(context["timeZone"])).date()
-                if date.fromisoformat(transferred_on) > today:
-                    raise FinanceError("Transfer date cannot be in the future for the property.")
                 in_totals, out_totals = tx.transfer_totals([from_account["id"]])
                 from_received = sum(
                     row["amount_minor"] for row in tx.receipts(from_account["id"], active_only=True)

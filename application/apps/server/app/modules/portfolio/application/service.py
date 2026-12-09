@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections.abc import Callable
@@ -310,6 +311,7 @@ class PortfolioService:
         idempotency_key: str,
         duplicate_review_token: str | None = None,
     ) -> dict[str, object]:
+        _validate_us_postal_code(command.country_code, command.postal_code)
         as_of, correlation_id = self._instant(), str(uuid4())
         now = as_of.isoformat()
         time_zone = self._time_zone_for(command)
@@ -842,6 +844,8 @@ class PortfolioService:
                 "notes": changes.get("notes", current.notes),
             }
             command = PropertyUpdateCommand(**values)
+            if "postalCode" in changes or "countryCode" in changes:
+                _validate_us_postal_code(command.country_code, command.postal_code)
             time_zone = current.time_zone
             if changes.get("timeZone") is not None:
                 try:
@@ -2835,6 +2839,17 @@ def _optional(value: object, label: str, limit: int) -> str | None:
     if value is None:
         return None
     return _required(value, label, limit)
+
+
+def _validate_us_postal_code(country_code: str, postal_code: str | None) -> None:
+    if (
+        country_code == "US"
+        and postal_code is not None
+        and not re.fullmatch(r"\d{5}(?:-\d{4})?", postal_code)
+    ):
+        raise PortfolioError(
+            "US postal code must be 5 digits or ZIP+4 (e.g., 94105 or 94105-1234)."
+        )
 
 
 def _normalize_property_identity(command: object) -> dict[str, str | None]:

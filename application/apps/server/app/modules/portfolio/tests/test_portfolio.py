@@ -1803,3 +1803,53 @@ class PortfolioTests(unittest.TestCase):
                 (OwnershipInput("client_owner", party_id=owner.id),),
                 (date.today() - timedelta(days=20)).isoformat(),
             )
+
+    def test_us_property_postal_code_validation(self):
+        with self.assertRaisesRegex(
+            PortfolioError,
+            "US postal code must be 5 digits or ZIP\\+4",
+        ):
+            inventory_command(
+                self.service,
+                "create_property",
+                PropertyCreateCommand(
+                    display_name="Invalid ZIP",
+                    property_type="single_family_home",
+                    address_line_1="100 Main St",
+                    city="Portland",
+                    region="OR",
+                    postal_code="ABCDE",
+                    country_code="US",
+                    ownerships=(OwnershipInput("local_operator"),),
+                ),
+            )
+        valid_five = inventory_command(
+            self.service,
+            "create_property",
+            PropertyCreateCommand(
+                display_name="Five Digit ZIP",
+                property_type="single_family_home",
+                address_line_1="101 Main St",
+                city="Portland",
+                region="OR",
+                postal_code="97201",
+                country_code="US",
+                ownerships=(OwnershipInput("local_operator"),),
+            ),
+        )
+        self.assertEqual(valid_five.postal_code, "97201")
+        valid_nine = inventory_command(
+            self.service,
+            "create_property",
+            PropertyCreateCommand(
+                display_name="ZIP+4",
+                property_type="single_family_home",
+                address_line_1="102 Main St",
+                city="Portland",
+                region="OR",
+                postal_code="97201-1234",
+                country_code="US",
+                ownerships=(OwnershipInput("local_operator"),),
+            ),
+        )
+        self.assertEqual(valid_nine.postal_code, "97201-1234")

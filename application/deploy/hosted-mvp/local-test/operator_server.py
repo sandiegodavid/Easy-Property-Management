@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import logging
 import os
 from pathlib import Path
 from secrets import token_urlsafe
@@ -66,6 +67,8 @@ from common import (
     LocalSessionHooks,
     now_ms,
 )
+
+logger = logging.getLogger(__name__)
 
 APPLICATION_DIR = Path(os.environ.get("EPM_APPLICATION_DIR", "/opt/epm/app"))
 DATA_DIR = Path(os.environ.get("EPM_DATA_DIR", "/data"))
@@ -306,7 +309,10 @@ def build_local_operator_app():
     business_engine = create_sqlite_engine(WorkspacePaths(root=workspace_root).database)
 
     usage_store = UsageAccountingStore(access_engine, business_engine, clock=now_ms)
-    usage_store.refresh_usage_state()
+    try:
+        usage_store.refresh_usage_state()
+    except Exception:
+        logger.exception("Initial usage accounting refresh failed; continuing startup.")
     storage_admission = FreeStorageAdmission(
         usage_store,
         physical_headroom=lambda: _read_physical_headroom(
@@ -393,7 +399,10 @@ def main() -> None:
     app = build_local_operator_app()
     port = int(os.environ.get("PORT", "8000"))
     health_port = int(os.environ.get("HEALTH_PORT", "8081"))
-    with internal_health_server(lambda: True, port=health_port):
+    with internal_health_server(
+        lambda: bool(getattr(getattr(app.inner_app, "state", None), "epm_ready", True)),
+        port=health_port,
+    ):
         uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=False)
 
 

@@ -104,6 +104,38 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+export async function claimHostedDraftLease(
+  recordId: string,
+  expectedRevision = 0,
+  takeover = false,
+): Promise<string | undefined> {
+  if (!hostedMode()) return undefined;
+  const savedTabToken = !takeover ? readTabLeaseToken(recordId) : undefined;
+  const token = savedTabToken ?? randomLeaseToken();
+  try {
+    await mutation(() =>
+      api.POST("/api/hosted/drafts/{record_id}/lease", {
+        params: { path: { record_id: recordId } },
+        body: { token, expectedRevision, takeover, renew: false },
+      }),
+    );
+  } catch (firstError) {
+    if (firstError instanceof MutationFailure && firstError.status === 503) {
+      await sleep(350);
+      await mutation(() =>
+        api.POST("/api/hosted/drafts/{record_id}/lease", {
+          params: { path: { record_id: recordId } },
+          body: { token, expectedRevision, takeover, renew: false },
+        }),
+      );
+    } else {
+      throw firstError;
+    }
+  }
+  writeTabLeaseToken(recordId, token);
+  return token;
+}
+
 export class RecoveryController {
   private snapshot: RecoverySnapshot;
   private listeners = new Set<() => void>();

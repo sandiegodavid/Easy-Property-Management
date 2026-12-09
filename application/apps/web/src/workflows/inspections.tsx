@@ -280,7 +280,18 @@ function TemplateDirectory() {
                           .replace(/^\w/, (l) => l.toUpperCase())}
                   </span>
                 </div>
-                {!item.archivedAt && (
+                {item.archivedAt ? (
+                  scope.canWrite && (
+                    <div className="child-record-actions">
+                      <Link to={`${workflowUrl("inspection.template.patch", item.id)}&restore=yes`}>
+                        Restore template
+                      </Link>
+                      <Link to={`${workflowUrl("inspection.template.create")}&copy=${item.id}`}>
+                        Duplicate template
+                      </Link>
+                    </div>
+                  )
+                ) : (
                   <div className="child-record-actions">
                     <CommandLinks
                       target={item.id}
@@ -1141,6 +1152,7 @@ function EvidenceArchive() {
   const target = params.get("target");
   const { scope } = useWorkspace();
   const [session] = useState(() => crypto.randomUUID());
+  const [completed, setCompleted] = useState(false);
   const result = useQuery({
     queryKey: scope.key("evidence-archive-command-source", session, target),
     enabled: !!target,
@@ -1168,15 +1180,20 @@ function EvidenceArchive() {
   if (result.isPending) return <p role="status">Loading evidence association…</p>;
   if (result.error) return <p role="alert">{result.error.message}</p>;
   const { link, report } = result.data;
-  if (!params.has("resume") && (link.archivedAt || report.status !== "draft"))
+  if (!completed && !params.has("resume") && (link.archivedAt || report.status !== "draft"))
     return (
       <p role="alert">Only active evidence associations on a draft inspection can be archived.</p>
     );
   return (
     <>
-      <ParentBackLink to={`/inspections/${report.id}`} />
-      <p>Remove the evidence link from this draft. The file stays in history.</p>
+      {!completed && (
+        <>
+          <ParentBackLink to={`/inspections/${report.id}`} />
+          <p>Remove the evidence link from this draft. The file stays in history.</p>
+        </>
+      )}
       <CommandLoader
+        onSaved={() => setCompleted(true)}
         definition={workflows.find((item) => item.formKey === "file.link.archive")!}
         sourceId={target}
         revision={link.revision}
@@ -1312,7 +1329,12 @@ async function inspectionSource(definition: Workflow, target?: string, signal?: 
     };
   }
   if (definition.sourceKind === "condition_template") {
-    const templates = readResult(await api.GET("/api/condition-checklist-templates", { signal }));
+    const templates = readResult(
+      await api.GET("/api/condition-checklist-templates", {
+        signal,
+        params: { query: { includeArchived: true } },
+      }),
+    );
     const template = templates.find((item) => item.id === target);
     if (!template) throw new Error("Inspection template not found.");
     return {
@@ -1406,7 +1428,12 @@ function InspectionCommand() {
       definition.formKey === "inspection.report.create" ||
       (definition.formKey === "inspection.template.create" && params.has("copy")),
     queryFn: async ({ signal }) =>
-      readResult(await api.GET("/api/condition-checklist-templates", { signal })),
+      readResult(
+        await api.GET("/api/condition-checklist-templates", {
+          signal,
+          params: { query: { includeArchived: true } },
+        }),
+      ),
   });
   const rental = useQuery({
     queryKey: scope.key("inspection-create-rental", target),
@@ -1489,7 +1516,9 @@ function InspectionCommand() {
           }
         : definition.formKey === "inspection.template.patch" && params.get("archive") === "yes"
           ? { ...item.initial, archived: true }
-          : item.initial;
+          : definition.formKey === "inspection.template.patch" && params.get("restore") === "yes"
+            ? { ...item.initial, archived: false }
+            : item.initial;
   const leaseId =
     item.report?.leaseId ?? (definition.sourceKind === "inspection_lease" ? target : undefined);
   const choices = {
