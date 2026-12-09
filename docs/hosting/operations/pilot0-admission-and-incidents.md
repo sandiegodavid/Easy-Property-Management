@@ -30,11 +30,20 @@ Periodic refresh remains manual today. See the [automation proposal](../design/p
 
 ---
 
-## 2. Standard Manual Pilot 0 Admission Flow
+## 2. Standard Pilot 0 Admission Flow
 
-> **Interactive Wizard:** Run `bash application/scripts/epm-pilot0-add-operator.sh` from your workstation to walk through Sections 1 and 2 step by step (IAP SSH queries, image resolution, `ManualProvisioner`, `recovery.sqlite`, backup principal registration, initial verified backup, health/projection/ingress checks, and claim binding) with resumable saved state.
+### Recommended: Interactive Wizard
+
+Run the interactive wizard from your workstation to walk through Sections 1 and 2 step by step (IAP SSH queries, image resolution, `ManualProvisioner`, `recovery.sqlite`, backup principal registration, initial verified backup, health/projection/ingress checks, and claim binding) with resumable saved state:
+
+```bash
+bash application/scripts/epm-pilot0-add-operator.sh
+```
 
 Record start time, actor, and elapsed Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).
+
+<details>
+<summary><strong>Manual admission steps (Steps 1–4)</strong> — expand to run step by step without the wizard</summary>
 
 ### Step 1 — Create Assignment in Admin-lite
 1. Sign in to `https://admin.epmdemo.xyz/` with Google + TOTP MFA.
@@ -316,6 +325,8 @@ For example, Caddy's `connect: connection refused` to the Operator address on po
    sudo systemctl restart epm-h03-identity.service && sleep 20
    ```
 4. Have the operator open a fresh tab to `https://$WORKSPACE_SLUG.epmdemo.xyz/`, complete **Continue with Google**, and confirm Admin-lite reports **Active** and **Healthy** (or **Unchanged**).
+
+</details>
 
 ### Transfer Operator Email (Onboarding Handoff)
 

@@ -89,7 +89,7 @@ Persists non-secret defaults and pre-rollout snapshots under
 ### Pilot 0 GCP add-operator wizard
 
 [Source](../../application/scripts/epm-pilot0-add-operator.sh). Guided macOS wizard implementing
-[pilot0-admission-and-incidents.md](../hosting/operations/pilot0-admission-and-incidents.md#2-standard-manual-pilot-0-admission-flow)
+[pilot0-admission-and-incidents.md](../hosting/operations/pilot0-admission-and-incidents.md#2-standard-pilot-0-admission-flow)
 for manual Pilot 0 Operator admission on `epm-h02-host` over IAP. Walks through IAP SSH assignment
 lookup, assigned-image resolution (`launch_operator.py --resolve-image`), `ManualProvisioner`,
 `recovery.sqlite` initialization, backup principal registration, initial verified R2 + Cloud KMS
