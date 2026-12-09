@@ -1,4 +1,3 @@
-import { InspectionWork } from "../workflows/inspection-work";
 import { DynamicFilterForm } from "./dynamic-filter-form";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -247,12 +246,6 @@ function HomeTransport() {
                 fallback={reads.full.value?.needsAction}
                 filters={filters}
               />
-              {tab === "Needs action" && (
-                <InspectionWork
-                  key={filters.propertyId ?? ""}
-                  propertyId={filters.propertyId ?? undefined}
-                />
-              )}
             </section>
           </div>
           <div
