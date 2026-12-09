@@ -1,6 +1,6 @@
 # Stedana — Marketing, Product, and Pricing Plan
 
-Draft — 2026-12-09. Built from the tested product, not the roadmap. Status: pilot outreach on hold as of 2026-12-09 — David will fix all UX bugs reported in the interaction testing before marketing Stedana; nothing here is launched or committed until he gives a fresh go-ahead.
+Draft — 2026-12-09. Built from the tested product, not the roadmap. Status: updated 2026-12-09 — David confirmed all UX bugs reported in the interaction testing are fixed, so the marketing hold is lifted on the product side. No outreach has been sent yet; the first batch still waits for David's fresh go-ahead, and the live smoke gate SMOKE-01 to SMOKE-05 against demo-a has still not run.
 
 ## 1. Positioning: what Stedana actually is today
 
@@ -71,15 +71,18 @@ The market's top complaint is payout holds: RentRedi reportedly holding funds 16
 
 This is sequencing, not a wishlist. Each step unlocks the next.
 
-### Step 0 — Fix the trust-eroding defects found in testing, before any owner sees the product
+### Step 0 — Fix the trust-eroding defects found in testing, before any owner sees the product — DONE 2026-12-09
 
-Managers handing this to owners cannot have "looks buggy" moments:
+Managers handing this to owners cannot have "looks buggy" moments. David confirmed on 2026-12-09 that all UX bugs reported in the interaction testing are fixed. The retest record through that afternoon shows:
 
-- M-05/M-06: deposit-transfer math ignores transferred-in amounts, so a fully transferred deposit can be collected twice. This is the highest-severity open item.
-- Raw lowercase enums showing to users ("neutral", "avoid", "individual") instead of plain-language labels.
-- Clear Filters only resetting the URL in MT-05 and P2-TK-05.
-- Inconsistent archive and restore: inspection templates have no restore path, and acknowledged reminders have no Dismiss action, so their tasks can never be deleted.
-- The deposit carry-over restart defect found December 8 is fixed and now has regression coverage (M-11 in the interaction plan plus a pytest), but the live smoke gate SMOKE-01 through SMOKE-05 against demo-a has still not run. Run it before the pilot.
+- M-05/M-06: closed on every surface. Successor receipt forms and settlement math count transferred-in amounts, and the predecessor side was verified fixed in the final retest (DepositQueue To collect empty, predecessor records show Deposit Fully Received with no Still to collect, predecessor receipt form gates overages).
+- MT-04: the Review replacement link after voiding a linked expense, and the future-dated appointment completion guard, both verified FIXED.
+- Clear Filters: verified FIXED in MT-05, P2-TK-05, and M-04 Expenses.
+- M-08 and P2-TK-03: adjudicated intended behavior by David, not defects (archive refused up front on Report 1; acknowledged reminders have no Dismiss, cancel is the terminal path).
+- G-01 and G-03: test plan updated to match the app (Home redirect throughOn equals today; auto-save unfinished forms with recovery, no blocked-navigation dialog). The P2-TK-05 over-50 MiB import branch and the MT-05 archived/superseded reopen-guard branch were removed from the plan.
+- The deposit carry-over restart defect found December 8 is fixed and has regression coverage (M-11 in the interaction plan plus a pytest).
+
+Still outstanding, and not a UX bug: the live smoke gate SMOKE-01 through SMOKE-05 against demo-a has still not run, and the signed-out local Sign in control remains unverified. Run the smoke gate before the pilot starts.
 
 ### Step 1 — Owner statements plus a read-only owner view
 
@@ -140,10 +143,10 @@ Anchor: DoorLoop is about USD 69 promo and USD 99 list for up to 10 units. Steda
 
 ## 7. Open decisions for David
 
-1. Approve the pilot cohort approach, or change the segment first?
+1. Pilot cohort approach: approved by David 2026-12-09.
 2. Approve the three-tier pricing above as the test structure, or adjust the Manager tier before the pilot?
-3. Confirm Step 0 fixes and the live smoke gate run before any pilot manager is invited.
-4. Decide whether the founding-10 outreach starts with associations and meetups, referral partners, or both.
+3. Step 0 fixes: confirmed done by David 2026-12-09. Live smoke gate SMOKE-01 to SMOKE-05 still to run before any pilot manager is invited.
+4. Decide whether the founding-10 outreach starts with associations and meetups, referral partners, or both — and give the fresh go-ahead for the first batch. Nothing has been sent yet.
 
 ## Sources
 

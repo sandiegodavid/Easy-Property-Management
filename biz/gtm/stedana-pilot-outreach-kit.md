@@ -1,8 +1,8 @@
 # Stedana Pilot Cohort — Outreach Kit
 
-Prepared 2026-12-09 after David approved starting the pilot cohort. Status: ON HOLD as of 2026-12-09 — David will fix all UX bugs reported in the interaction testing before marketing Stedana. No outreach has been sent, and none will be sent until David confirms the fixes are done and gives a fresh go-ahead.
+Prepared 2026-12-09 after David approved starting the pilot cohort. Status: updated 2026-12-09 — David confirmed all UX bugs reported in the interaction testing are fixed, so the kit is ready to use. No outreach has been sent yet; the first batch still needs David's fresh go-ahead.
 
-Gate before any outreach or pilot invitation: all UX bugs reported in testing fixed (Step 0 in the marketing plan, M-05/M-06 deposit-transfer math first) and the live smoke gate SMOKE-01 to SMOKE-05 against demo-a run.
+Remaining gate before any pilot manager is invited in: the live smoke gate SMOKE-01 to SMOKE-05 against demo-a, which has still not run. The Step 0 bug-fix gate is cleared.
 
 ## Who we are recruiting
 
