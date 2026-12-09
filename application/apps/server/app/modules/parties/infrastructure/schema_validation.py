@@ -34,7 +34,8 @@ def normalized(value):
     return "".join(str(value).lower().split())
 
 
-def validate_party_schema(connection):
+def validate_party_structure(connection):
+    """Tier 1 DDL-only structural check for party tables."""
     inspector = inspect(connection)
     table = PartyCommandOperationModel.__table__
     try:
@@ -81,6 +82,13 @@ def validate_party_schema(connection):
             name: normalized(sql) for name, sql in PARTY_COMMAND_TRIGGERS.items()
         }:
             raise ValueError("Receipt history must be immutable.")
+    except (ValueError, KeyError, TypeError, PartyValidationError) as error:
+        raise MigrationSchemaError("Party command history is incompatible.") from error
+
+
+def validate_party_schema(connection):
+    validate_party_structure(connection)
+    try:
         validate_party_data(connection)
     except (ValueError, KeyError, TypeError, PartyValidationError) as error:
         raise MigrationSchemaError("Party command history is incompatible.") from error

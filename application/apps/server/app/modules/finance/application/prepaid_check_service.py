@@ -695,6 +695,7 @@ class PrepaidCheckService:
             now=lambda: instant,
             correlation_id=correlation_id,
             audit_reason="prepaid_check_deposited",
+            allow_scheduled_prepaid_check=True,
             duplicate_conflict=lambda duplicates: self._conflict(
                 "A likely duplicate receipt exists; select a compatible receipt explicitly.",
                 "prepaid_check_likely_duplicate",

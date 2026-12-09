@@ -88,6 +88,7 @@ class _ReadContext:
     window: ReadWindow
     runtime: tuple[str, str]
     revision: str
+    blocked_read_modules: frozenset[str] = frozenset()
 
 
 class OperatorOverviewService:
@@ -155,7 +156,16 @@ class OperatorOverviewService:
                     query.relationship_scope != "current" or query.current_property_activity,
                 )
                 sections[name] = _section(
-                    tx, name, _ReadContext(subject, query, window, runtime, revision)
+                    tx,
+                    name,
+                    _ReadContext(
+                        subject,
+                        query,
+                        window,
+                        runtime,
+                        revision,
+                        identity.blocked_read_modules,
+                    ),
                 )
             return {
                 "subject": _identity(kind, facts),
@@ -186,6 +196,8 @@ def _section(tx, name, context):
     }
     if name == "money" and query.from_on is None:
         return _unavailable(base, "money_period_required")
+    if SECTION_SOURCES[name] in context.blocked_read_modules:
+        return _unavailable(base, "source_read_unavailable")
     try:
         return _read_section(tx, base, context)
     except OperatorSectionUnavailable:

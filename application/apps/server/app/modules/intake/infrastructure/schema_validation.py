@@ -52,7 +52,8 @@ def _where(value):
     )
 
 
-def validate_intake_schema(connection) -> None:
+def validate_intake_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for intake tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -130,6 +131,10 @@ def validate_intake_schema(connection) -> None:
     expected = {name: _sql(sql) for name, sql in TRIGGERS.items()}
     if actual != expected:
         raise MigrationSchemaError("INGEST-001 operation triggers are incompatible.")
+
+
+def validate_intake_schema(connection) -> None:
+    validate_intake_structure(connection)
     validate_intake_data(connection)
 
 

@@ -232,6 +232,7 @@ def build_admin_runtime(
     proxy=None,
     clock=None,
     source_inspector=None,
+    integrity_relay=None,
 ) -> AdminRuntimeBundle:
     """Build normal Admin app (with AdminControl + recovery) or D5 recovery-mode fallback."""
     now_clock = clock or (lambda: time_ns() // 1_000_000)
@@ -280,6 +281,7 @@ def build_admin_runtime(
             issuer=setup.realm.alias,
             application_directory=deployment.application_directory,
             source_inspector=source_inspector,
+            integrity_relay=integrity_relay,
         )
         web = {
             "firebase": {

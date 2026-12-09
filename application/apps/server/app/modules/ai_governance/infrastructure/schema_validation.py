@@ -39,12 +39,19 @@ def validate_ai_governance_schema(
     approval_validators=None,
     source_validators=None,
 ) -> None:
-    # A release with no registered capability may restore settings, but must
-    # never silently accept a historical governed run it cannot interpret.
-    actions = actions or AiActionRegistry()
-    profiles = profiles or RedactionProfileRegistry()
-    approval_validators = approval_validators or {}
-    source_validators = source_validators or {}
+    validate_ai_governance_structure(connection)
+    validate_ai_governance_data(
+        connection,
+        actions=actions,
+        profiles=profiles,
+        adapters=adapters,
+        approval_validators=approval_validators,
+        source_validators=source_validators,
+    )
+
+
+def validate_ai_governance_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for AI governance tables."""
     tables = {
         row["name"]
         for row in connection.execute(
@@ -64,6 +71,23 @@ def validate_ai_governance_schema(
     if not required <= tables:
         raise MigrationSchemaError("AI governance schema is incomplete.")
     _validate_exact_schema(connection)
+
+
+def validate_ai_governance_data(
+    connection,
+    actions: AiActionRegistry | None = None,
+    profiles: RedactionProfileRegistry | None = None,
+    adapters=None,
+    approval_validators=None,
+    source_validators=None,
+) -> None:
+    """Tier 2 row-level data and command-chain validation for AI governance."""
+    # A release with no registered capability may restore settings, but must
+    # never silently accept a historical governed run it cannot interpret.
+    actions = actions or AiActionRegistry()
+    profiles = profiles or RedactionProfileRegistry()
+    approval_validators = approval_validators or {}
+    source_validators = source_validators or {}
     settings = connection.execute(
         text("SELECT COUNT(*) FROM ai_settings WHERE singleton=1")
     ).scalar_one()

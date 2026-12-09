@@ -46,7 +46,19 @@ class OperatorCoverageService:
 
     def read(self, kind, subject_id, area):
         subject = self._subject(kind, subject_id, area)
+        identity = self.runtime()
         instant = self._instant()
+        if area in {"rent", "deposit"} and "finance" in identity.blocked_read_modules:
+            return {
+                "availability": "unavailable",
+                "area": area,
+                "subjectKind": kind,
+                "subjectId": subject_id,
+                "asOf": instant.isoformat(),
+                "state": None,
+                "evidenceRevision": None,
+                "causes": [],
+            }
 
         def read(tx):
             try:

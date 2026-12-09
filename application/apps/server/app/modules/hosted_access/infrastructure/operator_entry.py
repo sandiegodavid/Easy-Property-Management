@@ -561,6 +561,13 @@ def main():
             inner_app = getattr(app, "app", app)
             with internal_health_server(
                 lambda: bool(getattr(getattr(inner_app, "state", None), "epm_ready", True)),
+                degraded_modules_reader=lambda: sorted(
+                    getattr(
+                        getattr(getattr(inner_app, "state", None), "workspace_runtime", None),
+                        "degraded_modules",
+                        (),
+                    )
+                ),
                 port=args.health_port,
             ):
                 run_identity_tls(app, configuration.listen_address, args)

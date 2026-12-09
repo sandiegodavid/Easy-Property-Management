@@ -17,9 +17,14 @@ from app.modules.host_agent.infrastructure.unix_transport import MAX_FRAME, _uni
 from app.modules.hosted_access.application.handoff_channel import (
     ContinuationTarget,
     DestinationObservation,
+    ExecuteIntegrityRemediation,
     HandoffAccepted,
     HandoffRequest,
+    InspectIntegrity,
     InspectSource,
+    IntegrityInspection,
+    IntegrityRemediationReply,
+    RecheckIntegrity,
     SourceInspection,
     LookupIssuance,
     ObserveDestination,
@@ -81,6 +86,10 @@ def _decode_result(call, raw):
         model = OperationOutcome[SourceResult]
     elif isinstance(call, InspectSource):
         model = SourceInspection
+    elif isinstance(call, (InspectIntegrity, RecheckIntegrity)):
+        model = IntegrityInspection
+    elif isinstance(call, ExecuteIntegrityRemediation):
+        model = IntegrityRemediationReply
     elif isinstance(call, ObserveDestination):
         model = DestinationObservation
     elif isinstance(call, LookupIssuance):

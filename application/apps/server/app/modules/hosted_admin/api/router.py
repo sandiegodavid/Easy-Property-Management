@@ -549,6 +549,151 @@ class _AdminLiteHandlers:
         except (AdminControlError, SemanticConflict, ValidationError) as error:
             return _error_response(error)
 
+    async def inspect_operator_integrity(self, operator_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            await run_in_threadpool(self._authenticate, request, write=False, sensitive=False)
+            relay = getattr(self.control, "integrity_relay", None)
+            if relay is None:
+                return JSONResponse(
+                    {
+                        "code": "integrity_relay_unavailable",
+                        "message": "Operator integrity inspection relay is not configured.",
+                    },
+                    status_code=503,
+                )
+            workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
+                _workspace_context, self.control, canonical_id
+            )
+            reading = await run_in_threadpool(
+                relay.inspect_integrity, canonical_id, workspace_id, access_epoch
+            )
+            return JSONResponse(reading.model_dump(mode="json"))
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def recheck_operator_integrity(self, operator_id: str, request: Request) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            actor = await run_in_threadpool(
+                self._authenticate, request, write=True, sensitive=False
+            )
+            relay = getattr(self.control, "integrity_relay", None)
+            if relay is None:
+                return JSONResponse(
+                    {
+                        "code": "integrity_relay_unavailable",
+                        "message": "Operator integrity inspection relay is not configured.",
+                    },
+                    status_code=503,
+                )
+            workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
+                _workspace_context, self.control, canonical_id
+            )
+            reading = await run_in_threadpool(
+                relay.recheck_integrity, canonical_id, workspace_id, access_epoch
+            )
+            await run_in_threadpool(
+                self.control.record_integrity_audit,
+                actor,
+                action="integrity_recheck",
+                operator_id=canonical_id,
+                safe_facts={
+                    "status": reading.status,
+                    "degradedModules": [m.get("module") for m in reading.degraded_modules],
+                    "backupReady": reading.backup_ready,
+                },
+            )
+            return JSONResponse(reading.model_dump(mode="json"))
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
+    async def remediate_operator_integrity(
+        self, operator_id: str, request: Request
+    ) -> JSONResponse:
+        try:
+            canonical_id = _canonical_uuid(operator_id)
+            actor = await run_in_threadpool(self._authenticate, request, write=True, sensitive=True)
+            data = await self.read_body(request)
+            relay = getattr(self.control, "integrity_relay", None)
+            if relay is None:
+                return JSONResponse(
+                    {
+                        "code": "integrity_relay_unavailable",
+                        "message": "Operator integrity remediation relay is not configured.",
+                    },
+                    status_code=503,
+                )
+            action_id = data.get("actionId")
+            target_id = data.get("targetId")
+            expected_rev = data.get("expectedTargetRevision")
+            finding_digest = data.get("expectedFindingDigest")
+            approval_reason = data.get("approvalReason")
+            consent_ref = data.get("consentReference")
+            idempotency_key = data.get("idempotencyKey")
+            if (
+                not isinstance(action_id, str)
+                or not action_id.strip()
+                or not isinstance(target_id, str)
+                or type(expected_rev) is not int
+                or expected_rev < 0
+                or not isinstance(finding_digest, str)
+                or len(finding_digest) != 64
+                or not isinstance(approval_reason, str)
+                or not approval_reason.strip()
+                or not isinstance(consent_ref, str)
+                or not consent_ref.strip()
+                or not isinstance(idempotency_key, str)
+            ):
+                raise AdminControlError(
+                    "invalid_request",
+                    "actionId, targetId, expectedTargetRevision, expectedFindingDigest, "
+                    "approvalReason, consentReference, and idempotencyKey are required.",
+                    status=400,
+                )
+            workspace_id, _comp_id, _rev, access_epoch = await run_in_threadpool(
+                _workspace_context, self.control, canonical_id
+            )
+            admin_op_id = str(uuid4())
+            reply = await run_in_threadpool(
+                relay.execute_integrity_remediation,
+                canonical_id,
+                workspace_id,
+                access_epoch,
+                action_id=action_id.strip(),
+                target_id=_canonical_uuid(target_id),
+                expected_target_revision=expected_rev,
+                expected_finding_digest=finding_digest,
+                approval_reason=approval_reason.strip(),
+                consent_reference=consent_ref.strip(),
+                principal_id=actor.principal_id,
+                admin_operation_id=admin_op_id,
+                idempotency_key=_canonical_uuid(idempotency_key),
+            )
+            await run_in_threadpool(
+                self.control.record_integrity_audit,
+                actor,
+                action="integrity_remediation_applied"
+                if reply.applied
+                else "integrity_remediation_rejected",
+                operator_id=canonical_id,
+                safe_facts={
+                    "adminOperationId": admin_op_id,
+                    "actionId": reply.action_id,
+                    "targetId": reply.target_id,
+                    "applied": reply.applied,
+                    "code": reply.code,
+                    "replayed": reply.replayed,
+                    "recheckCleared": reply.recheck_cleared,
+                    "preRemediationBackupRef": reply.pre_remediation_backup_ref,
+                    "consentReference": consent_ref.strip(),
+                },
+            )
+            status_code = 200 if reply.applied else 409
+            return JSONResponse(reply.model_dump(mode="json"), status_code=status_code)
+        except (AdminControlError, SemanticConflict, ValidationError) as error:
+            return _error_response(error)
+
 
 def build_admin_lite_router(
     control: AdminControlService,
@@ -584,6 +729,21 @@ def build_admin_lite_router(
     router.add_api_route(
         "/api/admin/operators/{operator_id}/repair-runtime",
         handlers.repair_operator_runtime,
+        methods=["POST"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/integrity",
+        handlers.inspect_operator_integrity,
+        methods=["GET"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/integrity/check",
+        handlers.recheck_operator_integrity,
+        methods=["POST"],
+    )
+    router.add_api_route(
+        "/api/admin/operators/{operator_id}/integrity/remediate",
+        handlers.remediate_operator_integrity,
         methods=["POST"],
     )
     router.add_api_route(

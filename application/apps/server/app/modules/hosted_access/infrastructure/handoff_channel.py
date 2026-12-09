@@ -16,11 +16,14 @@ from app.modules.hosted_access.application.central_login import SourceLoginConte
 from app.modules.hosted_access.application.handoff_channel import (
     AcknowledgeIssuance,
     DestinationObservation,
+    ExecuteIntegrityRemediation,
     HandoffAccepted,
+    InspectIntegrity,
     InspectSource,
     LookupIssuance,
     ObserveDestination,
     ObserveRecent,
+    RecheckIntegrity,
     RefreshStatus,
     SignedStatus,
     ReadContinuation,
@@ -39,10 +42,24 @@ def _check_deadline(deadline):
 
 
 class DestinationDispatch:
-    def __init__(self, owner, *, runtime, lifecycle=None, sessions=None, inspector=None):
+    def __init__(
+        self,
+        owner,
+        *,
+        runtime,
+        lifecycle=None,
+        sessions=None,
+        inspector=None,
+        integrity_inspector=None,
+        integrity_rechecker=None,
+        integrity_remediator=None,
+    ):
         self.owner, self.runtime, self.lifecycle = owner, runtime, lifecycle
         self.sessions = sessions
         self.inspector = inspector
+        self.integrity_inspector = integrity_inspector
+        self.integrity_rechecker = integrity_rechecker
+        self.integrity_remediator = integrity_remediator
 
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
@@ -57,6 +74,27 @@ class DestinationDispatch:
             ):
                 raise ProviderUnavailable()
             return self.inspector(request.binding)
+        if isinstance(request, InspectIntegrity):
+            if (
+                self.integrity_inspector is None
+                or self.runtime.workspace_id != request.binding.scope.workspace_id
+            ):
+                raise ProviderUnavailable()
+            return self.integrity_inspector(request.binding)
+        if isinstance(request, RecheckIntegrity):
+            if (
+                self.integrity_rechecker is None
+                or self.runtime.workspace_id != request.binding.scope.workspace_id
+            ):
+                raise ProviderUnavailable()
+            return self.integrity_rechecker(request.binding, request.modules)
+        if isinstance(request, ExecuteIntegrityRemediation):
+            if (
+                self.integrity_remediator is None
+                or self.runtime.workspace_id != request.binding.scope.workspace_id
+            ):
+                raise ProviderUnavailable()
+            return self.integrity_remediator(request)
         if not isinstance(request, (ObserveDestination, LookupIssuance, ObserveRecent)):
             raise ProviderDenied()
         if self.runtime.workspace_id != request.binding.scope.workspace_id:
@@ -189,6 +227,32 @@ class SourceBrowserDirectory:
         if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
             raise ProviderDenied()
         return _private_call(self.path, self.uid, InspectSource(binding=binding))
+
+    def inspect_integrity(self, operator_id, workspace_id, access_epoch):
+        binding = self.registry.by_operator(operator_id)
+        if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
+            raise ProviderDenied()
+        return _private_call(self.path, self.uid, InspectIntegrity(binding=binding))
+
+    def recheck_integrity(self, operator_id, workspace_id, access_epoch, *, modules=None):
+        binding = self.registry.by_operator(operator_id)
+        if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
+            raise ProviderDenied()
+        return _private_call(
+            self.path, self.uid, RecheckIntegrity(binding=binding, modules=modules)
+        )
+
+    def execute_integrity_remediation(
+        self, operator_id, workspace_id, access_epoch, **command_fields
+    ):
+        binding = self.registry.by_operator(operator_id)
+        if binding.scope.workspace_id != workspace_id or binding.access_epoch != access_epoch:
+            raise ProviderDenied()
+        return _private_call(
+            self.path,
+            self.uid,
+            ExecuteIntegrityRemediation(binding=binding, **command_fields),
+        )
 
     def observe_recent(self, binding, challenge_id):
         return _private_call(

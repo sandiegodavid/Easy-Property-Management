@@ -3103,6 +3103,13 @@
             "title": "Contractversion",
             "type": "integer"
           },
+          "degradedModules": {
+            "items": {
+              "$ref": "#/components/schemas/DegradedModuleNotice"
+            },
+            "title": "Degradedmodules",
+            "type": "array"
+          },
           "preferences": {
             "anyOf": [
               {
@@ -12294,6 +12301,50 @@
           "createdAt"
         ],
         "title": "DeductionSourceResponse",
+        "type": "object"
+      },
+      "DegradedModuleNotice": {
+        "additionalProperties": false,
+        "properties": {
+          "accessMode": {
+            "enum": [
+              "blocked",
+              "read_only"
+            ],
+            "title": "Accessmode",
+            "type": "string"
+          },
+          "detectedAtUtc": {
+            "format": "date-time",
+            "title": "Detectedatutc",
+            "type": "string"
+          },
+          "diagnosticCode": {
+            "title": "Diagnosticcode",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "module": {
+            "title": "Module",
+            "type": "string"
+          },
+          "supportReference": {
+            "title": "Supportreference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "module",
+          "label",
+          "accessMode",
+          "diagnosticCode",
+          "supportReference",
+          "detectedAtUtc"
+        ],
+        "title": "DegradedModuleNotice",
         "type": "object"
       },
       "DeletedMutationResponse": {
@@ -29119,6 +29170,60 @@
           "entityId"
         ],
         "title": "LinkResponse",
+        "type": "object"
+      },
+      "LocalRemediationInput": {
+        "additionalProperties": false,
+        "properties": {
+          "actionId": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Actionid",
+            "type": "string"
+          },
+          "approvalReason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Approvalreason",
+            "type": "string"
+          },
+          "expectedFindingDigest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expectedfindingdigest",
+            "type": "string"
+          },
+          "expectedTargetRevision": {
+            "minimum": 0.0,
+            "title": "Expectedtargetrevision",
+            "type": "integer"
+          },
+          "idempotencyKey": {
+            "format": "uuid",
+            "title": "Idempotencykey",
+            "type": "string"
+          },
+          "preRemediationBackupRef": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Preremediationbackupref",
+            "type": "string"
+          },
+          "targetId": {
+            "format": "uuid",
+            "title": "Targetid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actionId",
+          "targetId",
+          "expectedTargetRevision",
+          "expectedFindingDigest",
+          "approvalReason",
+          "preRemediationBackupRef",
+          "idempotencyKey"
+        ],
+        "title": "LocalRemediationInput",
         "type": "object"
       },
       "ManualStatusConflictDetail": {
@@ -93612,6 +93717,125 @@
           }
         },
         "summary": "Initialize Workspace"
+      }
+    },
+    "/api/workspace/integrity": {
+      "get": {
+        "operationId": "getWorkspaceIntegrity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Getworkspaceintegrity",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          }
+        },
+        "summary": "Integrity Status",
+        "tags": [
+          "workspace"
+        ]
+      }
+    },
+    "/api/workspace/integrity/check": {
+      "post": {
+        "operationId": "checkWorkspaceIntegrity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Checkworkspaceintegrity",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          }
+        },
+        "summary": "Run Integrity Check",
+        "tags": [
+          "workspace"
+        ]
+      }
+    },
+    "/api/workspace/integrity/remediate": {
+      "post": {
+        "operationId": "remediateWorkspaceIntegrity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalRemediationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Remediateworkspaceintegrity",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransportErrorResponse"
+                }
+              }
+            },
+            "description": "Local transport rejected."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remediate Integrity",
+        "tags": [
+          "workspace"
+        ]
       }
     },
     "/health": {

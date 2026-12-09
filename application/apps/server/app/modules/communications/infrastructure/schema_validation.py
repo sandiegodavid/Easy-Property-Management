@@ -62,9 +62,8 @@ def _trigger_sql(value: str) -> str:
     return " ".join(value.replace('"', "").split()).casefold()
 
 
-def validate_communication_schema(
-    connection, context: CommunicationContextOperations | None = None
-) -> None:
+def validate_communication_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for communications tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -130,7 +129,6 @@ def validate_communication_schema(
             raise MigrationSchemaError(
                 f"{table.name} unique constraints are incompatible with COM-001."
             )
-    _validate_data(connection, context)
     triggers = {
         name: _trigger_sql(sql)
         for name, sql in connection.exec_driver_sql(
@@ -140,6 +138,20 @@ def validate_communication_schema(
     expected_triggers = {name: _trigger_sql(sql) for name, sql in OPERATION_TRIGGERS.items()}
     if triggers != expected_triggers:
         raise MigrationSchemaError("COM-001 operation immutability triggers are incompatible.")
+
+
+def validate_communication_data(
+    connection, context: CommunicationContextOperations | None = None
+) -> None:
+    """Tier 2 row-level data and command-chain validation for communications."""
+    _validate_data(connection, context)
+
+
+def validate_communication_schema(
+    connection, context: CommunicationContextOperations | None = None
+) -> None:
+    validate_communication_structure(connection)
+    validate_communication_data(connection, context)
 
 
 def _validate_data(connection, context: CommunicationContextOperations | None) -> None:

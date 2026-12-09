@@ -593,6 +593,29 @@ function Layout() {
           <HomeReturn />
         </header>
         <HostedMaintenanceBanner />
+        {(bootstrap.degradedModules?.length ?? 0) > 0 && (
+          <div role="status" className="workspace-degraded-banner">
+            {(bootstrap.degradedModules ?? []).map((item) => (
+              <p key={item.module}>
+                <strong>{item.label}</strong>{" "}
+                {item.accessMode === "blocked"
+                  ? "is temporarily paused while a data consistency check is reviewed."
+                  : "is temporarily in read-only mode while a data consistency check is reviewed."}{" "}
+                Other workspace areas remain available.{" "}
+                {hostedMode() ? (
+                  <>
+                    Reference: <code>{item.supportReference}</code>.
+                  </>
+                ) : (
+                  <>
+                    Reference: <code>{item.supportReference}</code> ·{" "}
+                    <Link to="/settings">Open Settings</Link>.
+                  </>
+                )}
+              </p>
+            ))}
+          </div>
+        )}
         {!scope.canWrite && <p>Workspace writes are unavailable.</p>}
         {(bootstrap.preferencesState !== "available" || !bootstrap.preferences) && (
           <p>Appearance and navigation preferences are unavailable. Using display defaults.</p>

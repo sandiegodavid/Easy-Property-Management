@@ -43,7 +43,8 @@ def normalized(value):
     return "".join(str(value).lower().split())
 
 
-def validate_operator_schema(connection):
+def validate_operator_structure(connection):
+    """Tier 1 DDL-only structural check for operator tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -103,6 +104,54 @@ def validate_operator_schema(connection):
         )
         if {name: normalized(sql) for name, sql in triggers.items()} != expected:
             raise MigrationSchemaError("Operator history immutability is incompatible.")
+
+
+def validate_operator_preferences_data(connection):
+    """Tier 1 workspace-wide preferences validation needed by bootstrap."""
+    try:
+        preferences = connection.execute(select(OperatorPreferenceModel.__table__)).mappings().all()
+        _validate_preferences(preferences)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise MigrationSchemaError("Retained Operator preferences are invalid.") from error
+
+
+def validate_operator_recovery_data(connection):
+    """Tier 2 row-level recovery and operation-chain validation."""
+    try:
+        preferences = connection.execute(select(OperatorPreferenceModel.__table__)).mappings().all()
+        recovery = {
+            row["id"]: row
+            for row in connection.execute(select(OperatorRecoveryModel.__table__)).mappings()
+        }
+        active = 0
+        for row in recovery.values():
+            identifier(row["id"])
+            payload = portable_json(row["payload_json"])
+            if validate_payload(row["form_key"], row["schema_version"], payload) != payload:
+                raise ValueError("Recovery payload is not normalized.")
+            if row["source_id"] is not None:
+                source_identifier(row["source_kind"], row["source_id"])
+            _validate_recovery_attempt(row)
+            if utc(row["expires_at"]) != utc(row["saved_at"]) + timedelta(days=30):
+                raise ValueError("Invalid acknowledged expiry.")
+            active += row["status"] in {"active", "outcome_unknown"}
+        if active > MAX_ACTIVE_RECOVERY:
+            raise ValueError("Recovery capacity exceeded.")
+        _validate_operations(connection, preferences, recovery)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise MigrationSchemaError("Retained Operator recovery data is invalid.") from error
+
+
+def validate_operator_coverage_data(connection):
+    """Tier 2 row-level coverage review validation."""
+    try:
+        _validate_coverage_reviews(connection)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise MigrationSchemaError("Retained Operator coverage data is invalid.") from error
+
+
+def validate_operator_schema(connection):
+    validate_operator_structure(connection)
     validate_operator_data(connection)
 
 

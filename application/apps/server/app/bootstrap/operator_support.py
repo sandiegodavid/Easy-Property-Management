@@ -51,12 +51,24 @@ def compose_operator(workspace, runtime, recorder, sources, *, allow_writes=True
         state = "ready" if runtime.ready else "unavailable"
         if runtime.startup_attempted and not runtime.writer_lock_acquired:
             state = "busy"
+        degraded_notices = tuple(runtime.degraded_operator_notices()) if runtime.ready else ()
+        blocked_reads = (
+            frozenset(
+                key
+                for key, report in runtime.degraded_modules.items()
+                if report.access_mode == "blocked"
+            )
+            if runtime.ready
+            else frozenset()
+        )
         return RuntimeIdentity(
             state,
             runtime.workspace_id if runtime.ready else None,
             runtime.read_epoch,
             runtime.ready and runtime.can_write and allow_writes,
             runtime.reason_code,
+            degraded_notices,
+            blocked_reads,
         )
 
     references = OperatorRecoveryReferences(

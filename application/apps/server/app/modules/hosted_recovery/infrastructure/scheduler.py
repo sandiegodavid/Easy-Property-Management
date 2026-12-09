@@ -177,9 +177,15 @@ class WorkspaceBackupScheduler:
         self,
         *,
         assess_late_fees: Callable[[datetime, float], None] | None = None,
+        drift_check: Callable[[], None] | None = None,
         force_capture: bool = False,
     ) -> bool:
-        """Submit a due nightly capture after the optional Finance catch-up."""
+        """Submit a due nightly capture after optional Finance catch-up and drift scan."""
+        if drift_check is not None:
+            try:
+                drift_check()
+            except Exception:
+                logger.warning("Scheduled read-only integrity drift check failed.")
         if hasattr(self.recovery_service, "mark_dirty_if_diverged"):
             self.recovery_service.mark_dirty_if_diverged()
         snap = self.recovery_service.evaluate_freshness()
@@ -245,10 +251,15 @@ class WorkspaceBackupScheduler:
         stop_event: asyncio.Event,
         *,
         assess_late_fees: Callable[[datetime, float], None] | None = None,
+        drift_check: Callable[[], None] | None = None,
     ) -> None:
         while not stop_event.is_set():
             await _run_tick_shielded(
-                partial(self.run_once, assess_late_fees=assess_late_fees),
+                partial(
+                    self.run_once,
+                    assess_late_fees=assess_late_fees,
+                    drift_check=drift_check,
+                ),
                 "Workspace nightly backup scheduler tick failed.",
             )
             try:

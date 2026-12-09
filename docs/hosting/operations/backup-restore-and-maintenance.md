@@ -196,3 +196,27 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
    activation, re-enter maintenance and repeat the drain and recovery-point
    checks, accounting for any writes admitted during canary verification.
 3. After the last activation and smoke pass, log actual outage duration (seconds), pinned digests, and Admin minutes in [PILOT_0_COST_AND_OPS_WORKSHEET.md](../qualification/reports/PILOT_0_COST_AND_OPS_WORKSHEET.md).
+
+---
+
+## 6. Handling Production Workspace Validation Failures (`workspace_invalid` & Tier 2 Degraded Modules)
+
+Startup validation is split into two tiers (see [Module-Scoped Integrity & Support-Approved Remediation Design](../../active/MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md)):
+
+- **Tier 1 (`workspace_invalid` — structural/Alembic/FK/audit failure):** The container stays alive for diagnostics (`/health/live` returns `200`, `/health/ready` returns `503`), and all workspace APIs return `503`.
+- **Tier 2 (per-module data/command invariant failure):** Unrelated modules continue serving `200 OK`, `/health/ready` returns `200` with `{"status": "degraded", "degradedModules": [...]}`, financial/recovery modules (`finance`, `owner_accounting`, `operator_recovery`) fail closed (`503 module_degraded`), and non-financial modules stay read-only (`X-EPM-Module-Degraded`).
+
+**Never** wipe user data, suppress schema validation, or hand-edit production SQLite tables (which breaks `audit_events`, `command_operations`, and revision/fingerprint chains).
+
+1. **Preserve state and diagnose first:**
+   - Capture or verify a fresh off-host backup before making changes (`/opt/epm/pilot0/operator_backup_runner.py --slug <slug> --force` for Operators).
+   - For Tier 2 degraded modules on hosted, open **Admin → Operator Detail → Workspace integrity & remediation** (`admin.epmdemo.xyz`) and click **Inspect integrity** to view non-PII findings, `findingDigest`, `backupReady`, and allowlisted suggested actions (requiring fresh TOTP MFA `<= 15 min` and written operator consent per H06 D10 before applying).
+   - Inspect container logs to get the exact `MigrationSchemaError` / `ProductSchemaError`, and run the read-only diagnostic CLI against the workspace (or a **copied** snapshot) to pinpoint the failing check or row IDs without mutating the store:
+     ```bash
+     /opt/epm/venv/bin/python -B -m app.platform.diagnose_workspace /path/to/property-management.sqlite
+     ```
+2. **Apply a data-preserving forward fix:**
+   - **Tightened rule rejecting valid historical rows:** Move the new validation to the **new-write ingress only** (so historical rows and `operator_recovery` fingerprints remain valid) and roll out the hotfix image.
+   - **Write-path bug leaving inconsistent rows:** Fix the write-path guard first, add a **new forward Alembic migration** under `application/database/sqlite-migrations/versions/` (never edit released migrations in place) that deterministically reconciles affected rows (or update the validator if the historical state is valid), and verify `validate_latest_schema` passes on a copy of the production snapshot before rolling out.
+3. **Rollback fallback:**
+   - If a just-deployed release wrote corrupt state before any post-deploy user writes can be migrated forward, roll back to the prior pinned image and restore from the pre-deploy off-host backup using Section 2.

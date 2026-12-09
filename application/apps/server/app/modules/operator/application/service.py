@@ -135,6 +135,7 @@ class OperatorService:
             "preferencesState": "available" if ready else "unavailable",
             "preferences": preferences,
             "recoveryActions": recovery_actions,
+            "degradedModules": list(identity.degraded_modules) if ready else [],
         }
 
     def preferences(self):

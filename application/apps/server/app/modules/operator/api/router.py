@@ -47,6 +47,15 @@ class RecoveryAction(Contract):
     label: str
 
 
+class DegradedModuleNotice(Contract):
+    module: str
+    label: str
+    accessMode: Literal["blocked", "read_only"]
+    diagnosticCode: str
+    supportReference: str
+    detectedAtUtc: AwareDatetime
+
+
 class BootstrapResponse(Contract):
     contractVersion: StrictInt
     serverTimeUtc: AwareDatetime
@@ -70,6 +79,7 @@ class BootstrapResponse(Contract):
     preferencesState: Literal["available", "unavailable"]
     preferences: PreferenceResponse | None
     recoveryActions: list[RecoveryAction]
+    degradedModules: list[DegradedModuleNotice] = Field(default_factory=list)
 
 
 class MutationInput(Contract):

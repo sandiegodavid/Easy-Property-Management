@@ -76,6 +76,8 @@ class RuntimeIdentity:
     epoch: str
     can_write: bool
     reason_code: str | None = None
+    degraded_modules: tuple[dict[str, object], ...] = ()
+    blocked_read_modules: frozenset[str] = frozenset()
 
 
 class RecoveryReferences(Protocol):

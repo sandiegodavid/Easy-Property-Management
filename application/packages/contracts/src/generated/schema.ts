@@ -6113,6 +6113,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/integrity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Integrity Status */
+        get: operations["getWorkspaceIntegrity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/integrity/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Integrity Check */
+        post: operations["checkWorkspaceIntegrity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workspace/integrity/remediate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Remediate Integrity */
+        post: operations["remediateWorkspaceIntegrity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -7238,6 +7289,8 @@ export interface components {
             capabilityVersion: number;
             /** Contractversion */
             contractVersion: number;
+            /** Degradedmodules */
+            degradedModules?: components["schemas"]["DegradedModuleNotice"][];
             preferences: components["schemas"]["PreferenceResponse"] | null;
             /**
              * Preferencesstate
@@ -10487,6 +10540,27 @@ export interface components {
             sourceKind: "inspection_comparison" | "inspection_observation" | "rent_expectation" | "expense" | "late_fee_assessment";
             /** Sourcesummary */
             sourceSummary: string;
+        };
+        /** DegradedModuleNotice */
+        DegradedModuleNotice: {
+            /**
+             * Accessmode
+             * @enum {string}
+             */
+            accessMode: "blocked" | "read_only";
+            /**
+             * Detectedatutc
+             * Format: date-time
+             */
+            detectedAtUtc: string;
+            /** Diagnosticcode */
+            diagnosticCode: string;
+            /** Label */
+            label: string;
+            /** Module */
+            module: string;
+            /** Supportreference */
+            supportReference: string;
         };
         /** DeletedMutationResponse */
         DeletedMutationResponse: {
@@ -16394,6 +16468,29 @@ export interface components {
             id: string;
             /** Propertytimezonesnapshot */
             propertyTimezoneSnapshot?: string | null;
+        };
+        /** LocalRemediationInput */
+        LocalRemediationInput: {
+            /** Actionid */
+            actionId: string;
+            /** Approvalreason */
+            approvalReason: string;
+            /** Expectedfindingdigest */
+            expectedFindingDigest: string;
+            /** Expectedtargetrevision */
+            expectedTargetRevision: number;
+            /**
+             * Idempotencykey
+             * Format: uuid
+             */
+            idempotencyKey: string;
+            /** Preremediationbackupref */
+            preRemediationBackupRef: string;
+            /**
+             * Targetid
+             * Format: uuid
+             */
+            targetId: string;
         };
         /** ManualStatusConflictDetail */
         ManualStatusConflictDetail: {
@@ -47516,6 +47613,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    getWorkspaceIntegrity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    checkWorkspaceIntegrity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+        };
+    };
+    remediateWorkspaceIntegrity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalRemediationInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Local transport rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransportErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

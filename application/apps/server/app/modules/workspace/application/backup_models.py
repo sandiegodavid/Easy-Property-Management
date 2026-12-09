@@ -21,9 +21,11 @@ class BackupResult:
     archive_path: Path
     archive_contents: ArchiveContents
     package_type: PackageType
+    degraded_modules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class RestoreResult:
     workspace_path: Path
     archive_contents: ArchiveContents
+    degraded_modules: tuple[str, ...] = ()

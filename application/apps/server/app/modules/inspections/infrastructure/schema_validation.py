@@ -60,7 +60,8 @@ def _index_where(value):
     )
 
 
-def validate_inspection_schema(connection) -> None:
+def validate_inspection_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for inspection tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -133,7 +134,16 @@ def validate_inspection_schema(connection) -> None:
             raise MigrationSchemaError(
                 f"{table.name} unique constraints are incompatible with INSP-001."
             )
+
+
+def validate_inspection_data(connection) -> None:
+    """Tier 2 row-level command and data validation for inspections."""
     validate_inspection_commands(connection)
+
+
+def validate_inspection_schema(connection) -> None:
+    validate_inspection_structure(connection)
+    validate_inspection_data(connection)
 
 
 def validate_inspection_commands(connection):

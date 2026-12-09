@@ -54,6 +54,14 @@ class ComposedCollection:
     reason_totals: dict[str, int] | None
 
 
+SOURCE_MODULE_MAP = {
+    SourceKind.RENT: "finance",
+    SourceKind.DEPOSIT: "finance",
+    SourceKind.LATE_FEE: "finance",
+    SourceKind.REPORT: "owner_accounting",
+}
+
+
 class HomeCompositionService:
     def __init__(self, unit_of_work: HomeUnitOfWork, *, runtime, now=lambda: datetime.now(UTC)):
         self.unit_of_work, self.runtime, self.now = unit_of_work, runtime, now
@@ -88,6 +96,7 @@ class HomeCompositionService:
                         ),
                         marker,
                         supported,
+                        blocked_modules=identity.blocked_read_modules,
                     ),
                     identity,
                 ).result
@@ -118,12 +127,17 @@ class HomeCompositionService:
                 inventory_result = _unavailable_summary(capture, "adapter_missing")
             except OperatorSectionUnavailable:
                 inventory_result = _unavailable_summary(capture, "source_unavailable")
-            try:
-                money = tx.money(query, window, identity=(identity.workspace_id, identity.epoch))
-            except HomeAdapterMissing:
-                money = _unavailable_summary(capture, "adapter_missing")
-            except MoneyError, OperatorSectionUnavailable:
+            if "finance" in identity.blocked_read_modules:
                 money = _unavailable_summary(capture, "source_unavailable")
+            else:
+                try:
+                    money = tx.money(
+                        query, window, identity=(identity.workspace_id, identity.epoch)
+                    )
+                except HomeAdapterMissing:
+                    money = _unavailable_summary(capture, "adapter_missing")
+                except MoneyError, OperatorSectionUnavailable:
+                    money = _unavailable_summary(capture, "source_unavailable")
             transitions = [section.capture.next_transition_at for section in sections.values()]
             transitions.append(inventory_result.capture.next_transition_at)
             return HomeResponse(
@@ -158,6 +172,7 @@ class HomeCompositionService:
                 ),
                 marker,
                 supported,
+                blocked_modules=identity.blocked_read_modules,
             )
             composed = self._continued(composed, identity)
             return AttentionResponse(
@@ -371,6 +386,8 @@ class HomeCompositionService:
         window: AttentionWindow,
         marker,
         supported,
+        *,
+        blocked_modules: frozenset[str] = frozenset(),
     ):
         collection, instant, limit = Collection(window.collection), window.as_of, window.limit
         target = CollectionTarget(
@@ -383,6 +400,10 @@ class HomeCompositionService:
             pages = []
             for source in SourceKind:
                 if source in dependencies:
+                    if SOURCE_MODULE_MAP.get(source) in blocked_modules:
+                        raise OperatorSectionUnavailable(
+                            "Home source module is temporarily unavailable."
+                        )
                     page = tx.attention(source, window)
                     page.validate_window(replace(window, source_kind=source.value))
                     pages.append(page)

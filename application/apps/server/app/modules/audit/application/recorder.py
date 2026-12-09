@@ -11,7 +11,7 @@ from app.modules.audit.domain.models import (
     AuditEvent,
     AuditSnapshotPolicy,
 )
-from app.platform.actor_context import current_operator_actor
+from app.platform.actor_context import current_operator_actor, current_support_actor
 
 
 class AuditEventRepository(Protocol):
@@ -117,4 +117,9 @@ class AuditRecorder:
 
 def invocation_actor(kind: ActorKind, reference: str | None) -> tuple[ActorKind, str | None]:
     actor = current_operator_actor()
-    return ("hosted_operator", actor.reference) if actor else (kind, reference)
+    if actor is not None:
+        return ("hosted_operator", actor.reference)
+    support = current_support_actor()
+    if support is not None:
+        return ("system", f"admin:{support.principal_id}")
+    return (kind, reference)

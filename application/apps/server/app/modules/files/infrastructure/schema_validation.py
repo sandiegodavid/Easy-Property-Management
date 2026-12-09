@@ -16,6 +16,11 @@ from app.modules.files.infrastructure.command_validation import validate_file_co
 
 def validate_file_schema(connection) -> None:
     validate_file_commands(connection)
+    validate_file_structure(connection)
+
+
+def validate_file_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for file tables."""
     inspector = inspect(connection)
     expected = {
         "file_records": {

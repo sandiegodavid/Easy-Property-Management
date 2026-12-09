@@ -30,6 +30,7 @@ def record_receipt_in_transaction(
     duplicate_conflict: Callable[[list[RentReceipt]], FinanceConflictError] | None = None,
     payment_batch_id: str | None = None,
     skip_duplicate_check: bool = False,
+    allow_scheduled_prepaid_check: bool = False,
 ) -> RentReceipt:
     """Apply the FIN-001 receipt policy without opening a second transaction."""
     if command.received_by_party_id and not tx.party_exists(command.received_by_party_id):
@@ -61,6 +62,14 @@ def record_receipt_in_transaction(
     if command.received_on > today:
         raise FinanceError("Received date cannot be in the future.")
 
+    scheduled_expectation_ids = (
+        set()
+        if allow_scheduled_prepaid_check or not command.allocations
+        else {
+            check.expectation_id
+            for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
+        }
+    )
     for allocation in command.allocations:
         expectation = tx.expectation(allocation.expectation_id)
         if expectation is None:
@@ -71,6 +80,15 @@ def record_receipt_in_transaction(
             or expectation.voided_at
         ):
             raise FinanceConflictError("Allocation target is not eligible.")
+        if (
+            not allow_scheduled_prepaid_check
+            and command.payment_method_kind != "check"
+            and expectation.id in scheduled_expectation_ids
+        ):
+            raise FinanceConflictError(
+                "This rent period has a scheduled prepaid check. "
+                "Deposit, return, or void the prepaid check before recording another rent payment."
+            )
         credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id, through_on=today)
         net_expected_minor = max(
             0, expectation.expected_amount_minor + charges_minor - credits_minor

@@ -40,6 +40,56 @@ class SourceInspection(Contract):
     observed_at: EpochMillis
 
 
+class InspectIntegrity(Contract):
+    method: Literal["inspect_integrity"] = "inspect_integrity"
+    binding: IdentityBinding
+
+
+class RecheckIntegrity(Contract):
+    method: Literal["recheck_integrity"] = "recheck_integrity"
+    binding: IdentityBinding
+    modules: tuple[str, ...] | None = None
+
+
+class IntegrityInspection(Contract):
+    binding: IdentityBinding
+    status: Literal["ok", "degraded"]
+    degraded_modules: tuple[dict[str, object], ...] = ()
+    backup_ready: bool
+    last_point_id: str | None = None
+    last_verified_at: EpochMillis | None = None
+    dirty_since: EpochMillis | None = None
+    observed_at: EpochMillis
+
+
+class ExecuteIntegrityRemediation(Contract):
+    method: Literal["execute_integrity_remediation"] = "execute_integrity_remediation"
+    binding: IdentityBinding
+    action_id: Annotated[str, Field(min_length=1, max_length=120)]
+    target_id: CanonicalId
+    expected_target_revision: Revision
+    expected_finding_digest: RequestHash
+    approval_reason: Annotated[str, Field(min_length=1, max_length=500)]
+    consent_reference: Annotated[str, Field(min_length=1, max_length=200)]
+    principal_id: Annotated[str, Field(min_length=1, max_length=200)]
+    admin_operation_id: CanonicalId
+    idempotency_key: CanonicalId
+
+
+class IntegrityRemediationReply(Contract):
+    binding: IdentityBinding
+    applied: bool
+    code: str | None = None
+    message: str | None = None
+    action_id: str
+    target_id: CanonicalId
+    replayed: bool = False
+    recheck_cleared: bool = False
+    pre_remediation_backup_ref: str | None = None
+    remaining_degraded_modules: tuple[dict[str, object], ...] = ()
+    observed_at: EpochMillis
+
+
 class ObserveDestination(Contract):
     method: Literal["observe_destination"] = "observe_destination"
     binding: IdentityBinding
@@ -152,7 +202,10 @@ HandoffRequest = Annotated[
     | ObserveRecent
     | RefreshStatus
     | ReconcileRevocation
-    | InspectSource,
+    | InspectSource
+    | InspectIntegrity
+    | RecheckIntegrity
+    | ExecuteIntegrityRemediation,
     Field(discriminator="method"),
 ]
 
@@ -160,6 +213,15 @@ HandoffRequest = Annotated[
 def check_reply(call, result):
     if isinstance(call, InspectSource):
         return isinstance(result, SourceInspection) and result.binding == call.binding
+    if isinstance(call, (InspectIntegrity, RecheckIntegrity)):
+        return isinstance(result, IntegrityInspection) and result.binding == call.binding
+    if isinstance(call, ExecuteIntegrityRemediation):
+        return (
+            isinstance(result, IntegrityRemediationReply)
+            and result.binding == call.binding
+            and result.action_id == call.action_id
+            and result.target_id == call.target_id
+        )
     if isinstance(call, ObserveDestination):
         return (
             isinstance(result, DestinationObservation)

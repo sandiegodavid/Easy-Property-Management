@@ -5,7 +5,12 @@ from uuid import UUID
 from fastapi import APIRouter, Query, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
+from app.platform.api_errors import (
+    api_problem,
+    domain_problem,
+    require_module_ready,
+    workspace_unavailable,
+)
 
 from app.modules.maintenance.application.service import MaintenanceService
 from app.modules.maintenance.application.work_journal_service import WorkJournalService
@@ -1290,6 +1295,7 @@ def build_router(
     )
     def archive_link(link_id: UUID, data: Reason):
         ready(True)
+        require_module_ready(runtime, "finance", write=True)
         return invoke(
             lambda: service.archive_expense_link(
                 str(link_id),

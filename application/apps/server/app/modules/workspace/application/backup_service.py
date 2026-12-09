@@ -35,7 +35,7 @@ from app.modules.workspace.infrastructure.encrypted_archive import (
     require_passphrase,
 )
 from app.modules.workspace.infrastructure.sqlite_store import SQLiteWorkspaceStore
-from app.platform.product_migrations import validate_latest_schema
+from app.platform.product_migrations import validate_latest_schema, validate_tiered_schema
 from app.platform.secrets import BackupSecretStore, KeyringBackupSecretStore, SecretStoreError
 
 
@@ -82,29 +82,40 @@ class BackupService:
         *,
         package_type: PackageType = "backup",
         output_path: Path | None = None,
+        allow_degraded_capture: bool = False,
     ) -> BackupResult:
         with self.locks.operation():
             archive_path: Path | None = None
             archive_published = False
             correlation_id = str(uuid4())
             try:
-                manifest = self.archives.validate_workspace()
+                manifest, degraded_modules = self.archives.validate_workspace_tiered(
+                    allow_degraded=allow_degraded_capture
+                )
                 archive_path = self.destinations.resolve_output(
                     manifest.workspace_id, package_type, output_path
                 )
                 result = self.archives.create(
-                    passphrase, package_type, archive_path, validated_manifest=manifest
+                    passphrase,
+                    package_type,
+                    archive_path,
+                    validated_manifest=manifest,
+                    allow_degraded=allow_degraded_capture,
+                    degraded_modules=degraded_modules,
                 )
                 archive_published = True
+                audit_payload: dict[str, Any] = {
+                    "archiveName": result.archive_path.name,
+                    "packageType": package_type,
+                    "automatic": False,
+                }
+                if degraded_modules:
+                    audit_payload["degradedModules"] = list(degraded_modules)
                 self._audit(
                     "backup_operation",
                     result.archive_path.name,
                     f"{package_type}_created",
-                    {
-                        "archiveName": result.archive_path.name,
-                        "packageType": package_type,
-                        "automatic": False,
-                    },
+                    audit_payload,
                     correlation_id,
                 )
                 self.state.record_success(result, automatic=False)
@@ -141,15 +152,29 @@ class BackupService:
     def validate_archive(self, archive_path: Path, passphrase: str) -> ArchiveContents:
         return self.archives.validate_archive(archive_path, passphrase)
 
-    def restore(self, archive_path: Path, passphrase: str, destination_path: Path) -> RestoreResult:
+    def restore(
+        self,
+        archive_path: Path,
+        passphrase: str,
+        destination_path: Path,
+        *,
+        allow_degraded: bool = False,
+    ) -> RestoreResult:
         destination = destination_path.expanduser().resolve()
         self.destinations.validate_restore_destination(destination)
         with self.locks.restore(destination):
             self.destinations.validate_restore_destination(destination)
-            return self._restore_archive(archive_path, passphrase, destination)
+            return self._restore_archive(
+                archive_path, passphrase, destination, allow_degraded=allow_degraded
+            )
 
     def _restore_archive(
-        self, archive_path: Path, passphrase: str, destination: Path
+        self,
+        archive_path: Path,
+        passphrase: str,
+        destination: Path,
+        *,
+        allow_degraded: bool = False,
     ) -> RestoreResult:
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging = destination.parent / f".{destination.name}.restoring.{uuid4().hex}"
@@ -165,7 +190,9 @@ class BackupService:
                 contents = inspect_payload_zip(zip_path, header)
                 staging.mkdir(mode=0o700)
                 extract_payload_zip(zip_path, staging, contents)
-            manifest = self.archives.validate_extracted_workspace(staging, contents)
+            manifest = self.archives.validate_extracted_workspace(
+                staging, contents, allow_degraded=allow_degraded
+            )
             if manifest.workspace_id != contents.header["sourceWorkspaceId"]:
                 raise BackupError(
                     "Restored workspace identity does not match the encrypted package."
@@ -173,9 +200,17 @@ class BackupService:
             self._audit_restored_workspace(staging, contents)
             restored_database = staging / "database" / "property-management.sqlite"
             SQLiteWorkspaceStore(restored_database).verify(manifest, integrity_check=True)
-            validate_latest_schema(restored_database)
+            if allow_degraded:
+                degraded = tuple(sorted(validate_tiered_schema(restored_database)))
+            else:
+                validate_latest_schema(restored_database)
+                degraded = ()
             staging.replace(destination)
-            return RestoreResult(workspace_path=destination, archive_contents=contents)
+            return RestoreResult(
+                workspace_path=destination,
+                archive_contents=contents,
+                degraded_modules=degraded,
+            )
         except (ArchiveError, BackupError, OSError) as error:
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)

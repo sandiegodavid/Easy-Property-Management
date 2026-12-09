@@ -8,7 +8,8 @@ from sqlalchemy.exc import SAWarning
 from app.platform.migration_errors import MigrationSchemaError
 
 
-def validate_tenant_schema(connection) -> None:
+def validate_tenant_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for tenant tables."""
     inspector = inspect(connection)
     expected = {
         "tenant_profiles": {
@@ -139,9 +140,18 @@ def validate_tenant_schema(connection) -> None:
         or normalized_index.partition("where")[2] != "status='active'"
     ):
         raise MigrationSchemaError("TEN-001 partial-index predicate is incompatible.")
+
+
+def validate_tenant_data(connection) -> None:
+    """Tier 2 row-level command validation for tenants."""
     from app.modules.tenants.infrastructure.command_validation import validate_commands
 
     validate_commands(connection)
+
+
+def validate_tenant_schema(connection) -> None:
+    validate_tenant_structure(connection)
+    validate_tenant_data(connection)
 
 
 def _normalise_sql(value: str) -> str:

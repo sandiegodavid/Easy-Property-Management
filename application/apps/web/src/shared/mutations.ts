@@ -41,7 +41,7 @@ export function normalizeApiError(status: number, value: unknown): ApiProblem {
           ? detail
           : "The request could not be completed. Review your input and try again.",
     fieldErrors,
-    retryable: status === 503,
+    retryable: status === 503 && data.code !== "module_degraded",
     ...(typeof data.currentRevision === "string" || typeof data.currentRevision === "number"
       ? { currentRevision: String(data.currentRevision) }
       : {}),
@@ -68,8 +68,12 @@ export function isStorageQuotaRejection(status: number, code: string): boolean {
   );
 }
 
+export function isModuleDegradedRejection(status: number, code: string): boolean {
+  return status === 503 && code === "module_degraded";
+}
+
 // A transport error, cancellation or server failure cannot establish rollback.
-// HTTP 507 storage quota rejections are admitted pre-mutation and guarantee rollback.
+// HTTP 507 storage quota rejections and HTTP 503 module_degraded guards reject pre-mutation.
 export async function mutation<T>(
   request: () => Promise<{ data?: T; error?: unknown; response: Response }>,
 ): Promise<T> {
@@ -79,6 +83,7 @@ export async function mutation<T>(
       const problem = normalizeApiError(result.response.status, result.error);
       const outcomeUnknown =
         !isStorageQuotaRejection(result.response.status, problem.code) &&
+        !isModuleDegradedRejection(result.response.status, problem.code) &&
         (result.response.status >= 500 || result.response.ok);
       throw new MutationFailure(problem, outcomeUnknown, result.response.status);
     }

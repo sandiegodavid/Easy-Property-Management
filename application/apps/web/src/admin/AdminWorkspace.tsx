@@ -10,6 +10,9 @@ import {
   type AdminDetailResponse,
   type AdminListResponse,
   type AdminSession,
+  type IntegrityInspectionResponse,
+  type IntegrityRemediationResponse,
+  type IntegritySuggestedAction,
   type IssuedInvitationResponse,
   type OperationOutcome,
   type OperatorSummary,
@@ -73,6 +76,18 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
   const [repairConfirmChecked, setRepairConfirmChecked] = useState(false);
   const [repairKey, setRepairKey] = useState(() => createKey("repair-runtime"));
   const [repairOperation, setRepairOperation] = useState<OperationOutcome | null>(null);
+  const [integrityReport, setIntegrityReport] = useState<IntegrityInspectionResponse | null>(null);
+  const [integrityError, setIntegrityError] = useState("");
+  const [integrityBusy, setIntegrityBusy] = useState(false);
+  const [integrityStatus, setIntegrityStatus] = useState("");
+  const [consentRef, setConsentRef] = useState("");
+  const [approvalReason, setApprovalReason] = useState("");
+  const [remedyConfirmed, setRemedyConfirmed] = useState(false);
+  const [remedyKey, setRemedyKey] = useState(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : "00000000-0000-4000-8000-000000000001",
+  );
   const sectionHeading = useRef<HTMLHeadingElement>(null);
 
   const loadBootstrap = useCallback(async () => {
@@ -745,6 +760,208 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                 </div>
               )}
               {inviteDelivered && <p>Delivery confirmed.</p>}
+            </article>
+
+            <article className="card">
+              <h3>Workspace integrity & remediation</h3>
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={integrityBusy}
+                  onClick={() => {
+                    setIntegrityBusy(true);
+                    setIntegrityError("");
+                    setIntegrityStatus("");
+                    void adminFetch<IntegrityInspectionResponse>(
+                      `/api/admin/operators/${op.operator_id}/integrity`,
+                    )
+                      .then((report) => {
+                        setIntegrityReport(report);
+                        setIntegrityStatus(
+                          report.status === "ok"
+                            ? "All modules healthy."
+                            : `${report.degraded_modules.length} module(s) degraded.`,
+                        );
+                      })
+                      .catch((error: unknown) => {
+                        setIntegrityError(
+                          error instanceof Error ? error.message : "Integrity inspection failed.",
+                        );
+                      })
+                      .finally(() => setIntegrityBusy(false));
+                  }}
+                >
+                  Inspect integrity
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={integrityBusy || !session.csrfToken}
+                  onClick={() => {
+                    setIntegrityBusy(true);
+                    setIntegrityError("");
+                    setIntegrityStatus("");
+                    void adminFetch<IntegrityInspectionResponse>(
+                      `/api/admin/operators/${op.operator_id}/integrity/check`,
+                      {
+                        method: "POST",
+                        csrf: session.csrfToken,
+                      },
+                    )
+                      .then((report) => {
+                        setIntegrityReport(report);
+                        setIntegrityStatus(
+                          report.status === "ok"
+                            ? "Re-check passed: all modules healthy."
+                            : `Re-check complete: ${report.degraded_modules.length} module(s) degraded.`,
+                        );
+                      })
+                      .catch((error: unknown) => {
+                        setIntegrityError(
+                          error instanceof Error ? error.message : "Integrity re-check failed.",
+                        );
+                      })
+                      .finally(() => setIntegrityBusy(false));
+                  }}
+                >
+                  Re-check live
+                </button>
+              </div>
+              {integrityStatus && <p role="status">{integrityStatus}</p>}
+              {integrityError && <p role="alert">{integrityError}</p>}
+              {integrityReport && (
+                <div>
+                  <p>
+                    <strong>Status:</strong> {integrityReport.status} ·{" "}
+                    <strong>Pre-fix backup:</strong>{" "}
+                    {integrityReport.backup_ready
+                      ? `Verified (${integrityReport.last_point_id ?? "current"})`
+                      : "Backup required before repair"}
+                  </p>
+                  {!integrityReport.backup_ready && integrityReport.degraded_modules.length > 0 && (
+                    <p className="muted">
+                      Capture a verified off-host backup first:{" "}
+                      <code>
+                        /opt/epm/pilot0/operator_backup_runner.py --slug {op.slug} --force
+                      </code>
+                    </p>
+                  )}
+                  {integrityReport.degraded_modules.map((mod) => (
+                    <div key={mod.module} className="invite-box">
+                      <p>
+                        <strong>{mod.label}</strong> (<code>{mod.module}</code>, {mod.accessMode}) ·
+                        Ref: <code>{mod.supportReference}</code>
+                      </p>
+                      <p>{mod.safeSummary}</p>
+                      {mod.suggestedActions.map((action: IntegritySuggestedAction) => (
+                        <div key={`${action.actionId}:${action.targetId}`}>
+                          <p>{action.summary}</p>
+                          <label>
+                            Written operator consent reference (H06 D10)
+                            <input
+                              type="text"
+                              value={consentRef}
+                              onChange={(event) => setConsentRef(event.target.value)}
+                              placeholder="e.g. email-consent-2026-12-09"
+                            />
+                          </label>
+                          <label>
+                            Approval reason
+                            <input
+                              type="text"
+                              value={approvalReason}
+                              onChange={(event) => setApprovalReason(event.target.value)}
+                              placeholder="Why this repair is approved"
+                            />
+                          </label>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={remedyConfirmed}
+                              onChange={(event) => setRemedyConfirmed(event.target.checked)}
+                            />{" "}
+                            Confirm deterministic repair ({action.actionId}) on{" "}
+                            <code>{action.targetId}</code> (rev {action.expectedTargetRevision})
+                          </label>
+                          <button
+                            type="button"
+                            disabled={
+                              integrityBusy ||
+                              !integrityReport.backup_ready ||
+                              !remedyConfirmed ||
+                              !consentRef.trim() ||
+                              !approvalReason.trim() ||
+                              !session.csrfToken
+                            }
+                            onClick={() => {
+                              setIntegrityBusy(true);
+                              setIntegrityError("");
+                              setIntegrityStatus("");
+                              void adminFetch<IntegrityRemediationResponse>(
+                                `/api/admin/operators/${op.operator_id}/integrity/remediate`,
+                                {
+                                  method: "POST",
+                                  csrf: session.csrfToken,
+                                  body: {
+                                    actionId: action.actionId,
+                                    targetId: action.targetId,
+                                    expectedTargetRevision: action.expectedTargetRevision,
+                                    expectedFindingDigest: action.findingDigest,
+                                    consentReference: consentRef.trim(),
+                                    approvalReason: approvalReason.trim(),
+                                    idempotencyKey: remedyKey,
+                                  },
+                                },
+                              )
+                                .then((reply) => {
+                                  if (reply.applied) {
+                                    setIntegrityStatus(
+                                      reply.recheck_cleared
+                                        ? "Repair applied and module cleared live."
+                                        : "Repair applied; remaining findings require review.",
+                                    );
+                                    setIntegrityReport((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            status:
+                                              reply.remaining_degraded_modules.length > 0
+                                                ? "degraded"
+                                                : "ok",
+                                            degraded_modules: reply.remaining_degraded_modules,
+                                          }
+                                        : prev,
+                                    );
+                                    setRemedyConfirmed(false);
+                                    if (
+                                      typeof crypto !== "undefined" &&
+                                      typeof crypto.randomUUID === "function"
+                                    ) {
+                                      setRemedyKey(crypto.randomUUID());
+                                    }
+                                  } else {
+                                    setIntegrityError(
+                                      reply.message || reply.code || "Repair was not applied.",
+                                    );
+                                  }
+                                })
+                                .catch((error: unknown) => {
+                                  setIntegrityError(
+                                    error instanceof Error ? error.message : "Remediation failed.",
+                                  );
+                                })
+                                .finally(() => setIntegrityBusy(false));
+                            }}
+                          >
+                            Approve & apply repair
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
             </article>
           </div>
         )}

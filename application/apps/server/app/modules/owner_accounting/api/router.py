@@ -7,7 +7,12 @@ from fastapi import APIRouter, Query, status
 from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
 
 from app.platform.date_page_cursor import decode_date_cursor
-from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
+from app.platform.api_errors import (
+    api_problem,
+    domain_problem,
+    require_module_ready,
+    workspace_unavailable,
+)
 
 from app.modules.finance.api.router import Contract
 from app.modules.finance.domain.models import (
@@ -382,6 +387,7 @@ def build_router(service: OwnerRentReportService, runtime):
     )
     def verify(report_id: UUID, data: VerifyInput):
         ready(True)
+        require_module_ready(runtime, "finance", write=True)
         return invoke(
             lambda: service.verify(
                 str(report_id),

@@ -313,6 +313,7 @@ def create_app(config_path):
         proxy=configuration.provider_proxy,
         clock=clock,
         source_inspector=source.inspect_source,
+        integrity_relay=source,
     )
     engine = bundle.engine
     try:

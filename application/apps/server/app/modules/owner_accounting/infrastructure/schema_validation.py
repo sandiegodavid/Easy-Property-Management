@@ -12,8 +12,8 @@ from .command_validation import validate_owner_commands
 MODELS = (OwnerRentReportModel, OwnerRentReportOperationModel)
 
 
-def validate_owner_accounting_schema(connection):
-    validate_owner_commands(connection)
+def validate_owner_accounting_structure(connection):
+    """Tier 1 DDL-only structural check for owner-accounting tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -107,6 +107,11 @@ def validate_owner_accounting_schema(connection):
     }
     if triggers != expected:
         raise MigrationSchemaError("Owner-accounting operation triggers are incompatible.")
+
+
+def validate_owner_accounting_data(connection):
+    """Tier 2 row-level data and command-chain validation for owner accounting."""
+    validate_owner_commands(connection)
     bad = connection.execute(
         text("""SELECT 1 FROM owner_rent_reports report
         LEFT JOIN rent_receipts receipt ON receipt.id=report.verified_receipt_id
@@ -207,6 +212,11 @@ def validate_owner_accounting_schema(connection):
     for query, message in checks:
         if connection.execute(text(query)).first():
             raise MigrationSchemaError(message)
+
+
+def validate_owner_accounting_schema(connection):
+    validate_owner_accounting_structure(connection)
+    validate_owner_accounting_data(connection)
 
 
 def _normalise(value):

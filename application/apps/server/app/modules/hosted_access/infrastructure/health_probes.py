@@ -18,7 +18,10 @@ class _LoopbackHealthServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def _make_handler(readiness_check: Callable[[], bool]) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    readiness_check: Callable[[], bool],
+    degraded_modules_reader: Callable[[], list[str]] | None = None,
+) -> type[BaseHTTPRequestHandler]:
     class _HealthHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health/live":
@@ -30,13 +33,26 @@ def _make_handler(readiness_check: Callable[[], bool]) -> type[BaseHTTPRequestHa
                 except Exception:
                     ready = False
                 if ready:
-                    self._send_json(200, {"status": "ready"})
+                    degraded: list[str] = []
+                    if degraded_modules_reader is not None:
+                        try:
+                            degraded = sorted(str(item) for item in degraded_modules_reader())
+                        except Exception:
+                            degraded = []
+                    self._send_json(
+                        200,
+                        {
+                            "status": "degraded" if degraded else "ready",
+                            "tier1Ready": True,
+                            "degradedModules": degraded,
+                        },
+                    )
                 else:
-                    self._send_json(503, {"status": "not_ready"})
+                    self._send_json(503, {"status": "not_ready", "tier1Ready": False})
                 return
             self._send_json(404, {"status": "not_found"})
 
-        def _send_json(self, status_code: int, payload: dict[str, str]) -> None:
+        def _send_json(self, status_code: int, payload: dict[str, object]) -> None:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json")
@@ -55,13 +71,16 @@ def _make_handler(readiness_check: Callable[[], bool]) -> type[BaseHTTPRequestHa
 def internal_health_server(
     readiness_check: Callable[[], bool],
     *,
+    degraded_modules_reader: Callable[[], list[str]] | None = None,
     port: int = 8081,
     host: str = "127.0.0.1",
 ):
     """Run a loopback-only internal /health/live + /health/ready HTTP server."""
     if host != "127.0.0.1":
         raise ValueError("Internal health server must bind strictly to 127.0.0.1.")
-    server = _LoopbackHealthServer((host, port), _make_handler(readiness_check))
+    server = _LoopbackHealthServer(
+        (host, port), _make_handler(readiness_check, degraded_modules_reader)
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True, name="internal-health")
     thread.start()
     try:

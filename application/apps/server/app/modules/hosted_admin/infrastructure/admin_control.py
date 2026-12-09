@@ -332,12 +332,45 @@ class AdminControlService:
         issuer: str,
         application_directory: Path,
         source_inspector: SourceInspector | None = None,
+        integrity_relay: object | None = None,
     ) -> None:
         self.engine = engine
         self.clock = clock
         self.issuer = issuer
         self.application_directory = application_directory
         self.source_inspector = source_inspector
+        self.integrity_relay = integrity_relay
+
+    def record_integrity_audit(
+        self,
+        actor: AdminAuthority,
+        *,
+        action: str,
+        operator_id: str,
+        safe_facts: dict[str, object],
+    ) -> str:
+        """Append a non-secret integrity inspection/remediation event to admin_audit."""
+        audit_id = str(uuid4())
+        now = self.clock()
+        with immediate_transaction(self.engine) as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO main.admin_audit "
+                    "(audit_id, actor_ref, action, operator_id, operation_id, recorded_at, safe_facts_json) "
+                    "VALUES (:audit_id, :actor_ref, :action, :operator_id, NULL, :recorded_at, :safe_facts_json)"
+                ),
+                {
+                    "audit_id": audit_id,
+                    "actor_ref": f"admin:{actor.principal_id}",
+                    "action": action,
+                    "operator_id": operator_id,
+                    "recorded_at": now,
+                    "safe_facts_json": json.dumps(
+                        safe_facts, sort_keys=True, separators=(",", ":")
+                    ),
+                },
+            )
+        return audit_id
 
     def _verify_actor(
         self, connection: Connection, actor: AdminAuthority, *, now: int, sensitive: bool

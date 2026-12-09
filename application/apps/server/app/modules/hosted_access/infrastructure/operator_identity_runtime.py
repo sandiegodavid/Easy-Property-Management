@@ -8,6 +8,8 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 import socket
+import sqlite3
+from tempfile import TemporaryDirectory
 from threading import RLock
 from time import monotonic
 
@@ -17,7 +19,19 @@ from pydantic import TypeAdapter
 from sqlalchemy import Engine, text
 
 from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
-from app.modules.hosted_access.application.handoff_channel import SourceInspection
+from app.modules.hosted_access.application.handoff_channel import (
+    IntegrityInspection,
+    IntegrityRemediationReply,
+    SourceInspection,
+)
+from app.platform.actor_context import SupportActor
+from app.platform.remediation_registry import (
+    RemediationCommand,
+    RemediationError,
+    execute_remediation,
+    verify_hosted_backup_ready,
+)
+from app.platform.product_migrations import validate_tiered_schema
 from starlette.responses import JSONResponse
 
 from app.modules.host_agent.infrastructure.identity_relay import SourceIdentityDispatch
@@ -121,6 +135,7 @@ def build_nightly_late_fee_callback(
                 not runtime.ready
                 or not runtime.can_write
                 or runtime.workspace_id != recovery.workspace_id
+                or runtime.is_module_blocked("finance", write=True)
             ):
                 raise NightlyAssessmentUnavailable()
 
@@ -357,12 +372,123 @@ def compose_operator_identity(
             observed_at=inputs.clock(),
         )
 
+    def _build_integrity_inspection(binding):
+        backup_ready, last_point_id, last_verified_at, dirty_since = verify_hosted_backup_ready(
+            inputs.recovery_service
+        )
+        degraded = tuple(
+            runtime.degraded_modules[key].to_admin_dict()
+            for key in sorted(getattr(runtime, "degraded_modules", ()))
+        )
+        return IntegrityInspection(
+            binding=binding,
+            status="degraded" if degraded else "ok",
+            degraded_modules=degraded,
+            backup_ready=backup_ready,
+            last_point_id=last_point_id,
+            last_verified_at=last_verified_at,
+            dirty_since=dirty_since,
+            observed_at=inputs.clock(),
+        )
+
+    def inspect_integrity(binding):
+        if binding != current_binding():
+            raise ProviderDenied()
+        return _build_integrity_inspection(binding)
+
+    def recheck_integrity(binding, modules):
+        if binding != current_binding():
+            raise ProviderDenied()
+        if hasattr(runtime, "recheck_degraded_modules"):
+            runtime.recheck_degraded_modules(modules=set(modules) if modules is not None else None)
+        return _build_integrity_inspection(binding)
+
+    def remediate_integrity(request):
+        if request.binding != current_binding():
+            raise ProviderDenied()
+        if (
+            inputs.business is not None
+            and inputs.business.maintenance_active is not None
+            and inputs.business.maintenance_active()
+        ):
+            return IntegrityRemediationReply(
+                binding=request.binding,
+                applied=False,
+                code="maintenance_in_progress",
+                message="Workspace maintenance is currently in progress.",
+                action_id=request.action_id,
+                target_id=request.target_id,
+                observed_at=inputs.clock(),
+            )
+        with lock:
+            if request.binding != current_binding():
+                raise ProviderDenied()
+            backup_ready, last_point_id, _verified_at, _dirty = verify_hosted_backup_ready(
+                inputs.recovery_service
+            )
+            if not backup_ready or last_point_id is None:
+                return IntegrityRemediationReply(
+                    binding=request.binding,
+                    applied=False,
+                    code="pre_remediation_backup_required",
+                    message=(
+                        "Capture and verify a fresh off-host backup before applying remediation."
+                    ),
+                    action_id=request.action_id,
+                    target_id=request.target_id,
+                    observed_at=inputs.clock(),
+                )
+            try:
+                outcome = execute_remediation(
+                    RemediationCommand(
+                        action_id=request.action_id,
+                        target_id=request.target_id,
+                        expected_target_revision=request.expected_target_revision,
+                        expected_finding_digest=request.expected_finding_digest,
+                        approval_reason=request.approval_reason,
+                        idempotency_key=request.idempotency_key,
+                        pre_remediation_backup_ref=last_point_id,
+                        consent_reference=request.consent_reference,
+                        support_actor=SupportActor(
+                            principal_id=request.principal_id,
+                            admin_operation_id=request.admin_operation_id,
+                        ),
+                    ),
+                    runtime=runtime,
+                    prepaid_checks=app.state.prepaid_check_service,
+                    recorder=app.state.audit_recorder,
+                )
+            except RemediationError as error:
+                return IntegrityRemediationReply(
+                    binding=request.binding,
+                    applied=False,
+                    code=error.code,
+                    message=str(error),
+                    action_id=request.action_id,
+                    target_id=request.target_id,
+                    observed_at=inputs.clock(),
+                )
+            return IntegrityRemediationReply(
+                binding=request.binding,
+                applied=True,
+                action_id=request.action_id,
+                target_id=request.target_id,
+                replayed=bool(outcome.get("replayed", False)),
+                recheck_cleared=bool(outcome.get("recheckCleared", False)),
+                pre_remediation_backup_ref=last_point_id,
+                remaining_degraded_modules=tuple(outcome.get("remainingDegradedModules", ())),
+                observed_at=inputs.clock(),
+            )
+
     dispatch = DestinationDispatch(
         owner,
         runtime=runtime,
         lifecycle=SourceIdentityDispatch(lifecycle, authenticate),
         sessions=sessions,
         inspector=inspect_source,
+        integrity_inspector=inspect_integrity,
+        integrity_rechecker=recheck_integrity,
+        integrity_remediator=remediate_integrity,
     )
     auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     auth.router.redirect_slashes = False
@@ -441,13 +567,40 @@ def compose_operator_identity(
         namespaces=business.namespaces,
     )
 
+    last_drift_day: list[int | None] = [None]
+
+    def run_daily_drift_check() -> None:
+        if not runtime.ready or database is None:
+            return
+        if business.inputs.maintenance_active is not None and business.inputs.maintenance_active():
+            return
+        day_bucket = inputs.clock() // 86_400_000
+        if last_drift_day[0] == day_bucket:
+            return
+        with TemporaryDirectory(prefix="epm-drift-") as tmpdir:
+            copy_path = Path(tmpdir) / "workspace.sqlite"
+            src = sqlite3.connect(f"file:{database.resolve()}?mode=ro", uri=True)
+            try:
+                dst = sqlite3.connect(copy_path)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+            updated = validate_tiered_schema(copy_path)
+        runtime.replace_degraded_modules(updated)
+        last_drift_day[0] = day_bucket
+
     @asynccontextmanager
     async def _identity_and_scheduler():
         stop_event = asyncio.Event()
         async with identity_cm():
             task = asyncio.create_task(
                 inputs.background_scheduler.run_forever(
-                    stop_event, assess_late_fees=assess_late_fees
+                    stop_event,
+                    assess_late_fees=assess_late_fees,
+                    drift_check=run_daily_drift_check,
                 )
             )
             try:

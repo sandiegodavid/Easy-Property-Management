@@ -17,10 +17,12 @@ from app.modules.workspace.infrastructure.sqlite_store import (
 )
 from app.modules.workspace.infrastructure.store_factory import create_workspace_store
 from app.platform.config import LocalConfig, load_local_config, repository_root
+from app.platform.module_integrity import ModuleIntegrityReport
 from app.platform.product_migrations import (
     ProductSchemaError,
     initialize_latest_schema,
     validate_latest_schema,
+    validate_tiered_schema,
 )
 
 
@@ -130,7 +132,14 @@ class WorkspaceService:
         return self.open()
 
     def open(self, *, integrity_check: bool = False) -> WorkspaceManifest:
-        """Validate an existing workspace and enforce private local permissions."""
+        """Validate an existing workspace strictly and enforce private local permissions."""
+        manifest, _ = self.open_tiered(integrity_check=integrity_check, allow_degraded=False)
+        return manifest
+
+    def open_tiered(
+        self, *, integrity_check: bool = False, allow_degraded: bool = True
+    ) -> tuple[WorkspaceManifest, dict[str, ModuleIntegrityReport]]:
+        """Validate workspace structure; optionally isolate Tier 2 module integrity errors."""
         self._validate_external_location()
         self._validate_workspace_paths()
         if not self.paths.manifest.is_file():
@@ -153,21 +162,33 @@ class WorkspaceService:
             raise WorkspaceError("Workspace manifest points to an unsupported database location.")
 
         try:
-            self._validate_workspace_database(self.paths, manifest, integrity_check=integrity_check)
+            degraded = self._validate_workspace_database(
+                self.paths,
+                manifest,
+                integrity_check=integrity_check,
+                allow_degraded=allow_degraded,
+            )
         except (WorkspaceDatabaseError, ProductSchemaError) as error:
             raise WorkspaceError(f"Workspace database is invalid: {error}") from error
         try:
             self._secure_existing_workspace_paths()
         except OSError as error:
             raise WorkspaceError(f"Unable to secure workspace permissions: {error}") from error
-        return manifest
+        return manifest, degraded
 
     @staticmethod
     def _validate_workspace_database(
-        paths: WorkspacePaths, manifest: WorkspaceManifest, *, integrity_check: bool
-    ) -> None:
+        paths: WorkspacePaths,
+        manifest: WorkspaceManifest,
+        *,
+        integrity_check: bool,
+        allow_degraded: bool = False,
+    ) -> dict[str, ModuleIntegrityReport]:
         SQLiteWorkspaceStore(paths.database).verify(manifest, integrity_check=integrity_check)
+        if allow_degraded:
+            return validate_tiered_schema(paths.database)
         validate_latest_schema(paths.database)
+        return {}
 
     def _validate_external_location(self) -> None:
         if self.paths.root.is_symlink():

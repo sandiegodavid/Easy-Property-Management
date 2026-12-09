@@ -12,7 +12,8 @@ from app.modules.portfolio.infrastructure.receipt_triggers import STATUS_OPERATI
 from app.platform.migration_errors import MigrationSchemaError
 
 
-def validate_portfolio_schema(connection) -> None:
+def validate_portfolio_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for portfolio tables."""
     inspector = inspect(connection)
     expected_columns = {
         "parties": (
@@ -128,12 +129,22 @@ def validate_portfolio_schema(connection) -> None:
     _validate_indexes(connection, inspector, expected_columns)
     _validate_foreign_keys(inspector)
     _validate_checks(inspector, expected_columns)
+
+
+def validate_portfolio_data(connection) -> None:
+    """Tier 2 row-level retained history and inventory command validation for portfolio."""
+    inspector = inspect(connection)
     _validate_retained_history(connection, inspector)
     from app.modules.portfolio.infrastructure.inventory_validation import (
         validate_inventory_commands,
     )
 
     validate_inventory_commands(connection)
+
+
+def validate_portfolio_schema(connection) -> None:
+    validate_portfolio_structure(connection)
+    validate_portfolio_data(connection)
 
 
 def _validate_retained_history(connection, inspector) -> None:

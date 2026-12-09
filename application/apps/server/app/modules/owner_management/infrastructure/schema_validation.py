@@ -29,7 +29,8 @@ def _sql(value):
     return " ".join(str(value).replace('"', "").replace("`", "").split()).casefold()
 
 
-def validate_owner_concern_schema(connection):
+def validate_owner_concern_structure(connection):
+    """Tier 1 DDL-only structural check for owner-management tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -120,8 +121,17 @@ def validate_owner_concern_schema(connection):
     }
     if actual != {name: _sql(sql) for name, sql in TRIGGERS.items()}:
         raise MigrationSchemaError("Owner-management operation triggers are incompatible.")
+
+
+def validate_owner_concern_data(connection):
+    """Tier 2 row-level data and command-chain validation for owner management."""
     _validate_data(connection)
     validate_commands(connection)
+
+
+def validate_owner_concern_schema(connection):
+    validate_owner_concern_structure(connection)
+    validate_owner_concern_data(connection)
 
 
 def _default(value):

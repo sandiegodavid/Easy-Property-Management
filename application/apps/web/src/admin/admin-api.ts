@@ -60,6 +60,59 @@ export interface OperatorSummary {
   actions: ActionState[];
 }
 
+export interface IntegritySuggestedAction {
+  actionId: string;
+  targetId: string;
+  expectedTargetRevision: number;
+  findingDigest: string;
+  summary: string;
+}
+
+export interface IntegrityFindingView {
+  validator: string;
+  code: string;
+  targetKind: string;
+  targetId: string;
+  targetRevision: number | null;
+  details: Record<string, string | number | boolean | null>;
+}
+
+export interface DegradedModuleReportView {
+  module: string;
+  label: string;
+  accessMode: "blocked" | "read_only";
+  diagnosticCode: string;
+  safeSummary: string;
+  detectedAtUtc: string;
+  findingDigest: string;
+  supportReference: string;
+  findings: IntegrityFindingView[];
+  suggestedActions: IntegritySuggestedAction[];
+}
+
+export interface IntegrityInspectionResponse {
+  status: "ok" | "degraded";
+  degraded_modules: DegradedModuleReportView[];
+  backup_ready: boolean;
+  last_point_id?: string | null;
+  last_verified_at?: number | null;
+  dirty_since?: number | null;
+  observed_at: number;
+}
+
+export interface IntegrityRemediationResponse {
+  applied: boolean;
+  code?: string | null;
+  message?: string | null;
+  action_id: string;
+  target_id: string;
+  replayed: boolean;
+  recheck_cleared: boolean;
+  pre_remediation_backup_ref?: string | null;
+  remaining_degraded_modules: DegradedModuleReportView[];
+  observed_at: number;
+}
+
 export interface AdminListResponse {
   directory: Section<{
     items: OperatorSummary[];

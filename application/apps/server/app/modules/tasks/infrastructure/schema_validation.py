@@ -25,7 +25,8 @@ def _normalized(value):
     return "".join(str(value).lower().replace("(", "").replace(")", "").split())
 
 
-def validate_task_schema(connection):
+def validate_task_structure(connection):
+    """Tier 1 DDL-only structural check for task tables."""
     inspector = inspect(connection)
     for model in (
         TaskModel,
@@ -133,11 +134,20 @@ def validate_task_schema(connection):
         raise MigrationSchemaError("Task mutation replacement guard is incompatible.")
     if len(mutation_triggers) != 3:
         raise MigrationSchemaError("Unexpected Task mutation triggers.")
+
+
+def validate_task_all_data(connection):
+    """Tier 2 row-level data and command-chain validation for tasks."""
     validate_task_data(connection)
     validate_creation_data(connection)
     from app.modules.tasks.infrastructure.mutation_validation import validate_mutations
 
     validate_mutations(connection, _uuid, _utc)
+
+
+def validate_task_schema(connection):
+    validate_task_structure(connection)
+    validate_task_all_data(connection)
 
 
 def validate_creation_data(connection):

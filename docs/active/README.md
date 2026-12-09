@@ -9,6 +9,7 @@ The [agent triage design](agent-triage-design.md) is the accepted direction for 
 - [Hosted Live Architecture](../hosting/ARCHITECTURE.md) and [database schema master](../database/overview.md): delivered Pilot 0 (`H01–H06`) architecture, 6-store schema, and accepted decisions.
 - [HOSTED-001 ordered slices](../hosting/design/mvp/delivery-plan.md#implementation-slices): Pilot 0 (`H01–H06`) is LIVE / GO; `H07–H12` remain planned pending the 4-week Pilot 0 repeat-use evaluation.
 - [Hosted Operator Post-Deployment Smoke Tests Design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md): mandatory 5-check, self-cleaning Operator workflow smoke gate (`SMOKE-01`..`SMOKE-05`) run after every hosted deployment.
+- [Module-Scoped Integrity & Support-Approved Remediation Design](MODULE_SCOPED_INTEGRITY_AND_SUPPORT_REMEDIATION_DESIGN.md): accepted design for strict Tier 1 (DDL-only) vs. Tier 2 (per-module data/command) validation, safety-tiered read-only vs. blocked module isolation, Admin-only MFA/Host-Agent-relay remediation with mandatory pre-fix backup, local single-operator workflow, and Operator/Admin UI.
 - [PORTAL-001/002 plan](PORTALS_IMPLEMENTATION_PLAN.md): tenant/owner workflows using the delivered Finance late-fee source contract.
 - [PAY-001](PAY-001_DESIGN.md): qualified payment engine reused by the tenant portal; operator subscriptions are owned by HOSTED-001.
 

@@ -987,6 +987,14 @@ class FinanceService:
                     "There is not enough unapplied credit received on or before the application date.",
                     code="insufficient_unapplied_credit",
                 )
+            scheduled_expectation_ids = (
+                {
+                    check.expectation_id
+                    for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
+                }
+                if command.allocations
+                else set()
+            )
             for allocation in command.allocations:
                 expectation = tx.expectation(allocation.expectation_id)
                 if expectation is None:
@@ -997,6 +1005,11 @@ class FinanceService:
                     or expectation.voided_at
                 ):
                     raise FinanceConflictError("Allocation target is not eligible.")
+                if expectation.id in scheduled_expectation_ids:
+                    raise FinanceConflictError(
+                        "This rent period has a scheduled prepaid check. "
+                        "Deposit, return, or void the prepaid check before applying credit."
+                    )
                 credits_minor, charges_minor = tx.active_adjustment_totals(
                     expectation.id, through_on=today
                 )

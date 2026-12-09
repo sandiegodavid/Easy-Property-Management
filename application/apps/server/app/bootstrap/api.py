@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from importlib import import_module
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.bootstrap.communication_context import SQLiteCommunicationContextOperations
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
@@ -221,16 +221,26 @@ from app.modules.workspace.api.router import build_router
 from app.modules.workspace.application.backup_service import BackupError, BackupService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.modules.workspace.application.service import WorkspaceService
-from app.platform.api_errors import register_api_error_handlers
+from app.platform.api_errors import module_integrity_dependency, register_api_error_handlers
 from app.platform.browser_transport import (
     BrowserTransportMiddleware,
     BrowserTransportPolicy,
     TransportErrorResponse,
 )
+from app.platform.remediation_registry import build_local_integrity_router
 from app.platform.version import application_version
 from app.platform.web_delivery import PACKAGED_WEB_ROOT, PackagedWebMiddleware
 
 logger = logging.getLogger(__name__)
+
+
+def _include_guarded_router(
+    app: FastAPI, router, runtime: WorkspaceRuntime, module_key: str
+) -> None:
+    app.include_router(
+        router,
+        dependencies=[Depends(module_integrity_dependency(runtime, module_key))],
+    )
 
 
 # Keep dependency wiring visible in one composition root; service behavior remains in modules.
@@ -579,6 +589,11 @@ def create_app(  # noqa: C901, PLR0915
             return asyncio.create_task(_automatic_backup_scheduler(backups, runtime))
         if runtime.error:
             logger.warning("Workspace is not ready: %s", runtime.error)
+        if runtime.degraded_modules:
+            logger.warning(
+                "Workspace started with degraded modules pending review: %s",
+                sorted(runtime.degraded_modules),
+            )
         return None
 
     @asynccontextmanager
@@ -643,6 +658,8 @@ def create_app(  # noqa: C901, PLR0915
     register_api_error_handlers(app)
     app.state.backup_service = backups
     app.state.workspace_runtime = runtime
+    app.state.audit_recorder = recorder
+    app.state.prepaid_check_service = prepaid_checks
     app.state.file_service = files
     app.state.file_link_policy_registry = files.policy_registry
     app.state.file_verification_service = file_verification
@@ -748,6 +765,7 @@ def create_app(  # noqa: C901, PLR0915
             ("backup_operation", 1): DEFAULT_SNAPSHOT_POLICY,
             ("backup_retention", 1): DEFAULT_SNAPSHOT_POLICY,
             ("workspace_restore", 1): DEFAULT_SNAPSHOT_POLICY,
+            ("workspace_remediation", 1): DEFAULT_SNAPSHOT_POLICY,
             ("condition_report", 1): INSPECTION_ACTIVITY_POLICY,
             ("inspection_command_operation", 1): INSPECTION_COMMAND_ACTIVITY_POLICY,
             ("condition_area", 1): INSPECTION_ACTIVITY_POLICY,
@@ -884,23 +902,35 @@ def create_app(  # noqa: C901, PLR0915
         },
     )
     app.include_router(build_audit_router(runtime, audit_repository, policies))
-    app.include_router(build_files_router(files, runtime, file_verification))
-    app.include_router(
+    _include_guarded_router(
+        app, build_files_router(files, runtime, file_verification), runtime, "files"
+    )
+    _include_guarded_router(
+        app,
         build_tasks_router(
             tasks, runtime, task_waiting, TaskMutationService(tasks.unit_of_work, now=tasks.instant)
-        )
+        ),
+        runtime,
+        "tasks",
     )
-    app.include_router(build_portfolio_router(portfolio, runtime))
-    app.include_router(build_party_router(party_identities, party_contacts, runtime))
-    app.include_router(build_provider_router(providers, runtime))
-    app.include_router(build_category_router(providers, runtime))
-    app.include_router(build_tenant_router(tenants, runtime))
-    app.include_router(build_lease_router(leases, runtime))
-    app.include_router(build_inspection_router(inspections, runtime))
-    app.include_router(build_finance_router(finance, runtime))
-    app.include_router(build_money_router(money, runtime))
-    app.include_router(build_prepaid_check_router(prepaid_checks, runtime))
-    app.include_router(
+    _include_guarded_router(app, build_portfolio_router(portfolio, runtime), runtime, "portfolio")
+    _include_guarded_router(
+        app, build_party_router(party_identities, party_contacts, runtime), runtime, "parties"
+    )
+    _include_guarded_router(app, build_provider_router(providers, runtime), runtime, "vendors")
+    _include_guarded_router(app, build_category_router(providers, runtime), runtime, "vendors")
+    _include_guarded_router(app, build_tenant_router(tenants, runtime), runtime, "tenants")
+    _include_guarded_router(app, build_lease_router(leases, runtime), runtime, "leases")
+    _include_guarded_router(
+        app, build_inspection_router(inspections, runtime), runtime, "inspections"
+    )
+    _include_guarded_router(app, build_finance_router(finance, runtime), runtime, "finance")
+    _include_guarded_router(app, build_money_router(money, runtime), runtime, "finance")
+    _include_guarded_router(
+        app, build_prepaid_check_router(prepaid_checks, runtime), runtime, "finance"
+    )
+    _include_guarded_router(
+        app,
         build_late_fee_router(
             late_fees,
             runtime,
@@ -909,9 +939,11 @@ def create_app(  # noqa: C901, PLR0915
                 if operator_identity_inputs is not None
                 else None
             ),
-        )
+        ),
+        runtime,
+        "finance",
     )
-    app.include_router(build_expense_router(expenses, runtime, files))
+    _include_guarded_router(app, build_expense_router(expenses, runtime, files), runtime, "finance")
     hosted_business_enabled = (
         operator_identity_inputs is not None and operator_identity_inputs.business is not None
     )
@@ -922,18 +954,41 @@ def create_app(  # noqa: C901, PLR0915
             require_actor=hosted_business_enabled,
         )
     )
-    app.include_router(build_deposit_router(deposits, runtime))
-    app.include_router(build_communications_router(communications, runtime))
-    app.include_router(build_intake_router(intake, runtime))
-    app.include_router(build_maintenance_router(maintenance, work_journal, runtime))
-    app.include_router(build_owner_rent_report_router(owner_rent_reports, runtime))
-    app.include_router(build_owner_concern_router(owner_concerns, runtime))
-    app.include_router(
-        build_ai_governance_router(ai_configuration, ai_generation, ai_drafts, runtime, ai_external)
+    _include_guarded_router(app, build_deposit_router(deposits, runtime), runtime, "finance")
+    _include_guarded_router(
+        app, build_communications_router(communications, runtime), runtime, "communications"
+    )
+    _include_guarded_router(app, build_intake_router(intake, runtime), runtime, "intake")
+    _include_guarded_router(
+        app, build_maintenance_router(maintenance, work_journal, runtime), runtime, "maintenance"
+    )
+    _include_guarded_router(
+        app,
+        build_owner_rent_report_router(owner_rent_reports, runtime),
+        runtime,
+        "owner_accounting",
+    )
+    _include_guarded_router(
+        app, build_owner_concern_router(owner_concerns, runtime), runtime, "owner_management"
+    )
+    _include_guarded_router(
+        app,
+        build_ai_governance_router(
+            ai_configuration, ai_generation, ai_drafts, runtime, ai_external
+        ),
+        runtime,
+        "ai_governance",
     )
     if hosted is not None:
         hosted_store = compose_hosted_access(app, hosted, runtime)
     elif operator_identity_inputs is None:
+        app.include_router(
+            build_local_integrity_router(
+                runtime=runtime,
+                prepaid_checks=prepaid_checks,
+                recorder=recorder,
+            )
+        )
         app.include_router(build_session_router())
         app.include_router(build_draft_lease_router())
     if operator_identity_inputs is not None:

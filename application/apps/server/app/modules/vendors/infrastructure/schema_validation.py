@@ -13,7 +13,8 @@ from app.modules.vendors.domain.category_seeds import PROVIDER_CATEGORY_SEEDS, f
 from app.platform.migration_errors import MigrationSchemaError
 
 
-def validate_vendor_schema(connection) -> None:
+def validate_vendor_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for vendor tables."""
     inspector = inspect(connection)
     expected = {
         "provider_profiles": (
@@ -321,6 +322,18 @@ def validate_vendor_schema(connection) -> None:
     }
     if checks != expected_checks:
         raise MigrationSchemaError("Provider checks are incompatible.")
+
+
+def validate_vendor_all_data(connection) -> None:
+    """Tier 2 row-level data and command-chain validation for vendors."""
+    from app.modules.vendors.infrastructure.command_validation import validate_commands
+
+    validate_commands(connection)
+    validate_vendor_data(connection)
+
+
+def validate_vendor_schema(connection) -> None:
+    validate_vendor_structure(connection)
     from app.modules.vendors.infrastructure.command_validation import validate_commands
 
     validate_commands(connection)

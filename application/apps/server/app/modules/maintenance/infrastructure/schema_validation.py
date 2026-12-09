@@ -49,7 +49,8 @@ WORK_JOURNAL_TRIGGERS = {
 }
 
 
-def validate_maintenance_schema(connection) -> None:
+def validate_maintenance_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for maintenance tables."""
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
@@ -136,7 +137,6 @@ def validate_maintenance_schema(connection) -> None:
         }
         if actual_checks != expected_checks:
             raise MigrationSchemaError(f"Maintenance checks for {table.name} are incompatible.")
-    validate_maintenance_data(connection)
     triggers = {
         name: _trigger_sql(sql)
         for name, sql in connection.exec_driver_sql(
@@ -165,6 +165,11 @@ def validate_maintenance_schema(connection) -> None:
         name: _trigger_sql(sql) for name, sql in COMMAND_RECEIPT_TRIGGERS.items()
     }:
         raise MigrationSchemaError("Maintenance command receipt triggers are incompatible.")
+
+
+def validate_maintenance_schema(connection) -> None:
+    validate_maintenance_structure(connection)
+    validate_maintenance_data(connection)
 
 
 def validate_maintenance_data(connection) -> None:

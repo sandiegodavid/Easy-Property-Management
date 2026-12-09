@@ -333,7 +333,8 @@ EXPECTED = {
 }
 
 
-def validate_lease_schema(connection, source_operations: SourceTimelineOperationReader) -> None:
+def validate_lease_structure(connection) -> None:
+    """Tier 1 DDL-only structural check for lease tables."""
     inspector = inspect(connection)
     for table, expected in EXPECTED.items():
         if not inspector.has_table(table):
@@ -378,6 +379,17 @@ def validate_lease_schema(connection, source_operations: SourceTimelineOperation
         }
         if checks != expected["checks"]:
             raise MigrationSchemaError(f"{table} constraints are incompatible with LEASE-001.")
+    for statement in LEASE_NOTE_TRIGGERS:
+        name = statement.split()[2]
+        stored = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (name,)
+        ).scalar_one_or_none()
+        if stored is None or _normalise(stored) != _normalise(statement):
+            raise MigrationSchemaError("Lease operating note protection is missing.")
+
+
+def validate_lease_data(connection, source_operations: SourceTimelineOperationReader) -> None:
+    """Tier 2 row-level data and command-chain validation for leases."""
     for row in connection.exec_driver_sql("SELECT utilities FROM leases"):
         try:
             if row[0] != utility_json(loads(row[0])):
@@ -386,13 +398,6 @@ def validate_lease_schema(connection, source_operations: SourceTimelineOperation
             raise MigrationSchemaError(
                 "Stored lease utility responsibilities are invalid."
             ) from error
-    for statement in LEASE_NOTE_TRIGGERS:
-        name = statement.split()[2]
-        stored = connection.exec_driver_sql(
-            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (name,)
-        ).scalar_one_or_none()
-        if stored is None or _normalise(stored) != _normalise(statement):
-            raise MigrationSchemaError("Lease operating note protection is missing.")
     wrong_lease = connection.exec_driver_sql("""
         SELECT 1 FROM lease_operating_notes note
         JOIN lease_operating_notes original ON original.id = note.supersedes_id
@@ -419,6 +424,11 @@ def validate_lease_schema(connection, source_operations: SourceTimelineOperation
     from app.modules.leases.infrastructure.command_validation import validate_lease_commands
 
     validate_lease_commands(connection, source_operations)
+
+
+def validate_lease_schema(connection, source_operations: SourceTimelineOperationReader) -> None:
+    validate_lease_structure(connection)
+    validate_lease_data(connection, source_operations)
 
 
 def _normalise(value: str) -> str:

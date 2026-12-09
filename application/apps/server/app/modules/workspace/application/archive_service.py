@@ -55,11 +55,19 @@ class WorkspaceArchiveService:
     def paths(self) -> WorkspacePaths:
         return self.workspace_service.paths
 
-    def validate_workspace(self) -> WorkspaceManifest:
-        manifest = self.workspace_service.open(integrity_check=True)
+    def validate_workspace(self, *, allow_degraded: bool = False) -> WorkspaceManifest:
+        manifest, _ = self.validate_workspace_tiered(allow_degraded=allow_degraded)
+        return manifest
+
+    def validate_workspace_tiered(
+        self, *, allow_degraded: bool = False
+    ) -> tuple[WorkspaceManifest, tuple[str, ...]]:
+        manifest, degraded = self.workspace_service.open_tiered(
+            integrity_check=True, allow_degraded=allow_degraded
+        )
         self.assert_safe_file_tree(self.paths.files)
         self._validate_managed_file_records(self.paths.root, allow_remote=True)
-        return manifest
+        return manifest, tuple(sorted(degraded))
 
     def create(
         self,
@@ -68,8 +76,14 @@ class WorkspaceArchiveService:
         output_path: Path,
         *,
         validated_manifest: WorkspaceManifest | None = None,
+        allow_degraded: bool = False,
+        degraded_modules: tuple[str, ...] = (),
     ) -> BackupResult:
-        manifest = validated_manifest or self.validate_workspace()
+        if validated_manifest is None:
+            manifest, detected = self.validate_workspace_tiered(allow_degraded=allow_degraded)
+            degraded_modules = detected
+        else:
+            manifest = validated_manifest
         archive_written = False
         try:
             with tempfile.TemporaryDirectory(
@@ -89,7 +103,9 @@ class WorkspaceArchiveService:
 
                 def validate_temporary_archive(temporary_archive: Path) -> None:
                     nonlocal contents
-                    contents = self.validate_archive(temporary_archive, passphrase)
+                    contents = self.validate_archive(
+                        temporary_archive, passphrase, allow_degraded=allow_degraded
+                    )
 
                 write_encrypted_archive(
                     zip_path,
@@ -110,10 +126,15 @@ class WorkspaceArchiveService:
                 output_path.unlink(missing_ok=True)
             raise
         return BackupResult(
-            archive_path=output_path, archive_contents=contents, package_type=package_type
+            archive_path=output_path,
+            archive_contents=contents,
+            package_type=package_type,
+            degraded_modules=degraded_modules,
         )
 
-    def validate_archive(self, archive_path: Path, passphrase: str) -> ArchiveContents:
+    def validate_archive(
+        self, archive_path: Path, passphrase: str, *, allow_degraded: bool = False
+    ) -> ArchiveContents:
         try:
             with tempfile.TemporaryDirectory(
                 prefix="epm-archive-validation-", dir=self.staging_directory
@@ -127,13 +148,19 @@ class WorkspaceArchiveService:
                 workspace_root = root / "workspace"
                 workspace_root.mkdir(mode=0o700)
                 extract_payload_zip(zip_path, workspace_root, contents)
-                self.validate_extracted_workspace(workspace_root, contents)
+                self.validate_extracted_workspace(
+                    workspace_root, contents, allow_degraded=allow_degraded
+                )
                 return contents
         except (ArchiveError, BackupError, WorkspaceError, OSError, sqlite3.Error) as error:
             raise BackupError(f"Archive validation failed: {error}") from error
 
     def validate_extracted_workspace(
-        self, workspace_root: Path, contents: ArchiveContents
+        self,
+        workspace_root: Path,
+        contents: ArchiveContents,
+        *,
+        allow_degraded: bool = False,
     ) -> WorkspaceManifest:
         extracted = [
             {**item, "path": f"workspace/{item['path']}"} for item in file_inventory(workspace_root)
@@ -147,7 +174,7 @@ class WorkspaceArchiveService:
             )
         )
         try:
-            manifest = service.open(integrity_check=True)
+            manifest, _ = service.open_tiered(integrity_check=True, allow_degraded=allow_degraded)
         except WorkspaceError as error:
             raise BackupError(f"Restored workspace is invalid: {error}") from error
         if manifest.workspace_id != contents.header["sourceWorkspaceId"]:
