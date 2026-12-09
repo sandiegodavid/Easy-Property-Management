@@ -9,6 +9,8 @@ expect (or vice versa) fails here instead of at the next server restart.
 
 from __future__ import annotations
 
+import unittest
+
 from app.modules.parties.application.service import ContactMethodCommand
 from app.modules.portfolio.application.service import PartyCreateCommand, PortfolioService
 from app.modules.portfolio.infrastructure.time_zone import BundledAddressTimeZoneResolver
@@ -19,11 +21,21 @@ from app.modules.tenants.application.service import (
     TenantCreateCommand,
     TenantProfilePatchCommand,
 )
-from app.modules.tenants.tests.test_tenants import TenantTests
+from app.modules.tenants.tests import test_tenants as fixtures
 from app.platform.product_migrations import validate_latest_schema
 
 
-class TenantValidationRoundtripTests(TenantTests):
+class TenantValidationRoundtripTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._base = fixtures.TenantTests()
+        self._base.setUp()
+        self.addCleanup(self._base.doCleanups)
+
+    def __getattr__(self, name: str):
+        if "_base" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
     def validate(self) -> None:
         validate_latest_schema(self.workspace.paths.database)
 

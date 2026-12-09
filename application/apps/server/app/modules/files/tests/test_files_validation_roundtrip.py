@@ -10,6 +10,7 @@ entry points and validates after each step.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import unittest
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,7 +20,7 @@ from app.modules.files.application.service import FileService
 from app.modules.files.infrastructure.content_store import FilesystemContentStore
 from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.files.infrastructure.sqlite_repository import SQLiteFileUnitOfWork
-from app.modules.files.tests.test_files import FileStoreTests
+from app.modules.files.tests import test_files as fixtures
 from app.modules.finance.application.expense_service import ExpenseService
 from app.modules.finance.domain.expense_models import ExpenseCreateCommand
 from app.modules.finance.infrastructure.expense_unit_of_work import SQLiteExpenseUnitOfWork
@@ -38,7 +39,17 @@ from app.modules.vendors.infrastructure.context_reader import SQLiteProviderCont
 from app.platform.product_migrations import validate_latest_schema
 
 
-class FileValidationRoundtripTests(FileStoreTests):
+class FileValidationRoundtripTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._base = fixtures.FileStoreTests()
+        self._base.setUp()
+        self.addCleanup(self._base.doCleanups)
+
+    def __getattr__(self, name: str):
+        if "_base" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
     def real_files(self) -> FileService:
         # The module fixture wires a stub expense validator that only
         # accepts a fake expense ID, while full workspace validation uses

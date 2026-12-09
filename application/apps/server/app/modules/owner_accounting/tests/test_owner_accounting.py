@@ -528,7 +528,8 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
         # property's timezone.  This remains correct during UTC/local-date
         # boundaries and prevents a test from crossing midnight mid-run.
         self.now = datetime.now(UTC).replace(microsecond=0)
-        today = self.now.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        property_today = self.now.astimezone(ZoneInfo("America/Los_Angeles")).date()
+        today = property_today
         # Start the monthly fixture on its due date. A one-day initial stub is
         # deliberately invalid in FIN-001 and is covered by finance tests.
         if today.day != 1:
@@ -560,7 +561,7 @@ class OwnerRentReportSQLiteIntegrationTests(unittest.TestCase):
             leases,
             "execute",
             lease["id"],
-            executed_on=today,
+            executed_on=property_today,
             confirmed=True,
             expected_revision=portfolio.get_space_status(space_id)["revision"],
             idempotency_key=str(uuid4()),

@@ -2,15 +2,20 @@
 
 from collections import defaultdict
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import date
 from json import loads
-from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from app.modules.tasks.domain.models import Task
+from app.platform.command_history import (
+    ChainValidatorConfig,
+    canonical_utc as _utc,
+    canonical_uuid as _uuid,
+)
 from app.platform.migration_errors import MigrationSchemaError
 
+from ..application.command_specs import CONCERN_COMMAND_SPECS
 from ..application.commands import ConcernCommand, canonical, fingerprint, receipt_audit
 from ..domain.models import Concern, ConcernCreateCommand, FollowUpInput, OwnerConcernError
 from ..domain.models import text as concern_text
@@ -33,22 +38,6 @@ VIEW_FIELDS = frozenset(
         "recentCommunications",
     }
 )
-
-
-def _uuid(value):
-    if not isinstance(value, str) or str(UUID(value)) != value:
-        raise ValueError("Noncanonical command UUID.")
-
-
-def _utc(value):
-    instant = datetime.fromisoformat(value)
-    if (
-        instant.tzinfo is None
-        or instant.utcoffset() != UTC.utcoffset(instant)
-        or instant.isoformat() != value
-    ):
-        raise ValueError("Invalid command UTC timestamp.")
-    return instant
 
 
 def _snapshot(event, field):
@@ -83,7 +72,22 @@ def _validate_history(connection):
         row["id"]: row
         for row in connection.execute(text("SELECT * FROM owner_concerns")).mappings()
     }
-    audits = connection.execute(text("SELECT * FROM audit_events ORDER BY rowid")).mappings().all()
+    spec_entity_types = ChainValidatorConfig(
+        specs=CONCERN_COMMAND_SPECS,
+        operation_entity_type="owner_concern_command_operation",
+        aggregate_id_field="concern_id",
+        revision_field="revision",
+    ).declared_entity_types()
+    audits = (
+        connection.execute(
+            text(
+                "SELECT * FROM audit_events WHERE entity_type IN :entity_types ORDER BY rowid"
+            ).bindparams(bindparam("entity_types", expanding=True)),
+            {"entity_types": list(spec_entity_types)},
+        )
+        .mappings()
+        .all()
+    )
     by_correlation = defaultdict(list)
     by_entity = defaultdict(list)
     for event in audits:

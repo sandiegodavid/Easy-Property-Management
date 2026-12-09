@@ -15,6 +15,7 @@ from app.modules.parties.application.service import (
     PartyConflictError,
     prepare_contact_methods,
 )
+from app.modules.vendors.application.category_command_specs import CATEGORY_COMMAND_SPECS
 from app.modules.vendors.application.category_commands import (
     CategoryCommand,
     start_category,
@@ -626,10 +627,11 @@ class ProviderService:
                 fingerprint,
             )
             tx.insert_category(item)
+            rule = CATEGORY_COMMAND_SPECS["create"].event_rules[0]
             tx.record_change(
-                entity_type="provider_category",
+                entity_type=rule.entity_type,
                 entity_id=item.id,
-                action="created",
+                action=rule.action,
                 before=None,
                 after=item.to_dict(),
                 reason="provider_category_created",
@@ -698,10 +700,11 @@ class ProviderService:
             if conflict:
                 raise ProviderLifecycleConflict("An active category already uses this name.")
             tx.replace_category(updated)
+            rule = CATEGORY_COMMAND_SPECS["patch"].event_rules[0]
             tx.record_change(
-                entity_type="provider_category",
+                entity_type=rule.entity_type,
                 entity_id=current.id,
-                action="updated",
+                action=rule.action,
                 before=current.to_dict(),
                 after=updated.to_dict(),
                 reason="provider_category_updated",
@@ -753,10 +756,11 @@ class ProviderService:
                 revision=current.revision + 1,
             )
             tx.replace_category(updated)
+            rule = CATEGORY_COMMAND_SPECS["archive"].event_rules[0]
             tx.record_change(
-                entity_type="provider_category",
+                entity_type=rule.entity_type,
                 entity_id=current.id,
-                action="archived",
+                action=rule.action,
                 before=current.to_dict(),
                 after=updated.to_dict(),
                 reason="provider_category_archived",
@@ -798,10 +802,11 @@ class ProviderService:
                 revision=current.revision + 1,
             )
             tx.replace_category(updated)
+            rule = CATEGORY_COMMAND_SPECS["restore"].event_rules[0]
             tx.record_change(
-                entity_type="provider_category",
+                entity_type=rule.entity_type,
                 entity_id=current.id,
-                action="restored",
+                action=rule.action,
                 before=current.to_dict(),
                 after=updated.to_dict(),
                 reason="provider_category_restored",

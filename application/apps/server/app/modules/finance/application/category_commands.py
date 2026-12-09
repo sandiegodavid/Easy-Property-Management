@@ -4,12 +4,29 @@ from dataclasses import dataclass
 from json import loads
 from uuid import uuid4
 
-from app.modules.finance.application.commands import canonical_json, canonical_uuid, fingerprint
+from app.modules.finance.application.category_command_specs import (
+    EXPENSE_CATEGORY_COMMAND_SPECS,
+)
 from app.modules.finance.domain.models import (
     FinanceConflictError,
     FinanceNotFoundError,
     FinanceValidationError,
 )
+from app.platform.command_history import (
+    CommandIdentityError,
+    canonical_json,
+    canonical_uuid as _platform_uuid,
+    fingerprint,
+)
+
+
+def _category_uuid(value: str | None) -> str:
+    try:
+        return _platform_uuid(value)  # type: ignore[arg-type]
+    except CommandIdentityError as error:
+        raise FinanceValidationError(
+            "Financial command identities must be canonical UUIDs."
+        ) from error
 
 
 @dataclass(frozen=True)
@@ -21,7 +38,7 @@ class ExpenseCategoryCommand:
     payload: dict
 
     def __post_init__(self):
-        if self.action not in {"create", "patch", "archive", "restore"}:
+        if self.action not in EXPENSE_CATEGORY_COMMAND_SPECS:
             raise FinanceValidationError("Unsupported expense category command.")
         if type(self.expected_revision) is not int or (
             self.expected_revision != 0 if self.action == "create" else self.expected_revision < 1
@@ -29,12 +46,12 @@ class ExpenseCategoryCommand:
             raise FinanceValidationError(
                 "Category revision must be zero for creation or a positive integer."
             )
-        canonical_uuid(self.idempotency_key)
+        _category_uuid(self.idempotency_key)
         if self.action == "create":
             if self.category_id is not None:
                 raise FinanceValidationError("Category creation cannot select an existing ID.")
         else:
-            canonical_uuid(self.category_id)
+            _category_uuid(self.category_id)
 
     def request(self):
         return {

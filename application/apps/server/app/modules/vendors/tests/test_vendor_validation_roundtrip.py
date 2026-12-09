@@ -10,6 +10,8 @@ the next server restart.
 
 from __future__ import annotations
 
+import unittest
+
 from app.modules.parties.application.service import PartyCreateCommand
 from app.modules.vendors.application.service import (
     ProviderCategoryAssignmentCommand,
@@ -23,11 +25,21 @@ from app.modules.vendors.application.service import (
     ServiceCommand,
     WorkHistoryCommand,
 )
-from app.modules.vendors.tests.test_vendors import ProviderTests
+from app.modules.vendors.tests import test_vendors as fixtures
 from app.platform.product_migrations import validate_latest_schema
 
 
-class ProviderValidationRoundtripTests(ProviderTests):
+class ProviderValidationRoundtripTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._base = fixtures.ProviderTests()
+        self._base.setUp()
+        self.addCleanup(self._base.doCleanups)
+
+    def __getattr__(self, name: str):
+        if "_base" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
     def validate(self) -> None:
         validate_latest_schema(self.workspace.paths.database)
 
@@ -104,13 +116,9 @@ class ProviderValidationRoundtripTests(ProviderTests):
         self.validate()
 
         # Child lifecycle: add, no-op update, real update, archive, restore.
-        service = self.child_command("add_service", party_id, ServiceCommand("Drywall"))[
-            "item"
-        ]
+        service = self.child_command("add_service", party_id, ServiceCommand("Drywall"))["item"]
         self.validate()
-        self.child_command(
-            "update_service", party_id, service["id"], ServiceCommand("Drywall")
-        )
+        self.child_command("update_service", party_id, service["id"], ServiceCommand("Drywall"))
         self.validate()
         self.child_command(
             "update_service", party_id, service["id"], ServiceCommand("Drywall & paint")

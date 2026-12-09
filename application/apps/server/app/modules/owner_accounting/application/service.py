@@ -6,12 +6,13 @@ from json import loads
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.platform.date_page_cursor import encode_date_cursor
-from app.modules.finance.application.commands import (
+from app.platform.command_history import (
     canonical_json,
     fingerprint as command_fingerprint,
     validate_command_concurrency,
 )
+from app.platform.date_page_cursor import encode_date_cursor
+from app.modules.owner_accounting.application.command_specs import OWNER_REPORT_COMMAND_SPECS
 from app.modules.finance.domain.models import (
     ReceiptAllocationCommand,
     RecordReceiptCommand,
@@ -391,15 +392,12 @@ class OwnerRentReportService:
                     {"linkId": link.id, "fileId": link.file_id, "active": True, "available": True}
                     for link in tx.available_evidence_links(item.id)
                 ]
+            spec = OWNER_REPORT_COMMAND_SPECS[action]
+            primary_rule = spec.event_rules[0]
             tx.record_change(
-                entity_type="owner_rent_report",
+                entity_type=primary_rule.entity_type,
                 entity_id=item.id,
-                action={
-                    "create": "created",
-                    "patch": "patched",
-                    "verify": "verified",
-                    "reject": "rejected",
-                }[action],
+                action=primary_rule.action,
                 before=None if before is None else before.to_dict(),
                 after=after,
                 reason="Owner rent report command committed.",

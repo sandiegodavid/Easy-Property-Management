@@ -928,3 +928,48 @@ def test_overdue_alerting_admin_outage_independence_and_signed_ingest(tmp_path: 
     assert out_rec.state == "succeeded"
     assert service.read_protection_status().protection_state == "healthy"
     assert any(a.alert_kind == "backup_recovered" for a in env["sink"].alerts)
+
+
+def test_reconcile_startup_recovers_latched_degraded_state_when_live_matches_protected(
+    tmp_path: Path,
+) -> None:
+    env = _setup_workspace_fixture(tmp_path)
+    service: HostedWorkspaceRecoveryService = env["service"]
+    clock: _FakeClock = env["clock"]
+
+    # Capture an initial clean backup point so protected_* columns are populated.
+    out = service.execute(*_capture_cmd("cap-baseline"))
+    assert out.state == "succeeded"
+
+    # Simulate a prior startup reconcile / failure latching unknown state with consecutive failures
+    # and an open incident, while the live workspace still matches the last protected point.
+    with immediate_transaction(env["rec_engine"]) as rec_conn:
+        rec_conn.execute(
+            text(
+                "UPDATE backup_state SET protection_state = 'unknown', "
+                "dirty_since = :dirty, consecutive_failures = 3, "
+                "last_error_code = 'business_state_unreadable', revision = revision + 1 "
+                "WHERE id = 1"
+            ),
+            {"dirty": clock.now - 60_000},
+        )
+    service._emit_incident(
+        alert_kind="backup_unknown",
+        snap=service.read_protection_status(),
+        now=clock.now - 30_000,
+    )
+    env["sink"].alerts.clear()
+
+    clock.advance(30_000)
+    snap = service.reconcile_startup()
+    assert snap.protection_state == "healthy"
+    assert snap.dirty_since is None
+    assert snap.consecutive_failures == 0
+    assert snap.last_error_code is None
+    assert any(a.alert_kind == "backup_recovered" for a in env["sink"].alerts)
+
+    with env["rec_engine"].connect() as rec_conn:
+        action = rec_conn.execute(
+            text("SELECT action FROM recovery_audit ORDER BY rowid DESC LIMIT 1")
+        ).scalar_one()
+        assert action == "startup_reconcile_recovered"

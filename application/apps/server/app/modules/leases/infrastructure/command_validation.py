@@ -4,68 +4,30 @@ from datetime import UTC, datetime
 from json import loads
 from uuid import UUID
 
-from sqlalchemy import inspect
+from sqlalchemy import bindparam, inspect, text
 
 from app.modules.leases.api.router import (
     LeaseMutationResponse,
     TerminationCaseMutationResponse,
     TimelineLeaseResponse,
 )
+from app.modules.leases.application.command_specs import LEASE_COMMAND_SPECS
 from app.modules.leases.application.commands import (
     COMMAND_ACTIONS,
     TIMELINE_ACTIONS,
-    canonical_json,
-    fingerprint,
     receipt_audit,
 )
 from app.modules.leases.infrastructure.command_triggers import LEASE_COMMAND_TRIGGERS
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseCommandOperationModel
+from app.platform.command_history import ChainValidatorConfig, canonical_json, fingerprint
 from app.platform.migration_errors import MigrationSchemaError
 from app.modules.portfolio.application.source_timeline import SourceTimelineOperationReader
 
 BUSINESS_AUDITS = {
-    "create": (("lease", "created"), ("lease_term", "created"), ("lease_participant", "created")),
-    "patch": (("lease", "updated"),),
-    "replace_initial_term": (("lease_term", "replaced"),),
-    "record_operating_note": (("lease_operating_note", "created"),),
-    "add_participant": (("lease_participant", "created"),),
-    "update_participant": (("lease_participant", "updated"),),
-    "remove_participant": (("lease_participant", "deleted"),),
-    "add_renewal_option": (("lease_renewal_option", "created"),),
-    "update_renewal_option": (("lease_renewal_option", "updated"),),
-    "decide_renewal_option": (("lease_renewal_option", "status_changed"),),
-    "create_termination_case": (("lease_termination_case", "created"),),
-    "add_termination_proposal": (
-        ("lease_termination_proposal", "created"),
-        ("lease_termination_case", "status_changed"),
-    ),
-    "accept_termination_proposal": (
-        ("lease_termination_proposal", "accepted"),
-        ("lease_termination_case", "accepted"),
-    ),
-    "transition_termination_case": (("lease_termination_case", "status_changed"),),
-    "execute": (("lease", "executed"), ("space_occupancy", "created")),
-    "early_move_out": (
-        ("lease", "early_move_out"),
-        ("space_occupancy", "ended"),
-        ("space_occupancy", "created"),
-    ),
-    "correct_move_out": (("lease", "move_out_corrected"), ("space_occupancy", "corrected")),
-    "correct_start_date": (("lease", "start_date_corrected"),),
-    "ended": (("lease", "ended"), ("space_occupancy", "ended"), ("space_occupancy", "created")),
-    "terminated": (
-        ("lease", "terminated"),
-        ("lease_termination_case", "completed"),
-        ("space_occupancy", "ended"),
-        ("space_occupancy", "created"),
-    ),
-    "complete_termination_case": (
-        ("lease", "terminated"),
-        ("lease_termination_case", "completed"),
-        ("space_occupancy", "ended"),
-        ("space_occupancy", "created"),
-    ),
-    "void": (("lease", "voided"), ("space_occupancy", "cancelled")),
+    action: tuple(
+        (rule.entity_type, rule.action) for rule in spec.event_rules if rule.role == "child"
+    )
+    for action, spec in LEASE_COMMAND_SPECS.items()
 }
 
 
@@ -163,8 +125,17 @@ def _history(connection, source_operations):
     operation_audits = {}
     effects_by_correlation = {}
     business_by_correlation = {}
-    for event in connection.exec_driver_sql(
-        "SELECT * FROM audit_events WHERE entity_type IN ('lease', 'lease_command_operation', 'lease_term', 'lease_operating_note', 'lease_participant', 'lease_renewal_option', 'lease_termination_case', 'lease_termination_proposal', 'space_occupancy')"
+    spec_entity_types = ChainValidatorConfig(
+        specs=LEASE_COMMAND_SPECS,
+        operation_entity_type="lease_command_operation",
+        aggregate_id_field="lease_id",
+        revision_field="leaseRevision",
+    ).declared_entity_types()
+    for event in connection.execute(
+        text("SELECT * FROM audit_events WHERE entity_type IN :entity_types").bindparams(
+            bindparam("entity_types", expanding=True)
+        ),
+        {"entity_types": list(spec_entity_types)},
     ).mappings():
         audits.setdefault((event["entity_type"], event["entity_id"], event["action"]), []).append(
             event

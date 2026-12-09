@@ -4,13 +4,15 @@ from collections import defaultdict
 from dataclasses import asdict
 from json import loads
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
+from app.modules.finance.application.category_command_specs import (
+    EXPENSE_CATEGORY_COMMAND_SPECS,
+)
 from app.modules.finance.application.category_commands import (
     ExpenseCategoryCommand,
     category_receipt_audit,
 )
-from app.modules.finance.application.commands import canonical_json, canonical_uuid, fingerprint
 from app.modules.finance.domain.category_seeds import (
     EXPENSE_CATEGORY_SEEDS,
     EXPENSE_CATEGORY_SEED_TIMESTAMP,
@@ -22,11 +24,17 @@ from app.modules.finance.domain.expense_models import (
     category_normalized_name,
 )
 from app.modules.finance.domain.models import FinanceError, VoidCommand
-from app.modules.finance.infrastructure.command_validation import _utc
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     CATEGORY_COMMAND_TRIGGERS,
     ExpenseCategoryCommandOperationModel,
     ExpenseCategoryModel,
+)
+from app.platform.command_history import (
+    ChainValidatorConfig,
+    canonical_json,
+    canonical_utc as _utc,
+    canonical_uuid,
+    fingerprint,
 )
 from app.platform.migration_errors import MigrationSchemaError
 
@@ -166,11 +174,19 @@ def _history(connection):
         ).to_dict()
         for order, seed in enumerate(EXPENSE_CATEGORY_SEEDS)
     }
+    spec_entity_types = ChainValidatorConfig(
+        specs=EXPENSE_CATEGORY_COMMAND_SPECS,
+        operation_entity_type="expense_category_command_operation",
+        aggregate_id_field="category_id",
+        revision_field="revision",
+    ).declared_entity_types()
     audits = (
         connection.execute(
             text(
-                "SELECT rowid AS position, * FROM audit_events WHERE entity_type IN ('expense_category','expense_category_command_operation') ORDER BY rowid"
-            )
+                "SELECT rowid AS position, * FROM audit_events "
+                "WHERE entity_type IN :entity_types ORDER BY rowid"
+            ).bindparams(bindparam("entity_types", expanding=True)),
+            {"entity_types": list(spec_entity_types)},
         )
         .mappings()
         .all()
@@ -241,20 +257,16 @@ def _history(connection):
         if len(events) != (2 if changed else 1) or events[0]["position"] <= last_position:
             raise ValueError("Category correlated audit count or order differs.")
         if changed:
+            rule = EXPENSE_CATEGORY_COMMAND_SPECS[command.action].event_rules[0]
             after = dict(state)
             if command.action in {"archive", "restore"}:
                 after["lifecycleReason"] = command.payload["reason"]
             _audit(
                 events[0],
                 row,
-                entity_type="expense_category",
+                entity_type=rule.entity_type,
                 entity_id=state["id"],
-                action={
-                    "create": "created",
-                    "patch": "updated",
-                    "archive": "archived",
-                    "restore": "restored",
-                }[command.action],
+                action=rule.action,
                 before=previous,
                 after=after,
             )

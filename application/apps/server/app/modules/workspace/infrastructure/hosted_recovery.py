@@ -701,6 +701,7 @@ class HostedWorkspaceRecoveryService:
         """Reconcile interrupted backup operations, stale fences, and post-crash drift."""
         now = self.clock()
         alert_kind: Literal["backup_overdue", "backup_unknown"] | None = None
+        recovered = False
 
         # Probe live workspace state and check stale fences OUTSIDE any write lock (#11, #15).
         with self.recovery_engine.connect() as conn:
@@ -841,6 +842,7 @@ class HostedWorkspaceRecoveryService:
                         text(
                             "UPDATE backup_state SET protection_state = 'healthy', "
                             "dirty_since = NULL, last_checked_at = :now, "
+                            "consecutive_failures = 0, "
                             "last_error_code = NULL, revision = revision + 1 "
                             "WHERE id = 1"
                         ),
@@ -858,10 +860,13 @@ class HostedWorkspaceRecoveryService:
                             "protection_state": "healthy",
                         },
                     )
+                    recovered = True
 
         snap = self.read_protection_status()
         if alert_kind is not None:
             self._emit_incident(alert_kind=alert_kind, snap=snap, now=now)
+        elif recovered:
+            self._emit_recovered(snap=snap, now=now)
         self._publish_summary_best_effort()
         return snap
 

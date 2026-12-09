@@ -1,10 +1,10 @@
 """Validate immutable financial receipt history at open, export, and restore."""
 
-from datetime import UTC, datetime
 from json import loads
 
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 
+from app.modules.finance.application.command_specs import FINANCE_CORE_COMMAND_SPECS
 from app.modules.finance.application.commands import (
     SCOPE_REVISION_FIELDS,
     FinanceCommandIdentity,
@@ -21,6 +21,7 @@ from app.modules.finance.infrastructure.command_models import (
     FinanceCommandRevisionModel,
 )
 from app.modules.finance.infrastructure.consumer_command_validation import validate_consumer_result
+from app.platform.command_history import ChainValidatorConfig, canonical_utc as _utc
 from app.platform.migration_errors import MigrationSchemaError
 
 
@@ -28,23 +29,12 @@ def _normalise(value: str) -> str:
     return " ".join(value.strip().split()).lower()
 
 
-def _utc(value: str) -> datetime:
-    instant = datetime.fromisoformat(value)
-    if instant.tzinfo is None or instant.utcoffset() != UTC.utcoffset(instant):
-        raise ValueError("Financial receipt time must be UTC.")
-    if instant.astimezone(UTC).isoformat() != value:
-        raise ValueError("Financial receipt time is not canonical.")
-    return instant
-
-
 def validate_finance_commands(connection) -> None:
     try:
         _triggers(connection)
         _history(connection)
     except (FinanceError, ValueError, TypeError, KeyError, AttributeError) as error:
-        raise MigrationSchemaError(
-            f"Financial command history is invalid: {error}"
-        ) from error
+        raise MigrationSchemaError(f"Financial command history is invalid: {error}") from error
 
 
 def _triggers(connection):
@@ -81,10 +71,22 @@ def _history(connection):
             after = loads(event["after_snapshot"])
             key = (after["scope_kind"], event["entity_id"], event["correlation_id"])
             effects.setdefault(key, []).append(event)
-    for event in connection.execute(
-        text(
-            "SELECT * FROM audit_events WHERE entity_type IN ('rent_expectation', 'rent_expectation_adjustment', 'rent_coverage_extension', 'rent_receipt', 'rent_receipt_allocation', 'rent_expectation_timeliness_review', 'late_fee_policy_version', 'late_fee_assessment', 'late_fee_waiver', 'late_fee_lease_waiver', 'late_fee_receipt', 'late_fee_receipt_allocation', 'expense', 'expense_refund', 'prepaid_check', 'task', 'task_reminder', 'security_deposit_account', 'security_deposit_receipt', 'security_deposit_settlement', 'security_deposit_deduction', 'security_deposit_credit', 'security_deposit_deduction_source', 'security_deposit_refund', 'security_deposit_transfer')"
+    business_entity_types = sorted(
+        set(
+            ChainValidatorConfig(
+                specs=FINANCE_CORE_COMMAND_SPECS,
+                operation_entity_type="finance_command_operation",
+                aggregate_id_field="scope_id",
+                revision_field="revision",
+            ).declared_entity_types()
         )
+        - {"finance_command_operation"}
+    )
+    for event in connection.execute(
+        text("SELECT * FROM audit_events WHERE entity_type IN :entity_types").bindparams(
+            bindparam("entity_types", expanding=True)
+        ),
+        {"entity_types": business_entity_types},
     ).mappings():
         business.setdefault(event["correlation_id"], []).append(event)
     prior_states = {}

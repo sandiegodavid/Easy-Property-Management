@@ -7,12 +7,18 @@ does not implement allocation, correction, duplicate, or settlement policy.
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hashlib import sha256
-from json import dumps, loads
+from json import loads
 from typing import Literal, Protocol, TypedDict
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from app.modules.finance.domain.models import FinanceConflictError, FinanceValidationError
+from app.platform.command_history import (
+    CommandIdentityError,
+    canonical_json,
+    canonical_uuid as _platform_uuid,
+    fingerprint,
+    validate_command_concurrency as _platform_concurrency,
+)
 
 FinanceScopeKind = Literal["rent_ledger", "expense", "deposit_account"]
 SCOPE_REVISION_FIELDS = {
@@ -86,14 +92,6 @@ SCOPE_ACTIONS = {
 }
 
 
-def canonical_json(value: object) -> str:
-    return dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def fingerprint(value: str) -> str:
-    return sha256(value.encode("utf-8")).hexdigest()
-
-
 def recovery_request_fingerprint(
     request_json: str, key: str, *, lease_id: str | None = None
 ) -> str:
@@ -118,19 +116,20 @@ def recovery_request_fingerprint(
 
 def canonical_uuid(value: str) -> str:
     try:
-        if not isinstance(value, str) or str(UUID(value)) != value:
-            raise ValueError
-    except (ValueError, TypeError, AttributeError) as error:
+        return _platform_uuid(value)
+    except CommandIdentityError as error:
         raise FinanceValidationError(
             "Financial command identities must be canonical UUIDs."
         ) from error
-    return value
 
 
 def validate_command_concurrency(expected_revision: int, idempotency_key: str) -> None:
-    if type(expected_revision) is not int or expected_revision < 0:
-        raise FinanceValidationError("Expected financial revision must be a non-negative integer.")
-    canonical_uuid(idempotency_key)
+    try:
+        _platform_concurrency(expected_revision, idempotency_key)
+    except CommandIdentityError as error:
+        raise FinanceValidationError(
+            "Expected financial revision must be a non-negative integer."
+        ) from error
 
 
 @dataclass(frozen=True)

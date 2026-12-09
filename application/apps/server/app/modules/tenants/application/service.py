@@ -17,6 +17,7 @@ from app.modules.tenants.application.ports import TenantTransaction, TenantUnitO
 from app.modules.tenants.domain.models import TenantProfile
 from app.modules.parties.domain.official_ids import OfficialId, official_ids, official_ids_from_api
 
+from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
 from app.modules.tenants.application.commands import TenantCommand, finish, start
 from app.modules.tenants.application.errors import (
     TenantConflictError,
@@ -164,10 +165,11 @@ class TenantService:
                 reason="tenant_created",
                 correlation_id=correlation,
             )
+            rule = TENANT_COMMAND_SPECS["create"].event_rules[0]
             tx.record_change(
-                entity_type="tenant_profile",
+                entity_type=rule.entity_type,
                 entity_id=party.id,
-                action="created",
+                action=rule.action,
                 before=None,
                 after=profile.to_dict(),
                 reason="tenant_created",
@@ -214,10 +216,11 @@ class TenantService:
                 raise TenantConflictError("Party already has a tenant profile.")
             profile = TenantProfile(party_id, None, False, notes, now, now, None)
             tx.insert_profile(profile)
+            rule = TENANT_COMMAND_SPECS["designate"].event_rules[0]
             tx.record_change(
-                entity_type="tenant_profile",
+                entity_type=rule.entity_type,
                 entity_id=party_id,
-                action="created",
+                action=rule.action,
                 before=None,
                 after=profile.to_dict(),
                 reason="tenant_designated",
@@ -306,10 +309,11 @@ class TenantService:
                 )
             updated = replace(updated, updated_at=now, revision=profile.revision + 1)
             tx.replace_profile(updated)
+            rule = TENANT_COMMAND_SPECS["patch"].event_rules[0]
             tx.record_change(
-                entity_type="tenant_profile",
+                entity_type=rule.entity_type,
                 entity_id=party_id,
-                action="updated",
+                action=rule.action,
                 before=profile.to_dict(),
                 after=updated.to_dict(),
                 reason="tenant_profile_updated",
@@ -368,10 +372,11 @@ class TenantService:
                 revision=profile.revision + 1,
             )
             tx.replace_profile(updated)
+            rule = TENANT_COMMAND_SPECS[identity.action].event_rules[0]
             tx.record_change(
-                entity_type="tenant_profile",
+                entity_type=rule.entity_type,
                 entity_id=party_id,
-                action="status_changed",
+                action=rule.action,
                 before=profile.to_dict(),
                 after=updated.to_dict(),
                 reason="tenant_archived" if archive else "tenant_restored",

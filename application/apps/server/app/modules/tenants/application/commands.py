@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from app.modules.parties.application.identity_commands import canonical, fingerprint, identifier
+from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
 from app.modules.tenants.application.errors import TenantConflictError, TenantError
 from app.modules.tenants.application.ports import TenantProfileTransaction
 from app.modules.tenants.domain.models import TenantProfile
@@ -20,15 +21,10 @@ class TenantCommand:
     payload: dict
 
     def __post_init__(self):
-        initial = self.action in {"create", "designate"}
-        if self.action not in {
-            "create",
-            "designate",
-            "patch",
-            "archive",
-            "restore",
-            "resolve_contact",
-        }:
+        initial = self.action in {
+            name for name, spec in TENANT_COMMAND_SPECS.items() if spec.is_create
+        }
+        if self.action not in TENANT_COMMAND_SPECS:
             raise TenantError("Unsupported Tenant command.")
         if type(self.expected_revision) is not int or (
             self.expected_revision != 0 if initial else self.expected_revision < 1
@@ -140,10 +136,11 @@ def resolve_contact(
         revision=profile.revision + 1,
     )
     tx.replace_profile(updated)
+    rule = TENANT_COMMAND_SPECS["resolve_contact"].event_rules[0]
     tx.record_change(
-        entity_type="tenant_profile",
+        entity_type=rule.entity_type,
         entity_id=profile.party_id,
-        action="updated",
+        action=rule.action,
         before=profile.to_dict(),
         after=updated.to_dict(),
         reason="preferred_contact_updated",

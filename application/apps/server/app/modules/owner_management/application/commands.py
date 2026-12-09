@@ -1,24 +1,21 @@
 """Concern revision checks and immutable command results."""
 
 from dataclasses import dataclass
-from hashlib import sha256
-from json import dumps, loads
+from json import loads
 from uuid import uuid4
 
+from app.modules.owner_management.application.command_specs import CONCERN_COMMAND_SPECS
 from app.modules.owner_management.domain.models import (
     OwnerConcernConflictError,
     OwnerConcernError,
     OwnerConcernNotFoundError,
     uuid,
 )
-
-
-def canonical(value):
-    return dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+from app.platform.command_history import canonical_json as canonical, fingerprint as _fingerprint
 
 
 def fingerprint(value):
-    return sha256(canonical(value).encode()).hexdigest()
+    return _fingerprint(canonical(value))
 
 
 @dataclass(frozen=True)
@@ -30,15 +27,7 @@ class ConcernCommand:
     payload: dict
 
     def __post_init__(self):
-        if self.action not in {
-            "create",
-            "patch",
-            "in_progress",
-            "open",
-            "resolved",
-            "dismissed",
-            "follow_up",
-        }:
+        if self.action not in CONCERN_COMMAND_SPECS:
             raise OwnerConcernError("Unsupported concern command.")
         if type(self.expected_revision) is not int or (
             self.expected_revision != 0 if self.action == "create" else self.expected_revision < 1

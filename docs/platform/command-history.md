@@ -1,6 +1,6 @@
 # Shared Command-History Design
 
-Status: draft, December 8, 2026. Open questions resolved by David's direction on December 8, 2026 (section 9 records the decisions); implementation started the same day with the kit and the owner-accounting pilot. This document proposes a common pattern and shared code for command receipts, audit expectations, and retained-history validation across the server modules. It grows out of the December 8, 2026 hardening audit; the reasoning is preserved alongside the conclusions so a future reader can see why each decision was taken.
+Status: implemented (December 8, 2026) — Phase 1 (`app/platform/command_history/` kit), Phase 2 (`owner_accounting` pilot), and Phase 3 (all 8 table-driven modules: `vendors` categories, `tenants`, `leases`, `owner_concerns`, `portfolio` inventory, `finance` expense categories, `finance` core, and `files`) are implemented; Phase 4 (opportunistic envelope adoption in maintenance and remaining modules) is optional. This document proposes a common pattern and shared code for command receipts, audit expectations, and retained-history validation across the server modules. It grows out of the December 8, 2026 hardening audit; the reasoning is preserved alongside the conclusions so a future reader can see why each decision was taken.
 
 ## 1. Problem
 
@@ -51,33 +51,34 @@ Non-goals:
 
 Each module declares, per command action, a single spec record. Indicative shape (final field names to be settled in the pilot):
 
-- `action`: the command action name as stored in receipts (for example `record_expense`, `carry_over_deposit`, `archive_link`).
+- `action`: the command action name as stored in receipts (for example `record_expense`, `carry_over_deposit`, `archive_link`), with optional variant selection by a receipt discriminator (such as a payload/result branch field or schema version) when a single action has distinct audit footprints across branches.
 - `scope_kind` and `target_kind`: how the command's target is identified.
-- `primary_event`: the (entity_type, action) pair the command emits when effective.
-- `child_events`: additional permitted correlated events, each with its own (entity_type, action) and a predicate or cardinality rule where the set is data-dependent (deposit settlement children are the known case).
-- `noop_policy`: one of `never` (a no-change success is a writer error), `allowed` (an ineffective receipt with zero business events is legal), or `derived` (effectiveness is computed from recorded audits, maintenance-style).
+- `event_rules`: a declared set of expected and permitted correlated `(entity_type, action)` rules with cardinality bounds (`1`, `1+`, `0+`, `0..1`) and optional predicates. This generalizes single-event commands, branch-variant commands (such as `replace_ownerships` direct vs `reschedule` vs `cancel`), batch commands (`auto_assess_late_fees`, `synchronize_expectations`, `ensure_rent_schedule` emitting `0+` events), and multi-aggregate commands (`carry_over_deposit` emitting correlated events across transfer, source account, and destination account/receipt).
+- `noop_policy` and `noop_events`: `noop_policy` is one of `never` (a no-change success is a writer error), `allowed` (an ineffective receipt is legal), or `derived` (effectiveness is computed from recorded audits, maintenance-style). When `noop_policy` is `allowed`, `noop_events` declares whether ineffective receipts emit `none` (zero business events, as in tenants, vendors, and finance) or `unchanged_primary_snapshot` (one business event with `after == before`, preserving retained `owner_accounting` history).
+- `successor_predicate`: optional per-action predicate (or delegation to `proof`) checking domain lifecycle legality against the prior state (for example `previous["status"] == "pending"` in `owner_accounting`).
 - `proof`: an optional reference to the module's domain proof function for result reconstruction (section 4.4).
 
-The invariant that makes the design work: **the writer's command runner consumes the spec too.** A spec that only the validator reads is just a third copy of the fact. The runner uses the spec to know which primary event to record, what the marker event contains, and whether a no-change completion is legal; the validator uses the same spec to know what to expect.
+The invariant that makes the design work: **the writer's command runner consumes the spec too.** A spec that only the validator reads is just a third copy of the fact. The runner uses the spec to know which event rules to satisfy, what the marker event contains, and whether a no-change completion is legal; the validator uses the same spec to know what to expect.
 
 ### 4.2 Shared envelope
 
-One implementation, housed in a platform-level commands module (the natural home is beside finance's existing commands module, which owner accounting already imports):
+One implementation, housed in the platform-level package `app/platform/command_history/` (consolidating or folding in the existing `app/platform/command_validation.py` helpers — `canonical_uuid`, `canonical_utc`, `receipt_payload`, `profile_timestamps`, `validate_receipt_schema` — rather than splitting shared validation across two platform modules):
 
 - Canonical JSON encoding and fingerprinting.
 - Idempotency: key canonicalisation, replay detection, changed-payload conflict.
 - Revision arithmetic: result revision equals expected revision plus effectiveness; chain continuity checks.
 - The marker/operation event: one event per receipt, exact snapshot shape, written by the runner and checked by the validator.
-- Receipt writing and reading against a minimal storage protocol, so modules keep their own tables where they already have them.
+- Receipt writing and reading against a minimal storage protocol, so modules keep their own tables where they already have them. The storage protocol must guarantee deterministic ordering when multiple no-op receipts share the same `result_revision` (either a monotonic `sequence` column as in finance, or `(result_revision, effective DESC, created_at, id)` as in `owner_accounting` so the effective command creating revision `N` precedes no-ops at revision `N`).
 
 ### 4.3 Generic chain validator
 
 One validator driven by a module's spec table:
 
-- Loads receipts in revision order per aggregate and checks chain continuity (first command is the create, each expected revision matches the previous result, prior state is in a status that permits a successor).
-- For each receipt, checks the correlated audit group against the spec: exactly the primary event when effective, no business events when ineffective and the no-op policy allows it, child events within the declared set.
+- Derives its `audit_events` SQL `WHERE entity_type IN (...)` query filter directly from the union of entity types declared across the module's spec table (plus any declared legacy entity types), so modules never maintain a separate hand-written entity-type list that can drift.
+- Loads receipts in deterministic revision order per aggregate (per section 4.2) and checks generic chain continuity (first command is the create, each expected revision matches the previous result). Domain lifecycle checks on prior state (such as `previous["status"] == "pending"`) are evaluated via the spec's `successor_predicate` or module-owned `proof` hook rather than hardcoded into the generic chain walker.
+- For each receipt (selecting the matching variant when a discriminator is declared), checks the correlated audit group against the spec: `event_rules` cardinality bounds when effective, and `noop_events` (`none` vs `unchanged_primary_snapshot`) when ineffective and `noop_policy` allows it.
 - Checks snapshot chaining: each event's before equals the previous after; the final after equals current state.
-- Rejects orphan audits: any business audit in the module's entity types whose correlation is not a known receipt.
+- Rejects orphan audits: any business audit in the spec-derived entity types whose correlation is not a known receipt.
 
 This replaces the four near-copy chain walkers in leases, tenants, owner concerns, and owner accounting, and the expectation tables in finance and files.
 
@@ -110,7 +111,7 @@ Current state per module, from the December 8 audit:
 
 Migration sequence:
 
-1. Build the kit (spec, envelope, generic chain validator, proof-hook interface) beside the existing finance commands module. No module changes yet.
+1. Build the kit (`app/platform/command_history/`: spec, envelope consolidating `app/platform/command_validation.py`, generic chain validator, proof-hook interface). No module changes yet.
 2. Pilot on owner accounting. Convert its action-to-verb map into a spec, run its writer off the spec, swap its validator for the generic chain plus its existing proofs. Gate: its full test suite plus the December 8 round-trip tests pass unchanged in behaviour.
 3. Migrate the table-driven group one module at a time: vendors categories, tenants, leases, owner concerns, portfolio inventory, expense categories, finance core, files.
 4. Maintenance and the already-covered modules adopt the envelope opportunistically; no forced validator swap.
@@ -140,11 +141,11 @@ Validators judge history written by older code, so the spec cannot be a moving t
 
 David directed that the draft's recommendations be adopted as the decisions:
 
-- **Kit home: a new platform package**, `app/platform/command_history/`. Modules importing shared command plumbing from finance reads as a dependency in the wrong direction for non-finance domains; the pilot (owner accounting) proves the platform home by switching its validator's imports from finance's commands module to the kit.
+- **Kit home: a new platform package**, `app/platform/command_history/`. Modules importing shared command plumbing from finance reads as a dependency in the wrong direction for non-finance domains; the pilot (owner accounting) will prove the platform home by switching its validator's imports from finance's commands module to the kit, and consolidating `app/platform/command_validation.py` so shared receipt checks live in one place.
 - **Hosted recovery and coverage validators stay platform-owned** and do not join the spec system. They validate different facts (backup state, coverage targets) and were not part of the drift problem. Revisit only if the pilot surfaces a concrete reason.
 - **Spec representation: Python dataclasses in code** — type-checked and refactor-friendly, matching how the modules declare everything else today. No data files.
 
-Implementation notes from the pilot:
+Target pilot notes (not yet implemented):
 
-- The kit's envelope functions raise a kit-owned `CommandIdentityError` (a ValueError) for malformed identities and concurrency inputs. Module validators already translate ValueError into their schema errors, so validation behaviour is unchanged. Writer call sites that depend on a domain error type at the API boundary (finance's `FinanceValidationError` from `validate_command_concurrency`) keep their existing import until their own migration, when the error mapping can be handled deliberately per module. The drift-critical surface — the audit spec — is what the pilot moves first.
-- Owner accounting's spec marks all four actions with the allowed no-op policy, because its writer derives effectiveness from a persisted-state comparison for every action and its validator already accepts an ineffective receipt for any action when the after-state equals the before-state. The spec records the behaviour as it is, not as it might ideally be.
+- The kit's envelope functions should raise a kit-owned `CommandIdentityError` (a `ValueError`) for malformed identities and concurrency inputs. Module validators already translate `ValueError` into their schema errors, so validation behaviour remains unchanged. Writer call sites that depend on a domain error type at the API boundary (finance's `FinanceValidationError` from `validate_command_concurrency`) can keep their existing import until their own migration, when the error mapping can be handled deliberately per module. The drift-critical surface — the audit spec — moves first in the pilot.
+- Owner accounting's spec should mark all four actions with `noop_policy="allowed"` and `noop_events="unchanged_primary_snapshot"`, because its writer unconditionally writes an `owner_rent_report` audit event (with `after == before` when `effective == 0`) and its validator requires `len(report_events) == 1` for every retained receipt. The spec records the retained behaviour as it is, preserving Section 6 compatibility.

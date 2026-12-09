@@ -6,10 +6,10 @@ import json
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime
-from uuid import UUID
 
 from sqlalchemy import CheckConstraint, inspect, select, text
 
+from app.modules.files.application.command_specs import FILE_COMMAND_SPECS
 from app.modules.files.application.commands import (
     FileCommandReceipt,
     command_fingerprint,
@@ -22,6 +22,7 @@ from app.modules.files.infrastructure.sqlalchemy_models import (
     FileLinkModel,
     FileRecordModel,
 )
+from app.platform.command_history import canonical_uuid
 from app.platform.migration_errors import MigrationSchemaError
 
 
@@ -77,9 +78,7 @@ def validate_file_commands(connection):
         try:
             _validate_receipt(connection, FileCommandReceipt(**row))
         except (ValueError, TypeError, KeyError, FileError) as error:
-            raise MigrationSchemaError(
-                f"A retained Files command is invalid: {error}"
-            ) from error
+            raise MigrationSchemaError(f"A retained Files command is invalid: {error}") from error
 
 
 def _validate_receipt(connection, receipt):
@@ -90,8 +89,7 @@ def _validate_receipt(connection, receipt):
         receipt.link_id,
         receipt.correlation_id,
     ):
-        if str(UUID(value)) != value:
-            raise ValueError("Noncanonical command identity")
+        canonical_uuid(value)
     if not re.fullmatch(r"[0-9a-f]{64}", receipt.request_fingerprint):
         raise ValueError("Invalid fingerprint")
     instant = datetime.fromisoformat(receipt.created_at)
@@ -179,12 +177,14 @@ def _validate_receipt(connection, receipt):
             or any(request[k] != expected_link[k] for k in ("entityType", "entityId", "purpose"))
         ):
             raise ValueError("Rewritten upload link")
-        _audit(connection, "file", record["id"], "created", receipt, expected)
+        spec = FILE_COMMAND_SPECS["upload"]
+        file_rule, link_rule = spec.event_rules
+        _audit(connection, file_rule.entity_type, record["id"], file_rule.action, receipt, expected)
         _audit(
             connection,
-            "file_link",
+            link_rule.entity_type,
             link["id"],
-            "created",
+            link_rule.action,
             receipt,
             {k: v for k, v in expected_link.items() if k not in {"id", "revision"}},
         )
@@ -206,11 +206,12 @@ def _validate_receipt(connection, receipt):
             != expected_link | {"updatedAt": link["archived_at"], "operationId": receipt.id}
         ):
             raise ValueError("Rewritten archive result")
+        link_rule = FILE_COMMAND_SPECS["archive_link"].event_rules[0]
         _audit(
             connection,
-            "file_link",
+            link_rule.entity_type,
             link["id"],
-            "archived",
+            link_rule.action,
             receipt,
             {k: v for k, v in expected_link.items() if k not in {"id", "revision"}},
             before={

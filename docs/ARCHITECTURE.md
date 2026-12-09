@@ -71,7 +71,7 @@ Source authority must remain visible across coordination:
 
 ## Shared platform contracts
 
-[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, original-result replay and portable validation. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Local security](platform/security-and-audit.md) defines Host/Origin controls, secrets and disclosure.
+[Persistence](platform/persistence.md) defines immediate writes, deferred snapshots, current-schema validation, original-result replay and portable validation. [Command history](platform/command-history.md) defines the shared `app/platform/command_history/` spec, envelope, and chain validation kit. [API contracts](platform/api-contracts.md) defines the shared problem envelope and generated-contract boundary. [Local security](platform/security-and-audit.md) defines Host/Origin controls, secrets and disclosure.
 
 Store monetary values as integer USD cents and exact formatted decimal strings. Use stored Property zones for business dates, aware UTC instants for event time and explicit captured `asOf` for read classifications. Keep aggregate revisions, append markers and runtime epochs distinct.
 

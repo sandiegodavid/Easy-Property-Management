@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
-from uuid import UUID
 import re
 from collections.abc import Mapping
 from typing import Protocol
 
+from app.platform.command_history import CommandIdentityError, canonical_uuid, fingerprint
 from app.platform.command_recovery import CommandRecoveryReader
 
 from app.modules.files.application.errors import FileError, normalize_filename, normalize_media_type
@@ -67,11 +66,9 @@ def archive_request(link_id, confirmed, reason, expected_revision):
 
 def command_key(value: str) -> str:
     try:
-        if not isinstance(value, str) or str(UUID(value)) != value:
-            raise ValueError
-    except ValueError as error:
+        return canonical_uuid(value)
+    except CommandIdentityError as error:
         raise FileError("Idempotency key must be a canonical UUID.") from error
-    return value
 
 
 def command_json(value: dict[str, object]) -> str:
@@ -79,7 +76,7 @@ def command_json(value: dict[str, object]) -> str:
 
 
 def command_fingerprint(action: str, request: dict[str, object]) -> str:
-    return hashlib.sha256(command_json({"action": action, "request": request}).encode()).hexdigest()
+    return fingerprint(command_json({"action": action, "request": request}))
 
 
 @dataclass(frozen=True)

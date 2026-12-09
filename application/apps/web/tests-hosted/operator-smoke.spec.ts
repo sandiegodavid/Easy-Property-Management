@@ -351,8 +351,14 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       // 3.3 Submit valid tenant and verify persistence across reload.
       // The create form requires at least one official ID (type + last
       // four); the resumed draft's default row has only the country.
-      await page.getByLabel(/ID type/i).first().selectOption({ label: "Passport" });
-      await page.getByLabel(/Last four/i).first().fill("1234");
+      await page
+        .getByLabel(/ID type/i)
+        .first()
+        .selectOption({ label: "Passport" });
+      await page
+        .getByLabel(/Last four/i)
+        .first()
+        .fill("1234");
       const createResponsePromise = page.waitForResponse(
         (resp) => resp.url().includes("/api/tenants") && resp.request().method() === "POST",
         { timeout: 15_000 },

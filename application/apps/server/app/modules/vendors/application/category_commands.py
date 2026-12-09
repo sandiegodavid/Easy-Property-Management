@@ -4,7 +4,9 @@ import json
 from dataclasses import dataclass
 from uuid import uuid4
 
-from app.modules.vendors.application.commands import canonical, fingerprint, identifier
+from app.modules.vendors.application.category_command_specs import CATEGORY_COMMAND_SPECS
+from app.modules.vendors.application.commands import identifier
+from app.platform.command_history import canonical_json as canonical, fingerprint
 from app.modules.vendors.application.errors import (
     ProviderError,
     ProviderLifecycleConflict,
@@ -21,7 +23,7 @@ class CategoryCommand:
     payload: dict
 
     def __post_init__(self):
-        if self.action not in {"create", "patch", "archive", "restore"}:
+        if self.action not in CATEGORY_COMMAND_SPECS:
             raise ProviderError("Unsupported category command.")
         if type(self.expected_revision) is not int or (
             self.expected_revision != 0 if self.action == "create" else self.expected_revision < 1
@@ -48,7 +50,7 @@ class CategoryCommand:
 def start_category(tx, command):
     previous = tx.category_operation_by_key(command.idempotency_key)
     if previous:
-        if previous["request_fingerprint"] != fingerprint(command.request()):
+        if previous["request_fingerprint"] != fingerprint(canonical(command.request())):
             raise ProviderLifecycleConflict(
                 "Category key was used for another command.",
                 code="provider_category_idempotency_conflict",
@@ -91,13 +93,14 @@ def finish_category(tx, command, category, now, correlation):
         "revision": category.revision,
         "operationId": operation_id,
     }
+    request_json = canonical(command.request())
     row = {
         "id": operation_id,
         "category_id": category.id,
         "action": command.action,
         "idempotency_key": command.idempotency_key,
-        "request_json": canonical(command.request()),
-        "request_fingerprint": fingerprint(command.request()),
+        "request_json": request_json,
+        "request_fingerprint": fingerprint(request_json),
         "expected_revision": command.expected_revision,
         "resulting_revision": category.revision,
         "result_json": canonical(result),

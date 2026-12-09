@@ -2,17 +2,19 @@
 
 import json
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
-from app.platform.command_validation import (
-    canonical_uuid as _uuid,
+from app.platform.command_history import (
+    ChainValidatorConfig,
     canonical_utc as _utc,
+    canonical_uuid as _uuid,
     profile_timestamps,
     receipt_payload,
     validate_receipt_schema,
 )
 
 from app.modules.parties.application.identity_commands import canonical, fingerprint
+from app.modules.tenants.application.command_specs import TENANT_COMMAND_SPECS
 from app.modules.tenants.application.commands import TenantCommand, receipt_audit
 from app.modules.tenants.application.errors import TenantError
 from app.modules.tenants.application.service import TenantCreateCommand, TenantProfilePatchCommand
@@ -35,9 +37,7 @@ def validate_commands(connection):
         )
         _data(connection)
     except (ValueError, KeyError, TypeError, TenantError) as error:
-        raise MigrationSchemaError(
-            f"Tenant command history is incompatible: {error}"
-        ) from error
+        raise MigrationSchemaError(f"Tenant command history is incompatible: {error}") from error
 
 
 def _data(connection):
@@ -56,7 +56,22 @@ def _data(connection):
         .mappings()
         .all()
     )
-    audits = connection.execute(text("SELECT * FROM audit_events ORDER BY rowid")).mappings().all()
+    spec_entity_types = ChainValidatorConfig(
+        specs=TENANT_COMMAND_SPECS,
+        operation_entity_type="tenant_command_operation",
+        aggregate_id_field="party_id",
+        revision_field="revision",
+    ).declared_entity_types()
+    audits = (
+        connection.execute(
+            text(
+                "SELECT * FROM audit_events WHERE entity_type IN :entity_types ORDER BY rowid"
+            ).bindparams(bindparam("entity_types", expanding=True)),
+            {"entity_types": list(spec_entity_types)},
+        )
+        .mappings()
+        .all()
+    )
     tips = {}
     for row in operations:
         for field in ("id", "party_id", "idempotency_key", "correlation_id"):
@@ -142,14 +157,10 @@ def _data(connection):
             and a["entity_id"] == row["party_id"]
             and a["correlation_id"] == row["correlation_id"]
         ]
+        spec = TENANT_COMMAND_SPECS[command.action]
+        primary_rule = spec.event_rules[0]
         if changed:
-            action = (
-                "created"
-                if command.action in {"create", "designate"}
-                else "status_changed"
-                if command.action in {"archive", "restore"}
-                else "updated"
-            )
+            action = primary_rule.action
             if (
                 len(history) != 1
                 or history[0]["action"] != action
@@ -168,7 +179,7 @@ def _data(connection):
                 _creation_audits(row, result, audits)
         elif (
             history
-            or command.action != "patch"
+            or spec.noop_policy != "allowed"
             or row["resulting_revision"] != row["expected_revision"]
         ):
             raise ValueError("No-op receipt differs.")

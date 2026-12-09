@@ -1,9 +1,20 @@
 """Lease-owned immutable command identities and receipts."""
 
 from dataclasses import dataclass
-from hashlib import sha256
-from json import dumps
-from typing import Any, Literal, TypedDict
+from typing import Literal, TypedDict
+
+from app.platform.command_history import canonical_json, fingerprint
+
+__all__ = [
+    "COMMAND_ACTIONS",
+    "LeaseCommandAction",
+    "LeaseCommandIdentity",
+    "LeaseCommandReceipt",
+    "TIMELINE_ACTIONS",
+    "canonical_json",
+    "fingerprint",
+    "receipt_audit",
+]
 
 LeaseCommandAction = Literal[
     "create",
@@ -41,14 +52,6 @@ TIMELINE_ACTIONS = frozenset(
         "complete_termination_case",
     }
 )
-
-
-def canonical_json(value: Any) -> str:
-    return dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def fingerprint(value: str) -> str:
-    return sha256(value.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)

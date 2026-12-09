@@ -11,6 +11,7 @@ service and runs full workspace validation after each step.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import unittest
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -21,11 +22,21 @@ from app.modules.maintenance.application.service import (
     QuoteCreate,
 )
 from app.modules.maintenance.domain.models import ReporterAttribution, ReporterCorrection
-from app.modules.maintenance.tests.test_workflow import MaintenanceWorkflowTests
+from app.modules.maintenance.tests import test_workflow as fixtures
 from app.platform.product_migrations import validate_latest_schema
 
 
-class MaintenanceValidationRoundtripTests(MaintenanceWorkflowTests):
+class MaintenanceValidationRoundtripTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._base = fixtures.MaintenanceWorkflowTests()
+        self._base.setUp()
+        self.addCleanup(self._base.doCleanups)
+
+    def __getattr__(self, name: str):
+        if "_base" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self._base, name)
+
     def validate(self) -> None:
         validate_latest_schema(self.workspace.paths.database)
 

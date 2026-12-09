@@ -4,12 +4,13 @@ from datetime import UTC, datetime
 from json import loads
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, inspect
+from sqlalchemy import CheckConstraint, bindparam, inspect, text
 
 from app.modules.portfolio.api.router import (
     PropertyMutationResponse,
     SpaceInventoryMutationResponse,
 )
+from app.modules.portfolio.application.inventory_command_specs import INVENTORY_COMMAND_SPECS
 from app.modules.portfolio.application.inventory_commands import (
     INVENTORY_ACTIONS,
     canonical_json,
@@ -25,23 +26,8 @@ from app.modules.portfolio.domain.models import (
 )
 from app.modules.portfolio.infrastructure.inventory_triggers import INVENTORY_TRIGGERS
 from app.modules.portfolio.infrastructure.sqlalchemy_models import PortfolioInventoryOperationModel
+from app.platform.command_history import ChainValidatorConfig
 from app.platform.migration_errors import MigrationSchemaError
-
-BUSINESS_EVENTS = {
-    "create_property": {
-        ("property", "created"),
-        ("property_ownership", "created"),
-        ("space", "created"),
-    },
-    "patch_property": {("property", "updated")},
-    "archive_property": {("property", "status_changed"), ("space", "status_changed")},
-    "restore_property": {("property", "status_changed"), ("space", "status_changed")},
-    "replace_ownerships": {("property", "ownership_changed"), ("property_ownership", "created")},
-    "add_space": {("space", "created")},
-    "patch_space": {("space", "updated")},
-    "archive_space": {("space", "status_changed")},
-    "restore_space": {("space", "status_changed")},
-}
 
 
 def _normalise(sql):
@@ -155,9 +141,18 @@ def _history(connection):
                     if item.starts_on <= day and (item.ends_on is None or day < item.ends_on)
                 ]
             )
+    spec_entity_types = ChainValidatorConfig(
+        specs=INVENTORY_COMMAND_SPECS,
+        operation_entity_type="portfolio_inventory_operation",
+        aggregate_id_field="property_id",
+        revision_field="propertyRevision",
+    ).declared_entity_types()
     audits, effects, business = {}, {}, {}
-    for event in connection.exec_driver_sql(
-        "SELECT * FROM audit_events WHERE entity_type IN ('portfolio_inventory_operation', 'property', 'space', 'property_ownership')"
+    for event in connection.execute(
+        text("SELECT * FROM audit_events WHERE entity_type IN :entity_types").bindparams(
+            bindparam("entity_types", expanding=True)
+        ),
+        {"entity_types": list(spec_entity_types)},
     ).mappings():
         if event["entity_type"] == "portfolio_inventory_operation":
             audits.setdefault(event["entity_id"], []).append(event)
@@ -263,19 +258,13 @@ def _history(connection):
         ):
             raise ValueError("Inventory effect chain differs.")
         events = business.get(receipt["correlation_id"], [])
-        expected_events = BUSINESS_EVENTS[action]
-        if action == "replace_ownerships":
-            # Scheduled reschedule/cancel edits write only property_ownership
-            # events; the property-level ownership_changed event belongs to
-            # direct replacements. Expect the branch that wrote the receipt.
-            schedule_action = request["payload"].get("scheduleAction")
-            if schedule_action == "reschedule":
-                expected_events = {
-                    ("property_ownership", "created"),
-                    ("property_ownership", "updated"),
-                }
-            elif schedule_action == "cancel":
-                expected_events = {("property_ownership", "updated")}
+        expected_events = {
+            (rule.entity_type, rule.action)
+            for rule in INVENTORY_COMMAND_SPECS[action].resolve_event_rules(
+                receipt, request, response
+            )
+            if rule.role == "child"
+        }
         if receipt["effective"] and not expected_events.issubset(
             {(item["entity_type"], item["action"]) for item in events}
         ):

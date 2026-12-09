@@ -5,11 +5,17 @@ from dataclasses import asdict
 
 from sqlalchemy import text
 
+from app.modules.vendors.application.category_command_specs import CATEGORY_COMMAND_SPECS
 from app.modules.vendors.application.category_commands import (
     CategoryCommand,
     category_receipt_audit,
 )
-from app.modules.vendors.application.commands import canonical, fingerprint
+from app.platform.command_history import (
+    canonical_json as canonical,
+    canonical_utc as _utc,
+    canonical_uuid as _uuid,
+    fingerprint,
+)
 from app.modules.vendors.application.service import (
     ProviderCategoryCommand,
     ProviderCategoryPatchCommand,
@@ -23,7 +29,6 @@ from app.modules.vendors.infrastructure.sqlalchemy_models import (
     ProviderCategoryCommandOperationModel,
     ProviderCategoryAssignmentModel,
 )
-from app.platform.command_validation import canonical_uuid as _uuid, canonical_utc as _utc
 
 
 class CategoryHistory:
@@ -67,7 +72,7 @@ class CategoryHistory:
             if (
                 set(request) != {"action", "categoryId", "expectedRevision", "payload"}
                 or canonical(request) != row["request_json"]
-                or fingerprint(request) != row["request_fingerprint"]
+                or fingerprint(row["request_json"]) != row["request_fingerprint"]
                 or canonical(result) != row["result_json"]
             ):
                 raise ValueError("Category receipt request differs.")
@@ -116,21 +121,18 @@ class CategoryHistory:
             position = self.audits.index(events[0])
             if type(count) is not int or count != self.count_at(state, position):
                 raise ValueError("Category original effective count differs.")
+            spec = CATEGORY_COMMAND_SPECS[command.action]
+            rule = spec.event_rules[0]
             history = [
                 a
                 for a in self.audits
-                if a["entity_type"] == "provider_category"
+                if a["entity_type"] == rule.entity_type
                 and a["entity_id"] == state["id"]
                 and a["correlation_id"] == row["correlation_id"]
             ]
             changed = previous != state
             if changed:
-                action = {
-                    "create": "created",
-                    "patch": "updated",
-                    "archive": "archived",
-                    "restore": "restored",
-                }[command.action]
+                action = rule.action
                 if (
                     len(history) != 1
                     or history[0]["action"] != action

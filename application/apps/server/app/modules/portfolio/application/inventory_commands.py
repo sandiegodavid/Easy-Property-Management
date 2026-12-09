@@ -1,11 +1,21 @@
 """Portfolio-owned inventory command identities and immutable receipts."""
 
 from dataclasses import dataclass
-from hashlib import sha256
-from json import dumps
 from typing import Literal
 
 from app.modules.portfolio.application.ports import PropertyView
+from app.platform.command_history import canonical_json, fingerprint
+
+__all__ = [
+    "INVENTORY_ACTIONS",
+    "InventoryAction",
+    "InventoryCommand",
+    "address_time_zone_changed",
+    "canonical_json",
+    "fingerprint",
+    "inventory_state",
+    "receipt_audit",
+]
 
 InventoryAction = Literal[
     "create_property",
@@ -27,14 +37,6 @@ def address_time_zone_changed(current, proposed):
         current[field] != proposed[field]
         for field in ("address_line_1", "city", "region", "postal_code", "country_code")
     )
-
-
-def canonical_json(value: object) -> str:
-    return dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def fingerprint(value: str) -> str:
-    return sha256(value.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
