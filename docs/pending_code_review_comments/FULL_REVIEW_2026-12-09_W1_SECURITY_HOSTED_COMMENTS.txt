@@ -1,0 +1,125 @@
+FULL CODEBASE REVIEW — WAVE 1 (SECURITY, HOSTED AUTH, HOST AGENT, ADMIN & OFF-HOST RECOVERY)
+Date: 2026-12-09
+Baseline: hosted_mvp @ a515cff4
+Scope:
+  - Slice 1A: hosted_access, platform/{browser_transport,hosted_security_headers,hosted_logging,secrets,web_delivery}.py
+  - Slice 1B: host_agent, hosted_admin, hosted_recovery, hosted_candidates
+Verification: All P0 and P1 findings independently verified in source code.
+
+========================================================================
+DYNAMIC SQL WATCHLIST VERDICT (FROM PHASE 0)
+========================================================================
+- hosted_access/infrastructure/source_lifecycle.py:522 — SAFE (hardcoded internal keys, parameterized values)
+- hosted_access/infrastructure/destination_identity.py:220 — SAFE (fixed Pydantic model keys, parameterized values)
+- hosted_access/infrastructure/central_pairing.py:205 — SAFE (fixed Pydantic model keys, parameterized values)
+
+========================================================================
+FINDINGS BY MODULE / BOUNDARY
+========================================================================
+
+--- host_agent ---
+
+[P0] Root symlink-following os.chown and SQLite sidecar open on operator-writable control_root
+Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/repair_runtime.py:248-255, 288-289, 344-348
+Failure / Exploit Path:
+  paths.control_root (/srv/epm/data/control/<operator_id>) is writable by the Operator container (host_uid:host_gid). CleanRuntimeRepairer._validate_retained_stores_and_revoke_sessions checks is_symlink() only on access.sqlite and recovery.sqlite (not on control_root or -wal/-shm/-journal sidecars), opens access.sqlite RW as root (line 289), and then executes os.chown(candidate, access_stat.st_uid, access_stat.st_gid) as root across ("", "-wal", "-shm", "-journal") (lines 344-348). Both exists() and os.chown() follow symlinks. A compromised Operator container can plant access.sqlite-journal -> /srv/epm/data/host/inventory/inventory.sqlite (or /etc/epm/admin-recovery-authority.json or another operator's store); when Admin triggers repair_runtime, root chowns the arbitrary host target to the attacker's UID/GID.
+Remediation:
+  Open control_root with O_DIRECTORY | O_NOFOLLOW, reject any symlink or non-regular file (or st_nlink != 1) across ("", "-wal", "-shm", "-journal") for both access.sqlite and recovery.sqlite before opening SQLite, and use os.open(..., O_RDONLY | O_NOFOLLOW) + os.fchown(fd, expected_uid, expected_gid) with registered operator_principals UID/GID rather than access.sqlite's stat().
+
+[P1] IdentityRelay omits integrity intents, unconditionally denying Admin integrity routes
+Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/identity_relay.py:89-92, 221-228
+Failure / Exploit Path:
+  Admin routes /api/admin/operators/{operator_id}/integrity, /integrity/check, and /integrity/remediate (hosted_admin/api/router.py:552-696) send InspectIntegrity, RecheckIntegrity, and ExecuteIntegrityRemediation over the Host Agent IdentityRelay Unix socket. Although identity_relay.py parses these types in _CALL and decodes replies in _decode_result (lines 89-92), IdentityRelay.__call__ (line 221) only allows (ObserveDestination, LookupIssuance, ObserveRecent, InspectSource) and falls through to raise HostAgentDenied(), breaking all Admin-to-Operator integrity relay calls in production.
+Remediation:
+  Add InspectIntegrity, RecheckIntegrity, and ExecuteIntegrityRemediation to the isinstance allowlist at identity_relay.py:221.
+
+[P1] Positive eligible ingress transition self-wedges ingress_bindings and triggers host-wide containment
+Files:
+  - application/apps/server/app/modules/host_agent/infrastructure/inventory.py:411-435, 587-625
+  - application/apps/server/app/modules/host_agent/infrastructure/gateway.py:200-210, 308-343
+  - application/apps/server/app/modules/host_agent/infrastructure/service_runtime.py:95-121, 301-308
+Failure / Exploit Path:
+  1. Inventory._reserve_ingress() (inventory.py:411-435) unconditionally resets auth_route_state="closed" and nulls auth_access_epoch/auth_manifest_*/auth_operation_id/auth_verified_at on apply_ingress_policy even when desired_state="eligible". Immediately afterward, Gateway._snapshot() -> Inventory.eligible_ready() queries auth_route_state='ready' AND auth_manifest_* IS NOT NULL, returns empty, and auth_config() raises HostAgentUnavailable(). HostAgent.execute() records status="unknown" while leaving ingress_bindings wedged with desired_state='eligible' and auth_route_state='closed', causing subsequent verify/poll cycles to fail closed.
+  2. ServiceRuntime.ingress_projection() (service_runtime.py:95-121) never passes eligible=... to auth_config(). Whenever any row has desired_state='eligible', refresh/verify hits HostAgentUnavailable() and executes self.contain() (line 303), stopping all containers on the host.
+Remediation:
+  Separate workspace-eligible route readiness/manifest columns from auth_route_* (or preserve verified auth_manifest_*/auth_route_state when reserving desired_state="eligible"), and wire eligible resolution into ServiceRuntime.ingress_projection() before calling auth_config().
+
+[P2] HostAgent.execute swallows SemanticConflict on retained-receipt check, returning 503 instead of 409 Conflict
+File:
+  - application/apps/server/app/modules/host_agent/application/service.py:56-68
+Failure / Exploit Path:
+  Lines 56-61 wrap self.inventory.retained(command) in bare `except Exception: pass`. When a caller replays an existing idempotency_key with a mutated payload, SemanticConflict is swallowed; for apply_ingress_policy(desired_state="eligible"), eligible_proof_verifier(command) then runs before inventory.reserve() and may raise HostAgentUnavailable (503) instead of SemanticConflict (409 Conflict).
+Remediation:
+  Catch only HostAgentDenied at line 60 and let SemanticConflict and unexpected storage errors propagate immediately.
+
+[P2] retire_resources lacks 7-day retirement hold enforcement and does not mark operator_principals retired/cleaned
+File:
+  - application/apps/server/app/modules/host_agent/infrastructure/inventory.py:279-285, 866-879
+Failure / Exploit Path:
+  1. Inventory._current() (lines 279-285) does not enforce the mandatory 7-day hold window (docs/hosting/ARCHITECTURE.md §3) before retire_resources.
+  2. Inventory._apply_observed() (lines 866-879) sets resource_bindings.state='retired' without setting operator_principals.retired_at or cleanup_verified_at. Because epm-backup-proxy (backup_proxy.py:165-166) authorizes callers via `WHERE host_uid = :uid AND retired_at IS NULL`, a retired principal UID remains authorized for R2/KMS proxy access.
+Remediation:
+  Enforce `now - current["verified_at"] >= 7 * 86_400_000` in Inventory._current() for retire_resources, and atomically set operator_principals.retired_at and cleanup_verified_at in Inventory._apply_observed().
+
+--- hosted_access & hosted_admin (IPC / Identity) ---
+
+[P1] Unauthenticated per-operator login-lockout DoS on Central GET /auth/start
+Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_attempts.py:45-53
+  - application/apps/server/app/modules/hosted_access/api/central_identity.py:196-241
+Failure / Exploit Path:
+  GET /auth/start on login.epmdemo.xyz has no StartRateLimiter (unlike admin_identity.py:123 and destination_identity.py:112). Any unauthenticated client can fetch a valid flow/source from GET https://<slug>.epmdemo.xyz/auth/start and issue 32 GET requests to https://login.epmdemo.xyz/auth/start?flow=...&source=... with Accept: application/json. CentralAttempts.start() inserts 32 pending rows (15-min TTL) and refuses further logins once count >= 32 without evicting oldest unprivileged pending rows (unlike DestinationIdentity.begin and AdminSessions.begin), locking out the legitimate operator for 15 minutes indefinitely.
+Remediation:
+  Add StartRateLimiter to GET /auth/start in central_identity.py, and in CentralAttempts.start() purge expired attempts and FIFO-evict oldest unprivileged pending attempts when count >= 32 (or cap to one pending central attempt per source_attempt_id).
+
+[P1] Fail-open SO_PEERCRED UID authorization on world-writable recovery-status.sock
+Files:
+  - application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:224, 449-453
+  - application/apps/server/app/modules/hosted_admin/infrastructure/recovery_status_ingest.py:373-389, 453-466
+Failure / Exploit Path:
+  owned_relay_status_socket() creates recovery-status.sock with mode 0o666 (shared_identity_entry.py:224) and create_app() instantiates RecoveryStatusRelayServer(summary_listener, recovery_ingest, allowed_uids=None) (line 452). handle_recovery_status_connection() skips peer UID checks whenever permitted is None (recovery_status_ingest.py:387). Any local UID can connect to recovery-status.sock and saturate the 4-worker pool (5s timeout/conn) to DoS protection-summary ingestion, violating the SO_PEERCRED + Ed25519 contract in docs/hosting/ARCHITECTURE.md §§1,3.
+Remediation:
+  Fail closed in RecoveryStatusRelayServer.__init__ and handle_recovery_status_connection (require non-empty allowed_uid/allowed_uids; reject with 403 peer_uid_denied otherwise), and pass the registered host relay/operator UIDs from shared_identity_entry.py.
+
+[P2] Unbounded future checked_at / verified_at and token TTL in WorkspaceProtectionSummary
+File:
+  - application/apps/server/app/modules/hosted_admin/infrastructure/recovery_status_ingest.py:61-70, 127-128, 167
+Failure / Exploit Path:
+  verify_protection_summary checks issued_at <= now < expires_at but enforces no upper bound on expires_at - issued_at, checked_at, or verified_at relative to now. _apply_verified stores observed_at = max(now, summary.checked_at) and verified_at = summary.verified_at. Because admin_control.py:1684 computes point_age_ms = max(0, now - rec_verified_at), a compromised Operator container can sign future timestamps to pin point_age_ms to 0 and mask overdue backups indefinitely.
+Remediation:
+  Enforce a bounded summary TTL (expires_at - issued_at <= MAX_SUMMARY_TTL_MS), reject checked_at/verified_at/captured_at > now + CLOCK_SKEW_MS, and persist observed_at = now.
+
+[P2] Missing required security headers on Operator /auth/* responses
+Files:
+  - application/apps/server/app/modules/hosted_access/api/destination_identity.py:170-190, 214-219, 254-270, 284
+  - application/apps/server/app/modules/hosted_access/api/handoff_forms.py:35-43
+Failure / Exploit Path:
+  GET /auth/status (destination_identity.py:284) emits only Cache-Control: no-store (omitting Referrer-Policy, CSP, X-Content-Type-Options, HSTS, Permissions-Policy). /auth/start and /auth/complete redirects omit CSP/nosniff/HSTS/Permissions-Policy; cap_form and transfer_form omit HSTS and Permissions-Policy. Because Caddy only injects HSTS, Permissions-Policy, and nosniff, /auth/status is served in production without CSP or Referrer-Policy, violating docs/hosting/ARCHITECTURE.md §3.
+Remediation:
+  Use API_SECURITY_HEADERS as the baseline for /auth/status, /auth/start redirects, and /auth/complete redirects, and add HSTS and Permissions-Policy to cap_form and transfer_form.
+
+[P3] Missing request-body read timeout in build_admin_identity_app body() helper
+File:
+  - application/apps/server/app/modules/hosted_access/api/admin_identity.py:96-103
+Failure / Exploit Path:
+  Unlike central_identity.py:138, operator_recovery.py:105, and handoff_forms.py:54, admin_identity.py's body() iterates request.stream() with no asyncio.timeout(), allowing slow-trickle POSTs to hold ASGI handlers open until upstream timeouts expire.
+Remediation:
+  Wrap request.stream() iteration in asyncio.timeout(10) and handle TimeoutError in boundary().
+
+--- platform/hosted_logging.py & hosted_access/infrastructure/operator_entry.py ---
+
+[P2] Secret redaction bypasses in hosted_logging.py and unredacted startup tracebacks
+Files:
+  - application/apps/server/app/platform/hosted_logging.py:13-37, 43-45
+  - application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:383, 577
+Failure / Exploit Path:
+  _COOKIE_KV_RE uses \b before token/key/session/csrf, so underscore-prefixed query/KV secrets (id_token=, access_token=, refresh_token=, api_key=, secret_access_key=, wrapped_dek=, password=, secret=, X-Amz-Signature=) are not redacted by redact_string(). SENSITIVE_KEY_MARKERS misses hyphenated keys (x-api-key) and "passphrase". Additionally, operator_entry.py:577 calls traceback.print_exc() directly and neither operator_entry.py nor shared_identity_entry.py installs StructuredJsonFormatter on root/module logging handlers, emitting unredacted plain-text tracebacks on startup failures.
+Remediation:
+  Broaden _COOKIE_KV_RE to match compound key names case-insensitively, normalize "-" to "_" in _is_sensitive_key() and add "passphrase", configure StructuredJsonFormatter at startup in both entrypoints, and replace traceback.print_exc() with redacted emit_structured_event().
+
+========================================================================
+WAVE 1 SUMMARY
+========================================================================
+Findings recorded: P0: 1 | P1: 4 | P2: 5 | P3: 1 (Total: 11)

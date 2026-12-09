@@ -1,0 +1,85 @@
+FULL CODEBASE REVIEW — WAVE 2 (PERSISTENCE, 6 STORES, INTEGRITY, COMMAND HISTORY, BOOTSTRAP, WORKSPACE & AUDIT)
+Date: 2026-12-09
+Baseline: hosted_mvp @ a515cff4
+Scope:
+  - Slice 2A: application/database/ (6 stores), platform/{sqlite_engine,hosted_schema,product_migrations,schema_resources,module_integrity,remediation_registry,diagnose_workspace,remediate_workspace,locking,hosted_writer_lock,hosted_artifacts}.py, hosted_contracts/, hosted_proofs/
+  - Slice 2B: platform/command_history/, platform/{attempt_fences,actor_context,api_errors,config,attention_reads,context_reads,metadata_search}.py, bootstrap/, __main__.py, modules/workspace/, modules/audit/
+Verification: All P1 findings independently verified in source code.
+
+========================================================================
+PHASE 0 WATCHLIST VERDICTS
+========================================================================
+- platform/sqlite_engine.py:105 (`PRAGMA busy_timeout = {previous_timeout}`) — SAFE: value is an integer read directly from SQLite's own `PRAGMA busy_timeout`.
+- modules/workspace/infrastructure/hosted_recovery.py:266,269 — SAFE: table/column identifiers come from SQLite `sqlite_master` / `PRAGMA main.table_info` and are double-quote escaped.
+- 20 business DDL tables absent from docs/database/*.md — INTENDED: docs/database/overview.md:38 explicitly delegates Operator business SQLite table dictionaries to docs/modules/*.md and docs/platform/persistence.md.
+
+========================================================================
+FINDINGS BY MODULE / BOUNDARY
+========================================================================
+
+--- bootstrap/api.py & platform/module_integrity.py ---
+
+[P1] Degraded operator_recovery and operator_coverage routes are completely unguarded
+Files:
+  - application/apps/server/app/bootstrap/api.py:718-727
+  - application/apps/server/app/platform/module_integrity.py:23-25
+  - application/apps/server/app/platform/product_migrations.py:356-357
+Failure Path:
+  module_integrity.py:23-25 classifies "operator_recovery" in READ_BLOCKED_MODULES (access_mode="blocked", specifically "to prevent displaying skewed totals or deserializing corrupt recovery records") and "operator_coverage" as read_only. product_migrations.py:356-357 isolates Tier 2 validation failures for both modules. However, bootstrap/api.py:718-727 mounts build_operator_router(...) directly with app.include_router(...) without _include_guarded_router or per-route module_integrity_dependency guards. When operator_recovery or operator_coverage is degraded, all /api/operator/recovery* and /api/operator/coverage* read and write endpoints continue serving normally, defeating the read-block / read-only containment boundary.
+Remediation:
+  Attach module_integrity_dependency(runtime, "operator_recovery") to recovery routes and module_integrity_dependency(runtime, "operator_coverage") to coverage routes (keeping bootstrap/preferences/navigation routes unblocked).
+
+--- platform/remediation_registry.py & platform/remediate_workspace.py ---
+
+[P1] Non-atomic remediation audit event recorded in a second separate transaction
+Files:
+  - application/apps/server/app/platform/remediation_registry.py:110-147, 235-259
+Failure Path:
+  execute_remediation() invokes prepaid_checks.void(...) (line 235), which commits its own SQLite transaction, and only afterward calls _record_remediation_audit(...) (line 253), which opens a separate SQLite engine and second immediate_transaction. If the process crashes, loses power, or encounters a SQLite lock/IO error between lines 243 and 259, the prepaid-check void is permanently committed without any workspace_remediation audit record, violating docs/platform/persistence.md ("atomic required audit/results").
+Remediation:
+  Record the workspace_remediation audit event inside the same SQLite transaction as the underlying remediation mutation (or pass an optional audit-extension callback / unit-of-work transaction hook into PrepaidCheckService.void), sharing one correlation_id and commit boundary.
+
+[P1] Local remediation accepts arbitrary unverified preRemediationBackupRef and diverges on replay schema
+Files:
+  - application/apps/server/app/platform/remediation_registry.py:167-177, 188-199, 322-338
+  - application/apps/server/app/platform/remediate_workspace.py:34-36, 58
+Failure Path:
+  1. execute_remediation() only verifies `if not backup_ref:` (line 172). On the local loopback route POST /api/workspace/integrity/remediate and local CLI remediate_workspace.py, any non-empty string (e.g., "none") passes without checking that a local backup archive exists or matches the workspace.
+  2. When idempotency_key replays a committed remediation (lines 188-199), the returned dict omits `recheckCleared`, whereas the non-replayed return dict (lines 261-272) includes `recheckCleared`, creating an inconsistent response contract for callers.
+Remediation:
+  For local remediations, verify preRemediationBackupRef resolves to an existing backup archive (or recorded backup operation ID in backup state) before executing; include `recheckCleared` consistently in the replayed response dict.
+
+--- platform/locking.py ---
+
+[P2] WorkspaceOperationLock creates lock file with default umask and follows symlinks before chmod
+File:
+  - application/apps/server/app/platform/locking.py:34-37
+Failure Path:
+  self.lock_path.open("a+", encoding="utf-8") creates the lock file with default umask (typically 0o644) before self.lock_path.chmod(0o600) runs via path (following symlinks) and before flock is acquired. Contrast with HostedWriterLock (hosted_writer_lock.py:27), which uses O_NOFOLLOW.
+Remediation:
+  Open the lock file via os.open(self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600) and wrap the descriptor with os.fdopen, then call os.fchmod(fd, 0o600) if needed.
+
+--- modules/workspace/infrastructure/hosted_recovery.py ---
+
+[P2] Single-use restore preview_id consumed in memory before DB validation and never pruned
+File:
+  - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:2070-2077, 2139-2140
+Failure Path:
+  confirm_restore() adds preview_id to self._consumed_previews and pops it from self._previews (lines 2139-2140) before entering immediate_transaction(self.recovery_engine) and validating point state/schema. A transient SQLite busy/IO error or pre-commit check failure burns the preview unnecessarily. Additionally, self._consumed_previews is an in-memory set that is never pruned over process lifetime.
+Remediation:
+  Consume the preview only after initial DB point/schema validation succeeds (or persist consumed preview IDs with expiry alongside restore_operations), and bound/prune _consumed_previews by preview expiration timestamp.
+
+--- modules/workspace/infrastructure/encrypted_archive.py ---
+
+[P2] extract_payload_zip resets MAX_UNCOMPRESSED_BYTES per file instead of cumulatively
+File:
+  - application/apps/server/app/modules/workspace/infrastructure/encrypted_archive.py:254-273
+Failure Path:
+  Line 266 initializes `remaining = MAX_UNCOMPRESSED_BYTES` inside `for archive_path in expected_paths:`, so each extracted entry gets a fresh 10 GiB budget rather than sharing one cumulative cap. While WorkspaceArchiveService.validate_archive calls inspect_payload_zip first (which enforces the total cap), extract_payload_zip is a public helper whose standalone size guard is per-file rather than per-archive.
+Remediation:
+  Initialize `remaining = MAX_UNCOMPRESSED_BYTES` once before the `for archive_path in expected_paths:` loop so cumulative extracted bytes are always bounded.
+
+========================================================================
+WAVE 2 SUMMARY
+========================================================================
+Findings recorded: P0: 0 | P1: 3 | P2: 3 | P3: 0 (Total: 6)

@@ -1,6 +1,6 @@
 # Full Codebase Review Plan
 
-- **Status:** In Progress (Phase 0 started 2026-12-09)
+- **Status:** In Progress — Paused after Wave 2 (Phase 0, Wave 1, Wave 2 completed 2026-12-09; Waves 3–7 pending)
 - **Date:** 2026-12-09
 - **Baseline Revision:** `hosted_mvp` @ `a515cff4` (clean working tree)
 - **Owning Index:** [Active designs and remaining work](README.md)
@@ -198,9 +198,9 @@ Every reviewer checks their assigned slice against these 10 repository invariant
 
 | Phase / Wave | Scope | Output File (`docs/pending_code_review_comments/`) | Status | Findings (`P0/P1/P2/P3`) |
 | --- | --- | --- | --- | --- |
-| **Phase 0** | Automated baseline, complexity heatmap & static sweeps | `FULL_REVIEW_<DATE>_W0_BASELINE_COMMENTS.txt` | Pending | — |
-| **Wave 1** | Security, Hosted Auth, Host Agent, Admin & Off-Host Recovery (1A–1B) | `FULL_REVIEW_<DATE>_W1_SECURITY_HOSTED_COMMENTS.txt` | Pending | — |
-| **Wave 2** | Persistence, 6 Stores, Integrity, Command History, Bootstrap, Workspace & Audit (2A–2B) | `FULL_REVIEW_<DATE>_W2_PLATFORM_PERSISTENCE_COMMENTS.txt` | Pending | — |
+| **Phase 0** | Automated baseline, complexity heatmap & static sweeps | [FULL_REVIEW_2026-12-09_W0_BASELINE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W0_BASELINE_COMMENTS.txt) | Done (2026-12-09) | `0 / 0 / 2 / 1` |
+| **Wave 1** | Security, Hosted Auth, Host Agent, Admin & Off-Host Recovery (1A–1B) | [FULL_REVIEW_2026-12-09_W1_SECURITY_HOSTED_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W1_SECURITY_HOSTED_COMMENTS.txt) | Done (2026-12-09) | `1 / 4 / 5 / 1` |
+| **Wave 2** | Persistence, 6 Stores, Integrity, Command History, Bootstrap, Workspace & Audit (2A–2B) | [FULL_REVIEW_2026-12-09_W2_PLATFORM_PERSISTENCE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W2_PLATFORM_PERSISTENCE_COMMENTS.txt) | Done (2026-12-09) | `0 / 3 / 3 / 0` |
 | **Wave 3** | Finance Core & Owner Accounting (3A–3B) | `FULL_REVIEW_<DATE>_W3_FINANCE_COMMENTS.txt` | Pending | — |
 | **Wave 4** | Portfolio, Leases, Parties, Tenants, Inspections, Files & Intake (4A–4B) | `FULL_REVIEW_<DATE>_W4_LEASING_EVIDENCE_COMMENTS.txt` | Pending | — |
 | **Wave 5** | Maintenance, Providers, Owner Mgmt, Tasks, Comms, AI Gov & Operator (5A–5B) | `FULL_REVIEW_<DATE>_W5_OPERATIONS_COMMENTS.txt` | Pending | — |

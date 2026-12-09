@@ -1,0 +1,92 @@
+FULL CODEBASE REVIEW — PHASE 0 (AUTOMATED BASELINE & STATIC SWEEPS)
+Date: 2026-12-09
+Baseline: hosted_mvp @ a515cff4 (clean working tree)
+Plan: docs/active/FULL_CODEBASE_REVIEW_PLAN.md
+
+========================================================================
+1. AUTOMATED GATE RESULTS
+========================================================================
+- Python lint (`ruff check .`): PASS (All checks passed)
+- Python format (`ruff format --check .`): PASS (1,078 files formatted)
+- Frontend lint (`npm run lint`, --max-warnings 0): PASS (0 warnings)
+- Frontend format (`npm run format:check`): PASS
+- Frontend typecheck (`npm run typecheck`): PASS (267 source files)
+- OpenAPI contract drift (`npm run contracts:check`): PASS (reproducible)
+- Multi-app Vite builds:
+  - Operator (`npm run build`): PASS (dist/assets/index-ccdbd623.js: 2,083.87 kB / 502.77 kB gzip — single unsplit chunk >500 kB warning)
+  - Admin (`npm run build:admin`): PASS (348.26 kB / 104.75 kB gzip)
+  - Central (`npm run build:central`): PASS (317.63 kB / 97.84 kB gzip)
+
+========================================================================
+2. STATIC INVARIANT SWEEPS (PASSING / CLEAN)
+========================================================================
+- Naive datetime.now() / datetime.utcnow() / date.today() in server code: 0 hits
+- float() usage in finance / owner_accounting modules: 0 hits
+- Hardcoded secret patterns (API keys, private keys, tokens) in non-test code: 0 hits
+- Frontend unsafe patterns (dangerouslySetInnerHTML, as any, as unknown as, eslint-disable, @ts-ignore/@ts-expect-error, eval/new Function): 0 hits
+- Shell scripts missing `set -e` / `set -euo pipefail` in top 25 lines: 0 hits
+
+========================================================================
+3. ACTIONABLE BASELINE FINDINGS & WAVE ROUTING
+========================================================================
+
+[P2] Architecture / Module Boundary — Cross-module ORM model imports in business modules
+Files:
+  - application/apps/server/app/modules/finance/infrastructure/unit_of_work.py:75,76,295,378,379,524,1910
+    (imports sqlalchemy_models from leases, portfolio, owner_accounting)
+  - application/apps/server/app/modules/finance/infrastructure/expense_unit_of_work.py:28
+    (imports sqlalchemy_models from maintenance)
+  - application/apps/server/app/modules/inspections/infrastructure/unit_of_work.py:807,808
+    (imports sqlalchemy_models from maintenance and tasks)
+Detail:
+  docs/ARCHITECTURE.md explicitly states "a consumer must not import another domain's ORM model/repository." Nine direct cross-module ORM imports exist across finance and inspections infrastructure (plus additional cross-module infrastructure imports in hosted_access/host_agent/hosted_admin/tasks/maintenance).
+Routing:
+  Waves 3, 4, and 5 will verify whether these cross-module ORM joins violate ownership invariants, skip domain filters, or risk schema coupling.
+
+[P2] Frontend / Bundle Performance — Single unsplit 2.08 MB Operator JS chunk
+File:
+  - application/apps/web/vite.config.ts
+Detail:
+  Production Operator build produces a single 2,083.87 kB (502.77 kB gzip) JS bundle with Vite warning about chunks >500 kB. No route-level dynamic import() code splitting is configured, increasing initial parse/hydration latency on every Operator page load.
+Routing:
+  Wave 6A will assess route-level lazy splitting feasibility without breaking packaged web_delivery asset allowlists.
+
+[P3] Maintainability / Hidden Complexity — 784 Ruff complexity/size findings masked in server modules
+File:
+  - application/pyproject.toml:89-93 (`"apps/server/app/modules/**/*.py" = ["E501", "C90", "PL"]`)
+Detail:
+  Running Ruff without the module ignore reveals 285 C901 (cyclomatic complexity >10), 106 PLR0912 (too many branches), 84 PLR0915 (too many statements), and 309 PLR0913 (too many arguments) violations in non-test module code. Top hotspots fed to Waves 1-5:
+  - hosted_access/api/central_identity.py:39 build_central_identity_app (C901=69) -> Wave 1A
+  - ai_governance/infrastructure/schema_validation.py:76 validate_ai_governance_data (C901=67) -> Wave 5B
+  - finance/api/deposit_router.py:601 build_router (C901=45) -> Wave 3B
+  - maintenance/api/router.py:658 build_router (C901=44) -> Wave 5A
+  - tasks/api/router.py:32 build_router (C901=43) -> Wave 5B
+  - communications/infrastructure/schema_validation.py:327 _validate_receipt (C901=42) -> Wave 5B
+  - leases/api/router.py:518 build_router (C901=41) -> Wave 4A
+  - hosted_access/infrastructure/operator_identity_runtime.py:251 compose_operator_identity (C901=39) -> Wave 1A
+  - workspace/infrastructure/hosted_recovery.py:2044 confirm_restore (C901=33) -> Wave 2B
+  - leases/application/service.py:2077 correct_start_date (C901=31) -> Wave 4A
+  - finance/domain/late_fee_calculator.py:104 calculate_late_fee_preview (C901=28) -> Wave 3A
+  - finance/application/service.py:1469 _schedule_changes (C901=28) -> Wave 3A
+
+[WATCH — Verify in Waves 1–5] Dynamic SQL f-strings (11 sites)
+Files:
+  - application/apps/server/app/platform/sqlite_engine.py:105
+  - application/apps/server/app/modules/hosted_access/infrastructure/source_lifecycle.py:522
+  - application/apps/server/app/modules/hosted_access/infrastructure/destination_identity.py:220
+  - application/apps/server/app/modules/hosted_access/infrastructure/central_pairing.py:205
+  - application/apps/server/app/modules/workspace/infrastructure/hosted_recovery.py:266,269
+  - application/apps/server/app/modules/ai_governance/infrastructure/schema_validation.py:808
+  - application/apps/server/app/modules/finance/infrastructure/unit_of_work.py:713
+  - application/apps/server/app/modules/maintenance/infrastructure/schema_validation.py:602,743,762
+Note:
+  Not yet classified as defects; Waves 1-5 will verify all interpolated identifiers/clauses come strictly from hardcoded constants/allowlists with parameterized values.
+
+[WATCH — Verify in Wave 2A] Business DDL tables vs docs/database/
+Note:
+  20 of 71 DDL tables (core business tables like properties, spaces, lease_participants, parties, audit_events, file_records, etc.) are not named in docs/database/*.md; Wave 2A will confirm whether docs/database/overview.md intentionally delegates business table dictionaries to docs/modules/*.md or has missing links.
+
+========================================================================
+PHASE 0 SUMMARY
+========================================================================
+Findings recorded: P0: 0 | P1: 0 | P2: 2 | P3: 1 (plus 2 watchlists routed to Waves 1-5)
