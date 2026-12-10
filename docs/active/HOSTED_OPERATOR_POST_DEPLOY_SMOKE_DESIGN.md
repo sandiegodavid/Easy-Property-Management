@@ -42,7 +42,7 @@ Every smoke test inherits these mandatory invariants:
    - Post-run assertion: `/settings/recovery` shows `0` unfinished forms, active portfolio/tenant/issue counts match pre-run baseline, and current-month Reporting totals match pre-run baseline.
 4. **Authentication Modes:**
    - **Local Docker (`http://localhost:18802`):** Uses `/__local__/sign-in` (mints a real `hosted-access.sqlite` session cookie).
-   - **Live Hosted Canary (`https://demo-a.epmdemo.xyz`):** Uses a pre-authenticated Playwright `storageState` (or interactive canary login via `login.epmdemo.xyz`) — never bypasses hosted identity or weakens origin/CSRF enforcement.
+   - **Live Hosted Canary (`https://demo-a.epmdemo.xyz`):** Uses a pre-authenticated Playwright `storageState` captured manually from a non-automated browser session (see Section 7, "Capturing the live canary storage state") — Google blocks sign-in from Playwright-driven browsers, so the state cannot be captured by an automated login. Never bypasses hosted identity or weakens origin/CSRF enforcement.
 
 ---
 
@@ -153,3 +153,39 @@ Every smoke test inherits these mandatory invariants:
 - `SMOKE-05` completes all setup writes before reading its Home capture, and Home waits for a current capture before paging to avoid continuation conflicts.
 - Anonymous auth-boundary checks explicitly opt out of configured `EPM_SMOKE_STORAGE_STATE` so unauthenticated redirects are verified truthfully even when a canary storage state is supplied.
 - The console-error guard captures unexpected runtime/network errors while permitting the two intentional document 404 probes used to verify missing-record handling.
+
+### Capturing the live canary storage state (verified 2026-12-09)
+
+The live canary gate needs a pre-authenticated Playwright storage state, and it cannot be captured by an automated login: hosted sign-in goes through Google OAuth, and Google rejects sign-in from Playwright-driven browsers — both the bundled Chromium and real Chrome via channel "chrome" (including a persistent context with the automation flag removed) fail with "Couldn't sign you in — This browser or app may not be secure." Google fingerprints the automation connection during the interactive sign-in, so the session must be created with no automation attached and the cookie copied out afterwards:
+
+1. In a regular, non-automated Chrome session, open `https://demo-a.epmdemo.xyz` and sign in normally so Home loads.
+2. Open DevTools, Application tab, Cookies, `https://demo-a.epmdemo.xyz`, and copy the Value of the `__Host-epm-session` cookie.
+3. Write a Playwright storageState JSON file (kept at `~/demo-a-state.json`, outside the repo) containing that single cookie:
+
+```json
+{
+  "cookies": [
+    {
+      "name": "__Host-epm-session",
+      "value": "<copied cookie value>",
+      "domain": "demo-a.epmdemo.xyz",
+      "path": "/",
+      "expires": -1,
+      "httpOnly": true,
+      "secure": true,
+      "sameSite": "Lax"
+    }
+  ],
+  "origins": []
+}
+```
+
+`expires: -1` marks a session cookie, which Playwright accepts; the server enforces the real session expiry regardless. The file must be strict JSON — a trailing comma after the cookie object makes Playwright reject it with a storage-state SyntaxError.
+
+4. Run the gate from `application/`:
+
+```
+EPM_SMOKE_BASE_URL=https://demo-a.epmdemo.xyz EPM_SMOKE_STORAGE_STATE=~/demo-a-state.json npm run test:smoke
+```
+
+The state file is a live session credential: keep it out of git, and regenerate it with the same steps when the session expires (runs then fail at the sign-in check in `ensureSignedIn`). Local runs against `http://localhost:18802` need no storage state; they sign in via `/__local__/sign-in`.
