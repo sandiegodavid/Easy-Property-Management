@@ -44,9 +44,25 @@
   .actions {
     margin-top: 36px;
     display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .actions-row {
+    display: flex;
     gap: 14px;
     justify-content: center;
     flex-wrap: wrap;
+  }
+  .actions-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .micro {
+    font-size: 0.85rem;
+    color: var(--muted);
   }
   .btn {
     display: inline-block;
@@ -73,8 +89,19 @@
     <img class="logo" src="stedana-owner-logo-dark.png" alt="Stedana — property management for small portfolios and their owners">
     <p class="intro">Stedana is a calmer way to run a small rental portfolio: clean records, clear owner reporting, and AI-driven portals for owners and tenants. Now in private beta.</p>
     <div class="actions">
-      <a class="btn btn-primary" href="https://docs.google.com/forms/d/e/1FAIpQLSdKg9XECNhhZuizlHPJbwTA2b0KET_vvnYjLecSX4pYDCQKvg/viewform">Request Invite</a>
-      <a class="btn btn-secondary" href="https://docs.google.com/forms/d/e/1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform">Send Feedback</a>
+      <div class="actions-group">
+        <div class="actions-row">
+          <a class="btn btn-primary" href="https://docs.google.com/forms/d/e/1FAIpQLSdKg9XECNhhZuizlHPJbwTA2b0KET_vvnYjLecSX4pYDCQKvg/viewform" target="_blank" rel="noopener noreferrer">Request Invite</a>
+          <a class="btn btn-secondary" href="https://docs.google.com/forms/d/e/1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform" target="_blank" rel="noopener noreferrer">Send Feedback</a>
+        </div>
+        <p class="micro">Private beta for managers and landlords with 5–100 units.</p>
+      </div>
+      <div class="actions-group">
+        <div class="actions-row">
+          <a class="btn btn-secondary" href="https://docs.google.com/forms/d/e/1FAIpQLSfRzyEI57d1ubpwtQEa64H4NtkpBFrwqSw3dBqrV4WU9UPdzQ/viewform" target="_blank" rel="noopener noreferrer">Help shape Stedana</a>
+        </div>
+        <p class="micro">A few questions about how you run your rentals — all optional.</p>
+      </div>
     </div>
     <footer>© 2026 Stedana</footer>
   </main>

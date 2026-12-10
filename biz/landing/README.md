@@ -2,9 +2,10 @@
 
 Live site: https://stedana.com (also https://www.stedana.com and https://stedana.pages.dev)
 
-A single static page: the Stedana owner logo (dark-background version), one intro line, and two buttons. Built and launched on 2026-12-07.
+A single static page: the Stedana owner logo (dark-background version), one intro line, and three buttons. Built and launched on 2026-12-07; survey button added 2026-12-10.
 
 - Request Invite: https://docs.google.com/forms/d/e/1FAIpQLSdKg9XECNhhZuizlHPJbwTA2b0KET_vvnYjLecSX4pYDCQKvg/viewform
+- Help shape Stedana (research survey): https://docs.google.com/forms/d/e/1FAIpQLSfRzyEI57d1ubpwtQEa64H4NtkpBFrwqSw3dBqrV4WU9UPdzQ/viewform
 - Send Feedback: https://docs.google.com/forms/d/e/1FAIpQLSdlq9mc222fOjGTm5RLrBF_r_hUsWCzli0nSghlpJpSXVos7g/viewform
 
 ## Files in this folder
@@ -34,6 +35,22 @@ A single static page: the Stedana owner logo (dark-background version), one intr
 3. In the Cloudflare dashboard, open the `stedana` Pages project, go to Deployments, choose Create new deployment, upload the zip, and deploy.
 
 Note: if the Workers and Pages list does not show the project, the direct dashboard path is the account's Pages view for project `stedana` (dash.cloudflare.com, account af47b25f59f829ac1fea7ceee6b2a6e3, pages/view/stedana).
+
+## Form confirmation messages (fix the dead end after submit)
+
+Set each form's confirmation message in Google Forms under Settings, then Presentation, then Confirmation message. Paste-ready text, added 2026-12-10:
+
+Help shape Stedana form (also rename the form title from "Thank you for taking our survey!" to "Help shape Stedana"):
+
+Thank you — this genuinely helps. I read every response myself. If you said yes to a 30-minute call, I will email you to find a time. Meanwhile, you can request a private-beta invite at https://stedana.com
+
+Request Invite form:
+
+Thank you for your interest in Stedana. The private beta is small, so I review every request personally and will email you either way. If you manage rentals for other owners, the short research form on https://stedana.com (Help shape Stedana) helps me prioritize what to build next.
+
+Send Feedback form:
+
+Thank you — feedback from people actually running rentals is how Stedana gets better. I read every submission. Back to https://stedana.com
 
 ## Gotchas found during setup (2026-12-07)
 
