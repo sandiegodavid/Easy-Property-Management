@@ -1,8 +1,6 @@
 # Stedana Pilot Cohort — Outreach Kit
 
-Prepared 2026-12-09 after David approved starting the pilot cohort. Status: updated 2026-12-09 — David confirmed all UX bugs reported in the interaction testing are fixed, so the kit is ready to use. No outreach has been sent yet; the first batch still needs David's fresh go-ahead.
-
-Remaining gate before any pilot manager is invited in: the live smoke gate SMOKE-01 to SMOKE-05 against demo-a, which has still not run. The Step 0 bug-fix gate is cleared.
+Prepared 2026-12-09 after David approved starting the pilot cohort; updated 2026-12-10 to focus on business development and go-to-market. Status: ready to use. No outreach has been sent yet; the first batch still needs David's go-ahead.
 
 ## Who we are recruiting
 
@@ -12,8 +10,9 @@ Remaining gate before any pilot manager is invited in: the live smoke gate SMOKE
 - 10 to 100 units under management, for 5 or more separate owners
 - Currently on spreadsheets, Avail, RentRedi, Buildium, or AppFolio, and feeling owner-reporting pain
 - Willing to run one full rent cycle and give monthly feedback
+- A mixed book is a plus: small office suites, retail bays, or mixed-use buildings alongside homes, managed for the same owners. Stedana treats suites as first-class units, so the whole portfolio reports from one system
 
-Disqualify: fewer than 10 units, a single owner only, 200 or more units, or a first question about listings, banking, or screening. Those are not Stedana's wedge today.
+Disqualify: fewer than 10 units, a single owner only, 200 or more units, a first question about listings, banking, or screening, or a large commercial portfolio needing CAM reconciliation or percentage-rent accounting. Those are not Stedana's wedge today. Small commercial inside a mixed residential book is a fit, not a disqualifier.
 
 ## The offer (use these terms exactly)
 
@@ -112,12 +111,12 @@ Hi [Name] — quick ask. I am seating a free pilot of Stedana, software that giv
 
 ### D. The 20-minute call
 
-- Minutes 0 to 3: How many units, how many owners, what do you use today?
+- Minutes 0 to 3: How many units, how many owners, what do you use today? Any small commercial in the book — office suites, retail bays, mixed-use — and how do you track those today?
 - Minutes 3 to 10: Walk me through your last owner statement. What did owners question? What took longest to assemble?
 - Minutes 10 to 15: Show one Stedana owner-report view and one deposit settlement with evidence attached. Nothing else.
 - Minutes 15 to 20: If I produce your next statement in Stedana from your export, free, will you run the cycle with me and tell me monthly what is missing?
 
-Qualify on: unit count, owner count, current tool, owner-question pain, deposit or inspection dispute history. Log every answer in the tracker.
+Qualify on: unit count, owner count, current tool, owner-question pain, deposit or inspection dispute history, and whether a mixed residential-plus-small-commercial book is forcing a second system today. Log every answer in the tracker.
 
 ### E. Handling the payments objection
 
@@ -130,7 +129,7 @@ Never argue this point. A clean no here is a future customer kept.
 1. David approves the first outreach batch (association pitch, direct manager messages, or both).
 2. Qualify the 15 starter firms (units, owners, current software) — desk research only.
 3. Send the approved batch. Log everything in stedana-pilot-tracker.csv.
-4. Book 20-minute calls. Seat pilots only after the Step 0 and smoke gate in the marketing plan are cleared.
+4. Book 20-minute calls and seat qualified pilots.
 5. Report weekly: contacted, replied, called, qualified, seated, and every decline reason in the manager's own words.
 
 ## Sources

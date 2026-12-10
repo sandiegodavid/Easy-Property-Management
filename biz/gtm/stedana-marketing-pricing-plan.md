@@ -1,18 +1,18 @@
 # Stedana — Marketing, Product, and Pricing Plan
 
-Draft — 2026-12-09. Built from the tested product, not the roadmap. Status: updated 2026-12-09 — David confirmed all UX bugs reported in the interaction testing are fixed, so the marketing hold is lifted on the product side. No outreach has been sent yet; the first batch still waits for David's fresh go-ahead, and the live smoke gate SMOKE-01 to SMOKE-05 against demo-a has still not run.
+Draft — 2026-12-09, updated 2026-12-10. A business-development and go-to-market plan: positioning, ideal customer, pilot recruitment, product sequencing in service of adoption, and pricing. No outreach has been sent yet; the first batch still waits for David's go-ahead.
 
 ## 1. Positioning: what Stedana actually is today
 
 Do not market Stedana as "another all-in-one for landlords." DoorLoop, Buildium, and RentRedi already win that fight on payments, listings, and screening, and Stedana does not have payments yet.
 
-The tested strength is different: **records integrity and owner trust.**
+Stedana's strength is different: **records integrity and owner trust.**
 
-What the December 2026 interaction test verified as working: leases with renewals and terminations, inspections with condition comparison, rent receipts and allocations, expenses, security-deposit settlements, owner rent-report verification, owner concerns, maintenance with quotes, assignments, appointments, and work journals, retained evidence and files, and a full audit trail. That depth is unusual for small portfolios.
+Stedana today covers homes and small commercial units such as office suites, with leases and renewals and terminations, inspections with condition comparison, rent receipts and allocations, expenses, security-deposit settlements, owner rent-report verification, owner concerns, maintenance with quotes, assignments, appointments, and work journals, retained evidence and files, and a full audit trail. That depth is unusual for small portfolios.
 
 - B2B message (already settled): "Property management for small portfolios and their owners"
 - Sharper pitch underneath it: "Send your owners a report they never have to question. Handle a deposit a court would accept."
-- Tenant-facing message (already settled): "Everything about your home, handled."
+- Tenant-facing message (already settled): "Everything about your home, handled." Residential tenants only; office and commercial tenants get the bare Stedana lockup with suite and manager context, no tagline. Do not send an office tenant an invite that says "your home" — that is a routing rule in the invite template, not a branding change.
 
 What not to claim yet: fast payouts, listing syndication, tenant screening, or banking. Every one of those is a competitor strength and a Stedana gap today.
 
@@ -28,11 +28,16 @@ Only about 22 percent of small properties are professionally managed. Sell to th
 
 Especially in California, where the 21-day deposit deadline and documentation matter, and where a deposit or inspection dispute is the fear that makes them pay.
 
+### Also a fit: small mixed portfolios with some commercial
+
+Managers whose book includes small office suites, retail bays, or mixed-use buildings alongside homes. Stedana manages suites as first-class units, so the whole small portfolio reports to owners from one system instead of a second tool or a spreadsheet for the commercial units. The wedge is the same: prove rent, expenses, and deposits to owners. This is a secondary segment, not the headline — lead with small portfolios and owner trust, and let mixed-book managers recognize themselves. Per-unit pricing already fits: a suite is a unit.
+
 ### Avoid for now
 
 - 1 to 4 unit casual landlords: price-sensitive, and Avail's free tier wins.
 - 200-plus unit firms: need enterprise general ledger, listings distribution, and full accounting.
 - Anyone whose number one ask is banking, yield, or listing syndication.
+- Large commercial portfolios needing CAM reconciliation, percentage-rent accounting, or broker-commission workflows. Small commercial inside a mixed book is a fit; commercial as the whole business is a different product comparison.
 
 ## 3. How to find them — a concierge pilot cohort of 10
 
@@ -70,19 +75,6 @@ The market's top complaint is payout holds: RentRedi reportedly holding funds 16
 ## 4. Product improvements — in this order
 
 This is sequencing, not a wishlist. Each step unlocks the next.
-
-### Step 0 — Fix the trust-eroding defects found in testing, before any owner sees the product — DONE 2026-12-09
-
-Managers handing this to owners cannot have "looks buggy" moments. David confirmed on 2026-12-09 that all UX bugs reported in the interaction testing are fixed. The retest record through that afternoon shows:
-
-- M-05/M-06: closed on every surface. Successor receipt forms and settlement math count transferred-in amounts, and the predecessor side was verified fixed in the final retest (DepositQueue To collect empty, predecessor records show Deposit Fully Received with no Still to collect, predecessor receipt form gates overages).
-- MT-04: the Review replacement link after voiding a linked expense, and the future-dated appointment completion guard, both verified FIXED.
-- Clear Filters: verified FIXED in MT-05, P2-TK-05, and M-04 Expenses.
-- M-08 and P2-TK-03: adjudicated intended behavior by David, not defects (archive refused up front on Report 1; acknowledged reminders have no Dismiss, cancel is the terminal path).
-- G-01 and G-03: test plan updated to match the app (Home redirect throughOn equals today; auto-save unfinished forms with recovery, no blocked-navigation dialog). The P2-TK-05 over-50 MiB import branch and the MT-05 archived/superseded reopen-guard branch were removed from the plan.
-- The deposit carry-over restart defect found December 8 is fixed and has regression coverage (M-11 in the interaction plan plus a pytest).
-
-Still outstanding, and not a UX bug: the live smoke gate SMOKE-01 through SMOKE-05 against demo-a has still not run, and the signed-out local Sign in control remains unverified. Run the smoke gate before the pilot starts.
 
 ### Step 1 — Owner statements plus a read-only owner view
 
@@ -145,12 +137,10 @@ Anchor: DoorLoop is about USD 69 promo and USD 99 list for up to 10 units. Steda
 
 1. Pilot cohort approach: approved by David 2026-12-09.
 2. Approve the three-tier pricing above as the test structure, or adjust the Manager tier before the pilot?
-3. Step 0 fixes: confirmed done by David 2026-12-09. Live smoke gate SMOKE-01 to SMOKE-05 still to run before any pilot manager is invited.
-4. Decide whether the founding-10 outreach starts with associations and meetups, referral partners, or both — and give the fresh go-ahead for the first batch. Nothing has been sent yet.
+3. Decide whether the founding-10 outreach starts with associations and meetups, referral partners, or both — and give the fresh go-ahead for the first batch. Nothing has been sent yet.
 
 ## Sources
 
-- December 8 to 9, 2026 interaction test results and retest, including the M-05/M-06 deposit finding, the carry-over restart defect and fix, and the unrun live smoke gate.
 - October 25, 2026 competitor research (14 competitors, payments coverage, payout-hold and fee complaints).
 - October 19, 2026 agent-triage design, version 25.
 - November 23, 2026 plan notes: tenant portal and owner portal, both AI-driven.

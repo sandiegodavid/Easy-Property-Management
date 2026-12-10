@@ -69,6 +69,9 @@ bash application/scripts/epm-pilot0-add-operator.sh
 # Guided Pilot 0 operator email transfer (e.g. onboarding/import Gmail -> real owner's Gmail)
 bash application/scripts/epm-pilot0-transfer-email.sh
 
+# Download a consistent SQLite snapshot of a hosted Operator database for consented troubleshooting
+bash application/scripts/epm-pilot0-download-db.sh
+
 # Standalone Operator post-deploy workflow smoke suite (local Docker or live canary)
 cd application && npm run test:smoke
 ```

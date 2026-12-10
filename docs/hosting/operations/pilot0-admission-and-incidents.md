@@ -362,6 +362,52 @@ The wizard preserves the existing `workspace_id`, `workspace_slug`, and workspac
 2. **Consented Troubleshooting:** Any broader troubleshooting requires explicit written operator consent (retained in ticket), recorded reason/actor/expiry in `admin_audit`, and zero offline decrypt or key export.
 3. **Post-Incident Audit:** Verify temporary access is revoked on expiry and log elapsed support minutes in the Pilot 0 worksheet.
 
+### Download Operator SQLite Snapshot (Consented Troubleshooting)
+
+**Purpose:** Safely capture a consistent, read-only snapshot of a hosted Pilot 0 operator's business database (`/srv/epm/data/workspace/<operator_id>/active/database/property-management.sqlite`) so support can reproduce and debug a customer-reported issue locally without stopping the live container or risking WAL corruption.
+
+**When to use:** Only when metadata/logs are insufficient and the operator has given explicit written consent under the break-glass policy above.
+
+**Run from the repository root:**
+
+```bash
+bash application/scripts/epm-pilot0-download-db.sh
+```
+
+**What the wizard does:**
+1. **Consent & Target Selection:** Prompts for confirmation of explicit operator consent, connects to `epm-h02-host` via IAP SSH, lists recent operators from `admin.sqlite`, and captures `OPERATOR_ID`, `WORKSPACE_SLUG`, and the local output path (defaulting to `~/Downloads/<workspace_slug>-<timestamp>.sqlite`, outside the git repository).
+2. **Hot-Backup Snapshot on Host:** Runs Python's `sqlite3.Connection.backup()` in read-only URI mode (`?mode=ro`) to create a self-contained snapshot in `/tmp` with all committed WAL changes merged cleanly, verifies `PRAGMA quick_check == ok`, and sets `0600` permissions for your SSH user.
+3. **IAP SCP Download & Cleanup:** Downloads the snapshot via `gcloud compute scp --tunnel-through-iap`, deletes the temporary file on `epm-h02-host`, and runs a local `PRAGMA quick_check`.
+
+**After troubleshooting:**
+- Inspect or run local reproduction against the downloaded `.sqlite` file (do **not** copy customer data into the repository).
+- Delete the local `.sqlite` file once the issue is resolved and record the troubleshooting session in the Pilot 0 worksheet / `admin_audit`.
+
+**Template for customer written consent:**
+
+```
+Subject: Request for Temporary Support Access to Troubleshoot Your Workspace (<workspace_slug>)
+
+Hi <Operator Name>,
+
+To investigate and reproduce the issue you reported (<brief description of issue / ticket #>), we need your written permission to temporarily inspect a read-only copy of your workspace database (<workspace_slug>).
+
+Under our Pilot 0 support policy:
+
+Purpose & Scope: Used solely to reproduce and diagnose <brief description of issue>.
+Actor: <Your Name / Support Email> (Stedana).
+Duration / Expiry: Temporary troubleshooting window ending no later than <YYYY-MM-DD> (or upon issue resolution, whichever comes first).
+Handling & Deletion: The temporary copy will be stored only on the support engineer's local workstation during troubleshooting and permanently deleted once investigation is complete. No backup encryption keys are exported.
+
+Please reply to this email confirming:
+
+"I authorize Stedana support (<Your Name>) to capture and inspect a temporary read-only copy of my <workspace_slug> workspace database to troubleshoot <brief description of issue> until <YYYY-MM-DD>."
+
+Thank you,
+<Your Name>
+Stedana (support@stedana.com)
+```
+
 ---
 
 ## 4. Deliberate Workspace Retirement (7-Day Hold — H06 D10)
