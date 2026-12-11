@@ -22,6 +22,7 @@ from app.modules.operator.application.home_contracts import (
     ReportSource,
     ConcernSource,
     LeaseSource,
+    InspectionSource,
     AppointmentSource,
     RelatedSourceContext,
 )
@@ -37,6 +38,7 @@ SOURCES = {
     SourceKind.REPORT: ReportSource,
     SourceKind.CONCERN: ConcernSource,
     SourceKind.LEASE: LeaseSource,
+    SourceKind.INSPECTION: InspectionSource,
     SourceKind.APPOINTMENT: AppointmentSource,
 }
 
@@ -93,6 +95,15 @@ def home_item(fact, collection):
     if kind == SourceKind.DEPOSIT:
         source = DepositSource(
             kind="deposit_account", id=source.id, settlement_id=fact.settlement_id
+        )
+    elif kind == SourceKind.INSPECTION:
+        source = InspectionSource(
+            kind="inspection",
+            id=source.id,
+            lease_id=fact.lease_id,
+            report_id=fact.report_id,
+            work_kind=fact.inspection_kind,
+            work_action=fact.inspection_action,
         )
     target = SourceTarget(source=source)
     definition = SOURCE_REGISTRY[kind]

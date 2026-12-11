@@ -5,6 +5,10 @@ from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
+from demo.seed import prepare, DemoSeedError
+import pytest
+from types import SimpleNamespace
+import shutil
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -303,3 +307,37 @@ class DemoLocationTests(TestCase):
         )
         self.assertEqual(month_before(date(2026, 1, 1)), date(2025, 12, 1))
         self.assertEqual(month_before(date(2026, 3, 1)), date(2026, 2, 1))
+
+
+def test_demo_ownership_precedes_reset_and_resume(tmp_path):
+
+    root = tmp_path / "sample"
+    args = SimpleNamespace(workspace=root, reset=True, as_of=None)
+    runtime = tmp_path / "sample-demo-runtime"
+    runtime.mkdir()
+    unrelated = runtime / "other"
+    unrelated.write_text("keep")
+    with pytest.raises(DemoSeedError):
+        prepare(args)
+    assert unrelated.read_text() == "keep"
+    runtime.rename(tmp_path / "unrelated")
+    prepare(args)
+    args.reset = False
+    prepare(args)
+    copy = tmp_path / "copy"
+    shutil.copytree(root, copy)
+    shutil.copytree(runtime, tmp_path / "copy-demo-runtime")
+    args.workspace = copy
+    with pytest.raises(DemoSeedError):
+        prepare(args)
+    args.workspace = root
+    args.reset = True
+    manifest = root / "workspace.json"
+    old = manifest.read_text()
+    manifest.write_text("{}")
+    with pytest.raises(DemoSeedError):
+        prepare(args)
+    assert manifest.is_file()
+    manifest.write_text(old)
+    prepare(args)
+    assert manifest.read_text() != old

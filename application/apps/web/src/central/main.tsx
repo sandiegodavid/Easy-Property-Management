@@ -178,11 +178,12 @@ function Login() {
           if (authError) throw new Error("Google sign-in could not be completed. Try again.");
           throw error;
         }
-        resolver.current = getMultiFactorResolver(auth.current, error as MultiFactorError);
-        const choices = resolver.current.hints.filter(
+        const nextResolver = getMultiFactorResolver(auth.current, error as MultiFactorError);
+        const choices = nextResolver.hints.filter(
           (hint) => hint.factorId === TotpMultiFactorGenerator.FACTOR_ID,
         );
         if (!choices.length) throw new Error("Use an approved authenticator to continue.");
+        resolver.current = nextResolver;
         setFactors(choices);
         setFactorId(choices[0]?.uid ?? "");
         setMessage("Enter your authenticator code.");
@@ -275,6 +276,7 @@ function Login() {
                 type="button"
                 disabled={busy}
                 onClick={() => {
+                  resolver.current = null;
                   void google();
                 }}
               >
@@ -302,6 +304,21 @@ function Login() {
                 void submit(event);
               }}
             >
+              {factors.length > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    resolver.current = null;
+                    setFactors([]);
+                    setFactorId("");
+                    setCode("");
+                    setMessage("");
+                  }}
+                >
+                  Choose another sign-in method
+                </button>
+              )}
               {factors.length ? (
                 <>
                   <label htmlFor="factor">Authenticator</label>

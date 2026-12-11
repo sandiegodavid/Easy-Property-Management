@@ -107,6 +107,20 @@ def validate_ai_governance_data(
         raise MigrationSchemaError("AI settings reference an unknown connection.")
     _utc_timestamp(settings_row["updated_at"])
     _validate_command_operations(connection)
+    _validate_limits(connection, actions)
+    _validate_connections(connection, adapters)
+    _validate_retained_runs(connection, actions, source_validators, profiles, adapters)
+    _validate_retained_drafts(connection, actions, approval_validators)
+    broken = connection.execute(
+        text(
+            "SELECT 1 FROM ai_review_decisions WHERE decision!='approved' AND (result_entity_type IS NOT NULL OR result_entity_id IS NOT NULL) LIMIT 1"
+        )
+    ).first()
+    if broken:
+        raise MigrationSchemaError("AI review result references are incompatible.")
+
+
+def _validate_limits(connection, actions):
     for limit in connection.execute(text("SELECT * FROM ai_action_limits")).mappings():
         try:
             action = actions.require(limit["action_type"])
@@ -138,6 +152,9 @@ def validate_ai_governance_data(
             _utc_timestamp(limit["updated_at"])
         except Exception as error:
             raise MigrationSchemaError("AI action-limit retained data is incompatible.") from error
+
+
+def _validate_connections(connection, adapters):
     for model in connection.execute(text("SELECT * FROM ai_model_connections")).mappings():
         try:
             classes = json.loads(model["cloud_data_classes"])
@@ -177,6 +194,9 @@ def validate_ai_governance_data(
             raise MigrationSchemaError(
                 "AI model-connection retained data is incompatible."
             ) from error
+
+
+def _validate_retained_runs(connection, actions, source_validators, profiles, adapters):
     for run in connection.execute(text("SELECT * FROM ai_runs")).mappings():
         try:
             governed = json.loads(run["governed_input_json"])
@@ -204,42 +224,7 @@ def validate_ai_governance_data(
                 raise ValueError
             profiles.require(run["redaction_profile"], run["redaction_profile_version"])
             if run["execution_kind"] == "provider_generation":
-                if not all(
-                    run[key]
-                    for key in (
-                        "connection_id",
-                        "configuration_revision",
-                        "transport_provider",
-                        "adapter_version",
-                        "model_identifier",
-                        "execution_location",
-                        "prompt_template_id",
-                        "prompt_template_version",
-                    )
-                ):
-                    raise ValueError
-                if adapters is not None:
-                    adapter = adapters.require(run["transport_provider"], run["adapter_version"])
-                    if (
-                        run["execution_location"] != adapter.execution_location
-                        or run["model_identifier"] not in adapter.models
-                    ):
-                        raise ValueError
-                    adapter.specification(run["model_identifier"])
-                    if (
-                        not action.required_capabilities <= adapter.capabilities
-                        or not action.required_input_modalities <= adapter.input_modalities
-                    ):
-                        raise ValueError
-                if (
-                    qualified_model_identity(
-                        run["transport_provider"], run["adapter_version"], run["model_identifier"]
-                    )
-                    not in action.allowed_model_identities
-                ):
-                    raise ValueError
-                if action.validate_provider_request is not None:
-                    action.validate_provider_request(governed)
+                _validate_provider_inputs(run, action, adapters, governed)
             if fingerprint(governed) != run["input_fingerprint"]:
                 raise ValueError
             request = {
@@ -261,53 +246,7 @@ def validate_ai_governance_data(
                 != run["request_fingerprint"]
             ):
                 raise ValueError
-            # A recovered reservation is a failed attempt which never reached
-            # provider transport.  It is the sole terminal state with no
-            # started_at and is deliberately retained for recovery evidence.
-            validate_provider_metadata(
-                run["prompt_tokens"], run["completion_tokens"], run["provider_request_id"]
-            )
-            if run["status"] == "reserved" and (
-                run["started_at"] or run["finished_at"] or run["error_code"] or run["error_detail"]
-            ):
-                raise ValueError
-            if run["status"] == "running" and (
-                not run["started_at"]
-                or run["finished_at"]
-                or run["error_code"]
-                or run["error_detail"]
-            ):
-                raise ValueError
-            if run["status"] == "succeeded" and (
-                not run["started_at"]
-                or not run["finished_at"]
-                or run["error_code"]
-                or run["error_detail"]
-            ):
-                raise ValueError
-            if run["status"] in {"failed", "blocked"} and (
-                not run["finished_at"]
-                or not isinstance(run["error_detail"], str)
-                or not run["error_detail"].strip()
-            ):
-                raise ValueError
-            if (
-                run["status"] == "failed"
-                and not run["started_at"]
-                and run["error_code"] != "ai_run_interrupted"
-            ):
-                raise ValueError
-            created_at = _utc_timestamp(run["created_at"])
-            started_at = None if run["started_at"] is None else _utc_timestamp(run["started_at"])
-            finished_at = None if run["finished_at"] is None else _utc_timestamp(run["finished_at"])
-            if (started_at is not None and started_at < created_at) or (
-                finished_at is not None
-                and (
-                    finished_at < created_at
-                    or (started_at is not None and finished_at < started_at)
-                )
-            ):
-                raise ValueError
+            _validate_run_lifecycle(run)
         except Exception as error:
             raise MigrationSchemaError("AI run retained data is incompatible.") from error
         draft = (
@@ -318,6 +257,9 @@ def validate_ai_governance_data(
         if (run["status"] == "succeeded") != (draft is not None):
             raise MigrationSchemaError("AI run/draft lifecycle is incompatible.")
         _validate_run_audits(connection, run)
+
+
+def _validate_retained_drafts(connection, actions, approval_validators):
     for draft in connection.execute(text("SELECT * FROM ai_drafts")).mappings():
         try:
             payload = json.loads(draft["draft_payload"])
@@ -369,66 +311,9 @@ def validate_ai_governance_data(
             if decided_at < previous_decided_at:
                 raise MigrationSchemaError("AI review timestamp is incompatible.")
             previous_decided_at = decided_at
-            if decision["correlation_id"] != run["correlation_id"]:
-                raise MigrationSchemaError("AI review decision is not correlated to its run.")
-            if decision["draft_version_before"] != expected:
-                raise MigrationSchemaError("AI draft review version history is incompatible.")
-            expected = decision["draft_version_after"]
-            if (
-                decision["decision"] == "edited"
-                and decision["draft_version_after"] != decision["draft_version_before"] + 1
-            ):
-                raise MigrationSchemaError("AI draft edit version history is incompatible.")
-            if (
-                decision["decision"] in {"approved", "dismissed"}
-                and decision["draft_version_after"] != decision["draft_version_before"]
-            ):
-                raise MigrationSchemaError("AI terminal decision version history is incompatible.")
-            if (
-                decision["decision"] == "approved"
-                and action.requires_result_reference
-                and not (decision["result_entity_type"] and decision["result_entity_id"])
-            ):
-                raise MigrationSchemaError("AI approval result reference is incomplete.")
-            audit = connection.execute(
-                text(
-                    "SELECT 1 FROM audit_events WHERE entity_type='ai_review_decision' AND entity_id=:id AND action=:action AND correlation_id=:correlation LIMIT 1"
-                ),
-                {
-                    "id": decision["id"],
-                    "action": decision["decision"],
-                    "correlation": decision["correlation_id"],
-                },
-            ).first()
-            if audit is None:
-                raise MigrationSchemaError("AI review audit history is incomplete.")
-            draft_audit = connection.execute(
-                text(
-                    "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action=:action AND correlation_id=:correlation LIMIT 1"
-                ),
-                {
-                    "id": draft["id"],
-                    "action": decision["decision"],
-                    "correlation": decision["correlation_id"],
-                },
-            ).first()
-            if draft_audit is None:
-                raise MigrationSchemaError("AI draft lifecycle audit history is incomplete.")
+            expected = _validate_decision(connection, decision, draft, run, expected)
             expected_status = decision["decision"]
-            if decision["decision"] == "approved" and action.approval_effect != "advisory_only":
-                validator = approval_validators.get(action.action_type)
-                if validator is None:
-                    raise MigrationSchemaError(
-                        "AI approval lacks an owning-domain retained-data validator."
-                    )
-                try:
-                    validator.validate_approval_evidence(
-                        connection, action_type=action.action_type, decision=decision, run=run
-                    )
-                except Exception as error:
-                    raise MigrationSchemaError(
-                        "AI approval owning-domain audit history is incompatible."
-                    ) from error
+            _validate_approval(connection, decision, action, run, approval_validators)
         if draft["status"] == "superseded":
             expected_status = "superseded"
             superseded = connection.execute(
@@ -488,13 +373,152 @@ def validate_ai_governance_data(
                 for key in ("action_type", "source_entity_type", "source_entity_id")
             ):
                 raise MigrationSchemaError("AI draft supersession lineage is incompatible.")
-    broken = connection.execute(
-        text(
-            "SELECT 1 FROM ai_review_decisions WHERE decision!='approved' AND (result_entity_type IS NOT NULL OR result_entity_id IS NOT NULL) LIMIT 1"
+
+
+def _validate_provider_inputs(run, action, adapters, governed):
+    if not all(
+        run[key]
+        for key in (
+            "connection_id",
+            "configuration_revision",
+            "transport_provider",
+            "adapter_version",
+            "model_identifier",
+            "execution_location",
+            "prompt_template_id",
+            "prompt_template_version",
         )
+    ):
+        raise ValueError
+    if adapters is not None:
+        adapter = adapters.require(run["transport_provider"], run["adapter_version"])
+        if (
+            run["execution_location"] != adapter.execution_location
+            or run["model_identifier"] not in adapter.models
+        ):
+            raise ValueError
+        adapter.specification(run["model_identifier"])
+        if (
+            not action.required_capabilities <= adapter.capabilities
+            or not action.required_input_modalities <= adapter.input_modalities
+        ):
+            raise ValueError
+    if (
+        qualified_model_identity(
+            run["transport_provider"], run["adapter_version"], run["model_identifier"]
+        )
+        not in action.allowed_model_identities
+    ):
+        raise ValueError
+    if action.validate_provider_request is not None:
+        action.validate_provider_request(governed)
+
+
+def _validate_run_lifecycle(run):
+    # A recovered reservation is a failed attempt which never reached
+    # provider transport.  It is the sole terminal state with no
+    # started_at and is deliberately retained for recovery evidence.
+    validate_provider_metadata(
+        run["prompt_tokens"], run["completion_tokens"], run["provider_request_id"]
+    )
+    if run["status"] == "reserved" and (
+        run["started_at"] or run["finished_at"] or run["error_code"] or run["error_detail"]
+    ):
+        raise ValueError
+    if run["status"] == "running" and (
+        not run["started_at"] or run["finished_at"] or run["error_code"] or run["error_detail"]
+    ):
+        raise ValueError
+    if run["status"] == "succeeded" and (
+        not run["started_at"] or not run["finished_at"] or run["error_code"] or run["error_detail"]
+    ):
+        raise ValueError
+    if run["status"] in {"failed", "blocked"} and (
+        not run["finished_at"]
+        or not isinstance(run["error_detail"], str)
+        or not run["error_detail"].strip()
+    ):
+        raise ValueError
+    if (
+        run["status"] == "failed"
+        and not run["started_at"]
+        and run["error_code"] != "ai_run_interrupted"
+    ):
+        raise ValueError
+    created_at = _utc_timestamp(run["created_at"])
+    started_at = None if run["started_at"] is None else _utc_timestamp(run["started_at"])
+    finished_at = None if run["finished_at"] is None else _utc_timestamp(run["finished_at"])
+    if (started_at is not None and started_at < created_at) or (
+        finished_at is not None
+        and (finished_at < created_at or (started_at is not None and finished_at < started_at))
+    ):
+        raise ValueError
+
+
+def _validate_decision(connection, decision, draft, run, expected):
+    if decision["correlation_id"] != run["correlation_id"]:
+        raise MigrationSchemaError("AI review decision is not correlated to its run.")
+    if decision["draft_version_before"] != expected:
+        raise MigrationSchemaError("AI draft review version history is incompatible.")
+    expected = decision["draft_version_after"]
+    if (
+        decision["decision"] == "edited"
+        and decision["draft_version_after"] != decision["draft_version_before"] + 1
+    ):
+        raise MigrationSchemaError("AI draft edit version history is incompatible.")
+    if (
+        decision["decision"] in {"approved", "dismissed"}
+        and decision["draft_version_after"] != decision["draft_version_before"]
+    ):
+        raise MigrationSchemaError("AI terminal decision version history is incompatible.")
+    audit = connection.execute(
+        text(
+            "SELECT 1 FROM audit_events WHERE entity_type='ai_review_decision' AND entity_id=:id AND action=:action AND correlation_id=:correlation LIMIT 1"
+        ),
+        {
+            "id": decision["id"],
+            "action": decision["decision"],
+            "correlation": decision["correlation_id"],
+        },
     ).first()
-    if broken:
-        raise MigrationSchemaError("AI review result references are incompatible.")
+    if audit is None:
+        raise MigrationSchemaError("AI review audit history is incomplete.")
+    draft_audit = connection.execute(
+        text(
+            "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action=:action AND correlation_id=:correlation LIMIT 1"
+        ),
+        {
+            "id": draft["id"],
+            "action": decision["decision"],
+            "correlation": decision["correlation_id"],
+        },
+    ).first()
+    if draft_audit is None:
+        raise MigrationSchemaError("AI draft lifecycle audit history is incomplete.")
+    return expected
+
+
+def _validate_approval(connection, decision, action, run, approval_validators):
+    if (
+        decision["decision"] == "approved"
+        and action.requires_result_reference
+        and not (decision["result_entity_type"] and decision["result_entity_id"])
+    ):
+        raise MigrationSchemaError("AI approval result reference is incomplete.")
+    if decision["decision"] == "approved" and action.approval_effect != "advisory_only":
+        validator = approval_validators.get(action.action_type)
+        if validator is None:
+            raise MigrationSchemaError(
+                "AI approval lacks an owning-domain retained-data validator."
+            )
+        try:
+            validator.validate_approval_evidence(
+                connection, action_type=action.action_type, decision=decision, run=run
+            )
+        except Exception as error:
+            raise MigrationSchemaError(
+                "AI approval owning-domain audit history is incompatible."
+            ) from error
 
 
 def _validate_exact_schema(connection) -> None:

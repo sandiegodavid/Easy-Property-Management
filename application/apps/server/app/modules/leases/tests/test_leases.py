@@ -165,6 +165,38 @@ class LeaseTerminationTests(unittest.TestCase):
             idempotency_key=self._execute_key,
         )
 
+    def test_signing_checks_batch_twenty_participants(self):
+        from sqlalchemy import event
+
+        engine = self.service.unit_of_work.engine
+        statements = []
+
+        def count(*args):
+            statements.append(args[2])
+
+        event.listen(engine, "before_cursor_execute", count)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", count)
+
+        def run(tx):
+            lease = tx.lease(self.lease["id"])
+            person = tx.participants(lease.id)[0]
+
+            def check(n):
+                participants = [person] + [
+                    replace(person, tenant_party_id=str(i)) for i in range(n - 1)
+                ]
+                with patch.object(tx, "participants", return_value=participants):
+                    statements.clear()
+                    checks = list(self.service._signing_checks(tx, lease))
+                    if n > 1:
+                        self.assertEqual(checks[0][0], "inactive_tenant")
+                        self.assertEqual(len(checks[0][2]), n - 1)
+                    return len(statements)
+
+            self.assertEqual(check(1), check(20))
+
+        self.service.unit_of_work.read(run)
+
     def _exercise_renewal(self):
         original_id = self.lease["id"]
         boundary = date.fromisoformat(self.lease["contractEndsOn"])
@@ -308,6 +340,20 @@ class LeaseTerminationTests(unittest.TestCase):
     def test_renewal_after_recorded_vacancy_creates_a_new_occupancy_period(self):
         _, command = self._exercise_renewal()
         moved_out = date.fromisoformat(command.occupancy_starts_on)
+        other = self.tenants.create(
+            TenantCreateCommand(
+                "individual",
+                "New tenant",
+                official_ids=(
+                    {"document_type": "passport", "issuing_country": "US", "last_four": "NEW1"},
+                ),
+            ),
+            expected_revision=0,
+            idempotency_key=str(uuid4()),
+        )
+        command = replace(
+            command, participants=(ParticipantCommand(other["id"], "primary_tenant"),)
+        )
         start = moved_out + timedelta(days=2)
         with patch(
             "app.modules.leases.application.service._property_today",
@@ -339,6 +385,12 @@ class LeaseTerminationTests(unittest.TestCase):
             )
         readiness = self.service.action_readiness(self.lease["id"])
         self.assertFalse(readiness["successor"]["continuous"])
+        with self.service.unit_of_work.engine.connect() as conn:
+            self.assertFalse(
+                SQLiteLeaseContextReader().allows_deposit_carryover(
+                    conn, self.lease["id"], next_lease["id"]
+                )
+            )
         self.assertEqual(
             self.service.get(self.lease["id"])["actualMoveOutOn"], moved_out.isoformat()
         )
@@ -1490,6 +1542,7 @@ class LeaseTerminationTests(unittest.TestCase):
         self.assertEqual(ended["status"], "ended")
         self.assertEqual(ended["actualMoveOutOn"], move_out.isoformat())
         self.assertEqual(ended["contractEndsOn"], expiry.isoformat())
+        validate_latest_schema(self.workspace.paths.database)
 
     def test_pending_replacement_keeps_accepted_rent_until_acceptance_or_rescission(self):
         service = self.service
@@ -1545,14 +1598,21 @@ class LeaseTerminationTests(unittest.TestCase):
                 confirmed=True,
                 accepted_on=today + timedelta(days=1),
             )
-        result = lease_command(
-            service,
-            "accept_termination_proposal",
-            case["id"],
-            replacement_id,
-            confirmed=True,
-            accepted_on=today,
-        )
+        key = str(uuid4())
+
+        def accept_replacement():
+            return lease_command(
+                service,
+                "accept_termination_proposal",
+                case["id"],
+                replacement_id,
+                confirmed=True,
+                accepted_on=today,
+                idempotency_key=key,
+            )
+
+        result = accept_replacement()
+        self.assertEqual(accept_replacement(), result)
         self.assertEqual(responsibility(), second_end.isoformat())
         self.assertEqual(
             {proposal["id"]: proposal["status"] for proposal in result["proposals"]},

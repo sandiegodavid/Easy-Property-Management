@@ -432,12 +432,45 @@ class _SQLiteTaskTransaction:
             is not None
         )
 
+    def is_source_follow_up(self, task):
+        if task.related_entity_type not in {"communication", "maintenance_issue", "owner_concern"}:
+            return False
+        # Only a paired parent/task creation owns the relation. Standalone links stay editable.
+        return (
+            self.connection.exec_driver_sql(
+                """
+            SELECT 1 FROM audit_events t JOIN audit_events p ON p.correlation_id=t.correlation_id
+            WHERE t.entity_type='task' AND t.entity_id=? AND t.action='created'
+            AND p.entity_type=? AND p.entity_id=? AND p.action='follow_up_created' LIMIT 1
+        """,
+                (task.id, task.related_entity_type, task.related_entity_id),
+            ).first()
+            is not None
+        )
+
+    def conversation_exists(self, item_id):
+        from app.modules.communications.infrastructure.sqlalchemy_models import CommunicationModel
+
+        return (
+            self.connection.scalar(
+                select(CommunicationModel.id).where(
+                    CommunicationModel.id == item_id, CommunicationModel.status != "discarded"
+                )
+            )
+            is not None
+        )
+
     def insert_task(self, task: Task) -> None:
+        from app.modules.tasks.application.service import TaskError
+
+        if task.related_entity_type == "communication" and not self.conversation_exists(
+            task.related_entity_id
+        ):
+            raise TaskError("Choose an existing conversation.")
         if task.related_entity_type == "condition_observation":
             from app.modules.inspections.infrastructure.context_reader import (
                 SQLiteInspectionContextReader,
             )
-            from app.modules.tasks.application.service import TaskError
 
             observation = SQLiteInspectionContextReader().observation_context(
                 self.connection, task.related_entity_id

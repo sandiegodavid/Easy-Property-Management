@@ -371,9 +371,14 @@ def test_separate_admin_recovery_loss_damaged_main_admin_db(tmp_path: Path):
     finally:
         restored_engine.dispose()
 
+    assert client.get("/api/admin/recovery/status").json()["pendingAcceptance"] == {
+        "phase": "switched",
+        "operationId": op_id,
+    }
     accept_resp = client.post("/api/admin/recovery/accept", json={"operation_id": op_id})
     assert accept_resp.status_code == 200
     assert accept_resp.json()["phase"] == "accepted"
+    assert client.get("/api/admin/recovery/status").json()["pendingAcceptance"] is None
 
 
 def test_damaged_admin_recovery_db_and_whole_host_control_loss(tmp_path: Path):

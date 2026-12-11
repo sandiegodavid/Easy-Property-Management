@@ -134,6 +134,38 @@ class InspectionService:
     ) -> None:
         self.unit_of_work = unit_of_work
         self.files = files
+        if files is not None:
+            files.register_archive_handler("condition_observation", self._archive_evidence)
+
+    def _archive_evidence(self, connection, link, correlation):
+        tx = self.unit_of_work.transaction(connection)
+        context = tx.observation_context(link.entity_id)
+        report = tx.report(context["report_id"])
+
+        def reset(tx):
+            self._refresh_acknowledgments(tx, report, correlation, reset=True)
+            self._audit(
+                tx,
+                "condition_observation",
+                link.entity_id,
+                "evidence_archived",
+                {"linkId": link.id},
+                None,
+                correlation,
+            )
+            return tx.report_view(report.id)
+
+        self._command(
+            tx,
+            action="report.patch",
+            target_kind="report",
+            target_id=report.id,
+            request={"archivedEvidenceLinkId": link.id},
+            expected_revision=tx.command_revision("lease", report.lease_id),
+            idempotency_key=str(uuid4()),
+            correlation=correlation,
+            write=reset,
+        )
 
     def recover_command(self, *, operation_id=None, idempotency_key=None):
         from uuid import UUID
@@ -1474,7 +1506,7 @@ class InspectionService:
         removed_areas = prior_areas.keys() - retained_areas
         if tx.observations_have_evidence(removed_items):
             raise InspectionConflictError(
-                "Archive or retain the attached evidence before removing its observation."
+                "Keep observations with attached or archived evidence. Update the observation instead."
             )
         tx.delete_observations(removed_items)
         for item_id in removed_items:

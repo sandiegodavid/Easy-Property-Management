@@ -12,7 +12,7 @@ Incomplete profiles and quotes may be saved, and a paid expense can be recorded 
 
 **Manage official IDs** uses the existing Provider profile command, revision and immutable receipt. Omission preserves IDs, `[]` clears them, effective edits advance the revision once, and no-op edits retain it. Full numbers are hidden by default in the form and detail page; **Show ID number** reveals an explicitly stored number for any Provider ID type. Last-four-only records cannot be unmasked. Directory summaries omit full numbers. General activity redacts the complete ID collection; contextual history, receipts, unfinished forms and backups retain it, including earlier numbers after an edit or removal. Tenant IDs remain masked-only; only the bounded field validation/editor/presentation mechanics are shared.
 
-The current baseline includes non-null `provider_profiles.official_ids_json`, with array/ten-entry checks; retained validation binds typed ID content to command and audit history. Existing stores receive future schema changes through the [brownfield migration policy](../PROJECT_LIFECYCLE.md); demo Providers use fictional license suffixes ending `DEMO`.
+The current baseline includes non-null `provider_profiles.official_ids_json`, with array/ten-entry checks; retained validation binds typed ID content to command and audit history. Schema changes follow the current greenfield scope in the [project lifecycle guide](../PROJECT_LIFECYCLE.md); demo Providers use fictional license suffixes ending `DEMO`.
 
 ## Categories and selection
 

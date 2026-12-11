@@ -138,6 +138,21 @@ def test_batch_paths_never_call_single_fact_or_review_readers(context):
         )
 
 
+def test_blocked_finance_skips_composite_coverage(context):
+    _, portfolio, directories, support, overviews, _, _ = context
+    _, prop = fixtures.owner_property(portfolio)
+    identity = replace(support.runtime(), blocked_read_modules=frozenset({"finance"}))
+    directories.runtime = overviews.runtime = lambda: identity
+    with patch.object(
+        support.unit_of_work.sources.coverage.finance, "fact_relation", side_effect=AssertionError
+    ):
+        for page in (directories.owners(), directories.properties()):
+            assert page["items"][0]["coverage"]["availability"] == "unavailable"
+        sections = overviews.overview("property", prop.id)["sections"]
+        assert sections["coverage"]["availability"] == "unavailable"
+        assert sections["spaces"]["availability"] == "available"
+
+
 def test_coverage_failure_does_not_change_membership_or_other_sections(context):
     _, portfolio, directories, support, overviews, _, _ = context
     _, property_record = fixtures.owner_property(portfolio)

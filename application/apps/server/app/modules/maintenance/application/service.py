@@ -464,17 +464,7 @@ class MaintenanceService:
         def op(tx):
             uuid(idempotency_key, "idempotencyKey")
             fp = fingerprint("appointment", {"issueId": issue_id, "command": command.__dict__})
-            issue = self._require(tx.issue, issue_id, "Issue")
-            context = tx.issue_context(issue["property_id"], issue["space_id"])
-            if (
-                issue["status"] not in {"open", "in_progress"}
-                or not context
-                or context["property"]["status"] != "active"
-                or (context["space"] and context["space"]["status"] != "active")
-            ):
-                raise MaintenanceConflictError(
-                    "Appointment requires an active issue context.", "archived_context"
-                )
+            context = self._appointment_context(tx, issue_id)
             assignment_id, provider_party_id = self._validated_appointment_links(
                 tx, issue_id, command.assignment_id, command.provider_party_id
             )
@@ -706,6 +696,8 @@ class MaintenanceService:
                 command.starts_at_utc,
                 command.ends_at_utc,
             )
+            if changed_times:
+                self._appointment_context(tx, old["issue_id"])
             if (
                 changed_times
                 and maintenance_text(reschedule_reason, "rescheduleReason", 1000) is None
@@ -944,7 +936,7 @@ class MaintenanceService:
             if issue["status"] not in {"open", "in_progress"}:
                 raise MaintenanceConflictError("Quotes require an active issue.", "issue_closed")
             provider = self._active_provider(tx, command.provider_party_id)
-            today = datetime.now(ZoneInfo(issue["reported_timezone"])).date().isoformat()
+            today = self._quote_day(tx, issue)
             if command.received_on > today:
                 raise MaintenanceError("receivedOn cannot be in the future for the property.")
             if command.replaces_quote_id:
@@ -1145,7 +1137,7 @@ class MaintenanceService:
                 raise MaintenanceError("avoidOverrideReason applies only to an avoided provider.")
             if command.quote_id:
                 quote = self._require(tx.quote, command.quote_id, "Quote")
-                today = datetime.now(ZoneInfo(issue["reported_timezone"])).date().isoformat()
+                today = self._quote_day(tx, issue)
                 if (
                     quote["issue_id"] != issue_id
                     or quote["provider_party_id"] != command.provider_party_id
@@ -1499,14 +1491,37 @@ class MaintenanceService:
     def detail(self, issue_id):
         return self.unit_of_work.read(lambda tx: self._detail(tx, issue_id))
 
-    def quote_comparison(self, issue_id):
+    @staticmethod
+    def _quote_day(tx, issue):
+        context = tx.issue_context(issue["property_id"], issue["space_id"])
+        return datetime.now(ZoneInfo(context["property"]["time_zone"])).date().isoformat()
+
+    def _appointment_context(self, tx, issue_id):
+        issue = self._require(tx.issue, issue_id, "Issue")
+        context = tx.issue_context(issue["property_id"], issue["space_id"])
+        if (
+            issue["status"] not in {"open", "in_progress"}
+            or not context
+            or context["property"]["status"] != "active"
+            or (context["space"] and context["space"]["status"] != "active")
+        ):
+            raise MaintenanceConflictError(
+                "Appointment requires an active issue context.", "archived_context"
+            )
+        return context
+
+    def quote_comparison(self, issue_id, limit=50, offset=0):
+        if not 1 <= limit <= 100 or not 0 <= offset <= 2**63 - 1:
+            raise MaintenanceError("Invalid quote page.")
+
         def op(tx):
-            projection = tx.comparison_projection(issue_id)
+            projection = tx.comparison_projection(issue_id, limit, offset)
             if issue_id not in projection:
                 raise MaintenanceNotFoundError("Issue was not found.")
-            assignments = projection[issue_id]["assignments"]
+            flags = projection[issue_id]["assignment_flags"]
             return {
                 "issueId": issue_id,
+                "nextOffset": offset + limit if projection[issue_id]["more"] else None,
                 "quotes": [
                     {
                         **self._provider_state(
@@ -1515,14 +1530,8 @@ class MaintenanceService:
                         "documentCount": projection[issue_id]["quote_document_counts"].get(
                             item["id"], 0
                         ),
-                        "isCurrentAssignment": any(
-                            a["quote_id"] == item["id"] and a["ended_at"] is None
-                            for a in assignments
-                        ),
-                        "isHistoricalAssignment": any(
-                            a["quote_id"] == item["id"] and a["ended_at"] is not None
-                            for a in assignments
-                        ),
+                        "isCurrentAssignment": bool(flags.get(item["id"], (0, 0))[0]),
+                        "isHistoricalAssignment": bool(flags.get(item["id"], (0, 0))[1]),
                     }
                     for item in projection[issue_id]["quotes"]
                 ],

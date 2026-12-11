@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import replace
+from collections import defaultdict, deque
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID, uuid4
@@ -407,6 +407,7 @@ class FinanceService:
                     due_to=due_to,
                     include_voided=include_voided,
                     voided_only=voided_only,
+                    open_as_of=instant.isoformat() if status == "open" else None,
                     cursor=scan_cursor,
                     newest_first=newest_first,
                     limit=page_size + 1,
@@ -543,8 +544,29 @@ class FinanceService:
             row = tx.receipt(receipt_id)
             if not row:
                 raise FinanceNotFoundError("Rent receipt was not found.")
+            allocations = tx.receipt_projection([row.id])[row.id]
+            removed = defaultdict(int)
+            for allocation in allocations:
+                removed[allocation["expectationId"]] += allocation["amountMinor"]
+            periods = tx.expectations_by_ids(removed)
+            projections = tx.expectation_projection(list(periods))
+            balances = {}
+            if periods and not row.voided_at:
+                zone = tx.lease_time_zone(row.lease_id)
+                if zone is None:
+                    raise FinanceConflictError("Receipt lease property is unavailable.")
+                today = self.now().astimezone(ZoneInfo(zone)).date()
+                for key, period in periods.items():
+                    projection = projections[key]
+                    _, _, _, net = _adjusted_rent(period, projection["adjustments"], today)
+                    received = sum(entry["amount_minor"] for entry in projection["timeline"])
+                    balances[key] = max(0, net - received + removed[key])
             return {
-                **self._receipt_view(row, tx.receipt_projection([row.id])[row.id]),
+                **self._receipt_view(row, allocations),
+                "impactRevision": tx.commands.command_revision(
+                    FinanceScope("rent_ledger", row.lease_id)
+                ),
+                "outstandingAfterReversal": balances,
                 **tx.receipt_relationships(row),
             }
 
@@ -681,6 +703,13 @@ class FinanceService:
                 raise FinanceConflictError("Rent expectation is already voided.")
             if tx.allocated_amount(old.id):
                 raise FinanceConflictError("Allocated expectations cannot be voided.")
+            if any(
+                check.expectation_id == old.id
+                for check in tx.prepaid_checks(lease_id=old.lease_id, status="scheduled")
+            ):
+                raise FinanceConflictError(
+                    "Resolve the scheduled prepaid check before voiding this rent period."
+                )
             if tx.expectation_has_active_late_fees(old.id):
                 raise FinanceConflictError(
                     "Cannot void a rent expectation while active late-fee assessments exist.",
@@ -860,6 +889,10 @@ class FinanceService:
                 raise FinanceNotFoundError("Rent adjustment was not found.")
             if old.voided_at:
                 raise FinanceConflictError("Rent adjustment is already voided.")
+            if tx.settlement_owns_ledger_entry("applied_rent_adjustment_id", old.id):
+                raise FinanceConflictError(
+                    "Correct the deposit settlement to reverse this rent adjustment."
+                )
             expectation = tx.expectation(old.expectation_id)
             if not expectation:
                 raise FinanceNotFoundError("Rent expectation was not found.")
@@ -969,120 +1002,45 @@ class FinanceService:
         correlation = str(uuid4())
 
         def operation(tx):
-            zone = tx.lease_time_zone(command.lease_id)
-            if zone is None:
-                raise FinanceNotFoundError("Lease was not found.")
-            today = instant.astimezone(ZoneInfo(zone)).date().isoformat()
-            if command.applied_on > today:
-                raise FinanceValidationError("Applied date cannot be in the future.")
-            sources = [
-                [receipt, unapplied]
-                for receipt, unapplied in tx.unapplied_credit_receipts(command.lease_id)
-                if receipt.received_on <= command.applied_on
-            ]
-            total_available = sum(unapplied for _, unapplied in sources)
-            total_needed = sum(item.amount_minor for item in command.allocations)
-            if total_needed > total_available:
-                raise FinanceConflictError(
-                    "There is not enough unapplied credit received on or before the application date.",
-                    code="insufficient_unapplied_credit",
-                )
-            scheduled_expectation_ids = (
-                {
-                    check.expectation_id
-                    for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
-                }
-                if command.allocations
-                else set()
-            )
-            for allocation in command.allocations:
-                expectation = tx.expectation(allocation.expectation_id)
-                if expectation is None:
-                    raise FinanceNotFoundError("Allocated expectation was not found.")
-                if (
-                    expectation.lease_id != command.lease_id
-                    or expectation.currency_code != "USD"
-                    or expectation.voided_at
-                ):
-                    raise FinanceConflictError("Allocation target is not eligible.")
-                if expectation.id in scheduled_expectation_ids:
-                    raise FinanceConflictError(
-                        "This rent period has a scheduled prepaid check. "
-                        "Deposit, return, or void the prepaid check before applying credit."
-                    )
-                credits_minor, charges_minor = tx.active_adjustment_totals(
-                    expectation.id, through_on=today
-                )
-                net_expected = max(
-                    0, expectation.expected_amount_minor + charges_minor - credits_minor
-                )
-                if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected:
-                    raise FinanceConflictError("Allocation exceeds expected rent.")
-
+            plan, _, total_needed = self._rent_credit_plan(tx, command, instant)
             created_at = _stamp(instant)
             created_allocations = []
-            allocations_by_receipt = tx.receipt_projection([receipt.id for receipt, _ in sources])
-            existing_pairs = {
-                (receipt_id, allocation["expectationId"])
-                for receipt_id, allocations in allocations_by_receipt.items()
-                for allocation in allocations
-            }
-
-            for target in sorted(command.allocations, key=lambda item: item.expectation_id):
-                remaining_for_target = target.amount_minor
-                for source in sources:
-                    if remaining_for_target <= 0:
-                        break
-                    source_receipt, available = source
-                    if (
-                        available <= 0
-                        or (source_receipt.id, target.expectation_id) in existing_pairs
-                    ):
-                        continue
-                    take = min(available, remaining_for_target)
-                    row = {
-                        "id": str(uuid4()),
-                        "receipt_id": source_receipt.id,
-                        "expectation_id": target.expectation_id,
-                        "amount_minor": take,
-                        "applied_on": command.applied_on,
-                        "created_at": created_at,
+            for receipt_id, expectation_id, take in plan:
+                row = {
+                    "id": str(uuid4()),
+                    "receipt_id": receipt_id,
+                    "expectation_id": expectation_id,
+                    "amount_minor": take,
+                    "applied_on": command.applied_on,
+                    "created_at": created_at,
+                }
+                tx.insert_allocation(row)
+                tx.record_change(
+                    entity_type="rent_receipt_allocation",
+                    entity_id=row["id"],
+                    action="created",
+                    before=None,
+                    after={
+                        "id": row["id"],
+                        "receiptId": receipt_id,
+                        "expectationId": expectation_id,
+                        "amountMinor": take,
+                        "appliedOn": command.applied_on,
+                        "createdAt": created_at,
+                    },
+                    reason="Unapplied tenant credit applied to open rent.",
+                    correlation_id=correlation,
+                )
+                created_allocations.append(
+                    {
+                        "id": row["id"],
+                        "receiptId": receipt_id,
+                        "expectationId": expectation_id,
+                        "amountMinor": take,
+                        "appliedOn": command.applied_on,
+                        "createdAt": created_at,
                     }
-                    tx.insert_allocation(row)
-                    tx.record_change(
-                        entity_type="rent_receipt_allocation",
-                        entity_id=row["id"],
-                        action="created",
-                        before=None,
-                        after={
-                            "id": row["id"],
-                            "receiptId": source_receipt.id,
-                            "expectationId": target.expectation_id,
-                            "amountMinor": take,
-                            "appliedOn": command.applied_on,
-                            "createdAt": created_at,
-                        },
-                        reason="Unapplied tenant credit applied to open rent.",
-                        correlation_id=correlation,
-                    )
-                    created_allocations.append(
-                        {
-                            "id": row["id"],
-                            "receiptId": source_receipt.id,
-                            "expectationId": target.expectation_id,
-                            "amountMinor": take,
-                            "appliedOn": command.applied_on,
-                            "createdAt": created_at,
-                        }
-                    )
-                    existing_pairs.add((source_receipt.id, target.expectation_id))
-                    source[1] -= take
-                    remaining_for_target -= take
-                if remaining_for_target > 0:
-                    raise FinanceConflictError(
-                        "Available unapplied credit belongs to a receipt already allocated to this rent period.",
-                        code="credit_receipt_already_allocated",
-                    )
+                )
 
             remaining_total = sum(
                 unapplied for _, unapplied in tx.unapplied_credit_receipts(command.lease_id)
@@ -1124,6 +1082,8 @@ class FinanceService:
         def write(tx):
             scope = FinanceScope("rent_ledger", lease_id)
             prior = tx.commands.command_operation(idempotency_key)
+            if prior is None and tx.lease_status(lease_id) is None:
+                raise FinanceNotFoundError("Lease was not found.")
             expected_revision = (
                 prior["expected_revision"] if prior else tx.commands.command_revision(scope)
             )
@@ -1206,6 +1166,87 @@ class FinanceService:
             return outcome("synchronized", created, created_coverage)
 
         return self.unit_of_work.write(write)
+
+    def preview_rent_credit(self, command: ApplyCreditCommand):
+        instant = self.now()
+
+        def read(tx):
+            plan, sources, total = self._rent_credit_plan(tx, command, instant)
+            received_dates = {receipt.id: receipt.received_on for receipt, _ in sources}
+            return {
+                "appliedAmountMinor": total,
+                "allocations": [
+                    {
+                        "receiptId": receipt_id,
+                        "expectationId": expectation_id,
+                        "amountMinor": amount,
+                        "receivedOn": received_dates[receipt_id],
+                    }
+                    for receipt_id, expectation_id, amount in plan
+                ],
+            }
+
+        return self.unit_of_work.read(read)
+
+    @staticmethod
+    def _rent_credit_plan(tx, command, instant):
+        zone = tx.lease_time_zone(command.lease_id)
+        if zone is None:
+            raise FinanceNotFoundError("Lease was not found.")
+        today = instant.astimezone(ZoneInfo(zone)).date().isoformat()
+        if command.applied_on > today:
+            raise FinanceValidationError("Applied date cannot be in the future.")
+        sources = [
+            [receipt, unapplied]
+            for receipt, unapplied in tx.unapplied_credit_receipts(command.lease_id)
+            if receipt.received_on <= command.applied_on
+        ]
+        total_available = sum(unapplied for _, unapplied in sources)
+        total_needed = sum(item.amount_minor for item in command.allocations)
+        if total_needed > total_available:
+            raise FinanceConflictError(
+                "There is not enough unapplied credit received on or before the application date.",
+                code="insufficient_unapplied_credit",
+            )
+        scheduled_expectation_ids = (
+            {
+                check.expectation_id
+                for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
+            }
+            if command.allocations
+            else set()
+        )
+        for allocation in command.allocations:
+            expectation = tx.expectation(allocation.expectation_id)
+            if expectation is None:
+                raise FinanceNotFoundError("Allocated expectation was not found.")
+            if (
+                expectation.lease_id != command.lease_id
+                or expectation.currency_code != "USD"
+                or expectation.voided_at
+            ):
+                raise FinanceConflictError("Allocation target is not eligible.")
+            if expectation.id in scheduled_expectation_ids:
+                raise FinanceConflictError(
+                    "This rent period has a scheduled prepaid check. "
+                    "Deposit, return, or void the prepaid check before applying credit."
+                )
+            credits_minor, charges_minor = tx.active_adjustment_totals(
+                expectation.id, through_on=today
+            )
+            net_expected = max(0, expectation.expected_amount_minor + charges_minor - credits_minor)
+            if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected:
+                raise FinanceConflictError("Allocation exceeds expected rent.")
+
+        allocations_by_receipt = tx.receipt_projection([receipt.id for receipt, _ in sources])
+        existing_pairs = {
+            (receipt_id, allocation["expectationId"])
+            for receipt_id, allocations in allocations_by_receipt.items()
+            for allocation in allocations
+        }
+
+        plan = _plan_credit_allocations(sources, command.allocations, existing_pairs)
+        return plan, sources, total_needed
 
     def rent_credit_summary(self, lease_id, *, source_offset=0):
         def read(tx):
@@ -1331,18 +1372,9 @@ class FinanceService:
         }
         adjustments = projection.get("adjustments", [])
         today = (instant or self.now()).astimezone(ZoneInfo(context.time_zone)).date()
-        active_adjustments = [
-            adj
-            for adj in adjustments
-            if adj.voided_at is None and adj.effective_on <= today.isoformat()
-        ]
-        credits_minor = sum(
-            adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "credit"
+        active_adjustments, credits_minor, charges_minor, net_expected = _adjusted_rent(
+            item, adjustments, today
         )
-        charges_minor = sum(
-            adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "charge"
-        )
-        net_expected = max(0, item.expected_amount_minor + charges_minor - credits_minor)
         charge_breakdown = loads(item.charge_breakdown_json) if item.charge_breakdown_json else []
         if item.voided_at:
             return {
@@ -1435,6 +1467,22 @@ class FinanceService:
         return (instant or self.now()).astimezone(ZoneInfo(zone)).date()
 
 
+def _adjusted_rent(item, adjustments, today):
+    active_adjustments = [
+        adj
+        for adj in adjustments
+        if adj.voided_at is None and adj.effective_on <= today.isoformat()
+    ]
+    credits_minor = sum(
+        adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "credit"
+    )
+    charges_minor = sum(
+        adj.amount_minor for adj in active_adjustments if adj.adjustment_kind == "charge"
+    )
+    net_expected = max(0, item.expected_amount_minor + charges_minor - credits_minor)
+    return active_adjustments, credits_minor, charges_minor, net_expected
+
+
 def _ensure_term_command(tx, snapshot, today, tracking_start):
     start = date.fromisoformat(snapshot.effective_on)
     base = max(today, start)
@@ -1442,7 +1490,14 @@ def _ensure_term_command(tx, snapshot, today, tracking_start):
     for _ in range(24 if snapshot.ends_on else 3):
         month = _add_month(month)
     through = month - timedelta(days=1)
-    boundary = _rent_boundary(snapshot)
+    stop, reason = tx.retained_rent_stop(snapshot.lease_id, snapshot.id)
+    authoritative = _rent_boundary(snapshot)
+    override = (
+        stop
+        if stop is not None and (authoritative is None or stop < authoritative.isoformat())
+        else None
+    )
+    boundary = _rent_boundary(snapshot, override)
     if boundary is not None:
         through = min(through, boundary)
     if through < start:
@@ -1463,6 +1518,9 @@ def _ensure_term_command(tx, snapshot, today, tracking_start):
         lease_term_id=snapshot.id,
         through_on=through.isoformat(),
         schedule_anchor_on=anchor.isoformat() if anchor else None,
+        responsibility_ends_on_override=override,
+        override_confirmed=override is not None,
+        override_reason=reason if override is not None else None,
     )
 
 
@@ -1486,20 +1544,7 @@ def _schedule_changes(tx, lease_id, command, instant):
             stored_anchor=stored_anchor,
         )
 
-    if existing:
-        stored_anchor = existing[0].schedule_anchor_on
-        if command.schedule_anchor_on is not None and command.schedule_anchor_on != stored_anchor:
-            raise blocker(
-                "rent_schedule_anchor_changed",
-                "Use the confirmed billing cycle start or clear the new date to use the existing one.",
-                affected=[_affected_charge(item) for item in existing],
-                stored_anchor=stored_anchor,
-            )
-        effective = replace(command, schedule_anchor_on=stored_anchor)
-    elif command.schedule_anchor_on is None:
-        raise FinanceError("A schedule anchor is required for the first synchronization.")
-    else:
-        effective = command
+    effective = _effective_schedule_command(existing, command, blocker)
     extensions = tx.rent_coverage_extensions(snapshot.id)
 
     def overlapping(start, end):
@@ -1512,134 +1557,19 @@ def _schedule_changes(tx, lease_id, command, instant):
             if row["periodStartsOn"] <= end and row["periodEndsOn"] >= start
         ]
 
-    boundary = _rent_boundary(snapshot, effective.responsibility_ends_on_override)
-    if boundary is not None:
-        affected = [
-            row
-            for row in overlapping(boundary.isoformat(), effective.through_on)
-            if row["lifecycleStatus"] == "active" and row["periodEndsOn"] > boundary.isoformat()
-        ]
-        if affected:
-            raise blocker(
-                "rent_schedule_boundary_conflict",
-                "Recorded rent extends beyond the proposed rent end date. Review the affected charges, payments and checks before synchronizing.",
-                affected=affected,
-            )
+    _check_schedule_boundary(snapshot, effective, overlapping, blocker)
     try:
         rows = _schedule(snapshot, effective, instant)
     except _ScheduleBlocker as error:
         start, end = error.proposed["periodStartsOn"], error.proposed["periodEndsOn"]
         error.affected = overlapping(start, end)
         raise
-    if effective.tracking_starts_on is not None:
-        if not any(row.period_starts_on == effective.tracking_starts_on for row in rows):
-            raise FinanceError(
-                "Choose the first day of a complete period in the preview range to start tracking rent."
-            )
-        rows = [row for row in rows if row.period_starts_on >= effective.tracking_starts_on]
-    elif existing:
-        first_tracked_on = min(row.period_starts_on for row in existing)
-        rows = [row for row in rows if row.period_starts_on >= first_tracked_on]
+    rows = _tracked_periods(rows, effective, existing)
     new = []
     coverage = []
+    plan = _SchedulePlan(existing, extensions, new, coverage)
     for row in rows:
-        same = [
-            item
-            for item in existing
-            if (item.occurrence_starts_on, item.occurrence_ends_on)
-            == (row.occurrence_starts_on, row.occurrence_ends_on)
-            or item.occurrence_starts_on is None
-            and item.period_starts_on == row.period_starts_on
-        ]
-        if not same:
-            affected = overlapping(row.period_starts_on, row.period_ends_on)
-            if any(item["kind"] == "charge" for item in affected):
-                raise blocker(
-                    "rent_schedule_overlap",
-                    "Review the recorded rent that overlaps the proposed billing period.",
-                    affected=affected,
-                    proposed=_proposed_period(row),
-                )
-            new.append(row)
-            continue
-        retained = [
-            item
-            for item in extensions
-            if (item["occurrence_starts_on"], item["occurrence_ends_on"])
-            == (row.occurrence_starts_on, row.occurrence_ends_on)
-        ]
-        prior = min(same, key=lambda item: item.period_starts_on)
-        if (
-            _immutable_expectation(prior) == _immutable_expectation(row)
-            and len(same) == 1
-            and not retained
-        ):
-            continue
-        pieces = sorted(
-            [(item.period_starts_on, item.period_ends_on) for item in same]
-            + [(item["period_starts_on"], item["period_ends_on"]) for item in retained]
-        )
-        next_day = date.fromisoformat(row.period_starts_on)
-
-        def period_blocker(code, message, *, starts_on=None):
-            return blocker(
-                code,
-                message,
-                affected=[_affected_charge(item) for item in same]
-                + [_affected_coverage(item) for item in retained],
-                proposed=_proposed_period(row, starts_on=starts_on),
-            )
-
-        if any(item.voided_at for item in same) or any(item["voided_at"] for item in retained):
-            raise period_blocker(
-                "rent_schedule_voided_charge",
-                "Review voided charges before extending this billing period.",
-            )
-        for start, end in pieces:
-            if date.fromisoformat(start) != next_day or end > row.period_ends_on:
-                raise period_blocker(
-                    "rent_schedule_coverage_conflict",
-                    "Review the recorded charges and coverage before changing this billing period.",
-                )
-            next_day = date.fromisoformat(end) + timedelta(days=1)
-        amount = row.expected_amount_minor - sum(item.expected_amount_minor for item in same)
-        if next_day.isoformat() > row.period_ends_on:
-            if amount:
-                raise period_blocker(
-                    "rent_schedule_amount_conflict",
-                    "Recorded charges differ from the proposed billing period. Review the affected rent before synchronizing.",
-                )
-            continue
-        if amount < 0:
-            raise period_blocker(
-                "rent_schedule_amount_conflict",
-                "Recorded charges exceed the proposed rent. Review the affected rent before synchronizing.",
-            )
-        if amount == 0:
-            coverage.append(
-                {
-                    "id": str(uuid4()),
-                    "expectation_id": max(same, key=lambda item: item.period_ends_on).id,
-                    "period_starts_on": next_day.isoformat(),
-                    "period_ends_on": row.period_ends_on,
-                    "created_at": _stamp(instant),
-                }
-            )
-            continue
-        if next_day.isoformat() == row.period_ends_on:
-            raise period_blocker(
-                "rent_schedule_single_day",
-                "This extension would create a one-day charge. Review the recorded rent and the end date before synchronizing.",
-                starts_on=next_day.isoformat(),
-            )
-        new.append(
-            _boundary_extension_piece(
-                prior,
-                row,
-                starts_on=next_day,
-                already_posted=row.expected_amount_minor - amount,
-            )
-        )
+        _append_scheduled_period(plan, row, overlapping, blocker, instant)
     if len(new) + len(coverage) > 240:
         raise FinanceError(
             "Synchronization may create at most 240 rent periods and coverage extensions."
@@ -1894,7 +1824,9 @@ def _expectation(s, start, end, due, c, prorated, now, boundary, occurrence_star
     )
 
 
-def _boundary_extension_piece(prior, scheduled, *, starts_on=None, already_posted=None):
+def _boundary_extension_piece(
+    prior, scheduled, *, starts_on=None, already_posted=None, posted_pieces=None
+):
     start = starts_on or date.fromisoformat(prior.period_ends_on) + timedelta(days=1)
     end = date.fromisoformat(scheduled.period_ends_on)
     denominator = (
@@ -1907,8 +1839,33 @@ def _boundary_extension_piece(prior, scheduled, *, starts_on=None, already_poste
     amount = scheduled.expected_amount_minor - (
         prior.expected_amount_minor if already_posted is None else already_posted
     )
+    breakdown = None
+    recurring = 0
+    if scheduled.charge_breakdown_json:
+        lines = loads(scheduled.charge_breakdown_json)
+        all_posted = [
+            loads(row.charge_breakdown_json)
+            if row.charge_breakdown_json
+            else [{"billedAmountMinor": row.expected_amount_minor}]
+            for row in (posted_pieces or [prior])
+        ]
+        for index, line in enumerate(lines):
+            line["billedAmountMinor"] -= sum(
+                piece[index]["billedAmountMinor"] for piece in all_posted if index < len(piece)
+            )
+        if (
+            any(line["billedAmountMinor"] < 0 for line in lines)
+            or sum(line["billedAmountMinor"] for line in lines) != amount
+        ):
+            raise FinanceConflictError(
+                "Recorded rent components differ from the proposed extension."
+            )
+        recurring = sum(line["billedAmountMinor"] for line in lines[1:])
+        breakdown = canonical_json(lines)
     return replace(
         scheduled,
+        charge_breakdown_json=breakdown,
+        recurring_charges_minor=recurring,
         id=str(uuid4()),
         period_starts_on=start.isoformat(),
         due_on=start.isoformat(),
@@ -2033,3 +1990,216 @@ def _cursor_key(cursor, kind, newest_first):
 def _validate_page_size(page_size):
     if type(page_size) is not int or not 1 <= page_size <= 500:
         raise FinanceError("Page size must be between 1 and 500.")
+
+
+def _plan_credit_allocations(sources, targets, existing_pairs):
+    """Find a complete flow before writing, including reassignment of earlier choices."""
+    source_node, sink_node = object(), object()
+    residual = defaultdict(dict)
+    pairs = []
+
+    def connect(start, end, capacity):
+        residual[start][end] = capacity
+        residual[end][start] = 0
+
+    for receipt, available in sources:
+        connect(source_node, ("receipt", receipt.id), available)
+    for target in sorted(targets, key=lambda item: item.expectation_id):
+        target_node = ("expectation", target.expectation_id)
+        connect(target_node, sink_node, target.amount_minor)
+        for receipt, available in sources:
+            if (receipt.id, target.expectation_id) not in existing_pairs:
+                receipt_node = ("receipt", receipt.id)
+                connect(receipt_node, target_node, min(available, target.amount_minor))
+                pairs.append((receipt_node, target_node))
+
+    remaining = sum(target.amount_minor for target in targets)
+    while remaining:
+        parents = {source_node: None}
+        pending = deque([source_node])
+        while pending and sink_node not in parents:
+            node = pending.popleft()
+            for neighbor, capacity in residual[node].items():
+                if capacity and neighbor not in parents:
+                    parents[neighbor] = node
+                    pending.append(neighbor)
+        if sink_node not in parents:
+            raise FinanceConflictError(
+                "Available unapplied credit belongs to a receipt already allocated to this rent period.",
+                code="credit_receipt_already_allocated",
+            )
+        path = []
+        node = sink_node
+        while node is not source_node:
+            parent = parents[node]
+            path.append((parent, node))
+            node = parent
+        amount = min(residual[parent][node] for parent, node in path)
+        for parent, node in path:
+            residual[parent][node] -= amount
+            residual[node][parent] += amount
+        remaining -= amount
+
+    return [
+        (receipt[1], target[1], residual[target][receipt])
+        for receipt, target in pairs
+        if residual[target][receipt]
+    ]
+
+
+@dataclass
+class _SchedulePlan:
+    existing: list
+    extensions: list
+    new: list
+    coverage: list
+
+
+def _append_scheduled_period(plan, row, overlapping, blocker, instant):
+    existing, extensions = plan.existing, plan.extensions
+    new, coverage = plan.new, plan.coverage
+    same = [
+        item
+        for item in existing
+        if (item.occurrence_starts_on, item.occurrence_ends_on)
+        == (row.occurrence_starts_on, row.occurrence_ends_on)
+        or item.occurrence_starts_on is None
+        and item.period_starts_on == row.period_starts_on
+    ]
+    if not same:
+        affected = overlapping(row.period_starts_on, row.period_ends_on)
+        if any(item["kind"] == "charge" for item in affected):
+            raise blocker(
+                "rent_schedule_overlap",
+                "Review the recorded rent that overlaps the proposed billing period.",
+                affected=affected,
+                proposed=_proposed_period(row),
+            )
+        new.append(row)
+        return
+    retained = [
+        item
+        for item in extensions
+        if (item["occurrence_starts_on"], item["occurrence_ends_on"])
+        == (row.occurrence_starts_on, row.occurrence_ends_on)
+    ]
+    prior = min(same, key=lambda item: item.period_starts_on)
+    if (
+        _immutable_expectation(prior) == _immutable_expectation(row)
+        and len(same) == 1
+        and not retained
+    ):
+        return
+    pieces = sorted(
+        [(item.period_starts_on, item.period_ends_on) for item in same]
+        + [(item["period_starts_on"], item["period_ends_on"]) for item in retained]
+    )
+    next_day = date.fromisoformat(row.period_starts_on)
+
+    def period_blocker(code, message, *, starts_on=None):
+        return blocker(
+            code,
+            message,
+            affected=[_affected_charge(item) for item in same]
+            + [_affected_coverage(item) for item in retained],
+            proposed=_proposed_period(row, starts_on=starts_on),
+        )
+
+    if any(item.voided_at for item in same) or any(item["voided_at"] for item in retained):
+        raise period_blocker(
+            "rent_schedule_voided_charge",
+            "Review voided charges before extending this billing period.",
+        )
+    for start, end in pieces:
+        if date.fromisoformat(start) != next_day or end > row.period_ends_on:
+            raise period_blocker(
+                "rent_schedule_coverage_conflict",
+                "Review the recorded charges and coverage before changing this billing period.",
+            )
+        next_day = date.fromisoformat(end) + timedelta(days=1)
+    amount = row.expected_amount_minor - sum(item.expected_amount_minor for item in same)
+    if next_day.isoformat() > row.period_ends_on:
+        if amount:
+            raise period_blocker(
+                "rent_schedule_amount_conflict",
+                "Recorded charges differ from the proposed billing period. Review the affected rent before synchronizing.",
+            )
+        return
+    if amount < 0:
+        raise period_blocker(
+            "rent_schedule_amount_conflict",
+            "Recorded charges exceed the proposed rent. Review the affected rent before synchronizing.",
+        )
+    if amount == 0:
+        coverage.append(
+            {
+                "id": str(uuid4()),
+                "expectation_id": max(same, key=lambda item: item.period_ends_on).id,
+                "period_starts_on": next_day.isoformat(),
+                "period_ends_on": row.period_ends_on,
+                "created_at": _stamp(instant),
+            }
+        )
+        return
+    if next_day.isoformat() == row.period_ends_on:
+        raise period_blocker(
+            "rent_schedule_single_day",
+            "This extension would create a one-day charge. Review the recorded rent and the end date before synchronizing.",
+            starts_on=next_day.isoformat(),
+        )
+    new.append(
+        _boundary_extension_piece(
+            prior,
+            row,
+            starts_on=next_day,
+            already_posted=row.expected_amount_minor - amount,
+            posted_pieces=same,
+        )
+    )
+
+
+def _effective_schedule_command(existing, command, blocker):
+    if existing:
+        stored_anchor = existing[0].schedule_anchor_on
+        if command.schedule_anchor_on is not None and command.schedule_anchor_on != stored_anchor:
+            raise blocker(
+                "rent_schedule_anchor_changed",
+                "Use the confirmed billing cycle start or clear the new date to use the existing one.",
+                affected=[_affected_charge(item) for item in existing],
+                stored_anchor=stored_anchor,
+            )
+        effective = replace(command, schedule_anchor_on=stored_anchor)
+    elif command.schedule_anchor_on is None:
+        raise FinanceError("A schedule anchor is required for the first synchronization.")
+    else:
+        effective = command
+    return effective
+
+
+def _check_schedule_boundary(snapshot, effective, overlapping, blocker):
+    boundary = _rent_boundary(snapshot, effective.responsibility_ends_on_override)
+    if boundary is not None:
+        affected = [
+            row
+            for row in overlapping(boundary.isoformat(), effective.through_on)
+            if row["lifecycleStatus"] == "active" and row["periodEndsOn"] > boundary.isoformat()
+        ]
+        if affected:
+            raise blocker(
+                "rent_schedule_boundary_conflict",
+                "Recorded rent extends beyond the proposed rent end date. Review the affected charges, payments and checks before synchronizing.",
+                affected=affected,
+            )
+
+
+def _tracked_periods(rows, effective, existing):
+    if effective.tracking_starts_on is not None:
+        if not any(row.period_starts_on == effective.tracking_starts_on for row in rows):
+            raise FinanceError(
+                "Choose the first day of a complete period in the preview range to start tracking rent."
+            )
+        rows = [row for row in rows if row.period_starts_on >= effective.tracking_starts_on]
+    elif existing:
+        first_tracked_on = min(row.period_starts_on for row in existing)
+        rows = [row for row in rows if row.period_starts_on >= first_tracked_on]
+    return rows

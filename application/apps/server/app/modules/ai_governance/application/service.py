@@ -387,7 +387,7 @@ class AiGenerationCoordinator:
             result = provider.generate(
                 governed,
                 reservation["model_identifier"],
-                reservation["max_completion_tokens"],
+                min(started, reservation["max_completion_tokens"]),
                 reservation["timeout_seconds"],
             )
         except AiProviderError as error:
@@ -602,7 +602,7 @@ class AiGenerationCoordinator:
         _record_audit(
             tx, "ai_run", run_id, "started", row, after, row["correlation_id"], "local_operator"
         )
-        return True
+        return limits["max_completion_tokens"]
 
     def _succeed(
         self,

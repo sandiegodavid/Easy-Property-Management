@@ -532,6 +532,33 @@ class BackupStateStore:
         next_attempt = (now or datetime.now(UTC)) if enabled else None
         self.save(replace(state, automatic_enabled=enabled, next_automatic_backup_at=next_attempt))
 
+    def verified_archive(self, reference: str, workspace_id: str) -> Path | None:
+        """Resolve a still-retained, unchanged backup verified for this workspace."""
+        records = [
+            record
+            for record in self.load().retention_inventory
+            if reference in (record.archive_name, str(record.destination / record.archive_name))
+        ]
+        if len(records) != 1:
+            return None
+        record = records[0]
+        try:
+            path = record.archive_path_in(record.destination)
+            if path is None or path != record.destination / record.archive_name:
+                return None
+            if not path.is_file() or path.stat().st_size != record.bytes:
+                return None
+            header, _, _, _ = _read_archive_layout(path)
+            if (
+                header["sourceWorkspaceId"] == workspace_id
+                and header["packageType"] == "backup"
+                and _digest(path) == record.archive_sha256
+            ):
+                return path
+        except ArchiveError, OSError, ValueError:
+            pass
+        return None
+
     def apply_retention(
         self,
         workspace_id: str,

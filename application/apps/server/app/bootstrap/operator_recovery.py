@@ -2,8 +2,9 @@
 
 import json
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Mapping, Callable
 
+from app.modules.communications.application.service import MAX_CHILDREN
 from app.modules.communications.application.ports import CommunicationContextOperations
 from app.modules.communications.application.receipt_ports import CommunicationReceiptReader
 from app.modules.maintenance.application.receipt_ports import IssueCommandReceiptReader
@@ -41,6 +42,7 @@ class RecoverySourcePorts:
     portfolio: PortfolioContextReader
     parties: PartyTransactionOperations
     contexts: CommunicationContextOperations
+    blocked_reads: Callable[[], frozenset[str]] = frozenset
 
 
 class OperatorRecoveryReferences:
@@ -62,12 +64,15 @@ class OperatorRecoveryReferences:
         self.tasks = tasks
         self.coverage = SQLiteCoverageRecoveryReader(compose_coverage_sources())
         self.commands = commands or {}
+        self.blocked_reads = sources.blocked_reads
         if commands is not None and set(commands) != set(COMMAND_SCHEMAS):
             raise ValueError("Recovery schemas and source bindings must match exactly.")
 
     def validate(self, connection, value):
         payload = json.loads(value["payload_json"])
         if value["form_key"] == "coverage.review":
+            if payload.get("area") in {"rent", "deposit"} and "finance" in self.blocked_reads():
+                return "source_unavailable"
             return self.coverage.validate(connection, payload)
         if value["form_key"] in self.commands:
             state = self._command_state(connection, value, payload)
@@ -247,18 +252,21 @@ class OperatorRecoveryReferences:
                     if observation is None or observation["status"] != "finalized":
                         return "source_unavailable"
                 else:
-                    self.contexts.validate_link(
-                        connection, payload["relatedEntityType"], payload["relatedEntityId"]
+                    self.contexts.link_zones(
+                        connection, [(payload["relatedEntityType"], payload["relatedEntityId"])]
                     )
-            for participant in payload.get("participants") or ():
-                if participant.get("partyId"):
-                    self.contexts.participant_snapshot(
-                        connection,
-                        participant["partyId"],
-                        participant.get("partyContactMethodId"),
-                    )
-            for link in payload.get("links", ()):
-                self.contexts.validate_link(connection, link["entityType"], link["entityId"])
+            participants = [
+                (p["partyId"], p.get("partyContactMethodId"))
+                for p in payload.get("participants") or ()
+                if p.get("partyId")
+            ]
+            links = [(link["entityType"], link["entityId"]) for link in payload.get("links") or ()]
+            if len(participants) > MAX_CHILDREN or len(links) > MAX_CHILDREN:
+                return "source_unavailable"
+            if participants:
+                self.contexts.participant_snapshots(connection, participants)
+            if links:
+                self.contexts.link_zones(connection, links)
         except ValueError, KeyError:
             return "source_unavailable"
         return "available"

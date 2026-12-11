@@ -86,6 +86,79 @@ class FileStoreTests(unittest.TestCase):
         )
         self.assertNotIn("storageLocator", self.audit.history("file", item.id)[0].after_snapshot)
         self.assertEqual(len(self.audit.history("file_link")), 1)
+        from app.modules.files.api.router import build_router
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient as Browser
+        from fastapi.responses import FileResponse
+
+        app = FastAPI()
+        app.include_router(build_router(self.files, types.SimpleNamespace(ready=True, error=None)))
+        send_file = FileResponse.__call__
+        snapshots = []
+        managed = self.files.content_path(item)
+
+        async def replace_before_send(response, scope, receive, send):
+            snapshots.append(Path(response.path))
+            managed.write_bytes(b"other")
+            await send_file(response, scope, receive, send)
+
+        with patch.object(FileResponse, "__call__", replace_before_send), Browser(app) as client:
+            self.assertEqual(client.get(f"/api/files/{item.id}/content").content, b"receipt bytes")
+        self.assertFalse(snapshots[0].exists())
+        self.assertEqual(managed.read_bytes(), b"other")
+
+    def test_upload_and_admission_reserve_digest_before_writer(self):
+        from threading import Event
+
+        service = FileService(
+            self.service,
+            self.files.content_store,
+            self.files.unit_of_work,
+            link_validators=(_ExpenseLinkValidator(), IntakeSourceFileLinkValidator()),
+        )
+        intake = self.intake_service(service)
+        command = IntakeAdmissionCommand(
+            EvidenceEnvelope(
+                "operator_note", "internal", "Same content.", "2026-01-01T12:00:00+00:00"
+            ),
+            "manual",
+            str(uuid4()),
+            attachments=(AttachmentInput(self.source, "same.pdf", "application/pdf"),),
+        )
+        published, waiting, release = Event(), Event(), Event()
+        store = service.content_store.store
+
+        def pause(source):
+            if published.is_set():
+                waiting.set()
+                return store(source)
+            lease = store(source)
+            published.set()
+            assert release.wait(5)
+            return lease
+
+        with (
+            patch.object(service.content_store, "store", side_effect=pause),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            upload = pool.submit(
+                service.upload,
+                self.source,
+                "receipt.pdf",
+                "application/pdf",
+                entity_type="expense",
+                entity_id="expense-1",
+                purpose="receipt",
+                idempotency_key=str(uuid4()),
+            )
+            self.assertTrue(published.wait(5))
+            admission = pool.submit(intake.admit, command)
+            self.assertTrue(waiting.wait(5))
+            release.set()
+            upload.result(timeout=4)
+            result = admission.result(timeout=4)
+        self.assertEqual(intake.admit(command), result)
+        self.assertEqual(len(service.unit_of_work.files_for_verification()), 2)
 
     def test_s3_storage_preserves_logical_file_identity_and_verifies_download(self) -> None:
         client = _FakeS3Client()
@@ -232,6 +305,31 @@ class FileStoreTests(unittest.TestCase):
         link_event = self.audit.history("file_link")[0]
         self.assertEqual(file_event.correlation_id, link_event.correlation_id)
 
+    def test_only_clean_full_scan_resolves_cleanup(self):
+        item = self.files.add(
+            self.source,
+            "receipt.pdf",
+            "application/pdf",
+            entity_type="expense",
+            entity_id="expense-1",
+            purpose="receipt",
+        )
+        managed = self.files.content_path(item)
+        managed.unlink()
+        self.files.unit_of_work.record_cleanup_incomplete("pending", "local", str(uuid4()))
+        verifier = FileStorageVerificationService(
+            self.files.unit_of_work, self.files.content_stores
+        )
+        with self.assertRaises(FileError):
+            verifier.verify(continuation="")
+        result = verifier.verify()
+        self.assertEqual(result["cleanupAttention"]["outstanding"], 1)
+        self.assertFalse(result["complete"])
+        managed.write_bytes(self.source.read_bytes())
+        result = verifier.verify()
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["cleanupAttention"]["outstanding"], 0)
+
     def test_full_verification_does_not_clear_cleanup_attention_for_quarantined_content(
         self,
     ) -> None:
@@ -278,13 +376,23 @@ class FileStoreTests(unittest.TestCase):
         item = intake_files.get(file_id)
         self.assertIsNotNone(item)
         managed = intake_files.content_path(item)
-        managed.unlink()
         verification = FileStorageVerificationService(
             intake_files.unit_of_work,
             intake_files.content_stores,
             SQLiteIntakeIntegrityConsequences(AuditRecorder(self.audit), SQLiteFileLinkReader()),
         )
 
+        import errno
+
+        with (
+            patch("os.open", side_effect=OSError(errno.EMFILE, "busy")),
+            self.assertRaises(FileError) as caught,
+        ):
+            verification.verify(file_id)
+        self.assertEqual(caught.exception.code, "file_provider_unavailable")
+        self.assertEqual(intake_files.get(file_id).storage_state, "available")
+        self.assertEqual(intake.get(admitted["sourceId"])["technicalStatus"], "ready")
+        managed.unlink()
         verification.verify(file_id)
         failed = intake.get(admitted["sourceId"])
         self.assertEqual("failed", failed["technicalStatus"])

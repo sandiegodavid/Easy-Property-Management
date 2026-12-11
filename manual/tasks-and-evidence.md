@@ -38,10 +38,10 @@ The saved reminder confirmation and Task reminder details use the related proper
 ## Record a conversation
 
 1. Open **Conversations** (`/conversations`) or the related record's conversation link.
-2. Choose the channel, add participants by name, and enter a subject and notes. Add any relevant records under **Related records**. The app records the time automatically and uses the linked property's time zone.
+2. Choose the channel, add up to 50 participants by name, and enter a subject and notes. You can link up to 50 records. Add any relevant records under **Related records**. The app records the time automatically and uses the linked property's time zone.
 3. Choose **Record immediately** to save a completed interaction. Add a follow-up Task in the same form if one is needed, or create it from the saved conversation.
 4. Choose **Save as draft** to finish later. Filter the directory to **Drafts** to edit, record, or discard a saved draft. You can add a follow-up when recording. A newly created contact profile is saved independently of the draft.
-5. Choose **Correct record** and explain what changed. The corrected entry keeps the original recording time. Open follow-ups from older versions are visible on the current conversation, and you can find the originals under **Correction history**.
+5. Choose **Correct record** and explain what changed. The corrected entry keeps the original recording time. Open follow-ups from earlier versions count toward the current conversation and appear in task status filters. Use **Next follow-ups** to see more than 50. Each task stays linked to its original conversation. Find previous versions under **Correction history**.
 
 This is a manual ledger. Recording an email, call or message does not send it, fetch a mailbox or confirm delivery.
 

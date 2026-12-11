@@ -63,7 +63,7 @@ Fixture version rows are not proof of matching.
 | Missing/incomplete owning resources | Fail `schema_resources_unavailable` before file/engine/transaction creation; never fall back to business, old inline DDL, a cache or another store. |
 | New private destination | Validate protected canonical path/ownership, exclusively reserve a fresh file and run the complete owning baseline with foreign keys/constraints. Validate exact store/revision/structure before reporting schema-ready. No automatic identity or access grant. |
 | Already matching store | Validate exact owning store, revision and resource-derived structure read-only; return already initialized without baseline replay, revision stamping or business-row changes. Validate deployment identity separately through the owning application initializer. |
-| Wrong store, revision or structure | Fail closed and leave bytes intact. Do not relabel or reset. Existing stores require their owning, explicitly invoked migration path; initialization is not a substitute for migration. A version row alone is insufficient. |
+| Wrong store, revision or structure | Fail closed, leave bytes intact, no upgrade/migration/relabel/reset; greenfield initialization is not deployed-data migration. A version row alone is insufficient. |
 | Interrupted initialization / empty or partial file | Never automatically adopt, stamp or overwrite. Fail closed and retain evidence; explicit owner-reviewed cleanup may prepare a genuinely new destination for a new initialization attempt. |
 | Baseline or commit failure | Do not report ready. Roll back owning transactional work; preserve the failed reservation/partial state for explicit inspection if cleanup cannot be proven. No automatic retry against a partial file or another store. |
 | Caller-owned connection | Use only the explicitly owned store/transaction, do not commit/close another owner's connection; reject cross-store attachments. Actual rollback/constraint proofs belong to the owning runner. |
@@ -143,10 +143,8 @@ Shipping declared unavailable resource sets does not establish readiness or qual
 
 Shared discovery, transaction, file-safety and packaging rules above apply to every
 set. Each set owns its INI, environment and revisions; no default database URL is
-supplied. Revision IDs are limited to 32 characters. New stores initialize from their
-current baseline; changes to supported stores use forward revisions and the upgrade
-gates in the [project lifecycle policy](../PROJECT_LIFECYCLE.md). Do not add downgrade
-paths unless an owning design establishes and validates one.
+supplied. Revision IDs are limited to 32 characters. Keep one current greenfield
+baseline per implemented store, without compatibility revisions or downgrade paths.
 
 ### Main Admin
 

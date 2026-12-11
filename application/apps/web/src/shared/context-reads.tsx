@@ -625,10 +625,12 @@ function PropertyDirectoryFilter({
 export function Directory({
   kind,
   headingAction,
+  headingAside,
   beforeFilters,
 }: {
   kind: Kind;
   headingAction?: ReactNode;
+  headingAside?: ReactNode;
   beforeFilters?: ReactNode;
 }) {
   const location = useLocation();
@@ -751,6 +753,7 @@ export function Directory({
     <>
       <div className="directory-heading">
         <h2>{kind === "property" ? "Properties" : "Owners"}</h2>
+        {headingAside}
         {headingAction}
         {kind === "owner" && (
           <Link className="button-link" to="/maintenance?tab=concerns">

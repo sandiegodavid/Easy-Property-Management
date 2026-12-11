@@ -20,6 +20,7 @@ from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.owner_management.application.service import OwnerConcernService
 from app.modules.owner_management.domain.models import (
+    Concern,
     FollowUpInput,
     OwnerConcernConflictError,
     OwnerConcernError,
@@ -602,7 +603,8 @@ def test_workspace_rejects_schema_and_receipt_tampering(context, tamper):
         context.workspace.open()
 
 
-def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_path):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_path, legacy):
     created = create_concern(context, follow_up=FollowUpInput("Portable"))
     patched = context.service.patch(
         created["id"],
@@ -649,6 +651,64 @@ def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_pa
             },
         )
         assert communication.status_code == 200, communication.text
+        origin = communication.json()["id"]
+        space = context.portfolio.get_property(context.property.id)["spaces"][0]["id"]
+        vacancy_command = context._command(
+            concern_type="vacancy", space_id=space, originating_communication_id=origin
+        )
+        original_vacancy = SQLiteOwnerConcernContext._vacancy
+
+        def gap(conn, values):
+            return None, original_vacancy(conn, values)[1]
+
+        # Reproduce the earlier writer, including its immutable audit and receipt bytes.
+        def legacy_writer(*args):
+            return replace(Concern(*args), observed_occupancy_status=None)
+
+        with (
+            patch.object(SQLiteOwnerConcernContext, "_vacancy", staticmethod(gap)),
+            (
+                patch("app.modules.owner_management.application.service.Concern", legacy_writer)
+                if legacy
+                else nullcontext()
+            ),
+            (
+                patch(
+                    "app.modules.owner_management.application.service.snapshot_view",
+                    lambda data: data,
+                )
+                if legacy
+                else nullcontext()
+            ),
+        ):
+            vacancy = context.service.create(vacancy_command, expected_revision=0)
+        with context.service.unit_of_work.engine.connect() as conn:
+            retained = conn.execute(
+                text("SELECT observed_occupancy_status FROM owner_concerns WHERE id=:id"),
+                {"id": vacancy["id"]},
+            ).scalar_one()
+            assert retained == (None if legacy else "unknown")
+        assert context.service.command_operation(vacancy["operationId"]) == vacancy
+        assert vacancy["observedOccupancyStatus"] == "unknown"
+        assert context.service.create(vacancy_command, expected_revision=0) == vacancy
+        tip = origin
+        for n in range(2):
+            response = client.post(
+                f"/api/communications/{tip}/correct",
+                json={
+                    "direction": "inbound",
+                    "channel": "phone",
+                    "subject": f"Updated call {n}",
+                    "body": "Further clarification",
+                    "correctionReason": "Fix notes",
+                    "participants": [{"partyId": context.owner.id, "role": "sender"}],
+                    "links": [{"entityType": "property", "entityId": context.property.id}],
+                    "expectedRevision": 1,
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            assert response.status_code == 200, response.text
+            tip = response.json()["id"]
     before = database_snapshot(context, source_audits_only=True)
     backups = BackupService(
         context.workspace,
@@ -674,6 +734,8 @@ def test_encrypted_backup_restores_original_results_and_evidence(context, tmp_pa
         ),
         now=lambda: context.now,
     )
+    assert service.create(vacancy_command, expected_revision=0) == vacancy
+    assert service.get(vacancy["id"])["originatingCommunicationId"] == origin
     for original in (created, patched, followed, terminal, replacement):
         assert service.command_operation(original["operationId"]) == original
     with patch.object(context, "service", service):
@@ -777,6 +839,22 @@ def test_composed_communication_links_and_correction_preserve_concern_revision(c
             "expectedRevision": 0,
             "idempotencyKey": str(uuid4()),
         }
+        draft = client.post(
+            "/api/communications", json={**payload, "record": False, "idempotencyKey": str(uuid4())}
+        ).json()
+
+        def linked(flag):
+            return client.get("/api/owner-concerns", params={"linkedCommunication": flag}).json()[
+                "items"
+            ]
+
+        assert linked(True)[0]["linkedCommunicationCount"] == 1 and not linked(False)
+        discarded = client.post(
+            f"/api/communications/{draft['id']}/discard",
+            json={"expectedRevision": 1, "idempotencyKey": str(uuid4())},
+        )
+        assert discarded.status_code == 200, discarded.text
+        assert not linked(True) and linked(False)[0]["linkedCommunicationCount"] == 0
         communication_response = client.post("/api/communications", json=payload)
         assert communication_response.status_code == 200, communication_response.text
         communication = communication_response.json()

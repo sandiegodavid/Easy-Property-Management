@@ -3,10 +3,7 @@
 Use [current module guides](../README.md#current-modules) to understand today's implementation and [active designs](../active/README.md) for remaining work.
 
 Archived records preserve the assumptions and decisions made when they were written.
-Older greenfield, latest-format-only, rebuild-workspace, or no-migration instructions
-are historical and superseded for future work by the [current brownfield lifecycle
-and migration policy](../PROJECT_LIFECYCLE.md). Update an active design to that policy
-before implementing it.
+For current development scope, use the [project lifecycle guide](../PROJECT_LIFECYCLE.md).
 
 ## Design records
 

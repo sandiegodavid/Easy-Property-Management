@@ -1,0 +1,121 @@
+W4 Leasing and evidence review response | 2026-12-12
+Reviewed revision 4317956d. All 17 findings resolved.
+Backend paths below start at application/apps/server/app/modules/.
+Web paths start at application/apps/web/.
+
+Leases, Finance, Portfolio and Tenants
+
+W4-01 [P1] resolved
+finance/infrastructure/lease_activity_reader.py:20,75 and leases/application/service.py:1242,3275
+Both directions of an active transfer block voiding. Readiness directs the operator
+to reverse the transfer first. finance/tests/test_consumer_commands.py:390 checks
+rejected void, unchanged occupancy revision, reversal, successful void and NSF.
+
+W4-02 [P1] resolved
+leases/infrastructure/context_reader.py:84, finance/application/deposit_service.py:2298
+and src/workflows/leasing.tsx:702,810
+The signed successor link preserves history. Deposit eligibility additionally requires
+a shared primary tenant, co-tenant or business signatory active just before the prior
+move-out and at successor occupancy start. Without a move-out the handoff date is
+the successor occupancy start. The preview and transaction enforce these boundaries.
+leases/tests/test_leases.py:340 covers a different tenant after vacancy.
+
+W4-03 [P1] resolved
+leases/application/service.py:1059 and tenants/infrastructure/unit_of_work.py:227,238
+Signing reads active IDs and official ID evidence in batches. The shared check has
+the same SQL count for one and twenty participants (leases/tests/test_leases.py:168).
+
+W4-04 [P2] resolved
+portfolio/application/service.py:2876 and portfolio/tests/test_portfolio.py:1807
+US ZIP and ZIP+4 require ASCII digits on create and edit.
+
+W4-05 [P2] resolved
+tenants/application/service.py:347 and tenants/tests/test_tenants.py:123,148
+Restore rechecks the Party and preferred method in its writer transaction. Restore
+the archived reference first. A committed retry returns the original receipt.
+
+Inspections and files
+
+W4-06 [P1] resolved
+files/infrastructure/file_link_reader.py:268, inspections/infrastructure/unit_of_work.py:494,802,
+inspections/application/service.py:1509 and src/workflows/inspection-checklist.tsx:40
+Active and archived links protect observation targets. The checklist disables
+removal while showing only active files. Updated the generated API contracts.
+
+W4-07 [P2] resolved
+files/application/service.py:376 and inspections/application/service.py:140
+Archiving updates the report through an inspection patch on the same connection.
+Acknowledgments reset once. inspections/tests/test_workflow.py:558 verifies replay,
+stale finalization rejection, retained targets and encrypted backup and restore.
+
+W4-08 [P1] resolved
+files/application/verification.py:34,126,176 and files/infrastructure/sqlite_repository.py:348
+Invalid continuations fail before scanning. Complete clean scans must cover all
+stores. Cleanup excludes newer warnings. Fixed the SQLite cleanup row projection.
+files/tests/test_files.py:308 and files/tests/test_verification_and_replay.py:98
+cover missing local bytes, repair, invalid tokens and local orphans across pages.
+
+W4-09 [P2] resolved
+files/application/verification.py:41 and files/tests/test_verification_and_replay.py:125
+Single-use 43-character tokens reference up to eight in-memory scans per service.
+Each token expires after 15 minutes. Restart after expiry, eviction, inventory
+change or service restart. HTTP coverage uses three simulated 1,000-entry pages.
+
+W4-10 [P2] resolved
+files/infrastructure/content_store.py:537 and files/tests/test_files.py:355
+Operational open and read errors report provider unavailability. Injected descriptor
+exhaustion leaves the file available and its intake source ready.
+
+W4-11 [P2] resolved
+files/infrastructure/content_store.py:139,537 and files/api/router.py:26
+Hash and copy from one descriptor. Stream the private snapshot and unlink in
+finally. files/tests/test_files.py:73 replaces the original just before sending
+and verifies the original response bytes and snapshot cleanup.
+
+Intake
+
+W4-12 [P1] resolved
+intake/application/service.py:449,454,607
+Correction replays use the receipt read audit with the original revision.
+intake/tests/test_intake.py:335 checks failed audit denial and successful replay.
+
+W4-13 [P2] resolved
+intake/application/service.py:797 and intake/infrastructure/unit_of_work.py:209
+Reuse the sorted duplicate pair without overwriting disposition or repeating
+creation audit. The correction away and back retains all three revisions.
+
+W4-14 [P2] resolved
+files/application/service.py:63 and intake/application/service.py:128,392
+Reserve publications in digest order before the writer and check receipts again
+inside it. Roll back unused publications. files/tests/test_files.py:110 pauses a
+same-content upload after publication and verifies both writes and admission replay.
+
+Command audit rules
+
+W4-15 [P1] resolved
+leases/application/service.py:3472,3568 and leases/application/command_specs.py:144
+Closure uses the pre-mutation recorded vacancy to choose audit rules.
+leases/tests/test_leases.py:1180,1511 exercise negotiated and ordinary closure.
+
+W4-16 [P1] resolved
+leases/application/command_specs.py:163 and leases/infrastructure/command_validation.py:220
+Replacement requires one countered event. First acceptance permits none.
+leases/tests/test_leases.py:1547 checks replay, rent responsibility and validation.
+
+W4-17 [P1] resolved
+portfolio/application/inventory_command_specs.py:104 and parties/tests/test_owner_contacts.py:84,108
+Creation and ownership replacement derive exact Party and contact event counts
+from the request. Covered inline creation with and without contacts, redaction,
+replay and retained validation.
+
+Focused validation
+- 352 passed across Leases, Portfolio, Parties, Tenants and selected Finance
+  carryover cases. 120 passed across Files, Intake and Inspections.
+- Follow-up selections after refinements passed 6 and 98 tests respectively.
+  These runs overlap the other suites and are not additional unique totals.
+- Playwright passed both packaged cases, tests/leasing-inspections.spec.ts:1878
+  and tests/money.spec.ts:3591, using disposable local workspaces.
+- Ruff check and format --check passed for all 37 changed Python files.
+  npm run lint, format:check, typecheck, contracts:check, wheel packaging and
+  git diff --check passed. Vite reported a chunk size warning.
+- No deployment, live S3 access or persisted schema change. No full-suite run.

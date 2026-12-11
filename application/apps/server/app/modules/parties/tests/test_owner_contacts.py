@@ -80,6 +80,31 @@ def test_shared_address_lifecycle_replays_and_keeps_only_one_primary(identities)
         validate_latest_schema(workspace.paths.database)
 
 
+@pytest.mark.parametrize("with_contact", [False, True])
+def test_create_property_inline_owner_receipt(fixture, with_contact):
+    from dataclasses import replace
+    from app.modules.portfolio.tests.test_inventory_readiness import _command
+
+    owner = OwnershipInput(
+        "client_owner",
+        inline_party=PartyCreateCommand("individual", "Client"),
+        inline_contacts=(ContactMethodCommand("email", "client@example.test"),)
+        if with_contact
+        else (),
+    )
+    command = replace(_command(), ownerships=(owner,))
+
+    def create_property():
+        return fixture.service.create_property(
+            command, expected_revision=0, idempotency_key="new-inline"
+        )
+
+    assert create_property() == create_property()
+    events = fixture.audit.history("party_contact_method")
+    assert len(events) == int(with_contact)
+    validate_latest_schema(fixture.workspace.paths.database)
+
+
 def test_inline_owner_contacts_are_atomic_replayable_and_redacted(fixture):
     property = _create(fixture)
     config = Path(fixture.temp.name) / "contacts-api.json"

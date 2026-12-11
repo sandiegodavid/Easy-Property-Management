@@ -94,6 +94,31 @@ def test_home_attention_and_all_collection_contracts(api):
     assert client.get(HOME, params={**PERIOD, "horizonDays": 90}).status_code == 200
 
 
+@pytest.mark.parametrize("module", ["finance", "owner_accounting"])
+def test_blocked_sources_stop_first_and_continued_pages(api, module):
+    client, context, _ = api
+    fixtures.populate(context, 3)
+    cursor = items(client, limit=1).json()["result"]["nextCursor"]
+    assert cursor
+    service = context[0]
+    identity = replace(service.runtime(), blocked_read_modules=frozenset({module}))
+    service.runtime = lambda: identity
+    with patch(
+        "app.modules.operator.infrastructure.home_unit_of_work.SQLiteHomeReadTransaction.attention",
+        side_effect=AssertionError("blocked collection should skip readers"),
+    ):
+        for query in ({}, {"cursor": cursor}):
+            result = items(client, limit=1, **query).json()["result"]
+            assert (
+                result["status"] == "unavailable" and result["reasonCode"] == "source_unavailable"
+            )
+        if module == "finance":
+            assert (
+                items(client, collection="information_review").json()["result"]["status"]
+                == "unavailable"
+            )
+
+
 def test_frozen_preview_to_collection_pagination_has_no_gaps(api):
     client, context, _ = api
     fixtures.populate(context, 8)

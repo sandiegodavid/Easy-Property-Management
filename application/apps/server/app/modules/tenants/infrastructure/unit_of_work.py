@@ -228,10 +228,22 @@ class SQLiteTenantProfileAvailability:
         if not party_ids:
             return set()
         rows = connection.execute(
-            TenantProfileModel.__table__.select().where(TenantProfileModel.party_id.in_(party_ids))
-        ).mappings()
-        recorded = {row["party_id"] for row in rows if _profile_mapping(row).official_ids}
+            select(TenantProfileModel.party_id, TenantProfileModel.official_ids_json).where(
+                TenantProfileModel.party_id.in_(party_ids)
+            )
+        )
+        recorded = {party_id for party_id, raw in rows if official_ids(json.loads(raw))}
         return set(party_ids) - recorded
+
+    def active_ids(self, connection, party_ids):
+        return set(
+            connection.scalars(
+                select(TenantProfileModel.party_id).where(
+                    TenantProfileModel.party_id.in_(party_ids),
+                    TenantProfileModel.archived_at.is_(None),
+                )
+            )
+        )
 
     def is_active(self, connection, party_id):
         row = (

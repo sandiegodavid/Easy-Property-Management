@@ -1,3 +1,4 @@
+import { MutationFailure } from "../shared/mutations";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { api } from "@epm/contracts";
@@ -104,7 +105,31 @@ export function useAiRecovery(draftId?: string) {
     preparedRef.current = null;
     await unresolved.refetch();
   }
+  async function releaseRejected(error: unknown) {
+    const record = preparedRef.current;
+    if (
+      !(error instanceof MutationFailure) ||
+      error.outcomeUnknown ||
+      ![400, 404, 409, 412, 413, 422].includes(error.status) ||
+      record?.status !== "outcome_unknown"
+    )
+      return false;
+    try {
+      const result = await recoveryApi.returnToEditing(record.id, {
+        expectedRevision: record.revision,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (result.status !== "active") return false;
+      preparedRef.current = null;
+      setPrepared(null);
+      await unresolved.refetch();
+      return true;
+    } catch {
+      return false;
+    }
+  }
   return {
+    releaseRejected,
     current,
     prepare,
     reconcile,

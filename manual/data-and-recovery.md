@@ -38,6 +38,11 @@ python -m app validate-archive /absolute/path/to/archive.epm-backup
 
 A manual alternate output is supported with `python -m app backup --output /absolute/path/to/new-archive.epm-backup`. Use a new output path. Do not copy only the database file while it is live; the application backup creates a consistent database/files package.
 
+
+## Back up before a local integrity repair
+
+For an approved local repair, provide the file name or recorded absolute path of an encrypted backup that this workspace previously created and verified. The repair checks the file against that workspace’s backup inventory and rejects missing, modified, or foreign archives. Use the most recent verified backup available.
+
 ## Export
 
 ```bash

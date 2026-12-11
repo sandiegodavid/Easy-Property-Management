@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { SourceWorkflowLink as Link } from "../shared/home-navigation";
 import { api } from "@epm/contracts";
 import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -445,11 +447,13 @@ export function RenewalDepositCarryOver({
   fromLeaseId,
   toLeaseId,
   availableAmount,
+  fromRevision,
   defaultDate,
 }: {
   fromLeaseId: string;
   toLeaseId: string;
   availableAmount: string;
+  fromRevision: number;
   defaultDate: string;
 }) {
   const { scope } = useWorkspace();
@@ -461,12 +465,35 @@ export function RenewalDepositCarryOver({
   const [error, setError] = useState<string>();
   const [done, setDone] = useState(false);
 
+  const successor = useQuery({
+    queryKey: scope.key("carryover-destination", toLeaseId),
+    enabled: scope.canWrite,
+    queryFn: async ({ signal }) => {
+      const result = await api.GET("/api/leases/{lease_id}/security-deposit", {
+        params: { path: { lease_id: toLeaseId } },
+        signal,
+      });
+      return result.response.status === 404 ? null : readResult(result);
+    },
+  });
+  const request = useRef<{ fingerprint: string; key: string }>(undefined);
+
   if (!scope.canWrite || availableAmount === "0.00") return null;
 
   const submit = async () => {
     setBusy(true);
     setError(undefined);
     try {
+      const expectedRevision = successor.data?.depositAccountRevision ?? 0;
+      const fingerprint = JSON.stringify([
+        fromRevision,
+        expectedRevision,
+        amount,
+        transferredOn,
+        notes,
+      ]);
+      if (request.current?.fingerprint !== fingerprint)
+        request.current = { fingerprint, key: crypto.randomUUID() };
       readResult(
         await api.POST("/api/leases/{lease_id}/security-deposit/carry-over", {
           params: { path: { lease_id: toLeaseId } },
@@ -476,8 +503,9 @@ export function RenewalDepositCarryOver({
             transferredOn,
             notes: notes.trim() || null,
             confirmed,
-            expectedRevision: 0,
-            idempotencyKey: crypto.randomUUID(),
+            expectedRevision,
+            fromExpectedRevision: fromRevision,
+            idempotencyKey: request.current.key,
           },
         }),
       );
@@ -533,14 +561,192 @@ export function RenewalDepositCarryOver({
           I confirm carrying over this held security deposit to the renewal lease
         </label>
         {error && <p role="alert">{error}</p>}
+        {successor.isError && (
+          <button type="button" onClick={() => void successor.refetch()}>
+            Retry renewal deposit check
+          </button>
+        )}
         <button
           type="button"
-          disabled={busy || !confirmed || !amount.trim() || !transferredOn}
+          disabled={busy || !successor.isSuccess || !confirmed || !amount.trim() || !transferredOn}
           onClick={() => void submit()}
         >
           {busy ? "Carrying over…" : "Confirm deposit carryover"}
         </button>
       </div>
     </details>
+  );
+}
+
+export function DepositCarryovers({
+  accountId,
+  revision,
+}: {
+  accountId: string;
+  revision: number;
+}) {
+  const { scope } = useWorkspace();
+  const transfers = useQuery({
+    queryKey: scope.key("deposit-transfers", accountId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/security-deposits/{account_id}/transfers", {
+          signal,
+          params: { path: { account_id: accountId } },
+        }),
+      ),
+  });
+  const [selected, setSelected] = useState<string>();
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string>();
+  const [problem, setProblem] = useState<string>();
+  const request = useRef<{ fingerprint: string; key: string }>(undefined);
+  const target = transfers.data?.find((transfer) => transfer.id === selected);
+  const fromId = target?.fromAccountId ?? "";
+  const predecessor = useQuery({
+    queryKey: scope.key("deposit-transfer-predecessor", fromId),
+    enabled: Boolean(fromId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/security-deposits/{account_id}", {
+          signal,
+          params: { path: { account_id: fromId } },
+        }),
+      ),
+  });
+
+  async function save() {
+    if (!target || !predecessor.data || !confirmed || !reason.trim()) return;
+    const fromExpectedRevision = predecessor.data.depositAccountRevision;
+    const fingerprint = JSON.stringify([target.id, revision, fromExpectedRevision, reason]);
+    if (request.current?.fingerprint !== fingerprint)
+      request.current = { fingerprint, key: crypto.randomUUID() };
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      readResult(
+        await api.POST("/api/security-deposits/{account_id}/transfers/{transfer_id}/void", {
+          params: { path: { account_id: accountId, transfer_id: target.id } },
+          body: {
+            expectedRevision: revision,
+            fromExpectedRevision,
+            idempotencyKey: request.current.key,
+            reason,
+            confirmed,
+          },
+        }),
+      );
+      setSelected(undefined);
+      setStatus("Deposit carryover voided.");
+      await scope.client.invalidateQueries();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "Could not void deposit carryover.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (transfers.isError)
+    return (
+      <button type="button" onClick={() => void transfers.refetch()}>
+        Retry deposit carryovers
+      </button>
+    );
+  if (!transfers.data?.length) return null;
+
+  return (
+    <section className="record-detail-panel" aria-label="Deposit carryovers">
+      <h3>Deposit carryovers</h3>
+      {status && <p role="status">{status}</p>}
+      <ul>
+        {transfers.data.map((transfer) => {
+          const incoming = transfer.toAccountId === accountId;
+          return (
+            <li key={transfer.id} id={`deposit-transfer-${transfer.id}`}>
+              <strong>{formatUsd(transfer.amount)}</strong>{" "}
+              {incoming ? "from prior lease" : "to renewal lease"} ·{" "}
+              {formatDate(transfer.transferredOn)}
+              {" · "}
+              <Link
+                to={`/money?record=deposit&id=${incoming ? transfer.fromAccountId : transfer.toAccountId}`}
+              >
+                {incoming ? "View prior deposit" : "View renewal deposit"}
+              </Link>
+              {transfer.voidedAt ? (
+                <p>Voided · {transfer.voidReason}</p>
+              ) : (
+                incoming &&
+                scope.canWrite &&
+                selected !== transfer.id && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setSelected(transfer.id);
+                      setConfirmed(false);
+                      setReason("");
+                      setProblem(undefined);
+                      setStatus(undefined);
+                    }}
+                  >
+                    Void carryover
+                  </button>
+                )
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {target && !target.voidedAt && (
+        <form
+          className="tidy-form-grid"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <h4>Void {formatUsd(target.amount)} deposit carryover</h4>
+          <p>This restores the amount to the prior deposit account.</p>
+          <label>
+            Reason
+            <input
+              required
+              maxLength={1000}
+              value={reason}
+              disabled={busy}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={busy}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />{" "}
+            I confirm this carryover should be voided
+          </label>
+          {problem && <p role="alert">{problem}</p>}
+          {predecessor.isError && (
+            <button type="button" onClick={() => void predecessor.refetch()}>
+              Retry prior deposit check
+            </button>
+          )}
+          <div>
+            <button
+              type="submit"
+              disabled={busy || !predecessor.isSuccess || !confirmed || !reason.trim()}
+            >
+              Void deposit carryover
+            </button>
+            <button type="button" disabled={busy} onClick={() => setSelected(undefined)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }

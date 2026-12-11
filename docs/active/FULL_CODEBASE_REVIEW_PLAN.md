@@ -1,6 +1,6 @@
 # Full Codebase Review Plan
 
-- **Status:** In Progress — Paused after Wave 2 (Phase 0, Wave 1, Wave 2 completed 2026-12-09; Waves 3–7 pending)
+- **Status:** Review and master summary complete on 2026-12-12. Named follow-ups closed. The independent W0 check tracks remaining complexity debt. Production checks remain deployment gates.
 - **Date:** 2026-12-09
 - **Baseline Revision:** `hosted_mvp` @ `a515cff4` (clean working tree)
 - **Owning Index:** [Active designs and remaining work](README.md)
@@ -83,6 +83,8 @@ Run all mechanical checks **before** manual wave reviews so reviewers start with
 
 **Phase 0 Deliverable:** `docs/pending_code_review_comments/FULL_REVIEW_<YYYY-MM-DD>_W0_BASELINE_COMMENTS.txt` (automated gate output + complexity hotspot list + static sweep findings).
 
+[Phase 0 remediation and validation](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W0_BASELINE_REVIEW_RESPONSE.txt) records the resolved ORM boundaries and Operator route split, the twelve hotspot refactors, and follow-up validation. The [quality checks](../CODE_QUALITY.md#python) now include an independent complexity comparison.
+
 ---
 
 ## 4. Risk-Ordered Review Waves (Waves 1–7)
@@ -90,6 +92,8 @@ Run all mechanical checks **before** manual wave reviews so reviewers start with
 Each wave is partitioned into **bounded slices of ~8–20K handwritten LOC** so every reviewer operates within a high-precision context window without skimming. Slices within a wave can run in parallel.
 
 ### Wave 1 — Security, Hosted Identity, Containment & Control Plane (~35.3K LOC + platform security)
+
+[Wave 1 remediation and validation](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W1_SECURITY_HOSTED_REVIEW_RESPONSE.txt) records the security fixes and the limits of native runtime qualification.
 
 Highest-blast-radius boundary: authentication, session revocation, cross-operator containment, cryptographic relays, and off-host encrypted recovery.
 
@@ -99,6 +103,8 @@ Highest-blast-radius boundary: authentication, session revocation, cross-operato
 | **1B: Host Agent, Admin Control Plane & Off-Host Recovery** | `apps/server/app/modules/host_agent/` (48f / 9.4K LOC), `hosted_admin/` (21f / 7.7K LOC), `hosted_recovery/` (12f / 2.3K LOC), `hosted_candidates/` (8f / 0.4K LOC) | ~19.7K LOC | `SO_PEERCRED` UID + Ed25519 signature verification; `StopRegistry` stop-only fail-closed containment; R2 prefix fencing & Cloud KMS DEK wrapping; zero Admin offline decrypt/bypass of operator workspaces; Operator restore step-up (10m/10m/5m TTLs), `incarnation-N` atomic swap & `prior-N` retention; Admin D5 recovery mode (`/run/epm/admin-recovery-authority.json`); idempotency `idempotency_key` + `semantic_hash` (`409` on mismatch); H04 logical storage formula & capacity admission. |
 
 ### Wave 2 — Persistence, Migrations, Integrity & Platform Core (~25.2K LOC)
+
+[Wave 2 remediation and validation](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W2_PLATFORM_PERSISTENCE_REVIEW_RESPONSE.txt) records the platform and persistence fixes and their focused checks.
 
 Data durability, brownfield schema safety, startup resilience, command-history integrity, and composition root hygiene.
 
@@ -116,6 +122,10 @@ Highest business-correctness risk: money math, ledger invariants, deposit accoun
 | **3A: Rent Ledger, Schedules, Late Fees & Summaries** | `modules/finance/` (rent schedules, charges, adjustments, recurring add-ons, rolling generation, unapplied credit, NSF `FIN-011`, late fees `FIN-009`, cash-flow/reporting queries, shared finance domain/command specs) | ~17.0K LOC | Integer USD-cent arithmetic (zero float drift, rounding, negative/zero edge cases); Property timezone business dates vs UTC event instants & explicit `asOf`; Lease-to-Finance explicit sync (no silent expectation creation); allocation priority, credit replay/void reversal, late-fee idempotency & source-owned explanations; N+1 / query-budget compliance on summaries. |
 | **3B: Security Deposits, Expenses, Checks & Owner Accounting** | `modules/finance/` (deposits `FIN-013`, settlements, transfers, refunds, interest, expenses, void/replacement chains, checks, expense categories) + `modules/owner_accounting/` (20f / 2.5K LOC) | ~16.1K LOC | Separation of **collected** (`received + transferred_in`) vs **held** (`max(0, collected - transferred_out)`) across both predecessor & successor leases; overage confirmation gates; settlement refund/deficiency math & zero-dollar closure; expense void/replacement lineage & category restore conflicts; atomic owner-report verification adopting/creating one Finance receipt; `validate_command_chain` & `SpecAuditScope` coverage across all 56 actions. |
 
+Wave 3 remediation was completed on December 12, 2026. The [Finance review response](../pending_code_review_comments/FULL_REVIEW_2026-12-11_W3_FINANCE_REVIEW_RESPONSE.txt) records each finding and the focused validation results.
+
+Wave 4 remediation was completed on December 12, 2026. The [Leasing and evidence review response](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W4_LEASING_EVIDENCE_REVIEW_RESPONSE.txt) records all 17 resolutions and focused validation.
+
 ### Wave 4 — Leasing, Portfolio, Identities, Inspections & Evidence (~37.6K LOC)
 
 Core property/contract state machines and managed evidence/file integrity.
@@ -129,6 +139,8 @@ Core property/contract state machines and managed evidence/file integrity.
 
 Operational workflows, bounded operator compositions, command recovery, and AI safety gates.
 
+[Wave 5 remediation and focused validation](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W5_OPERATIONS_REVIEW_RESPONSE.txt) (2026-12-12).
+
 | Slice | Scope (Paths) | Size | Primary Audit Focus |
 | --- | --- | --- | --- |
 | **5A: Maintenance, Providers & Owner Management** | `modules/maintenance/` (28f / 8.3K LOC), `modules/vendors/` (26f / 6.9K LOC), `modules/owner_management/` (21f / 4.0K LOC) | ~19.2K LOC | Issue/quote/work/appointment lifecycles (task/appointment completion never auto-resolves physical issue); voided-expense replacement links; provider category archive/restore parity & reputation links; owner concern lifecycle & visibility boundaries. |
@@ -138,6 +150,8 @@ Operational workflows, bounded operator compositions, command recovery, and AI s
 
 End-to-end client correctness, security, state synchronization, form recovery, and accessibility.
 
+[Wave 6 remediation and focused validation](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W6_FRONTEND_REVIEW_RESPONSE.txt) (2026-12-12).
+
 | Slice | Scope (Paths) | Size | Primary Audit Focus |
 | --- | --- | --- | --- |
 | **6A: App Shell, Hosted Auth/Recovery, Admin, Central & Shared Layer** | `apps/web/src/app/` (16f / 4.2K LOC), `admin/` (5f / 2.4K LOC), `central/` (2f / 0.4K LOC), `shared/` (39f / 9.2K LOC), `packages/ui/` (10f / 1.0K LOC), `main.tsx`, `style.css` (6.6K LOC), Vite configs | ~23.9K LOC | Hosted session renewal/expiry/step-up overlays; maintenance notice & degraded/recovery-mode UX; Admin MFA & recovery UI; CSRF header & problem-envelope error surfacing; unfinished-form recovery & draft preservation; XSS/unsafe HTML injection check; focus management, keyboard navigation, ARIA & contrast/responsive layout. |
@@ -146,6 +160,9 @@ End-to-end client correctness, security, state synchronization, form recovery, a
 | **6B-3: Operations, Maintenance, Tasks, Intake, Comms & Settings Workflows** | `apps/web/src/workflows/` — Maintenance, Appointments, Providers, Concerns, Tasks, Reminders, Communications, Intake, Search, Settings, AI Settings | ~19.6K LOC | Replacement expense link visibility; future appointment warnings; filter clear & pagination cursor resets; enum/label formatting (no raw lowercase/snake_case leaks); preferences restore-defaults persistence UX; import size validation matching server limits. |
 
 ### Wave 7 — Deployment, Infrastructure, Operational Scripts, Test Quality & Docs Drift (~27.3K LOC + 135.5K test LOC)
+
+2026-12-12 — [Wave 7 remediation and focused validation](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W7_DEPLOY_TESTS_REVIEW_RESPONSE.txt).
+
 
 Production runtime hardening, rollout/backup automation safety, test suite effectiveness, and documentation accuracy.
 
@@ -201,12 +218,12 @@ Every reviewer checks their assigned slice against these 10 repository invariant
 | **Phase 0** | Automated baseline, complexity heatmap & static sweeps | [FULL_REVIEW_2026-12-09_W0_BASELINE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W0_BASELINE_COMMENTS.txt) | Done (2026-12-09) | `0 / 0 / 2 / 1` |
 | **Wave 1** | Security, Hosted Auth, Host Agent, Admin & Off-Host Recovery (1A–1B) | [FULL_REVIEW_2026-12-09_W1_SECURITY_HOSTED_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W1_SECURITY_HOSTED_COMMENTS.txt) | Done (2026-12-09) | `1 / 4 / 5 / 1` |
 | **Wave 2** | Persistence, 6 Stores, Integrity, Command History, Bootstrap, Workspace & Audit (2A–2B) | [FULL_REVIEW_2026-12-09_W2_PLATFORM_PERSISTENCE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-09_W2_PLATFORM_PERSISTENCE_COMMENTS.txt) | Done (2026-12-09) | `0 / 3 / 3 / 0` |
-| **Wave 3** | Finance Core & Owner Accounting (3A–3B) | `FULL_REVIEW_<DATE>_W3_FINANCE_COMMENTS.txt` | Pending | — |
-| **Wave 4** | Portfolio, Leases, Parties, Tenants, Inspections, Files & Intake (4A–4B) | `FULL_REVIEW_<DATE>_W4_LEASING_EVIDENCE_COMMENTS.txt` | Pending | — |
-| **Wave 5** | Maintenance, Providers, Owner Mgmt, Tasks, Comms, AI Gov & Operator (5A–5B) | `FULL_REVIEW_<DATE>_W5_OPERATIONS_COMMENTS.txt` | Pending | — |
-| **Wave 6** | Frontend Apps (`Operator`, `Admin`, `Central`), Shared UI & Workflows (6A–6B) | `FULL_REVIEW_<DATE>_W6_FRONTEND_COMMENTS.txt` | Pending | — |
-| **Wave 7** | Deployment, Sandbox, Scripts, Demo, Test Quality & Doc Drift (7A–7B) | `FULL_REVIEW_<DATE>_W7_DEPLOY_TESTS_COMMENTS.txt` | Pending | — |
-| **Master** | Cross-wave deduplicated executive summary & remediation roadmap | `FULL_REVIEW_<DATE>_MASTER_SUMMARY.txt` | Pending | — |
+| **Wave 3** | Finance Core & Owner Accounting (3A–3B) | [FULL_REVIEW_2026-12-11_W3_FINANCE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-11_W3_FINANCE_COMMENTS.txt) | Done (2026-12-11) | `2 / 12 / 19 / 0` |
+| **Wave 4** | Portfolio, Leases, Parties, Tenants, Inspections, Files & Intake (4A–4B) | [FULL_REVIEW_2026-12-12_W4_LEASING_EVIDENCE_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W4_LEASING_EVIDENCE_COMMENTS.txt) | Done (2026-12-12) | `0 / 9 / 8 / 0` |
+| **Wave 5** | Maintenance, Providers, Owner Mgmt, Tasks, Comms, AI Gov & Operator (5A–5B) | [FULL_REVIEW_2026-12-12_W5_OPERATIONS_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W5_OPERATIONS_COMMENTS.txt) | Done (2026-12-12) | `0 / 14 / 12 / 1` |
+| **Wave 6** | Frontend Apps (`Operator`, `Admin`, `Central`), Shared UI & Workflows (6A–6B) | [FULL_REVIEW_2026-12-12_W6_FRONTEND_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W6_FRONTEND_COMMENTS.txt) | Done (2026-12-12) | `0 / 6 / 21 / 0` |
+| **Wave 7** | Deployment, Sandbox, Scripts, Demo, Test Quality & Doc Drift (7A–7B) | [FULL_REVIEW_2026-12-12_W7_DEPLOY_TESTS_COMMENTS.txt](../pending_code_review_comments/FULL_REVIEW_2026-12-12_W7_DEPLOY_TESTS_COMMENTS.txt) | Done (2026-12-12) | `0 / 15 / 9 / 1` |
+| **Master** | Cross-wave deduplicated executive summary & remediation roadmap | [Master summary](../pending_code_review_comments/FULL_REVIEW_2026-12-12_MASTER_SUMMARY.txt) | Done (2026-12-12) | `3 / 63 / 79 / 4` |
 
 ---
 

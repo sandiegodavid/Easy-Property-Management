@@ -62,6 +62,16 @@ def build_router(
         except TaskError as error:
             raise domain_problem(error, status_code=400, code="task_validation") from error
 
+    _register_creation(service, router, ready, invoke)
+    _register_directory(service, waiting, router, ready, invoke)
+    _register_waiting(waiting, router, ready, invoke)
+    _register_lookup(service, mutations, router, ready, invoke)
+    task_change = _register_changes(mutations, router, ready, invoke)
+    _register_reminders(service, router, ready, invoke, task_change)
+    return router
+
+
+def _register_creation(service, router, ready, invoke) -> None:
     @router.post(
         "",
         status_code=status.HTTP_201_CREATED,
@@ -87,6 +97,8 @@ def build_router(
         ready()
         return invoke(lambda: service.creation_receipt(str(key)))
 
+
+def _register_directory(service, waiting, router, ready, invoke) -> None:
     @router.get("", response_model=TaskPageResponse, operation_id="listTasks")
     def list_tasks(
         status: str | None = None,
@@ -168,6 +180,8 @@ def build_router(
             raise workspace_unavailable("Follow-up service is unavailable.")
         return invoke(lambda: waiting.operation(str(key)))
 
+
+def _register_waiting(waiting, router, ready, invoke) -> None:
     def waiting_change(task_id, data, action):
         ready(True)
         if waiting is None:
@@ -213,6 +227,8 @@ def build_router(
     def reschedule(task_id: UUID, data: FollowUpRequest):
         return waiting_change(task_id, data, "reschedule")
 
+
+def _register_lookup(service, mutations, router, ready, invoke) -> None:
     @router.get(
         "/due-reminders", response_model=TaskReminderPage, operation_id="listDueTaskReminders"
     )
@@ -254,6 +270,8 @@ def build_router(
             raise workspace_unavailable("Task mutation service is unavailable.")
         return invoke(lambda: mutations.operation(str(key)))
 
+
+def _register_changes(mutations, router, ready, invoke):
     def task_change(task_id, data, action, reminder_id=None):
         ready(True)
         if mutations is None:
@@ -322,6 +340,10 @@ def build_router(
     def cancel(task_id: UUID, data: OutcomeRequest):
         return task_change(task_id, data, "cancel")
 
+    return task_change
+
+
+def _register_reminders(service, router, ready, invoke, task_change) -> None:
     @router.get(
         "/{task_id}/reminder-page",
         response_model=TaskReminderPage,
@@ -382,8 +404,6 @@ def build_router(
     )
     def dismiss(task_id: UUID, reminder_id: UUID, data: TaskConfirmationRequest):
         return task_change(task_id, data, "dismiss", reminder_id)
-
-    return router
 
 
 class Contract(BaseModel):

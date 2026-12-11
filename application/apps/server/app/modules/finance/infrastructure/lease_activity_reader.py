@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import exists, select
 
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    SecurityDepositTransferModel,
     PrepaidCheckModel,
     RentExpectationModel,
     RentReceiptModel,
@@ -14,6 +15,14 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositReceiptModel,
     SecurityDepositSettlementModel,
 )
+
+
+def _active_transfers(lease_id):
+    transfer = SecurityDepositTransferModel
+    return select(transfer.id).where(
+        transfer.voided_at.is_(None),
+        (transfer.from_lease_id == lease_id) | (transfer.to_lease_id == lease_id),
+    )
 
 
 class SQLiteLeaseFinanceActivityReader:
@@ -53,13 +62,17 @@ class SQLiteLeaseFinanceActivityReader:
             )
             .limit(1)
         ).first()
-        return deposit_row is not None
+        return (
+            deposit_row is not None
+            or connection.execute(_active_transfers(lease_id).limit(1)).first() is not None
+        )
 
     def move_out_financial_dependencies(self, connection: Any, lease_id: str) -> list[str]:
         account = SecurityDepositAccountModel
         receipt = SecurityDepositReceiptModel
         settlement = SecurityDepositSettlementModel
         checks = {
+            "deposit_transfers": _active_transfers(lease_id),
             "rent_charges": select(RentExpectationModel.id).where(
                 RentExpectationModel.lease_id == lease_id,
                 RentExpectationModel.voided_at.is_(None),

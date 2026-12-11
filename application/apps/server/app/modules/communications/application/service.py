@@ -41,6 +41,9 @@ LINK_TYPES = frozenset(
 )
 
 
+MAX_CHILDREN = 50
+
+
 class CommunicationError(ValueError):
     code = "communication_validation"
 
@@ -133,6 +136,7 @@ class CommunicationCommand:
             _instant(self.occurred_at_utc, "occurredAtUtc")
         if self.occurred_timezone is not None:
             _zone(self.occurred_timezone)
+        _check_size(self.participants, self.links)
         if not isinstance(self.participants, tuple) or not self.participants:
             raise CommunicationError("At least one participant is required.")
         if any(not isinstance(item, ParticipantInput) for item in self.participants):
@@ -169,6 +173,7 @@ class PatchCommand:
             _instant(self.occurred_at_utc, "occurredAtUtc")
         if self.occurred_timezone is not None:
             _zone(self.occurred_timezone)
+        _check_size(self.participants, self.links)
         if self.participants is not None and (
             not self.participants
             or any(not isinstance(x, ParticipantInput) for x in self.participants)
@@ -302,8 +307,7 @@ class CommunicationService:
                 raise CommunicationConflictError("Only drafts can be recorded.", "draft_required")
             # A draft is only a proposal: participant/contact eligibility is checked again
             # immediately before immutable history is created.
-            for participant in tx.participants(current.id):
-                tx.validate_participant(participant.party_id, participant.party_contact_method_id)
+            tx.participant_snapshots(tx.participants(current.id))
             now = _now()
             correlation_id = str(uuid4())
             updated = replace(
@@ -663,22 +667,21 @@ class CommunicationService:
 
         return self.unit_of_work.write(operation)
 
-    def get(self, communication_id: str) -> dict[str, object]:
+    def get(self, communication_id: str, offset=0) -> dict[str, object]:
         _uuid(communication_id, "communicationId")
 
         def read(tx: CommunicationTransaction):
             view = self._view(tx, communication_id)
-            inherited = []
-            prior_id = view["supersedesCommunicationId"]
-            while isinstance(prior_id, str) and view["status"] == "recorded":
-                prior = self._require(tx, prior_id)
-                inherited.extend(
-                    {**task, "originConversationId": prior.id, "originSubject": prior.subject}
-                    for task in tx.task_views(prior.id)
-                    if task["status"] in {"open", "in_progress"}
-                )
-                prior_id = prior.supersedes_communication_id
-            return {**view, "earlierFollowUpTasks": inherited}
+            inherited = (
+                tx.inherited_tasks(communication_id, offset, 51)
+                if view["status"] == "recorded" and view["supersedesCommunicationId"]
+                else []
+            )
+            return {
+                **view,
+                "earlierFollowUpTasks": inherited[:50],
+                "nextEarlierOffset": offset + 50 if len(inherited) > 50 else None,
+            }
 
         return self.unit_of_work.read(read)
 
@@ -866,14 +869,13 @@ class CommunicationService:
     ) -> tuple[list[CommunicationParticipant], list[CommunicationLink], list[str | None]]:
         seen = set()
         output: list[CommunicationParticipant] = []
+        snapshots = tx.participant_snapshots(participants)
         for item in participants:
             key = (item.party_id, item.party_contact_method_id, item.role)
             if key in seen:
                 raise CommunicationError("Duplicate participant.")
             seen.add(key)
-            party_name, contact = tx.validate_participant(
-                item.party_id, item.party_contact_method_id
-            )
+            party_name, contact = snapshots[item.party_id, item.party_contact_method_id]
             output.append(
                 CommunicationParticipant(
                     str(uuid4()),
@@ -888,12 +890,13 @@ class CommunicationService:
         link_seen = set()
         output_links: list[CommunicationLink] = []
         zones: list[str | None] = []
+        resolved = tx.link_zones(links)
         for item in links:
             key = (item.entity_type, item.entity_id)
             if key in link_seen:
                 raise CommunicationError("Duplicate communication link.")
             link_seen.add(key)
-            zone = tx.validate_link(item.entity_type, item.entity_id)
+            zone = resolved[key]
             zones.append(zone)
             output_links.append(
                 CommunicationLink(
@@ -921,8 +924,9 @@ class CommunicationService:
     ) -> tuple[list[CommunicationLink], list[str | None]]:
         refreshed: list[CommunicationLink] = []
         zones: list[str | None] = []
+        resolved = tx.link_zones(links)
         for link in links:
-            zone = tx.validate_link(link.entity_type, link.entity_id)
+            zone = resolved[link.entity_type, link.entity_id]
             zones.append(zone)
             updated = replace(link, property_timezone_snapshot=zone)
             if updated != link:
@@ -980,9 +984,11 @@ class CommunicationService:
     def _view(self, tx: CommunicationTransaction, communication_id: str) -> dict[str, object]:
         item = self._require(tx, communication_id)
         links = []
-        for link in tx.links(item.id):
+        stored = tx.links(item.id)
+        contexts = tx.link_contexts(stored)
+        for link in stored:
             value = link.to_dict()
-            context = tx.link_context(link.entity_type, link.entity_id)
+            context = contexts.get((link.entity_type, link.entity_id))
             if context is not None:
                 value["context"] = dict(context)
             links.append(value)
@@ -992,6 +998,16 @@ class CommunicationService:
             "links": links,
             "followUpTasks": tx.task_views(item.id),
         }
+
+
+def _check_size(participants, links):
+    if any(
+        isinstance(items, (tuple, list)) and len(items) > MAX_CHILDREN
+        for items in (participants, links)
+    ):
+        raise CommunicationError(
+            f"Use at most {MAX_CHILDREN} participants and {MAX_CHILDREN} links."
+        )
 
 
 def _text(value: object, name: str, maximum: int) -> str:

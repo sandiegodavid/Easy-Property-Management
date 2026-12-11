@@ -462,6 +462,8 @@ class OperatorService:
             )
             from app.modules.operator.application.command_forms import source_owns_fingerprint
 
+            if tx.attempt_closed(current, attempt_key):
+                raise OperatorConflict("This attempt was closed. Start a new submission.")
             if source_owns_fingerprint(current["form_key"]):
                 calculated = tx.attempt_fingerprint(current, attempt_key)
                 if request_fingerprint is not None and calculated != request_fingerprint:

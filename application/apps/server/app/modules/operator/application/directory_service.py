@@ -57,7 +57,13 @@ class OperatorDirectoryService:
             )
             selected = rows[: query.limit]
             coverage = _coverage_previews(
-                tx, "property", [row["id"] for row in selected], query, captured, revision
+                tx,
+                "property",
+                [row["id"] for row in selected],
+                query,
+                captured,
+                revision,
+                identity.blocked_read_modules,
             )
             return {
                 "items": [{**_card(row), "coverage": coverage[row["id"]]} for row in selected],
@@ -124,7 +130,13 @@ class OperatorDirectoryService:
                 query, as_of=captured, after=continuation.last if continuation else None
             )
             coverage = _coverage_previews(
-                tx, "owner", [row["id"] for row in page.items], query, captured, revision
+                tx,
+                "owner",
+                [row["id"] for row in page.items],
+                query,
+                captured,
+                revision,
+                identity.blocked_read_modules,
             )
             return {
                 "items": [
@@ -193,9 +205,11 @@ def _card(row):
     }
 
 
-def _coverage_previews(tx, kind, ids, query, as_of, revision):
+def _coverage_previews(tx, kind, ids, query, as_of, revision, blocked):
     try:
-        pages = tx.coverage_previews(kind, ids, query, as_of=as_of)
+        pages = (
+            None if "finance" in blocked else tx.coverage_previews(kind, ids, query, as_of=as_of)
+        )
     except OperatorSectionUnavailable:
         pages = None
     available = pages is not None

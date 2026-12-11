@@ -331,6 +331,7 @@
       "owner_rent_report",
       "owner_concern",
       "lease",
+      "inspection",
       "maintenance_appointment",
       "coverage"
     ],
@@ -877,6 +878,7 @@
       "owner_rent_report",
       "owner_concern",
       "lease",
+      "inspection",
       "maintenance_appointment"
     ],
     "asOf": "2026-10-12T12:00:00Z",
@@ -1187,6 +1189,7 @@
       "owner_rent_report",
       "owner_concern",
       "lease",
+      "inspection",
       "maintenance_appointment",
       "coverage"
     ],

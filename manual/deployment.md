@@ -44,7 +44,7 @@ mkdir -p "$HOME/epm/artifacts" "$HOME/epm/config" "$HOME/epm/data"
 chmod 700 "$HOME/epm" "$HOME/epm/config" "$HOME/epm/data"
 ```
 
-Verify Python is **3.12 or newer** before continuing. Run the application as this login user, not root. Use a supported local VM disk for live SQLite data. Select a separate supported backup volume/destination; snapshots of only a running database file are not the app's backup procedure.
+Verify Python is **3.14 or newer** before continuing. Run the application as this login user, not root. Use a supported local VM disk for live SQLite data. Select a separate supported backup volume/destination; snapshots of only a running database file are not the app's backup procedure.
 
 Transfer the trusted bundle into `$HOME/epm/artifacts/`. The wheel should be directly in that folder, and `schema-resources/` alongside it. Do not transfer live configuration, credentials or customer records as part of the application artifact.
 

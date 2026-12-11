@@ -22,6 +22,7 @@ from app.modules.hosted_access.infrastructure.maintenance_notice import (
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     INTERNAL_RECOVERY_STATUS_ROUTE,
     RecoveryStatusIngestService,
+    RecoverySummaryDenied,
     UnixSummaryPublisher,
     WorkspaceProtectionSummary,
     handle_recovery_status_connection,
@@ -117,7 +118,7 @@ def _send_relay_request(
     ingest: RecoveryStatusIngestService,
     raw_request: bytes,
     *,
-    allowed_uid: int,
+    allowed_uid: int | None,
 ) -> tuple[int, dict]:
     srv_sock, cli_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     t = threading.Thread(
@@ -220,6 +221,17 @@ def test_recovery_status_relay_authenticates_peer_uid_and_ed25519(tmp_path):
         assert status3 == 403
         assert payload3["code"] == "peer_uid_denied"
 
+        status_without_peer, no_peer = _send_relay_request(ingest, req, allowed_uid=None)
+        assert (status_without_peer, no_peer["code"]) == (403, "peer_uid_denied")
+        for patch in (
+            {"expires_at": NOW_MS + 600_000},
+            {"checked_at": NOW_MS + 60_000},
+            {"verified_at": NOW_MS + 60_000},
+        ):
+            invalid = sign_protection_summary(summary.model_copy(update=patch), private_key=priv)
+            with pytest.raises(RecoverySummaryDenied):
+                ingest.ingest_signed(invalid)
+
         # Forged signature denied with 403.
         forged_body = json.dumps({"token": token[:-4] + "AAAA"}).encode("utf-8")
         forged_req = (
@@ -248,7 +260,7 @@ def test_nightly_schedulers_trigger_capture_only_when_due(tmp_path):
     snap = SimpleNamespace(last_verified_at=None, revision=1)
     fake_ws = SimpleNamespace(
         evaluate_freshness=lambda: snap,
-        execute=lambda actor, cmd: calls.append((actor, cmd)),
+        execute=lambda actor, cmd: calls.append((actor, cmd)) or SimpleNamespace(state="succeeded"),
     )
     ws_sched = WorkspaceBackupScheduler(
         fake_ws,
@@ -305,7 +317,9 @@ def test_nightly_assessment_retry_reuses_cutoff_and_never_consumes_backup(monkey
     scheduler = WorkspaceBackupScheduler(
         SimpleNamespace(
             evaluate_freshness=lambda: snap,
-            execute=lambda _actor, command: captures.append(command),
+            execute=lambda _actor, command: (
+                captures.append(command) or SimpleNamespace(state="succeeded")
+            ),
         ),
         deployment_id=DEPLOYMENT_ID,
         operator_id=OPERATOR_ID,
@@ -340,7 +354,7 @@ def test_nightly_assessment_success_at_deadline_reports_completed(monkeypatch):
     scheduler = WorkspaceBackupScheduler(
         SimpleNamespace(
             evaluate_freshness=lambda: SimpleNamespace(last_verified_at=None, revision=1),
-            execute=lambda *_: None,
+            execute=lambda *_: SimpleNamespace(state="succeeded"),
         ),
         deployment_id=DEPLOYMENT_ID,
         operator_id=OPERATOR_ID,

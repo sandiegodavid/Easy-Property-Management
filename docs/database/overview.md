@@ -8,9 +8,9 @@ has one owning definition. Keep table/column descriptions in those dictionaries 
 executable definitions under `application/database/`; feature designs reference them.
 Separate guides do not merge databases or change their ownership.
 
-The project is brownfield. Every persisted schema change must follow the
-[project lifecycle and migration policy](../PROJECT_LIFECYCLE.md) and the specific
-upgrade, recovery, and validation requirements in [lifecycle and validation](lifecycle-and-validation.md).
+The project remains greenfield through AI triage delivery. Migration work is out of
+scope until then. See the [project lifecycle](../PROJECT_LIFECYCLE.md) and
+[lifecycle and validation](lifecycle-and-validation.md).
 
 ## Start here
 
@@ -260,3 +260,33 @@ The [Finance module guide](../modules/finance.md#lease-terms-extension) owns pri
 - `security_deposit_refunds` adds `delivery_status` (`'issued' | 'cleared' | 'returned_unclaimed' | 'escheated'`), `delivery_status_updated_on`, and `delivery_status_notes`.
 - `security_deposit_transfers` (owned by `finance`, FKs → `security_deposit_accounts.id` and `leases.id`, indexed on `(from_account_id, transferred_on)` and `(to_account_id, transferred_on)`, unique `idempotency_key`) records internal lease-renewal security-deposit carryovers (`from_account_id != to_account_id`, positive integer `amount_minor`, USD, voidable).
 - Workflow and contract details: [Finance module guide](../modules/finance.md#security-deposits).
+
+## Operator business table index
+
+A fresh workspace contained 117 tables on 2026-12-12, including migration metadata.
+The [baseline](../../application/database/sqlite-migrations/versions/0001_initial_schema.py)
+defines the schema. Each link below identifies the guide for the corresponding
+records. The hosted control stores have separate dictionaries above.
+
+| Guide | Tables |
+| --- | --- |
+| [Ai governance](../modules/ai-governance.md) | `ai_action_limits`, `ai_command_operations`, `ai_drafts`, `ai_external_operations`, `ai_model_connections`, `ai_review_decisions`, `ai_runs`, `ai_settings` |
+| [Audit](../modules/audit.md) | `audit_events` |
+| [Communications](../modules/communications.md) | `communication_links`, `communication_operations`, `communication_participants`, `communications` |
+| [Inspections](../modules/inspections.md) | `condition_areas`, `condition_checklist_template_items`, `condition_checklist_templates`, `condition_comparisons`, `condition_observations`, `condition_report_acknowledgments`, `condition_reports`, `inspection_command_operations` |
+| [Finance](../modules/finance.md) | `expense_categories`, `expense_category_command_operations`, `expense_refunds`, `expenses`, `finance_command_operations`, `finance_command_revisions`, `prepaid_check_operations`, `prepaid_checks`, `rent_coverage_extensions`, `rent_expectation_adjustments`, `rent_expectation_timeliness_reviews`, `rent_expectations`, `rent_receipt_allocations`, `rent_receipts`, `security_deposit_accounts`, `security_deposit_credits`, `security_deposit_deduction_sources`, `security_deposit_deductions`, `security_deposit_receipts`, `security_deposit_refunds`, `security_deposit_settlement_receipts`, `security_deposit_settlements`, `security_deposit_transfers` |
+| [Files](../modules/files.md) | `file_command_operations`, `file_content_locations`, `file_links`, `file_publication_cleanup_attentions`, `file_records` |
+| [Intake](../modules/intake.md) | `intake_evidence_revisions`, `intake_revision_file_links`, `intake_source_duplicate_candidates`, `intake_source_operations`, `intake_sources` |
+| [Late fees](../modules/late-fees.md) | `late_fee_assessments`, `late_fee_lease_waivers`, `late_fee_policy_versions`, `late_fee_receipt_allocations`, `late_fee_receipts`, `late_fee_waivers` |
+| [Leases](../modules/leases.md) | `lease_command_operations`, `lease_operating_notes`, `lease_participants`, `lease_renewal_options`, `lease_term_recurring_charges`, `lease_term_versions`, `lease_termination_cases`, `lease_termination_proposals`, `leases` |
+| [Maintenance](../modules/maintenance.md) | `maintenance_appointments`, `maintenance_assignments`, `maintenance_command_receipts`, `maintenance_cost_contexts`, `maintenance_follow_up_operations`, `maintenance_issue_expense_links`, `maintenance_issues`, `maintenance_quotes`, `maintenance_work_journal_entries` |
+| [Operator](../modules/operator.md) | `operator_coverage_reviews`, `operator_operations`, `operator_preferences`, `operator_recovery_records` |
+| [Owner management](../modules/owner-management.md) | `owner_concern_command_operations`, `owner_concern_follow_up_operations`, `owner_concerns` |
+| [Owner accounting](../modules/owner-accounting.md) | `owner_rent_report_operations`, `owner_rent_reports` |
+| [Parties](../modules/parties.md) | `parties`, `party_command_operations`, `party_contact_methods` |
+| [Portfolio](../modules/portfolio.md) | `portfolio_inventory_operations`, `properties`, `property_ownerships`, `space_availability`, `space_occupancy_periods`, `space_status_operations`, `spaces` |
+| [Providers](../modules/providers.md) | `provider_categories`, `provider_category_assignments`, `provider_category_command_operations`, `provider_command_operations`, `provider_profiles`, `provider_references`, `provider_reputation_links`, `provider_service_areas`, `provider_services`, `provider_work_history` |
+| [Tasks](../modules/tasks.md) | `task_creation_operations`, `task_mutation_operations`, `task_reminders`, `task_waiting_operations`, `tasks` |
+| [Tenants](../modules/tenants.md) | `tenant_command_operations`, `tenant_profiles` |
+| [Workspace](../modules/workspace.md) | `workspace_metadata` |
+| [Platform](../platform/persistence.md) | `alembic_version`, `command_attempt_fences` |

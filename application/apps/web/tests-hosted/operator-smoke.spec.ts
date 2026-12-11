@@ -1,3 +1,4 @@
+import { requireProtection, ownedDraft, requireCleanup, type Protection } from "./smoke-checks";
 import { expect, test, type APIRequestContext, type Page, type Response } from "@playwright/test";
 
 const BASE_URL = (process.env.EPM_SMOKE_BASE_URL ?? "http://localhost:18802").replace(/\/$/, "");
@@ -132,15 +133,12 @@ interface HostedSettingsResponse {
     state: string;
     data: { plan: string; usable_bytes: number; used_bytes: number } | null;
   };
-  protection: {
-    state: string;
-    data: { status: string; state?: string | null } | null;
-  };
+  protection: Protection;
   support_contact: string;
 }
 
 interface FinancialReportingResponse {
-  summary: { operating: { available: boolean; expensesPaid: string } };
+  summary: { operating: { available: boolean; expensesPaid: string; netRecordedExpenses: string } };
 }
 
 function extractExpensesPaidMinor(report: FinancialReportingResponse): number {
@@ -206,6 +204,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     expect(settingsPayload.usage.data?.usable_bytes).toBe(50_000_000);
     expect(settingsPayload.usage.data?.used_bytes ?? -1).toBeGreaterThanOrEqual(0);
     expect(settingsPayload.protection.state).toBe("ready");
+    if (!IS_LOCAL_CONTAINER) requireProtection(settingsPayload.protection, Date.now());
 
     await page.goto("/settings", { waitUntil: "networkidle" });
     await expect(page.getByText(EXPECTED_SUPPORT_CONTACT).first()).toBeVisible();
@@ -255,7 +254,8 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     // Switch Home work queue sub-tabs.
     for (const tabName of ["Needs action", "Waiting", "Upcoming"]) {
       const tab = page.getByRole("tab", { name: new RegExp(`^${tabName}`) });
-      if ((await tab.count()) > 0) {
+      await expect(tab.first()).toBeVisible();
+      {
         await tab.first().click();
       }
     }
@@ -264,7 +264,8 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     const viewAllCalendar = page.getByRole("link", {
       name: /View all Calendar and appointments/i,
     });
-    if ((await viewAllCalendar.count()) > 0) {
+    await expect(viewAllCalendar.first()).toBeVisible();
+    {
       await viewAllCalendar.first().click();
       await expect(page).toHaveURL(/\/home\/collections\/appointments/);
       await expect(page.getByText("This source is unavailable")).toHaveCount(0);
@@ -299,7 +300,8 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       `/api/properties/${targetProperty.id}`,
     );
     const ownerId = propertyDetail.ownerships.find((entry) => entry.partyId)?.partyId;
-    if (ownerId) {
+    expect(ownerId).toBeTruthy();
+    {
       await page.goto(`/owners/${ownerId}/overview`, { waitUntil: "networkidle" });
       await expect(page.getByText("This source is unavailable")).toHaveCount(0);
     }
@@ -323,6 +325,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
 
     const tenantName = `${RUN_TAG} Jordan Avery`;
     const updatedName = `${RUN_TAG} Jordan Avery Updated`;
+    let draftId: string | null = null;
     let createdTenantId: string | null = null;
     let createdLeaseId: string | null = null;
 
@@ -343,6 +346,10 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       await expect(continueLink).toBeVisible();
 
       // 3.2 Same-tab resume must reuse the active lease without 409 / "Take over editing".
+      draftId = new URL((await continueLink.getAttribute("href")) ?? "", BASE_URL).searchParams.get(
+        "resume",
+      );
+      expect(draftId).toBeTruthy();
       await continueLink.click();
       await expect(page).toHaveURL(/workflow=tenant\.create/);
       await expect(page.getByRole("button", { name: /Take over editing/i })).toHaveCount(0);
@@ -444,63 +451,84 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
       expect(voidLeaseResp.ok(), `Void draft lease failed: ${await voidLeaseResp.text()}`).toBe(
         true,
       );
+      const voided = await fetchJson<{ status: string }>(
+        page.request,
+        `/api/leases/${createdLeaseId}`,
+      );
+      expect(voided.status).toBe("void");
       createdLeaseId = null;
     } finally {
-      const headers = await hostedApiHeaders(page);
-      if (createdLeaseId) {
-        const current = await page.request.get(`${BASE_URL}/api/leases/${createdLeaseId}`);
-        if (current.ok()) {
-          const data = (await current.json()) as {
-            leaseRevision: number;
-            space?: { revision?: number };
-          };
-          await page.request.post(`${BASE_URL}/api/leases/${createdLeaseId}/void`, {
-            headers,
-            data: {
-              expectedRevision: data.space?.revision ?? 1,
-              expectedLeaseRevision: data.leaseRevision,
-              idempotencyKey: crypto.randomUUID(),
-              confirmed: true,
-            },
-          });
+      try {
+        const headers = await hostedApiHeaders(page);
+        if (createdLeaseId) {
+          const current = await page.request.get(`${BASE_URL}/api/leases/${createdLeaseId}`);
+          expect.soft(current.ok(), `Cleanup read failed (${current.status()})`).toBe(true);
+          if (current.ok()) {
+            const data = (await current.json()) as {
+              leaseRevision: number;
+              space?: { revision?: number };
+            };
+            const cleanup = await page.request.post(
+              `${BASE_URL}/api/leases/${createdLeaseId}/void`,
+              {
+                headers,
+                data: {
+                  expectedRevision: data.space?.revision ?? 1,
+                  expectedLeaseRevision: data.leaseRevision,
+                  idempotencyKey: crypto.randomUUID(),
+                  confirmed: true,
+                },
+              },
+            );
+            expect.soft(cleanup.ok(), `Cleanup failed (${cleanup.status()})`).toBe(true);
+          }
         }
-      }
-      if (createdTenantId) {
-        const current = await page.request.get(`${BASE_URL}/api/tenants/${createdTenantId}`);
-        if (current.ok()) {
-          const data = (await current.json()) as { profile?: { revision: number } };
-          await page.request.post(`${BASE_URL}/api/tenants/${createdTenantId}/archive`, {
-            headers,
-            data: {
-              expectedRevision: data.profile?.revision ?? 1,
-              idempotencyKey: crypto.randomUUID(),
-              confirmed: true,
-            },
-          });
+        if (createdTenantId) {
+          const current = await page.request.get(`${BASE_URL}/api/tenants/${createdTenantId}`);
+          expect.soft(current.ok(), `Cleanup read failed (${current.status()})`).toBe(true);
+          if (current.ok()) {
+            const data = (await current.json()) as { profile?: { revision: number } };
+            const cleanup = await page.request.post(
+              `${BASE_URL}/api/tenants/${createdTenantId}/archive`,
+              {
+                headers,
+                data: {
+                  expectedRevision: data.profile?.revision ?? 1,
+                  idempotencyKey: crypto.randomUUID(),
+                  confirmed: true,
+                },
+              },
+            );
+            requireCleanup(cleanup);
+            const archived = await fetchJson<{ profile: { archivedAt: string | null } }>(
+              page.request,
+              `/api/tenants/${createdTenantId}`,
+            );
+            expect(archived.profile.archivedAt).toBeTruthy();
+          }
         }
+      } finally {
+        await page.goto("/settings/recovery", { waitUntil: "networkidle" });
+        const leftoverSmokeDrafts = ownedDraft(page, tenantName, draftId);
+        const initialLeftovers = await leftoverSmokeDrafts.count();
+        for (let i = 0; i < initialLeftovers; i += 1) {
+          const remaining = await leftoverSmokeDrafts.count();
+          if (remaining === 0) break;
+          const discardResponse = page.waitForResponse(
+            (resp) => resp.url().includes("/discard") && resp.request().method() === "POST",
+            { timeout: 10_000 },
+          );
+          page.once("dialog", (dialog) => {
+            void dialog.accept();
+          });
+          await leftoverSmokeDrafts.first().getByRole("button", { name: "Discard" }).click();
+          const resp = await discardResponse;
+          expect(resp.ok(), `Discard leftover smoke draft failed (${resp.status()})`).toBe(true);
+          await expect(leftoverSmokeDrafts).toHaveCount(remaining - 1, { timeout: 10_000 });
+        }
+        await expect(page.getByRole("listitem").filter({ hasText: tenantName })).toHaveCount(0);
       }
     }
-
-    await page.goto("/settings/recovery", { waitUntil: "networkidle" });
-    const leftoverSmokeDrafts = page.getByRole("listitem").filter({ hasText: "[SMOKE-" });
-    const initialLeftovers = await leftoverSmokeDrafts.count();
-    for (let i = 0; i < initialLeftovers; i += 1) {
-      const remaining = await leftoverSmokeDrafts.count();
-      if (remaining === 0) break;
-      const discardResponse = page.waitForResponse(
-        (resp) => resp.url().includes("/discard") && resp.request().method() === "POST",
-        { timeout: 10_000 },
-      );
-      page.once("dialog", (dialog) => {
-        void dialog.accept();
-      });
-      await leftoverSmokeDrafts.first().getByRole("button", { name: "Discard" }).click();
-      const resp = await discardResponse;
-      expect(resp.ok(), `Discard leftover smoke draft failed (${resp.status()})`).toBe(true);
-      await expect(leftoverSmokeDrafts).toHaveCount(remaining - 1, { timeout: 10_000 });
-    }
-    await expect(page.getByRole("listitem").filter({ hasText: tenantName })).toHaveCount(0);
-
     guard.assertClean();
   });
 
@@ -520,6 +548,19 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
     const reportPath = `/api/money/properties?fromOn=${monthStart}&throughOn=${today}&propertyState=all`;
     const baselineReport = await fetchJson<FinancialReportingResponse>(page.request, reportPath);
     const baselineExpensesMinor = extractExpensesPaidMinor(baselineReport);
+    async function verifyExpenses(report: FinancialReportingResponse, delta: number) {
+      const snapshot = await fetchJson<{
+        money: { status: string; metrics: { target: { metric: string }; amount: string }[] };
+      }>(page.request, `/api/operator/home?fromOn=${monthStart}&throughOn=${today}`);
+      expect(snapshot.money.status).toBe("available");
+      const net = snapshot.money.metrics.find((m) => m.target.metric === "netRecordedExpenses");
+      expect(net?.amount).toBe(report.summary.operating.netRecordedExpenses);
+      expect(Number(report.summary.operating.netRecordedExpenses.replace(".", ""))).toBe(
+        Number(baselineReport.summary.operating.netRecordedExpenses.replace(".", "")) + delta,
+      );
+      expect(extractExpensesPaidMinor(report)).toBe(baselineExpensesMinor + delta);
+    }
+    await verifyExpenses(baselineReport, 0);
     const categories = await fetchJson<ExpenseCategoryItem[]>(
       page.request,
       "/api/expense-categories",
@@ -583,7 +624,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
 
       {
         const afterReport = await fetchJson<FinancialReportingResponse>(page.request, reportPath);
-        expect(extractExpensesPaidMinor(afterReport)).toBe(baselineExpensesMinor + 1234);
+        await verifyExpenses(afterReport, 1234);
       }
 
       const settings = await fetchJson<HostedSettingsResponse>(
@@ -612,11 +653,19 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
 
       {
         const finalReport = await fetchJson<FinancialReportingResponse>(page.request, reportPath);
-        expect(extractExpensesPaidMinor(finalReport)).toBe(baselineExpensesMinor);
+        await verifyExpenses(finalReport, 0);
+        await page.reload({ waitUntil: "networkidle" });
+        const history = page.locator(`a[href="/money?record=expense&id=${expense.id}"]`);
+        await expect(history).toHaveCount(0);
+        await page
+          .getByRole("combobox", { name: "Record status", exact: true })
+          .selectOption({ label: "Voided" });
+        await expect(history).toBeVisible();
       }
     } finally {
       if (createdExpenseId) {
         const current = await page.request.get(`${BASE_URL}/api/expenses/${createdExpenseId}`);
+        expect.soft(current.ok(), `Cleanup read failed (${current.status()})`).toBe(true);
         if (current.ok()) {
           const data = (await current.json()) as { expenseRevision: number };
           const cleanup = await page.request.post(
@@ -631,7 +680,7 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
               },
             },
           );
-          expect(cleanup.ok(), `Void smoke expense: ${cleanup.status()}`).toBe(true);
+          expect.soft(cleanup.ok(), `Void smoke expense: ${cleanup.status()}`).toBe(true);
         }
       }
     }
@@ -761,6 +810,11 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
         },
       );
       expect(cancelIssue.ok(), `Cancel issue failed: ${await cancelIssue.text()}`).toBe(true);
+      const cancelled = await fetchJson<{ status: string }>(
+        page.request,
+        `/api/maintenance-issues/${createdIssueId}`,
+      );
+      expect(cancelled.status).toBe("cancelled");
       createdIssueId = null;
     } finally {
       if (createdAppointmentId && createdIssueId) {
@@ -780,23 +834,28 @@ test.describe.serial("Hosted Operator post-deployment workflow smoke suite", () 
             },
           },
         );
-        expect(cleanup.ok(), `Cancel smoke appointment: ${cleanup.status()}`).toBe(true);
+        expect.soft(cleanup.ok(), `Cancel smoke appointment: ${cleanup.status()}`).toBe(true);
       }
       if (createdIssueId) {
         const current = await page.request.get(
           `${BASE_URL}/api/maintenance-issues/${createdIssueId}`,
         );
+        expect.soft(current.ok(), `Cleanup read failed (${current.status()})`).toBe(true);
         if (current.ok()) {
           const data = (await current.json()) as { revision: number };
-          await page.request.post(`${BASE_URL}/api/maintenance-issues/${createdIssueId}/cancel`, {
-            headers,
-            data: {
-              expectedRevision: data.revision,
-              idempotencyKey: crypto.randomUUID(),
-              confirmed: true,
-              reason: `${RUN_TAG} finally cleanup`,
+          const cleanup = await page.request.post(
+            `${BASE_URL}/api/maintenance-issues/${createdIssueId}/cancel`,
+            {
+              headers,
+              data: {
+                expectedRevision: data.revision,
+                idempotencyKey: crypto.randomUUID(),
+                confirmed: true,
+                reason: `${RUN_TAG} finally cleanup`,
+              },
             },
-          });
+          );
+          expect.soft(cleanup.ok(), `Cleanup failed (${cleanup.status()})`).toBe(true);
         }
       }
     }

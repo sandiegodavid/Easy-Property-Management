@@ -46,6 +46,10 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
     try {
       const data = await adminFetch<AdminControlRecoveryStatus>("/api/admin/recovery/status");
       setStatusData(data);
+      setPreview(null);
+      setLastOperationId(
+        data.pendingAcceptance?.phase === "switched" ? data.pendingAcceptance.operationId : "",
+      );
       const items = data.catalog.items ?? [];
       setSelectedPointId((prev) => {
         if (prev && items.some((item) => item.resource_id === prev)) return prev;
@@ -67,6 +71,10 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
       (data) => {
         if (!active) return;
         setStatusData(data);
+        setPreview(null);
+        setLastOperationId(
+          data.pendingAcceptance?.phase === "switched" ? data.pendingAcceptance.operationId : "",
+        );
         setError("");
         const items = data.catalog.items ?? [];
         setSelectedPointId((prev) => {
@@ -107,6 +115,8 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
         csrf: session.csrfToken,
         body: { point_id: selectedPointId },
       });
+      if (result.pointId !== selectedPointId)
+        throw new Error("Recovery point changed. Preview again.");
       setPreview(result);
       setConfirmKey(createKey("control-restore"));
       setConfirmChecked(false);
@@ -123,7 +133,14 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
 
   async function handleConfirm(event: React.FormEvent) {
     event.preventDefault();
-    if (!preview || !confirmChecked || !mfaConfirmed) return;
+    if (
+      !preview ||
+      preview.pointId !== selectedPointId ||
+      !points.some((p) => p.resource_id === preview.pointId) ||
+      !confirmChecked ||
+      !mfaConfirmed
+    )
+      return;
     setBusy(true);
     setError("");
     setFeedback("");
@@ -138,7 +155,7 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
           confirmed_request_hash: preview.exactRequestHash,
         },
       });
-      setLastOperationId(outcome.operation.operation_id);
+      setPreview(null);
       setFeedback(
         outcome.state === "succeeded"
           ? `Control-plane restore switched (operation ${outcome.operation.operation_id}). Verify control state and accept.`
@@ -273,7 +290,7 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
               <p>No verified control recovery points are listed. Reconstruct catalog to scan.</p>
             ) : (
               <>
-                <fieldset className="radio-group">
+                <fieldset disabled={busy} className="radio-group">
                   <legend>Select control recovery point</legend>
                   {points.map((point, index) => (
                     <label key={point.resource_id}>
@@ -296,7 +313,7 @@ export function AdminRecovery({ session, onBack }: { session: AdminSession; onBa
                 </fieldset>
                 <button
                   type="button"
-                  disabled={busy || !selectedPointId || !session.csrfToken}
+                  disabled={busy || !!lastOperationId || !selectedPointId || !session.csrfToken}
                   onClick={() => void handlePreview()}
                 >
                   Preview control restore

@@ -564,7 +564,8 @@ def test_backup_failure_preserves_completed_assessment_status(tmp_path):
         clock=env["clock"],
         assessment_publisher=assessment_status.publish,
     )
-    assert scheduler.run_once(assess_late_fees=lambda *_: None)
+    with pytest.raises(RuntimeError, match="Workspace capture failed"):
+        scheduler.run_once(assess_late_fees=lambda *_: None)
     protection = service.read_protection_status()
     assert protection.last_verified_at is None
     assert protection.last_error_code is not None
@@ -592,7 +593,12 @@ def test_nightly_finance_admission_fences_disabled_maintenance_and_replaced_sour
         with immediate_transaction(business_engine) as connection:
             connection.exec_driver_sql("UPDATE properties SET name = 'Must not commit'")
 
-    runtime = SimpleNamespace(ready=True, can_write=True, workspace_id=WS_ID)
+    runtime = SimpleNamespace(
+        ready=True,
+        can_write=True,
+        workspace_id=WS_ID,
+        is_module_blocked=lambda module, *, write: False,
+    )
 
     def bind(path):
         return build_nightly_late_fee_callback(
@@ -973,3 +979,22 @@ def test_reconcile_startup_recovers_latched_degraded_state_when_live_matches_pro
             text("SELECT action FROM recovery_audit ORDER BY rowid DESC LIMIT 1")
         ).scalar_one()
         assert action == "startup_reconcile_recovered"
+
+
+def test_forced_upload_failure_never_accepts_previous_verified_point(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    scheduler = WorkspaceBackupScheduler(
+        service,
+        deployment_id=DEPLOYMENT_ID,
+        operator_id=OP_ID,
+        workspace_id=WS_ID,
+        clock=env["clock"],
+    )
+    assert scheduler.run_once(force_capture=True)
+    previous = service.read_protection_status().last_point_id
+    assert previous
+    env["transport"].fail_uploads = True
+    with pytest.raises(RuntimeError, match="Workspace capture failed"):
+        scheduler.run_once(force_capture=True)
+    assert service.read_protection_status().last_point_id == previous

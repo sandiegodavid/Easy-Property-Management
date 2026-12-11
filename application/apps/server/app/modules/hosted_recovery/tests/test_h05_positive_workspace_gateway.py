@@ -13,12 +13,16 @@ from sqlalchemy import text
 
 from app.modules.host_agent.application.auth_routes import (
     ADMIN_H05_ROUTES,
+    ApplyAuthRoutes,
     SharedIdentityManifest,
     WORKSPACE_FORBIDDEN_PREFIXES,
     WorkspaceRouteManifest,
     WorkspaceRouteObservation,
 )
+from app.modules.host_agent.application.contracts import StartContainer
 from app.modules.host_agent.application.dispatch import (
+    EffectObservation,
+    HostEffect,
     HostAgentDenied,
     HostAgentUnavailable,
     IngressPolicy,
@@ -33,10 +37,13 @@ from app.modules.host_agent.infrastructure.auth_projection import (
     auth_config,
 )
 from app.modules.host_agent.infrastructure.gateway import Gateway, GatewaySettings
+from app.modules.host_agent.infrastructure import service_runtime
 from app.modules.host_agent.tests.test_agent import (
     BINDING,
     follow,
+    prepare,
     ready,
+    rows,
     setup as setup,
 )
 from app.modules.hosted_access.infrastructure.operator_entry import _live_business_readiness
@@ -215,13 +222,17 @@ def test_auth_config_rejects_unverified_eligible_and_projects_verified_workspace
 
 def test_host_agent_eligible_gate_requires_verified_h05_proof(setup):
     ready(setup)
-
+    setup.agent.execute(follow(setup, StartContainer(binding_id=BINDING)))
+    auth_effect = prepare().effect.model_copy(
+        update={"kind": "apply_auth_routes", "slot": "auth_routes"}
+    )
+    source_ref = f"auth-op:{auth_effect.child_id()}"
     cmd = follow(
         setup,
         IngressPolicy(
             desired_state="eligible",
             expected_ingress_revision=1,
-            source_identity_proof_ref="id-proof:verified-1",
+            source_identity_proof_ref=source_ref,
             resource_readiness_proof_ref=f"manifest:{POINT_ID}",
         ),
     )
@@ -240,7 +251,7 @@ def test_host_agent_eligible_gate_requires_verified_h05_proof(setup):
     with pytest.raises(HostAgentUnavailable):
         agent_reject.execute(cmd)
 
-    # Agent with verifier that validates H05 proof admits eligible!
+    # Even verified external proofs need a matching retained route projection.
     verified_calls = []
 
     def verifier(command):
@@ -251,7 +262,7 @@ def test_host_agent_eligible_gate_requires_verified_h05_proof(setup):
             )
         )
         return (
-            command.payload.source_identity_proof_ref == "id-proof:verified-1"
+            command.payload.source_identity_proof_ref == source_ref
             and command.payload.resource_readiness_proof_ref == f"manifest:{POINT_ID}"
         )
 
@@ -262,12 +273,48 @@ def test_host_agent_eligible_gate_requires_verified_h05_proof(setup):
         clock=setup.agent.clock,
         eligible_proof_verifier=verifier,
     )
+    with pytest.raises(HostAgentUnavailable):
+        agent_open.execute(cmd)
+
+    manifest_hash = semantic_hash(_make_workspace_manifest())
+    auth = HostEffect(
+        effect=auth_effect,
+        access_epoch=cmd.access_epoch,
+        expected_revision=rows(setup, "resource_bindings")[0]["revision"],
+        payload=ApplyAuthRoutes(
+            effect=auth_effect,
+            access_epoch=cmd.access_epoch,
+            expected_ingress_revision=1,
+            manifest_ref=f"manifest:{POINT_ID}",
+            manifest_sha256=manifest_hash,
+        ),
+    )
+    setup.admission.add(auth)
+    setup.inventory.reserve(setup.admission.resolve(auth), 10)
+    setup.inventory.finish(
+        auth,
+        EffectObservation(
+            request_hash=semantic_hash(auth),
+            binding_id=BINDING,
+            resource_generation=1,
+            status="applied",
+            evidence_ref="verified-route",
+            ingress_state="held",
+            ingress_revision=3,
+        ),
+        10,
+    )
+    cmd = follow(setup, cmd.payload.model_copy(update={"expected_ingress_revision": 3}))
     receipt = agent_open.execute(cmd)
     assert receipt.state == "applied"
-    assert verified_calls == [("id-proof:verified-1", f"manifest:{POINT_ID}")]
+    assert verified_calls == [(source_ref, f"manifest:{POINT_ID}")] * 2
+    (retained,) = setup.inventory.eligible_ready()
+    assert retained.workspace_manifest_sha256 == manifest_hash
+    assert retained.source_identity_proof_ref == source_ref
+    assert retained.verified_recovery_point_id == POINT_ID
 
 
-def test_gateway_apply_eligible_without_containment(setup, tmp_path):
+def test_gateway_apply_eligible_without_containment(setup, tmp_path, monkeypatch):
     """Gateway.apply(desired_state='eligible') loads verified config without stopping the container."""
     ready(setup)
     cmd = follow(
@@ -372,6 +419,26 @@ def test_gateway_apply_eligible_without_containment(setup, tmp_path):
     assert inspected.ingress_state == "eligible"
     assert contain_calls == []
 
+    # The service refresh reconstructs the verified route and isolates an
+    # unqualified route instead of requesting host-wide containment.
+    monkeypatch.setattr(service_runtime, "tunnel_config", lambda snapshot, *_a, **_k: snapshot)
+    runtime = SimpleNamespace(
+        registered_sources=lambda _inv: FakeEndpoints(), inputs=SimpleNamespace(tunnel=None)
+    )
+    config, refreshed = service_runtime.ServiceRuntime.ingress_projection(
+        runtime, FakeInventory(), projection, settings
+    )
+    assert config == admin.loaded
+    assert refreshed == projection
+    runtime.registered_sources = lambda _inv: None
+    config, refreshed = service_runtime.ServiceRuntime.ingress_projection(
+        runtime, FakeInventory(), projection, settings
+    )
+    assert refreshed.records[0].desired_state == "blocked"
+    assert (
+        config["apps"]["http"]["servers"]["gateway"]["routes"][0]["handle"][0]["status_code"] == 503
+    )
+
 
 def test_live_business_readiness_enforces_all_three_h05_conditions(tmp_path):
     """Section 6: readiness is True iff access enabled & unfenced, DB healthy, and verified point healthy/unchanged."""
@@ -445,3 +512,124 @@ def test_live_business_readiness_enforces_all_three_h05_conditions(tmp_path):
     finally:
         access_engine.dispose()
         recovery_engine.dispose()
+
+
+def test_registered_workspace_requires_bound_fresh_protection(monkeypatch, tmp_path):
+    from time import time_ns
+    from unittest.mock import Mock
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from app.modules.host_agent.application.auth_routes import AuthRouteManifest
+    from app.modules.host_agent.infrastructure import auth_registration as native
+    from app.modules.host_agent.infrastructure.gateway import workspace_route
+    from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
+        WorkspaceProtectionSummary,
+        sign_protection_summary,
+    )
+
+    now = time_ns() // 1_000_000
+    signer = Ed25519PrivateKey.generate()
+    manifest = _make_workspace_manifest()
+    held = AuthRouteManifest(
+        component_id=COMPONENT_ID, artifact_sha256=ARTIFACT_SHA, private_endpoint_id=ENDPOINT_ID
+    )
+    pin = native.WorkspacePin(
+        manifest=manifest,
+        operator_id=OPERATOR,
+        workspace_id=WORKSPACE,
+        access_epoch=1,
+        auth_operation_id=OP_ID,
+        key_id="operator",
+        public_key_hex=signer.public_key().public_bytes_raw().hex(),
+        summary_path="/private/protection",
+    )
+    entry = native.SourceRegistration(
+        workspace=pin,
+        manifest_ref=manifest.recovery_proof_ref,
+        manifest=held,
+        binding_id=BINDING,
+        resource_generation=1,
+        socket_name=ENDPOINT_ID,
+        tls_name="source.local",
+    )
+    inventory = Mock()
+    row = dict(
+        binding_id=BINDING,
+        operator_id=OPERATOR,
+        workspace_id=WORKSPACE,
+        desired_state="eligible",
+        resource_generation=1,
+        access_epoch=1,
+        auth_operation_id=OP_ID,
+        auth_verified_at=now,
+        auth_access_epoch=1,
+        auth_route_state="ready",
+        auth_manifest_sha256=semantic_hash(held),
+        auth_manifest_ref=entry.manifest_ref,
+    )
+    inventory.auth_target.return_value = row
+    sources = native.RegisteredSources(
+        inventory, Mock(), Mock(), Mock(), native.AuthRegistration(sources=(entry,)), tmp_path
+    )
+    monkeypatch.setattr(
+        sources, "_running", lambda *_: (entry, SimpleNamespace(address4="10.20.0.10"))
+    )
+    observation = WorkspaceRouteObservation(
+        binding_id=BINDING,
+        resource_generation=1,
+        access_epoch=1,
+        workspace_route_state="ready",
+        workspace_manifest_sha256=semantic_hash(held),
+        source_identity_proof_ref=f"auth-op:{OP_ID}",
+        resource_readiness_proof_ref=entry.manifest_ref,
+        verified_recovery_point_id=POINT_ID,
+        observed_at=now,
+    )
+    summary = WorkspaceProtectionSummary(
+        operator_id=OPERATOR,
+        workspace_id=WORKSPACE,
+        source_epoch=1,
+        source_revision=1,
+        latest_point_ref=entry.manifest_ref,
+        captured_at=now,
+        verified_at=now,
+        checked_at=now,
+        protection_state="healthy",
+        key_id="operator",
+        issued_at=now,
+        expires_at=now + 60000,
+    )
+
+    def publish(value):
+        token = sign_protection_summary(value, private_key=signer)
+        monkeypatch.setattr(native, "protected_bytes", lambda *_args, **_kwargs: token.encode())
+
+    publish(summary)
+    command = SimpleNamespace(
+        effect=SimpleNamespace(
+            binding_id=BINDING, resource_generation=1, parent=SimpleNamespace(scope=pin)
+        ),
+        access_epoch=1,
+        payload=observation,
+    )
+    row["desired_state"] = "held"
+    assert sources.verify_eligible(command)
+    with pytest.raises(HostAgentDenied):
+        sources.resolve_eligible(observation)
+    row["desired_state"] = "eligible"
+    pair = workspace_route(sources, observation)
+    assert pair[1].manifest == manifest
+    auth_config(
+        _make_projection(), GatewaySettings(tmp_path / "admin.sock", 2001), eligible=(pair,)
+    )
+    for update in (
+        {"operator_id": OP_ID},
+        {"source_epoch": 2},
+        {"latest_point_ref": "manifest:" + OP_ID},
+        {"dirty_since": now},
+        {"protection_state": "overdue"},
+        {"issued_at": now - 60000, "expires_at": now - 1},
+    ):
+        publish(summary.model_copy(update=update))
+        assert not sources.verify_eligible(command)
+        with pytest.raises(HostAgentDenied):
+            sources.resolve_eligible(observation)

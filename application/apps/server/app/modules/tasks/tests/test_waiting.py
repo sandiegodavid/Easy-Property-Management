@@ -713,9 +713,10 @@ class WaitingTests(TestCase):
             runtime = client.app.state.workspace_runtime
             self.assertEqual(service.follow_ups(FollowUpQuery())["matchingTotal"], 0)
             with patch.object(
-                runtime.service, "open", side_effect=WorkspaceError("validation failed")
-            ):
+                runtime.service, "open_tiered", side_effect=WorkspaceError("validation failed")
+            ) as opened:
                 runtime.refresh()
+                opened.assert_called_once()
             with patch.object(service.unit_of_work, "read_follow_ups") as read:
                 with self.assertRaises(WaitingUnavailable):
                     service.follow_ups(FollowUpQuery())

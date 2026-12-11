@@ -15,7 +15,12 @@ from threading import Event
 
 from app.modules.host_agent.application.dispatch import HostAgentUnavailable, HostAgentDenied
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine
-from app.modules.host_agent.infrastructure.gateway import GatewaySettings, CaddyAdmin, closed_config
+from app.modules.host_agent.infrastructure.gateway import (
+    GatewaySettings,
+    CaddyAdmin,
+    closed_config,
+    workspace_route,
+)
 from app.modules.host_agent.infrastructure.auth_projection import auth_config
 from app.modules.host_agent.infrastructure.auth_registration import RegisteredSources
 from app.modules.host_agent.infrastructure.host_services import tunnel_config
@@ -94,6 +99,29 @@ class ServiceRuntime:
 
     def ingress_projection(self, inventory, snapshot, gateway):
         sources = self.registered_sources(inventory)
+        eligible = []
+        resolve_eligible = getattr(sources, "resolve_eligible", None)
+        if resolve_eligible is not None and any(
+            row.desired_state == "eligible" for row in snapshot.records
+        ):
+            for row in sorted(inventory.eligible_ready(), key=lambda item: item.binding_id):
+                try:
+                    eligible.append(workspace_route(sources, row))
+                except HostAgentDenied, HostAgentUnavailable, OSError, ValueError, SubprocessError:
+                    logging.getLogger(__name__).warning(
+                        "Workspace ingress awaits verified readiness."
+                    )
+        verified = {row.binding_id for row, _ in eligible}
+        snapshot = snapshot.model_copy(
+            update={
+                "records": tuple(
+                    row.model_copy(update={"desired_state": "blocked"})
+                    if row.desired_state == "eligible" and row.binding_id not in verified
+                    else row
+                    for row in snapshot.records
+                )
+            }
+        )
         if sources is None:
             return closed_config(snapshot, gateway), tunnel_config(snapshot, self.inputs.tunnel)
         held = tuple(
@@ -116,7 +144,14 @@ class ServiceRuntime:
             )
             shared, login_origin = None, None
         return (
-            auth_config(snapshot, gateway, held=held, shared=shared, login_origin=login_origin),
+            auth_config(
+                snapshot,
+                gateway,
+                held=held,
+                eligible=eligible,
+                shared=shared,
+                login_origin=login_origin,
+            ),
             tunnel_config(snapshot, self.inputs.tunnel, shared=shared.manifest if shared else None),
         )
 

@@ -225,6 +225,12 @@ The Home **Money snapshot** shows operating receipts, net expenses, and current 
 
 Amounts describe recorded property activity. Owner statements, management fees, payouts, and bank reconciliation have their own workflows as those capabilities become available.
 
+On a signed renewal, at least one responsible tenant or business signatory must continue from the end of the prior tenancy to the start of the renewal. Otherwise, settle the prior deposit separately. To void a renewal with an active carryover, reverse the transfer first.
+
+**Renewal money review → Carry over prior deposit** moves the held amount to the renewal deposit account. The transfer appears on both accounts and in the current deposit obligation report. Cash receipts and refunds keep their original amounts.
+
+To correct a carryover, open **Deposit carryovers** on the renewal deposit account and choose **Void carryover**. Enter a reason and confirm the reversal. If the renewal has an approved settlement, refund, or further carryover, correct those records first. When the original deposit check was returned by the bank, record the return on the original account after voiding the carryover. Use the bank’s actual return date.
+
 ### Lease proration and deposit suggestions
 
 In a rent schedule preview, review the applied method and the covered dates. **Actual days in the billing period** charges for the fraction of the normal interval. **30-day month** uses a denominator of 30 for partial monthly periods and caps a partial charge at the regular rent. **No proration — charge full period** charges the regular rent for the first covered portion even when it is partial. A later extension may add covered dates without another charge. Rent preview shows those dates as coverage only.

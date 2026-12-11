@@ -4,7 +4,7 @@
 
 ## Appearance and navigation
 
-Open **Settings → Appearance and navigation**. Select Light or Dark. Choose which destinations appear and use Up/Down to reorder; Home/Settings stay fixed. **Restore defaults** resets the editable choices. Choose **Save preferences** to persist them; immediate appearance preview alone is not a confirmed save.
+Open **Settings → Appearance and navigation**. Use system appearance follows your device by default. Choose Light or Dark to override it. Appearance changes are saved automatically for this browser. Choose which destinations appear and use Up/Down to reorder; Home/Settings stay fixed. **Restore defaults** resets the editable choices. Choose **Save preferences** to persist navigation changes.
 
 Hidden destinations remain under More and contextual links. Hiding Owners can simplify a self-owned portfolio without deleting owners/relationships or suppressing obligations. If preferences changed in another window, **Load current preferences**, review your retained choices and save deliberately.
 

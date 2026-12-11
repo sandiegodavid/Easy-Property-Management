@@ -1,0 +1,266 @@
+FULL CODEBASE REVIEW — WAVE 5 | 2026-12-12
+Reviewed HEAD 8929fd4c0b88b4d2a48048415707554a46c2819c
+Paths relative to repository root. Reproductions used disposable workspaces.
+
+5A — MAINTENANCE
+
+W5-01 [P1] Replacing a declined quote invalidates the workspace.
+  application/apps/server/app/modules/maintenance/application/service.py:950-963,1073-1085
+  application/apps/server/app/modules/maintenance/infrastructure/schema_validation.py:204-206,257-258
+  Reproduced by declining an offer and recording its replacement for the
+  same provider and issue. Both commands commit, then validate_latest_schema
+  fails because the predecessor lacks withdrawn_at. Accept either terminal
+  reason consistently. Cover decline and withdrawal through reopen and restore.
+
+W5-02 [P1] Rescheduling puts a future visit on a closed issue.
+  application/apps/server/app/modules/maintenance/application/service.py:360-368,467-476,699-722
+  Reproduced by resolving an issue with a past scheduled visit and moving the
+  visit to tomorrow. Update checks only the appointment status. Recheck the
+  issue and property/space on changed dates in the writer transaction. Reject
+  on resolved or cancelled parents until reopened, preserving outcome entry.
+
+W5-03 [P1] Quote comparison loads unbounded history and repeatedly scans it.
+  application/apps/server/app/modules/maintenance/infrastructure/unit_of_work.py:1285-1315
+  application/apps/server/app/modules/maintenance/application/service.py:1502-1528
+  Comparison fetches all quotes and assignments, sorts them in Python, then
+  scans assignments twice per quote. Long replacement histories can require
+  quadratic work. Page in stable SQL order, aggregate assignment flags by
+  quote and fetch document counts for that page. Test a multi-page history
+  with bounded rows as well as the query-count check at
+  application/apps/server/app/modules/maintenance/tests/test_workflow.py:1939-1973.
+
+W5-04 [P2] Declined offers can rank ahead of selectable quotes.
+  application/apps/server/app/modules/maintenance/infrastructure/unit_of_work.py:1089-1098,1291-1298
+  application/apps/server/app/modules/maintenance/application/service.py:1152-1153
+  The sort demotes withdrawn offers only. A cheaper declined offer appears
+  ahead of a live one although it cannot be assigned. Rank both terminal
+  states after live offers in detail and comparison. Test both orderings.
+
+W5-05 [P2] Quote expiry uses different local dates after a zone correction.
+  application/apps/server/app/modules/maintenance/application/service.py:128,947-949,1148-1154
+  application/apps/server/app/modules/maintenance/infrastructure/unit_of_work.py:1080-1097,1284-1298
+  After a Los Angeles to New York correction, at 01:00 Eastern a quote valid
+  through yesterday can rank expired in detail but still be assignable using
+  the report zone. Use current property-local time consistently for active
+  decisions and keep the original report zone for history. Test across midnight.
+
+5A — PROVIDERS
+
+W5-06 [P2] A single provider card can load its entire work and reference history.
+  application/apps/server/app/modules/vendors/application/service.py:543-556
+  application/apps/server/app/modules/vendors/infrastructure/unit_of_work.py:249-253,270-285,555-562
+  The directory materializes work records, references and reputation links
+  including notes and URLs to obtain counts. Use grouped active counts for
+  page IDs. Test a long history with archived rows and inspect selected columns.
+
+W5-07 [P2] Category display order accepts integers SQLite cannot store.
+  application/apps/server/app/modules/vendors/api/router.py:228,235
+  application/apps/server/app/modules/vendors/application/service.py:159-163,182-187
+  application/apps/server/app/modules/vendors/infrastructure/unit_of_work.py:483-491
+  9223372036854775808 passes both nonnegative checks and overflows SQLite's
+  signed integer binding. Enforce a shared maximum in create and patch before
+  persistence. Test the boundary and a validation response one above it.
+
+W5-08 [P3] Category search interprets percent and underscore as wildcards.
+  application/apps/server/app/modules/vendors/application/service.py:567-574
+  application/apps/server/app/modules/vendors/infrastructure/unit_of_work.py:134
+  Searching for a literal percent can return all categories. Escape LIKE
+  metacharacters in contains and test literal percent and underscore searches.
+
+5A — OWNER CONCERNS
+
+W5-09 [P1] Backdated vacancy concerns can commit an invalid snapshot.
+  application/apps/server/app/bootstrap/owner_concern_context.py:183-208
+  application/apps/server/app/modules/owner_management/application/service.py:134-149
+  application/apps/server/app/modules/owner_management/infrastructure/schema_validation.py:230-245
+  Reproduced by extending initial ownership before the first occupancy period
+  and recording a historical vacancy concern in that gap. Occupancy is null
+  and integrity open fails. Record unknown explicitly or reject before insert.
+  Reconcile affected retained rows and receipts, then test replay and restore.
+
+W5-10 [P1] A second correction breaks validation of an originating conversation.
+  application/apps/server/app/modules/owner_management/application/service.py:57-64
+  application/apps/server/app/modules/owner_management/infrastructure/schema_validation.py:194-205
+  application/apps/server/app/modules/communications/application/service.py:528-563
+  A concern originating from inbound A validates after correction A to B.
+  Reproduced integrity failure after B to C because the validator still
+  requires B to be recorded. Preserve A's attribution and validate reciprocal
+  lineage to the recorded tip. Test two corrections through backup and restore.
+
+W5-11 [P2] A discarded draft still satisfies the linked conversation filter.
+  application/apps/server/app/bootstrap/owner_concern_context.py:564-573,717-746
+  application/apps/server/app/modules/communications/application/service.py:632-641
+  Reproduced a concern matching linkedCommunication=true with a count of zero
+  after discarding its only linked draft. Apply the same non-discarded parent
+  condition to the existence query. Test both filter values before and after.
+
+5B — TASKS AND CROSS-MODULE REFERENCES
+
+W5-12 [P1] Task edits can invalidate the originating follow-up record.
+  application/apps/server/app/modules/tasks/api/router.py:548-563
+  application/apps/server/app/modules/tasks/application/editing.py:75-84
+  application/apps/server/app/modules/tasks/application/mutations.py:170-171,189-192
+  application/apps/server/app/modules/communications/infrastructure/schema_validation.py:719-745
+  application/apps/server/app/modules/owner_management/infrastructure/schema_validation.py:277-289
+  application/apps/server/app/modules/maintenance/infrastructure/schema_validation.py:201-203
+  Clearing the source fields of a conversation-created task committed and
+  then failed schema validation on audit correlation. Reassigning to another
+  ID similarly contradicts concern and maintenance follow-up records. Protect
+  source-owned relations on edit or validate the original against immutable
+  creation history. Test detachment, reassignment and a permitted title edit.
+
+W5-13 [P1] A Task can point to a nonexistent conversation.
+  application/apps/server/app/modules/tasks/application/service.py:73-82,156-172
+  application/apps/server/app/modules/tasks/application/editing.py:75-84
+  application/apps/server/app/bootstrap/communication_context.py:301-309
+  application/apps/server/app/modules/communications/infrastructure/schema_validation.py:244-248
+  Reproduced by creating a Task with type communication and an unused UUID.
+  The pair passes validation, then schema validation rejects the workspace.
+  Resolve typed targets on the caller connection before create or edit.
+  Verify a missing target leaves no task, audit or receipt.
+
+W5-14 [P1] Deleting a linked Task makes a historical communication invalid.
+  application/apps/server/app/modules/tasks/application/mutations.py:172-183
+  application/apps/server/app/bootstrap/communication_context.py:143-145,176-185
+  application/apps/server/app/modules/communications/infrastructure/schema_validation.py:249-254
+  Reproduced by linking a recorded conversation to an ordinary open Task
+  with no reminders and deleting the Task. The tombstone remains but retained
+  validation applies the live-only lookup. Accept existing tombstones for
+  historical links while rejecting new links to deleted Tasks. Test restore.
+
+W5-15 [P2] Acknowledged reminders can crowd pending reminders out of Home.
+  application/apps/server/app/modules/tasks/infrastructure/attention_reader.py:211-217,326-346
+  application/apps/server/app/modules/tasks/infrastructure/unit_of_work.py:169-172
+  Three older acknowledged reminders fill all preview slots ahead of a due
+  pending one. Rank actionable reminders first and distinguish pending counts
+  from history. Extend tasks/tests/test_attention_reader.py:146-157 with
+  four reminders and verify the pending one remains visible.
+
+W5-16 [P2] The maximum timed deadline overflows Home transition arithmetic.
+  application/apps/server/app/modules/tasks/api/router.py:484-486
+  application/apps/server/app/modules/tasks/domain/attention.py:43-53
+  application/apps/server/app/modules/tasks/infrastructure/attention_reader.py:82,295-302
+  A UTC deadline of 9999-12-31T23:59:59.999999Z cannot advance another
+  microsecond. Treat it as having no representable later boundary and verify
+  Home still reads existing Tasks with this value.
+
+5B — COMMUNICATIONS
+
+W5-17 [P1] Conversation detail issues two more queries per correction.
+  application/apps/server/app/modules/communications/application/service.py:670-681
+  application/apps/server/app/modules/communications/infrastructure/unit_of_work.py:58-67,169-170
+  application/apps/server/app/bootstrap/communication_context.py:252-271
+  Each ancestor loads the full conversation and all related Tasks, even when
+  none remain active. Fetch ancestor IDs and subjects as a set, then page
+  open and in-progress Tasks with origin metadata. Assert a fixed query
+  budget on long chains with and without follow-ups.
+
+W5-18 [P2] Current conversation filters miss inherited open work.
+  application/apps/server/app/modules/communications/application/service.py:670-681
+  application/apps/server/app/modules/communications/infrastructure/unit_of_work.py:272-278
+  application/apps/server/app/bootstrap/communication_context.py:273-290
+  Correct a recorded conversation with an open follow-up and add no new
+  Task. Detail shows the earlier Task but the current recorded/open filter
+  excludes the conversation. Use the same lineage for active filtering and
+  card counts, keeping Task ownership on the original. Test after completion.
+
+W5-19 [P1] Unbounded participant and link arrays amplify work under the writer.
+  application/apps/server/app/modules/communications/api/router.py:71-72,86-87,119-120
+  application/apps/server/app/modules/communications/application/service.py:305-307,868-897,980-988
+  application/apps/server/app/bootstrap/communication_context.py:39-62,187-205
+  Each participant triggers Party and optional contact queries. Each typed
+  link is validated separately and projected again for the result. Cap the
+  arrays before writing and batch by source type on the same connection.
+  Verify query budgets at the supported maximum and rollback for invalid IDs.
+
+5B — OPERATOR COMPOSITION AND RECOVERY
+
+W5-20 [P1] Home item pages ignore blocked module status.
+  application/apps/server/app/bootstrap/operator_support.py:54-71
+  application/apps/server/app/modules/operator/api/home_router.py:143-161
+  application/apps/server/app/modules/operator/application/home_service.py:158-175,291-307,403-408
+  With Finance blocked, the test router returned unavailable for attention
+  but available for /home/items?collection=needs_action. Pass the runtime
+  blocked set to the item collection just as for the preview. Test first
+  pages and continuations for Finance and Owner Accounting, including that
+  blocked readers are never invoked.
+
+W5-21 [P1] Information review can still consume blocked Finance evidence.
+  application/apps/server/app/modules/operator/application/coverage_service.py:47-55,91-102
+  application/apps/server/app/modules/operator/application/home_service.py:57-62,403-408
+  application/apps/server/app/modules/operator/infrastructure/coverage_attention_reader.py:36-52
+  application/apps/server/app/modules/operator/application/directory_service.py:59-63,126-131,196-202
+  application/apps/server/app/bootstrap/api.py:719-731
+  Reproduced a successful rent review with a previously valid revision
+  while the same rent read reported unavailable. Home information
+  review and directory previews also build financial projections. Propagate
+  the dependency through composite readers and gate fresh writes after
+  receipt replay. Test blocked Finance with a previously valid revision,
+  no new review audit, and unaffected nonfinancial reads.
+
+W5-22 [P1] Reusing a closed attempt key strands a saved form.
+  application/apps/server/app/modules/operator/application/service.py:385-399,450-480
+  application/apps/server/app/modules/operator/infrastructure/unit_of_work.py:455-476
+  application/apps/server/app/platform/attempt_fences.py:29-34,53,60-64
+  Reproduced by preparing task.start, returning to edit and preparing the
+  same attempt key with the new revision and a fresh preparation key.
+  Preparation commits outcome_unknown. The fence prevents submission and
+  another return raises OperatorStorageFailure on duplicate closure.
+  Reject fenced keys in the receipt namespace before saving the attempt.
+  Preserve preparation replay and test recovery with a fresh attempt key.
+
+5B — AI GOVERNANCE
+
+W5-23 [P1] Dispatch can exceed a newly reduced completion limit.
+  application/apps/server/app/modules/ai_governance/application/service.py:381-391,539-560,620-635
+  application/apps/server/app/modules/ai_governance/tests/test_governance.py:53-71,400-414
+  With the synthetic adapter, reducing the cap from 1024 to 1 between
+  reservation and dispatch still passed 1024 to generate and recorded
+  success. Start reads the new limit but generate uses the reservation.
+  Return the validated cap from start or block on a changed limit revision.
+  Test concurrent reductions and unchanged-limit replay. The production
+  registry is empty, so this affects registered adapters when enabled.
+
+5B — TEST FAILURES AND CONTRACT DRIFT
+
+W5-24 [P2] The failed-refresh test no longer exercises a failed refresh.
+  application/apps/server/app/modules/tasks/tests/test_waiting.py:709-730
+  application/apps/server/app/modules/workspace/application/runtime.py:141-157
+  The test patches open, but refresh now uses open_tiered. The runtime stays
+  ready, so WaitingUnavailable is never raised. Patch the method actually
+  called and assert it ran. Keep the no-read and restart assertions.
+
+W5-25 [P2] Two recovery tests clear the default while built-in AI is enabled.
+  application/apps/server/app/modules/operator/tests/test_ai_recovery.py:435-450,473,572
+  application/apps/server/app/modules/ai_governance/application/service.py:1129-1148
+  The shared fixture expects success but receives 422 before the metadata
+  and encrypted restore assertions. Disable built-in AI in the same update
+  that clears the default. Separately assert that clearing it while enabled
+  fails without advancing the revision.
+
+Adjacent contract surfaced by the Operator suite
+
+W5-26 [P2] Workspace integrity endpoints publish untyped success responses.
+  application/apps/server/app/modules/operator/tests/test_endpoint_contracts.py:367-387
+  application/apps/server/app/platform/remediation_registry.py:315,330,346
+  The contract test stops at GET /api/workspace/integrity. OpenAPI inspection
+  confirmed both check and remediate POSTs also return unrestricted object
+  schemas. Declare concrete response models for all three so generated clients
+  can distinguish reports, remediation results and operator actions.
+
+5B — OPERATOR RECOVERY TESTS
+
+W5-27 [P2] Thirteen recovery integrity tests expect the old error text.
+  application/apps/server/app/modules/operator/tests/test_operator.py:370-372,396,472-475
+  application/apps/server/app/modules/operator/infrastructure/schema_validation.py:142,254
+  The tiered validator reports "Retained Operator recovery data" while the
+  affected assertions match "Retained Operator data". All thirteen failures
+  are regex mismatches after rejection. Match the diagnostics at the correct
+  validation boundary and preserve assertions on exception type, rejected
+  history and restore cleanup. Rerun all tamper variants and restore cases.
+
+Focused validation at the reviewed revision
+  All seven Wave 5 module test directories, 1,234 passed and 17 failed.
+  W5-24 accounts for one failure, W5-25 for two, W5-26 for one and W5-27
+  for thirteen. Additional probes used disposable databases and synthetic
+  adapters. No production provider or hosted deployment was exercised.

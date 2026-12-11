@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
-from starlette.background import BackgroundTask
+
 
 from app.modules.files.application.errors import (
     MAX_FILE_BYTES,
@@ -21,6 +21,14 @@ from app.modules.files.application.service import FileService
 from app.modules.files.application.commands import FileRevisionConflict
 from app.modules.files.application.verification import FileStorageVerificationService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+
+
+class _SnapshotResponse(FileResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
 
 
 class ArchiveFileLinkInput(BaseModel):
@@ -269,20 +277,14 @@ def build_router(
         require_ready(write=False)
         try:
             item = service.get(str(file_id))
-            path = service.content_path(item)
-            background = (
-                BackgroundTask(path.unlink, missing_ok=True)
-                if item.storage_provider == "s3"
-                else None
-            )
+            path = service.content_path(item, download=True)
             # Starlette performs standards-compliant filename quoting and
             # RFC 5987 encoding; never interpolate a user filename into a
             # header ourselves.
-            return FileResponse(
+            return _SnapshotResponse(
                 path,
                 media_type=item.media_type,
                 filename=item.original_name,
-                background=background,
                 headers={"X-Content-Type-Options": "nosniff"},
             )
         except FileError as error:

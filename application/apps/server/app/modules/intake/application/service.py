@@ -124,17 +124,26 @@ class IntakeService:
         revision_id = str(uuid4())
         correlation_id = str(uuid4())
         now = utc_now()
-        batch_holder: dict[str, object] = {}
+
+        def replay(tx):
+            prior = tx.operation(command.idempotency_key)
+            if prior is None:
+                return None
+            if prior["request_fingerprint"] != request_fingerprint:
+                raise IntakeConflictError(
+                    "Idempotency key was reused with different input.",
+                    "intake_idempotency_conflict",
+                )
+            return _operation_result(prior["result_json"])
+
+        # An existing receipt needs no publication. The writer rechecks for a racing replay.
+        if command.attachments and (original := self.unit_of_work.read(replay)) is not None:
+            return original
+        prepared = self.files.attachment_batch(None) if command.attachments and self.files else None
 
         def operation(tx):
-            prior = tx.operation(command.idempotency_key)
-            if prior:
-                if prior["request_fingerprint"] != request_fingerprint:
-                    raise IntakeConflictError(
-                        "Idempotency key was reused with different input.",
-                        "intake_idempotency_conflict",
-                    )
-                return _operation_result(prior["result_json"]), None
+            if (original := replay(tx)) is not None:
+                return original, None
             previous = None
             if command.supersedes_source_id is not None:
                 previous = tx.source(command.supersedes_source_id)
@@ -220,13 +229,9 @@ class IntakeService:
                     actor_reference=audit_reference,
                 )
                 return result, None
-            batch = (
-                self.files.attachment_batch(tx.file_connection())
-                if command.attachments and self.files
-                else None
-            )
+            batch = prepared
             if batch is not None:
-                batch_holder["batch"] = batch
+                batch.connection = tx.file_connection()
             try:
                 links = []
                 if command.attachments and batch is None:
@@ -383,9 +388,15 @@ class IntakeService:
                 raise
 
         try:
+            if prepared is not None:
+                prepared.reserve(
+                    zip(preflight_hashes, (a.source for a in command.attachments)), correlation_id
+                )
             result, batch = self.unit_of_work.write(operation)
+            if prepared is not None and batch is None:
+                prepared.rollback()
         except BaseException as error:
-            batch = batch_holder.get("batch")
+            batch = prepared
             if batch is not None:
                 try:
                     batch.rollback(error)
@@ -435,20 +446,24 @@ class IntakeService:
                 or row["operation_type"] in {"integrity_failed", "integrity_restored"}
             ):
                 raise IntakeNotFoundError("Intake command receipt was not found.")
-            result = _operation_result(row["result_json"])
-            if "evidence" in result:
-                tx.record(
-                    entity_type="intake_source",
-                    entity_id=row["source_id"],
-                    action="evidence_read",
-                    before=None,
-                    after={"sourceId": row["source_id"], "revision": row["result_revision_id"]},
-                    reason="intake_receipt_read",
-                    correlation_id=str(uuid4()),
-                )
-            return result
+            return self._audited_result(tx, row)
 
         return self.unit_of_work.write(operation)
+
+    @staticmethod
+    def _audited_result(tx, row):
+        result = _operation_result(row["result_json"])
+        if "evidence" in result:
+            tx.record(
+                entity_type="intake_source",
+                entity_id=row["source_id"],
+                action="evidence_read",
+                before=None,
+                after={"sourceId": row["source_id"], "revision": row["result_revision_id"]},
+                reason="intake_receipt_read",
+                correlation_id=str(uuid4()),
+            )
+        return result
 
     def get(self, source_id: str) -> dict[str, object]:
         # Evidence reads are deliberately writes: the audit event is part of
@@ -589,7 +604,7 @@ class IntakeService:
                     raise IntakeConflictError(
                         "Idempotency key is not a correction.", "intake_idempotency_conflict"
                     )
-                return _operation_result(prior["result_json"])
+                return self._audited_result(tx, prior)
             _check_revision(source, expected_source_revision, expected_evidence_revision_id)
             if source["technical_status"] == "superseded":
                 raise IntakeConflictError("Superseded source cannot be corrected.")
@@ -779,6 +794,8 @@ class IntakeService:
         row = tx.duplicate_source(content_fingerprint, source_id)
         if row:
             left, right = sorted((source_id, row))
+            if tx.candidate_exists(left, right):
+                return
             candidate_id = str(uuid4())
             tx.insert_candidate(
                 {

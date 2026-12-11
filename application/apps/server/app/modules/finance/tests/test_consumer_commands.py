@@ -29,6 +29,7 @@ from app.modules.finance.domain.models import (
     FinanceValidationError,
     PrepaidCheckCommand,
     PrepaidCheckTransitionCommand,
+    RentAdjustmentCommand,
     SynchronizeExpectationsCommand,
     VoidCommand,
 )
@@ -41,6 +42,13 @@ from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperation
 from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.workspace.application.backup_service import BackupService
+from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.module_integrity import IntegrityFinding
+from app.platform.remediation_registry import (
+    RemediationCommand,
+    RemediationError,
+    execute_remediation,
+)
 from app.modules.workspace.tests.fast_encryption import fast_backup_encryption
 from app.platform.sqlite_engine import create_sqlite_engine
 from pathlib import Path
@@ -369,9 +377,20 @@ class DepositCarryOverValidationTests(unittest.TestCase):
     """Regression: a deposit carry-over must survive workspace validation."""
 
     def setUp(self):
+        self.agreed_deposit_minor = 100_000
         finance.FinanceWorkflowTests.setUp(self)
 
+    @fast_backup_encryption()
     def test_carry_over_deposit_history_survives_workspace_validation(self):
+        self._check_carryover()
+
+    def test_carryover_cannot_consume_funds_reserved_for_approved_refund(self):
+        self._check_carryover(approve_first=True)
+
+    def test_void_carryover_fences_both_accounts_and_releases_receipt_for_nsf(self):
+        self._check_carryover(reverse=True)
+
+    def _check_carryover(self, *, approve_first=False, reverse=False):
         # Regression from Dec 8, 2026: command_validation._history never
         # loaded security_deposit_transfer audit events, so
         # validate_finance_commands counted the carry-over's correlated
@@ -424,27 +443,21 @@ class DepositCarryOverValidationTests(unittest.TestCase):
                 finance.SQLiteInspectionContextReader(),
             )
         )
-        # The successor lease needs a signed lease on a space whose
-        # occupancy timeline is free: executing a second lease on the
-        # fixture space conflicts with the fixture lease's occupancy,
-        # and a draft cannot hold a deposit account. A second property
-        # provides a clean space; carry_over_deposit itself does not
-        # require the two leases to share a space.
-        second_property = finance.inventory_command(
-            portfolio,
-            "create_property",
-            finance.PropertyCreateCommand(
-                "Rent home 2",
-                "2 Main Street",
-                "Portland",
-                "US",
-                "single_family_home",
-                (finance.OwnershipInput("local_operator"),),
-                region="OR",
-            ),
+        from app.modules.leases.application.service import RenewalCommand
+
+        space_id = self.lease["spaceId"]
+        start = date.fromisoformat(self.lease["contractEndsOn"])
+        option = finance.lease_command(
+            leases, "add_renewal_option", self.lease["id"], RenewalCommand(start)
+        )["renewalOptions"][0]
+        finance.lease_command(
+            leases,
+            "decide_renewal_option",
+            self.lease["id"],
+            option["id"],
+            status="exercised",
+            decided_on=date.today(),
         )
-        space_id = portfolio.get_property(second_property.id)["spaces"][0]["id"]
-        start = date.today() + timedelta(days=30)
         successor = finance.lease_command(
             leases,
             "create",
@@ -454,13 +467,14 @@ class DepositCarryOverValidationTests(unittest.TestCase):
                 start,
                 start + timedelta(days=90),
                 start,
-                finance.TermCommand(100_000, "USD", "monthly", 1, 0, {}),
+                finance.TermCommand(100_000, "USD", "monthly", 1, 100_000, {}),
                 (
                     finance.ParticipantCommand(
-                        self.lease["participants"][0]["tenantPartyId"],
-                        "primary_tenant",
+                        self.lease["participants"][0]["tenantPartyId"], "primary_tenant"
                     ),
                 ),
+                predecessor_lease_id=self.lease["id"],
+                renewal_option_id=option["id"],
             ),
         )
         successor = finance.lease_command(
@@ -473,18 +487,173 @@ class DepositCarryOverValidationTests(unittest.TestCase):
             idempotency_key=str(uuid4()),
         )
 
-        transfer = self.deposits.carry_over_deposit(
-            successor["id"],
-            from_lease_id=self.lease["id"],
-            amount_minor=amount_minor,
-            transferred_on=(date.today() + timedelta(days=30)).isoformat(),
-            confirmed=True,
-            expected_revision=0,
-            idempotency_key=str(uuid4()),
-        )
+        if approve_first:
+            first_settlement = self.deposits.create_settlement(
+                account["id"],
+                SettlementCreateCommand(
+                    settlement_due_on=(date.today() + timedelta(days=30)).isoformat(),
+                    eligibility_override_confirmed=True,
+                    eligibility_override_reason="Test protected refund funds",
+                ),
+                expected_revision=self.deposits.revision(account["id"]),
+                idempotency_key=str(uuid4()),
+            )
+            self.deposits.approve_settlement(
+                first_settlement["id"],
+                confirmed=True,
+                approval_fingerprint=first_settlement["approvalFingerprint"],
+                expected_revision=first_settlement["depositAccountRevision"],
+                idempotency_key=str(uuid4()),
+            )
+            with self.assertRaisesRegex(FinanceConflictError, "Correct the approved settlement"):
+                self.deposits.carry_over_deposit(
+                    successor["id"],
+                    from_lease_id=self.lease["id"],
+                    from_expected_revision=self.deposits.revision(account["id"]),
+                    amount_minor=amount_minor,
+                    transferred_on=start.isoformat(),
+                    confirmed=True,
+                    expected_revision=0,
+                    idempotency_key=str(uuid4()),
+                )
+            validate_latest_schema(database)
+            return
+
+        from_revision = self.deposits.revision(account["id"])
+        carryover = {
+            "from_lease_id": self.lease["id"],
+            "from_expected_revision": from_revision,
+            "amount_minor": amount_minor,
+            "transferred_on": (date.today() + timedelta(days=30)).isoformat(),
+            "confirmed": True,
+            "expected_revision": 0,
+            "idempotency_key": str(uuid4()),
+        }
+        with self.assertRaises(FinanceConflictError):
+            self.deposits.carry_over_deposit(
+                successor["id"], **{**carryover, "from_expected_revision": from_revision - 1}
+            )
+        transfer = self.deposits.carry_over_deposit(successor["id"], **carryover)
+        self.assertEqual(self.deposits.carry_over_deposit(successor["id"], **carryover), transfer)
+        self.assertEqual(self.deposits.revision(account["id"]), from_revision + 1)
+        if reverse:
+            from app.modules.finance.infrastructure.lease_activity_reader import (
+                SQLiteLeaseFinanceActivityReader,
+            )
+            from app.modules.leases.application.service import LeaseConflictError
+
+            leases.unit_of_work.finance_activity_reader = SQLiteLeaseFinanceActivityReader()
+            self.assertIn("deposit", leases.action_readiness(successor["id"])["voidBlockerSources"])
+            revision = portfolio.get_space_status(space_id)["revision"]
+            with self.assertRaises(LeaseConflictError):
+                finance.lease_command(
+                    leases,
+                    "void",
+                    successor["id"],
+                    confirmed=True,
+                    expected_revision=revision,
+                    idempotency_key=str(uuid4()),
+                )
+            self.assertEqual(portfolio.get_space_status(space_id)["revision"], revision)
+            receipt = self.deposits.receipt_history(account["id"])[0]
+            nsf = {
+                "returned_on": date.today().isoformat(),
+                "reason": "Bank returned the deposit",
+                "confirmed": True,
+                "idempotency_key": str(uuid4()),
+            }
+            with self.assertRaisesRegex(FinanceConflictError, "Correct outgoing deposit transfers"):
+                self.deposits.return_nsf_receipt(
+                    receipt["id"], expected_revision=from_revision + 1, **nsf
+                )
+            reversal = {
+                "command": VoidCommand(True, "Bank returned the original deposit"),
+                "expected_revision": transfer["depositAccountRevision"],
+                "from_expected_revision": from_revision + 1,
+                "idempotency_key": str(uuid4()),
+            }
+            with self.assertRaises(FinanceConflictError):
+                self.deposits.void_transfer(
+                    transfer["toAccountId"],
+                    transfer["id"],
+                    **{**reversal, "from_expected_revision": from_revision},
+                )
+            with self.assertRaises(FinanceConflictError):
+                self.deposits.void_transfer(
+                    transfer["toAccountId"],
+                    transfer["id"],
+                    **{**reversal, "expected_revision": transfer["depositAccountRevision"] - 1},
+                )
+            result = self.deposits.void_transfer(
+                transfer["toAccountId"], transfer["id"], **reversal
+            )
+            self.assertEqual(
+                self.deposits.void_transfer(transfer["toAccountId"], transfer["id"], **reversal),
+                result,
+            )
+            self.assertEqual(result["fromAccountRevision"], from_revision + 2)
+            self.assertIsNone(leases.action_readiness(successor["id"])["voidBlocker"])
+            finance.lease_command(
+                leases,
+                "void",
+                successor["id"],
+                confirmed=True,
+                expected_revision=revision,
+                idempotency_key=str(uuid4()),
+            )
+            returned = self.deposits.return_nsf_receipt(
+                receipt["id"], expected_revision=from_revision + 2, **nsf
+            )
+            self.assertEqual(returned["returnedOn"], nsf["returned_on"])
+            validate_latest_schema(database)
+            return
         self.assertEqual(transfer["amount"], amount)
         self.assertEqual(transfer["fromLeaseId"], self.lease["id"])
         self.assertEqual(transfer["toLeaseId"], successor["id"])
+
+        validate_latest_schema(database)
+
+        with TestClient(create_app(self.config)) as client:
+            period = {"fromOn": yesterday, "throughOn": date.today().isoformat()}
+            summary = client.get("/api/money/summary", params=period)
+            sources = client.get(
+                "/api/money/sources", params={**period, "metric": "recordedDepositObligation"}
+            )
+            held = client.get("/api/money/deposit-accounts", params={**period, "view": "held"})
+            self.assertEqual(summary.status_code, 200, summary.text)
+            self.assertEqual(sources.status_code, 200, sources.text)
+            self.assertEqual(held.status_code, 200, held.text)
+            self.assertEqual(summary.json()["depositObligations"]["netRecordedObligation"], amount)
+            self.assertEqual(summary.json()["depositActivity"]["depositReceipts"], amount)
+            self.assertEqual(summary.json()["depositActivity"]["depositRefunds"], "0.00")
+
+            self.assertEqual(sources.json()["total"], amount)
+            self.assertEqual(
+                {
+                    (row["sourceKind"], row["leaseId"], row["contribution"])
+                    for row in sources.json()["items"]
+                    if row["sourceId"] == transfer["id"]
+                },
+                {
+                    ("deposit_transfer_out", self.lease["id"], "-" + amount),
+                    ("deposit_transfer_in", successor["id"], amount),
+                },
+            )
+            self.assertEqual([row["leaseId"] for row in held.json()["items"]], [successor["id"]])
+        with patch.object(
+            self.deposits.unit_of_work.leases,
+            "term_contexts",
+            wraps=self.deposits.unit_of_work.leases.term_contexts,
+        ) as hydrate:
+            first_page = self.deposits.list_accounts(page_size=1)
+            self.assertEqual(hydrate.call_count, 1)
+            self.assertEqual(len(hydrate.call_args.args[1]), 1)
+        next_page = self.deposits.list_accounts(page_size=1, cursor=first_page["nextCursor"])
+        self.assertEqual(first_page["queueCounts"], next_page["queueCounts"])
+        self.assertEqual(
+            {first_page["items"][0]["id"], next_page["items"][0]["id"]},
+            {account["id"], transfer["toAccountId"]},
+        )
 
         # Predecessor queue view must NOT revert to to_collect after transfer-out,
         # and extra receipts against it must still require overage confirmation.
@@ -497,14 +666,13 @@ class DepositCarryOverValidationTests(unittest.TestCase):
             self.deposits.record_receipt(
                 predecessor_queue["id"],
                 DepositReceiptCommand(
-                    amount_minor=2500,
+                    idempotency_key=str(uuid4()),
+                    amount="25.00",
+                    received_by_kind="local_operator",
                     currency_code="USD",
                     received_on=date.today().isoformat(),
-                    payment_method_kind="ach",
-                    received_from_party_id=self.tenant["id"],
                 ),
                 expected_revision=predecessor_queue["depositAccountRevision"],
-                idempotency_key=str(uuid4()),
             )
 
         # Queue view must reflect transferred-in funds (holding, not to_collect).
@@ -518,14 +686,13 @@ class DepositCarryOverValidationTests(unittest.TestCase):
             self.deposits.record_receipt(
                 successor_queue["id"],
                 DepositReceiptCommand(
-                    amount_minor=2500,
+                    idempotency_key=str(uuid4()),
+                    amount="25.00",
+                    received_by_kind="local_operator",
                     currency_code="USD",
                     received_on=date.today().isoformat(),
-                    payment_method_kind="ach",
-                    received_from_party_id=self.tenant["id"],
                 ),
                 expected_revision=successor_queue["depositAccountRevision"],
-                idempotency_key=str(uuid4()),
             )
 
         # Draft and approved settlement must count transferred-in funds as held deposit.
@@ -544,16 +711,35 @@ class DepositCarryOverValidationTests(unittest.TestCase):
         approved = self.deposits.approve_settlement(
             draft["id"],
             confirmed=True,
+            approval_fingerprint=draft["approvalFingerprint"],
             expected_revision=draft["depositAccountRevision"],
             idempotency_key=str(uuid4()),
         )
         self.assertEqual(approved["refundDue"], amount)
         self.assertEqual(approved["tenantOwes"], "0.00")
 
-        # The assertion that failed before the fix: full workspace
-        # validation (the same gate the server runs at startup) must
-        # accept a history that contains a deposit carry-over.
+        with self.assertRaisesRegex(FinanceConflictError, "Correct approved settlements"):
+            self.deposits.void_transfer(
+                transfer["toAccountId"],
+                transfer["id"],
+                VoidCommand(True, "Correct carryover"),
+                expected_revision=approved["depositAccountRevision"],
+                from_expected_revision=transfer["fromAccountRevision"],
+                idempotency_key=str(uuid4()),
+            )
         validate_latest_schema(database)
+
+        def recorder(path):
+            return AuditRecorder(SQLiteAuditRepository(path))
+
+        backups = BackupService(self.workspace, recorder(database), recorder)
+        passphrase = "a disposable carryover backup passphrase"
+        archive = backups.create_backup(
+            passphrase, output_path=Path(self.temp.name) / "deposit-carryover.epm-backup"
+        )
+        restored = Path(self.temp.name) / "restored-deposit-carryover"
+        backups.restore(archive.archive_path, passphrase, restored)
+        validate_latest_schema(restored / "database" / "property-management.sqlite")
 
 
 class PrepaidCommandTests(unittest.TestCase):
@@ -619,6 +805,121 @@ class PrepaidCommandTests(unittest.TestCase):
             self.finance.rent_ledger_revision(self.lease["id"])["rentLedgerRevision"], 4
         )
         validate_latest_schema(self.workspace.paths.database)
+
+    def test_adjusted_balance_blocks_new_check_and_routes_scheduled_check_to_review(self):
+        check = self.prepaid.create(self.command, expected_revision=1)
+        rent_command(
+            self.finance,
+            "create_adjustment",
+            self.expectation["id"],
+            RentAdjustmentCommand(
+                "credit", "concession", 100, date.today().isoformat(), "Agreed concession"
+            ),
+        )
+        view = self.prepaid.get(check["id"])
+        self.assertFalse(view["canDeposit"])
+        self.assertEqual(view["nextDepositAction"], "rent_amount_changed")
+        self.assertEqual(view["amountMinor"], check["amountMinor"])
+        with self.assertRaisesRegex(FinanceConflictError, "must match the full rent amount"):
+            self.prepaid.deposit(
+                check["id"], PrepaidCheckTransitionCommand(str(uuid4()), True), expected_revision=3
+            )
+        self.prepaid.void(
+            check["id"],
+            PrepaidCheckTransitionCommand(str(uuid4()), True, "Replace paper check"),
+            expected_revision=3,
+        )
+        with self.assertRaisesRegex(FinanceConflictError, "must match the full rent amount"):
+            self.prepaid.replace(
+                check["id"],
+                replace(self.command, idempotency_key=str(uuid4())),
+                reason="Balance changed",
+                confirmed=True,
+                expected_revision=4,
+            )
+
+    @fast_backup_encryption()
+    def test_remediation_backup_audit_rollback_and_replay(self):
+        check = self.prepaid.create(self.command, expected_revision=1)
+        database = self.workspace.paths.database
+
+        def recorder(path):
+            return AuditRecorder(SQLiteAuditRepository(path))
+
+        archive = (
+            BackupService(self.workspace, recorder(database), recorder)
+            .create_backup(
+                "a sufficiently long backup passphrase",
+                output_path=Path(self.temp.name) / "before-remediation.epm-backup",
+            )
+            .archive_path
+        )
+        runtime = WorkspaceRuntime(self.workspace)
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        finding = IntegrityFinding(
+            "finance_prepaid_check", "test", "prepaid_check", check["id"], 2, {}
+        )
+        command = RemediationCommand(
+            action_id="finance.void_superseded_prepaid_check",
+            target_id=check["id"],
+            expected_target_revision=2,
+            expected_finding_digest=finding.digest(),
+            approval_reason="Confirm superseded check",
+            idempotency_key=str(uuid4()),
+            pre_remediation_backup_ref=str(archive),
+        )
+
+        def execute(request):
+            return execute_remediation(request, runtime=runtime, prepaid_checks=self.prepaid)
+
+        with self.assertRaisesRegex(RemediationError, "verified backup"):
+            execute(replace(command, pre_remediation_backup_ref="unknown.epm-backup"))
+
+        original_bytes = archive.read_bytes()
+        archive.write_bytes(original_bytes[:-1] + bytes([original_bytes[-1] ^ 1]))
+        with self.assertRaisesRegex(RemediationError, "verified backup"):
+            execute(command)
+        archive.write_bytes(original_bytes)
+
+        audit = self.prepaid.unit_of_work.recorder.record_change
+
+        def record_change(connection, **event):
+            if event["entity_type"] == "workspace_remediation":
+                raise RuntimeError("audit unavailable")
+            return audit(connection, **event)
+
+        with patch(
+            "app.platform.remediation_registry.diagnose_finance_prepaid_checks",
+            return_value=[finding],
+        ):
+            with patch.object(self.prepaid.unit_of_work.recorder, "record_change", record_change):
+                with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                    execute(command)
+            self.assertEqual(self.prepaid.get(check["id"])["status"], "scheduled")
+            self.assertEqual(
+                self.finance.rent_ledger_revision(self.lease["id"])["rentLedgerRevision"], 2
+            )
+            outcome = execute(command)
+
+        archive.unlink()
+        replay = execute(command)
+        self.assertEqual(replay, {**outcome, "replayed": True})
+        self.assertTrue(replay["recheckCleared"])
+        with self.prepaid.unit_of_work.engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT entity_type, correlation_id FROM audit_events WHERE "
+                    "(entity_type='workspace_remediation' AND entity_id=:key) "
+                    "OR (entity_type='prepaid_check' AND entity_id=:check AND action='voided')"
+                ),
+                {"key": command.idempotency_key, "check": check["id"]},
+            ).all()
+        self.assertEqual(
+            {row.entity_type for row in rows}, {"workspace_remediation", "prepaid_check"}
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({row.correlation_id for row in rows}), 1)
 
     def test_scheduled_check_queue_prioritizes_due_checks_and_scopes_continuations(self):
         first_start = date.fromisoformat(self.expectation["periodStartsOn"])

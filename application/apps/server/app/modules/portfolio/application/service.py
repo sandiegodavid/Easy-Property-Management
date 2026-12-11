@@ -2877,7 +2877,7 @@ def _validate_us_postal_code(country_code: str, postal_code: str | None) -> None
     if (
         country_code == "US"
         and postal_code is not None
-        and not re.fullmatch(r"\d{5}(?:-\d{4})?", postal_code)
+        and not re.fullmatch(r"[0-9]{5}(?:-[0-9]{4})?", postal_code)
     ):
         raise PortfolioError(
             "US postal code must be 5 digits or ZIP+4 (e.g., 94105 or 94105-1234)."

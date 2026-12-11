@@ -147,3 +147,14 @@ def test_structured_logging_redacts_secrets_cookies_tokens_deks_and_business_pay
         )
     assert "must-not-leak" not in emitted
     assert "must-not-leak" not in caplog.text
+
+
+def test_structured_logging_redacts_compound_keys():
+    encoded = format_structured_log(
+        "operator",
+        "failed",
+        detail="id_token=sample-one&X-Amz-Signature=sample-two password='sample three'",
+        **{"x-api-key": "sample-four", "passphrase": "sample-five"},
+    )
+    assert "sample" not in encoded
+    assert json.loads(encoded)["detail"].count(REDACTED) == 3

@@ -1,0 +1,110 @@
+WAVE 1 SECURITY AND HOSTED REVIEW RESPONSE
+Baseline for remediation: 68e2fe2b
+Scope: named Wave 1 findings, with synthetic workspaces and disposable sockets.
+
+HOST AGENT
+
+1. P0 retained control stores — resolved on 2026-12-12.
+   application/apps/server/app/modules/host_agent/infrastructure/repair_runtime.py:248,409,432,525
+   The parent pins the control directory with O_DIRECTORY | O_NOFOLLOW and
+   checks mains and sidecars for single-link regular files owned by the
+   registered principal. Root never opens the retained control stores with
+   SQLite and never changes their ownership. Linux runs the validation and
+   revocation worker under the inventory-bound UID/GID, with no supplementary
+   groups. The worker checks both stores again before opening them and returns
+   only the result needed by the parent. Missing principal authority fails
+   closed. The local test run covers store validation, repair, revocation and
+   recovery mode.
+   application/apps/server/app/modules/hosted_recovery/tests/test_h05_clean_runtime_repair.py:385
+   The disposable Linux root test passed with the actual worker running as
+   UID/GID 20001, including principal mismatch and replay checks.
+
+2. P1 integrity relay — resolved.
+   application/apps/server/app/modules/host_agent/infrastructure/identity_relay.py:219
+   Inspection, recheck and remediation use the registered source endpoint and
+   its expected peer UID, alongside the original identity read calls.
+
+3. P1 eligible ingress transition — resolved on 2026-12-12.
+   Under application/apps/server/app/modules/host_agent/infrastructure/
+   inventory.py:608 retains the manifest recovery point separately from the
+   authentication operation. auth_registration.py:27,131,166,276 requires
+   protected workspace registration, matching identity, generation, epoch,
+   endpoint and manifest plus a valid signed protection summary. Missing,
+   expired, dirty or mismatched evidence keeps the route closed.
+   supervisor.py:137 wires the verifier. gateway.py:21,215 and
+   service_runtime.py:109 use the verified workspace endpoint for both apply
+   and regeneration. An auth-only registration cannot open business access.
+   application/apps/server/app/modules/hosted_recovery/tests/test_h05_positive_workspace_gateway.py:517
+   covers signed positive and negative cases with synthetic runtime inputs.
+   No deployment or production endpoint activation was performed.
+
+4. P2 retained receipt conflict — resolved.
+   application/apps/server/app/modules/host_agent/application/service.py:56
+   Only HostAgentDenied is caught while looking up a retained receipt.
+   SemanticConflict and unexpected storage errors propagate before proof work.
+
+5. P2 retirement hold and principal cleanup — resolved.
+   application/apps/server/app/modules/host_agent/infrastructure/inventory.py:287,903
+   Retirement requires a stopped binding and current, verified blocked
+   ingress held for seven days. A verified retirement commits the principal's
+   retired and cleanup timestamps with the retired resource binding. Existing
+   retained project identities are preserved.
+
+HOSTED ACCESS AND ADMIN
+
+6. P1 Central start capacity — resolved.
+   application/apps/server/app/modules/hosted_access/api/central_identity.py:200
+   application/apps/server/app/modules/hosted_access/infrastructure/central_attempts.py:41
+   New Central GET starts are limited by the validated network bucket.
+   The transactional per-operator cap prunes expired unprivileged Google
+   attempts and evicts the oldest eligible pending Google attempt when full.
+   Verified attempts, renewal attempts, and email-delivery state are preserved.
+
+7. P1 missing recovery-status peer authority — resolved.
+   application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:209,451
+   application/apps/server/app/modules/hosted_admin/infrastructure/recovery_status_ingest.py:383,465
+   The listener uses mode 0660 and the protected configured relay UID.
+   The server requires an authorized UID and the request handler rejects a
+   missing or mismatched peer UID before reading the request. Ed25519 checking
+   remains required. The qualification runtime's Operator publisher uses the
+   same UID as the configured relay.
+
+8. P2 protection-summary freshness — resolved.
+   application/apps/server/app/modules/hosted_admin/infrastructure/recovery_status_ingest.py:36,129,181
+   The verifier and publisher share a five-minute TTL. The verifier permits
+   at most 30 seconds of future skew on reported timestamps. The receiver
+   records its own current time as observed_at.
+
+9. P2 Operator auth response headers — resolved.
+   application/apps/server/app/modules/hosted_access/api/destination_identity.py:174,187,214,268,283
+   application/apps/server/app/modules/hosted_access/api/handoff_forms.py:38
+   Status, redirects, and forms use the shared API headers. Forms retain their
+   own CSP and referrer policy, including the nonce and exact destination
+   required for handoff.
+
+10. P3 Admin identity request timeout — resolved.
+    application/apps/server/app/modules/hosted_access/api/admin_identity.py:75,97
+    Admin bounds the streamed body to ten seconds and returns the existing
+    unavailable response on timeout alongside the existing body-size cap.
+
+LOGGING
+
+11. P2 startup and compound-secret redaction — resolved.
+    application/apps/server/app/platform/hosted_logging.py:13,45,156
+    application/apps/server/app/modules/hosted_access/infrastructure/operator_entry.py:557,575
+    application/apps/server/app/modules/hosted_access/infrastructure/shared_identity_entry.py:505,515
+    application/apps/server/app/modules/hosted_access/infrastructure/tls_candidate.py:10
+    Compound log keys and hyphenated field names are filtered. Both identity
+    entry points configure the formatter and record a startup failure category
+    and exception type. Uvicorn retains the configured formatter rather than
+    installing its default logging config.
+
+VALIDATION
+- Focused hosted security, identity, host agent, and recovery run: 211 passed.
+- Python lint and formatting passed on all 25 modified Python files.
+- git diff --check passed.
+- Focused positive gateway tests passed (5 tests).
+- Focused receipt-conflict and retirement tests passed (2 tests).
+- No schema, migration, or deployed-host changes.
+- Follow-up focused runs passed 67 gateway, registration and supervisor
+  tests, 38 central login and handoff tests and one Linux root worker test.

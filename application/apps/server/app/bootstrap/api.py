@@ -723,6 +723,12 @@ def create_app(  # noqa: C901, PLR0915
             operator_search,
             operator_coverage,
             home=operator_home,
+            recovery_dependencies=(
+                Depends(module_integrity_dependency(runtime, "operator_recovery")),
+            ),
+            coverage_dependencies=(
+                Depends(module_integrity_dependency(runtime, "operator_coverage")),
+            ),
         )
     )
     policies = AuditSnapshotPolicyRegistry(
@@ -986,7 +992,6 @@ def create_app(  # noqa: C901, PLR0915
             build_local_integrity_router(
                 runtime=runtime,
                 prepaid_checks=prepaid_checks,
-                recorder=recorder,
             )
         )
         app.include_router(build_session_router())

@@ -555,6 +555,83 @@ class InspectionWorkflowTests(unittest.TestCase):
             inspection_command(self.inspections, "finalize", report["id"], confirmed=True)
 
     @fast_backup_encryption()
+    def test_archived_photo_resets_decisions_once_and_preserves_target(self):
+        template = inspection_command(
+            self.inspections,
+            "create_template",
+            display_name="Move-in checklist",
+            applicability="residential",
+            areas=self.checklist,
+        )
+        pre = inspection_command(
+            self.inspections,
+            "create",
+            self.lease["id"],
+            report_kind="pre_move_in",
+            walkthrough_on=date.today(),
+            conducted_by="Operator",
+            template_id=template["id"],
+        )
+        self.assertEqual(pre["areas"][0]["observations"][0]["itemName"], "Floor")
+        pre = inspection_command(self.inspections, "replace_areas", pre["id"], self.checklist)
+        observation_id = pre["areas"][0]["observations"][0]["id"]
+        evidence_source = Path(self.temp.name) / "move-in-photo.txt"
+        evidence_source.write_bytes(b"move-in evidence")
+        evidence = inspection_command(
+            self.inspections,
+            "attach_evidence",
+            observation_id,
+            evidence_source,
+            "move-in-photo.txt",
+            "text/plain",
+            "condition_photo",
+        )
+        self.assertEqual(evidence["links"][0]["entityType"], "condition_observation")
+        pre = inspection_command(
+            self.inspections, "acknowledge", pre["id"], self._acknowledge_all(pre)
+        )
+        from uuid import uuid4
+
+        def archive():
+            return self.files.archive_command(
+                evidence["links"][0]["id"],
+                confirmed=True,
+                reason="Wrong photo",
+                expected_revision=1,
+                idempotency_key=key,
+            )
+
+        key = str(uuid4())
+        self.assertEqual(archive(), archive())
+        current = self.inspections.unit_of_work.report_view(pre["id"])
+        self.assertEqual(current["revision"], pre["revision"] + 1)
+        observation = current["areas"][0]["observations"][0]
+        self.assertTrue(observation["hasRetainedEvidence"])
+        self.assertEqual(observation["files"], [])
+        self.assertEqual({item["status"] for item in current["acknowledgments"]}, {"pending"})
+        from app.modules.inspections.application.service import InspectionRevisionConflict
+
+        with self.assertRaises(InspectionRevisionConflict):
+            self.inspections.finalize(
+                pre["id"],
+                expected_revision=pre["revision"],
+                idempotency_key=str(uuid4()),
+                confirmed=True,
+            )
+        with self.assertRaisesRegex(InspectionConflictError, "archived evidence"):
+            inspection_command(self.inspections, "replace_areas", pre["id"], self.checklist)
+        backup = self.backups.create_backup("a long test backup passphrase")
+        restored = Path(self.temp.name) / "archived-photo"
+        self.backups.restore(backup.archive_path, "a long test backup passphrase", restored)
+        with sqlite3.connect(restored / "database" / "property-management.sqlite") as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT count(*) FROM condition_observations WHERE id=?", (observation_id,)
+                ).fetchone()[0],
+                1,
+            )
+
+    @fast_backup_encryption()
     def test_inspection_dataset_evidence_and_correlated_audit_round_trip_through_backup(self):
         template = inspection_command(
             self.inspections,

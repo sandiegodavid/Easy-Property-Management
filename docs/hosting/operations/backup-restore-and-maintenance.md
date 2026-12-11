@@ -21,10 +21,19 @@ It skips workspaces with verified unchanged protection. For a due capture it qui
 the serving container and temporarily gives the isolated worker the registered
 per-operator UID and file ownership. The worker uses the pinned image, private
 deployment config, writer lock and Unix backup proxy. The proxy uses `SO_PEERCRED`
-to authorize the exact workspace. The runner restores serving ownership and restarts
-the container in its cleanup path. The protection relay resumes after restart.
-Capture does not depend on Admin availability. A stale or degraded protection
-projection can block new sign-in handoffs.
+to authorize the exact workspace. Only running Operators are eligible. The runner
+restores ownership and checks Admin access, service state and stop holds before
+restarting. Missing authorization prevents startup. The protection relay resumes
+after restart.
+
+- Use `--slug <slug> --force` for a fresh targeted capture. Stop on any failure.
+- A current in-progress maintenance notice or `/run/epm-notices/stop-<slug>`
+  prevents startup. Maintain an independent ingress and write fence until ready
+  for smoke testing. End the notice and release authorized holds before restarting.
+- Before changing Admin or restarting it, obtain a fresh control backup.
+  `operator_backup_runner.py --verify-admin` checks the latest retained verified
+  point is at most 15 minutes old and control protection is clean. It does
+  not create a point. If verification fails, refresh protection before retrying.
 
 Inspect loaded units and logs on the host before assuming a schedule has changed:
 
@@ -41,7 +50,7 @@ To capture a point for one workspace, run the same runner with
 serving container. Confirm the resulting verified point and container readiness.
 
 ### Async Protection Summary Relay (`POST /internal/recovery-status`, H06 D7)
-- `shared_identity_entry.py` binds `<socket_directory>/recovery-status.sock` (`0600`) on startup and enforces `SO_PEERCRED` UID (`host_relay_uid`) + Ed25519 signature verification against `SourceRegistry` before upserting `workspace_recovery_status` in `admin.sqlite`.
+- `shared_identity_entry.py` binds `<socket_directory>/recovery-status.sock` (`0660`) on startup and enforces `SO_PEERCRED` UID (`host_relay_uid`) + Ed25519 signature verification against `SourceRegistry` before upserting `workspace_recovery_status` in `admin.sqlite`. The relay uses the receiving clock for its observation timestamp, accepts a validity window of up to five minutes, and rejects reported timestamps more than 30 seconds ahead.
 - Each Operator deployment JSON sets:
   ```json
   {
@@ -132,7 +141,7 @@ This reconstructs the control catalog from immutable R2 manifests, restores `adm
 
 ## 5. Announced Shared Maintenance Window & Cohort Release (H06 D5)
 
-Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling and canary automation are deferred to H10). Operator containers mount `/run/epm/maintenance-notice.json` **read-only** (`0644`, `root:root`, `<= 8 KiB`); always update it atomically (`tmp` + `os.replace`).
+Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling and canary automation are deferred to H10). Operator containers and offline jobs mount the host directory `/run/epm-notices` at `/run/epm` and read `maintenance-notice.json` **read-only** (`0644`, `root:root`, `<= 8 KiB`); always update it atomically (`tmp` + `os.replace`).
 
 ### Prerequisites
 1. Build immutable Admin OCI image, Operator OCI image, and Host Agent archive from pinned source.
@@ -153,18 +162,18 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
        "message": "Scheduled platform maintenance for all Pilot 0 workspaces (30 minutes).",
    }
    os.makedirs("/run/epm", exist_ok=True)
-   tmp = "/run/epm/maintenance-notice.json.tmp"
+   tmp = "/run/epm-notices/maintenance-notice.json.tmp"
    with open(tmp, "w", encoding="utf-8") as f:
        json.dump(doc, f, indent=2); f.write("\n")
    os.chmod(tmp, 0o644)
-   os.replace(tmp, "/run/epm/maintenance-notice.json")
+   os.replace(tmp, "/run/epm-notices/maintenance-notice.json")
    '
    ```
 2. Email all active Pilot 0 operators from `dctech92130@gmail.com` with the exact UTC/local start and end window.
 3. Confirm the unobtrusive `HostedMaintenanceBanner` appears in the Operator shell header and Settings without blocking normal work.
 
 ### Phase 2 — Enter Maintenance, Drain & Capture Pre-Update Points
-1. Atomically update `/run/epm/maintenance-notice.json` to `"state": "in_progress"` with `"message": "Updating your workspace. Unfinished drafts are preserved."` (Operator UI displays **`Updating your workspace`** while preserving unfinished local drafts).
+1. Atomically update `/run/epm-notices/maintenance-notice.json` to `"state": "in_progress"` with `"message": "Updating your workspace. Unfinished drafts are preserved."` (Operator UI displays **`Updating your workspace`** while preserving unfinished local drafts).
 2. Allow in-flight HTTP writes to complete cleanly.
 3. Capture and verify fresh pre-update off-host points for Admin control and every active Operator workspace before stopping containers for the release. The supported host backup runner may briefly stop the workspace to take its point. Confirm the Admin catalog points to the active control binding and its manifest verifies in R2. Stop the rollout if the binding, point, or verification is missing.
 
@@ -179,16 +188,16 @@ Pilot 0 uses a single shared cohort maintenance window (per-operator scheduling 
 ### Phase 4 — Reopen for smoke checks and close the window
 1. After each activation, verify readiness, then clear the applicable maintenance
    fence before running browser smoke checks. The shared `in_progress` notice
-   blocks canary writes as well. Atomically clear `/run/epm/maintenance-notice.json`:
+   blocks canary writes as well. Atomically clear `/run/epm-notices/maintenance-notice.json`:
    ```bash
    sudo python3 -c '
    import json, os
    doc = {"active": False, "state": "announced", "window_start_utc": None, "window_end_utc": None, "message": None}
-   tmp = "/run/epm/maintenance-notice.json.tmp"
+   tmp = "/run/epm-notices/maintenance-notice.json.tmp"
    with open(tmp, "w", encoding="utf-8") as f:
        json.dump(doc, f, indent=2); f.write("\n")
    os.chmod(tmp, 0o644)
-   os.replace(tmp, "/run/epm/maintenance-notice.json")
+   os.replace(tmp, "/run/epm-notices/maintenance-notice.json")
    '
    ```
 2. Verify the Operator UI clears maintenance state and drafts remain intact. Run

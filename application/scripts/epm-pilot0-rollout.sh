@@ -194,8 +194,9 @@ DEFAULT_CANARY_SLUG="demo-a"
 DEFAULT_DOMAIN="epmdemo.xyz"
 
 AGENT_BUNDLE_DIR="/private/tmp/epm-agent-bundle"
-BUILD_DIR="/private/tmp/epm-build"
-CONTEXTS_ARCHIVE="/private/tmp/epm-contexts.tar.gz"
+BUILD_DIR=""
+CONTEXTS_ARCHIVE=""
+REMOTE_STAGE=""
 
 HOST_SERVICES=(
   epm-h03-identity.service
@@ -390,25 +391,28 @@ package_and_upload_contexts() {
   say "Archive verified (zero AppleDouble sidecars). SHA-256: $digest"
   write_env EPM_CONTEXTS_SHA256 "$digest"
 
-  confirm "Upload $CONTEXTS_ARCHIVE to $EPM_INSTANCE:/tmp/epm-contexts.tar.gz via IAP?" ||
+  REMOTE_STAGE="$(vm_ssh --command='mktemp -d /tmp/epm-rollout.XXXXXXXXXX')"
+  [[ "$REMOTE_STAGE" =~ ^/tmp/epm-rollout\.[a-zA-Z0-9]{10}$ ]] || die "Invalid remote staging directory"
+  confirm "Upload $CONTEXTS_ARCHIVE to $EPM_INSTANCE:$REMOTE_STAGE/contexts.tar.gz via IAP?" ||
     die "Upload cancelled."
-  vm_scp_to "$CONTEXTS_ARCHIVE" "/tmp/epm-contexts.tar.gz"
-  say "Uploaded contexts archive to $EPM_INSTANCE:/tmp/epm-contexts.tar.gz."
+  vm_scp_to "$CONTEXTS_ARCHIVE" "$REMOTE_STAGE/contexts.tar.gz"
+  say "Uploaded contexts archive to $EPM_INSTANCE:$REMOTE_STAGE/contexts.tar.gz."
 }
 
 build_remote_images() {
   valid_release_tag "$EPM_RELEASE_TAG" || die "Invalid release tag: $EPM_RELEASE_TAG"
+  [[ "$REMOTE_STAGE" =~ ^/tmp/epm-rollout\.[a-zA-Z0-9]{10}$ ]] || die "Upload this run’s build first."
   say "Building offline AMD64 OCI images on $EPM_INSTANCE for tag: $EPM_RELEASE_TAG"
   local log_file op_id admin_id
   log_file="$(mktemp /private/tmp/epm-build-remote.XXXXXXXX)"
   vm_ssh --command="
 set -euo pipefail
-rm -rf /tmp/build && mkdir -p /tmp/build
-tar -C /tmp/build -xzf /tmp/epm-contexts.tar.gz
+mkdir $REMOTE_STAGE/build
+tar -C $REMOTE_STAGE/build -xzf $REMOTE_STAGE/contexts.tar.gz
 sudo docker buildx build --platform linux/amd64 --network=none --provenance=false \
-  --load -t epm-pilot0-operator:${EPM_RELEASE_TAG} /tmp/build/operator
+  --load -t epm-pilot0-operator:${EPM_RELEASE_TAG} $REMOTE_STAGE/build/operator
 sudo docker buildx build --platform linux/amd64 --network=none --provenance=false \
-  --load -t epm-pilot0-admin:${EPM_RELEASE_TAG} /tmp/build/admin
+  --load -t epm-pilot0-admin:${EPM_RELEASE_TAG} $REMOTE_STAGE/build/admin
 printf 'EPM_IMG_OPERATOR=%s\n' \"\$(sudo docker image inspect --format '{{.Id}}' epm-pilot0-operator:${EPM_RELEASE_TAG})\"
 printf 'EPM_IMG_ADMIN=%s\n' \"\$(sudo docker image inspect --format '{{.Id}}' epm-pilot0-admin:${EPM_RELEASE_TAG})\"
 sudo docker image inspect --format '{{.RepoTags}} {{.Id}}' \
@@ -497,120 +501,6 @@ for op in sorted(data.get("operators", {}).values(), key=lambda x: x["workspace_
 PY
 }
 
-reinit_operator_workspace() {
-  local op_id="$1" slug="$2" mode="$3" image_ref="$4"
-  valid_operator_id "$op_id" || die "Invalid operator_id: $op_id"
-  valid_slug "$slug" || die "Invalid workspace slug: $slug"
-  valid_image_ref "$image_ref" || die "Invalid image ref: $image_ref"
-  [[ "$mode" == "demo" || "$mode" == "empty" ]] || die "Invalid reinit mode: $mode"
-
-  say "Reinitializing $slug ($op_id) in $mode mode using $image_ref..."
-  vm_python "$op_id" "$slug" "$mode" "$image_ref" <<'PY'
-import datetime, json, os, shutil, sqlite3, subprocess, sys
-from pathlib import Path
-
-op_id, slug, mode, image_ref = sys.argv[1:5]
-ctr_name = f"epm-op-{slug}"
-ws_parent = Path(f"/srv/epm/data/workspace/{op_id}")
-scratch_parent = Path(f"/srv/epm/data/scratch/{op_id}")
-active_dir = ws_parent / "active"
-ws_json_path = active_dir / "workspace.json"
-
-if not ws_json_path.is_file():
-    raise SystemExit(f"Missing existing workspace.json at {ws_json_path}; cannot preserve workspaceId.")
-
-original_ws_id = json.loads(ws_json_path.read_text(encoding="utf-8")).get("workspaceId")
-if not original_ws_id:
-    raise SystemExit(f"Empty workspaceId in {ws_json_path}; refusing to reinitialize.")
-
-print(f"Stopping {ctr_name}...")
-subprocess.run(["docker", "stop", ctr_name], check=False)
-
-stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d")
-backup_dir = ws_parent / f"active.bak-{stamp}"
-if backup_dir.exists():
-    stamp_full = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
-    backup_dir = ws_parent / f"active.bak-{stamp_full}"
-if backup_dir.exists():
-    raise SystemExit(f"Backup destination already exists: {backup_dir}")
-
-print(f"Backing up {active_dir} -> {backup_dir}")
-active_dir.rename(backup_dir)
-
-active_dir.mkdir(mode=0o700)
-os.chown(active_dir, 65532, 65532)
-scratch_reinit = f"reinit-{datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')}"
-
-docker_cmd = [
-    "docker", "run", "--rm", "--network", "none", "--read-only",
-    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-    "--user", "65532:65532",
-    "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
-    "--mount", f"type=bind,source={ws_parent},target=/data/workspace",
-    "--mount", f"type=bind,source={scratch_parent},target=/data/scratch",
-]
-if mode == "demo":
-    if not Path("/opt/epm/demo/dataset.json").is_file() or not Path("/opt/epm/demo/seed.py").is_file():
-        raise SystemExit("Missing /opt/epm/demo/{dataset.json,seed.py} on host for synthetic demo seeding.")
-    docker_cmd.extend(["--mount", "type=bind,source=/opt/epm/demo,target=/demo,readonly"])
-
-init_code = """
-import sys
-from pathlib import Path
-from app.modules.workspace.application.service import WorkspaceService
-from app.platform.config import LocalConfig
-
-mode, scratch_name = sys.argv[1], sys.argv[2]
-ws_root = Path("/data/workspace/active")
-scratch_dir = Path("/data/scratch") / scratch_name
-scratch_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-cfg_path = scratch_dir / "reinit-config.json"
-svc = WorkspaceService(LocalConfig(config_path=cfg_path, workspace_path=ws_root))
-svc.initialize(in_place=True)
-if mode == "demo":
-    from app.modules.hosted_admin.infrastructure.synthetic_seed import (
-        canonical_seed_bundle_ref,
-        seed_synthetic_workspace,
-    )
-    dataset = Path("/demo/dataset.json")
-    seed_ref = canonical_seed_bundle_ref(dataset)
-    seed_synthetic_workspace(
-        ws_root,
-        scratch_dir=scratch_dir,
-        seed_bundle=seed_ref,
-        dataset_path=dataset,
-    )
-print(f"Initialized workspace in {mode} mode.")
-"""
-
-docker_cmd.extend([
-    "--pull", "never",
-    "--entrypoint", "/opt/epm/venv/bin/python",
-    image_ref, "-B", "-c", init_code, mode, scratch_reinit,
-])
-subprocess.run(docker_cmd, check=True)
-
-# Preserve original workspaceId in workspace.json and property-management.sqlite.
-new_ws_json = json.loads(ws_json_path.read_text(encoding="utf-8"))
-new_ws_json["workspaceId"] = original_ws_id
-ws_json_path.write_text(json.dumps(new_ws_json, indent=2) + "\n", encoding="utf-8")
-
-db_path = active_dir / "database" / "property-management.sqlite"
-conn = sqlite3.connect(str(db_path))
-try:
-    cur = conn.execute("UPDATE workspace_metadata SET workspace_id = ?", (original_ws_id,))
-    if cur.rowcount != 1:
-        raise SystemExit(f"Expected 1 workspace_metadata row, updated {cur.rowcount}.")
-    conn.commit()
-finally:
-    conn.close()
-
-shutil.rmtree(scratch_parent / scratch_reinit, ignore_errors=True)
-subprocess.run(["chown", "-R", "65532:65532", str(ws_parent), str(scratch_parent)], check=True)
-print(f"Preserved workspaceId={original_ws_id} and restored 65532:65532 ownership for {slug}.")
-PY
-}
-
 recreate_operator_containers() {
   local image_ref="$1" target_slugs="$2"
   valid_image_ref "$image_ref" || die "Invalid Operator image ref: $image_ref"
@@ -647,6 +537,10 @@ else:
     if missing:
         raise SystemExit(f"Unknown operator slug(s) not in registry.json: {', '.join(missing)}")
 
+IMAGE = subprocess.check_output(["docker","image","inspect","--format","{{.Id}}",IMAGE],text=True).strip()
+if not IMAGE.startswith("sha256:"):
+    raise SystemExit("Operator image unavailable")
+Path("/run/epm-notices").mkdir(exist_ok=True,mode=0o755)
 rolled = []
 for op_id, op in selected:
     slug = op["workspace_slug"]
@@ -655,7 +549,11 @@ for op_id, op in selected:
     op_ip = op["ip"]
     op_dir = f"/etc/epm/pilot0-operators/{op_id}"
     print(f"Recreating {ctr_name} ({op_id}, {op_ip})...")
-    subprocess.run(["docker", "rm", "-f", ctr_name], check=False, capture_output=True)
+    subprocess.run(["/opt/epm/python/bin/python3","-B","/opt/epm/pilot0/operator_backup_runner.py","--operator",op_id,"--slug",slug,"--force"],check=True)
+    unit=f"epm-pilot0-operator@{slug}.service"
+    if subprocess.run(["systemctl","is-active","--quiet",unit],check=False).returncode==0:
+        subprocess.run(["systemctl","stop",unit],check=True)
+    subprocess.run(["docker", "rm", "-f", ctr_name], check=True)
     stale = Path(f"/run/epm-operator-sockets/{op_id}/{op_id}.sock")
     if stale.exists():
         stale.unlink()
@@ -677,7 +575,7 @@ for op_id, op in selected:
             tmp.chmod(0o600)
             tmp.replace(ws_cfg_path)
     subprocess.run([
-        "docker", "run", "-d", "--name", ctr_name, "--restart", "unless-stopped",
+        "docker", "create", "--name", ctr_name, "--restart", "no",
         "--pull", "never", "--user", f"{CENTRAL_UID}:{CENTRAL_UID}",
         "--network", net_name, "--ip", op_ip,
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -686,10 +584,12 @@ for op_id, op in selected:
         "--mount", f"type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace",
         "--mount", f"type=bind,source=/srv/epm/data/control/{op_id},target=/data/control",
         "--mount", f"type=bind,source=/srv/epm/data/scratch/{op_id},target=/data/scratch",
+        "--mount", "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
         "--mount", "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
         "--mount", f"type=bind,source=/run/epm-operator-sockets/{op_id},target=/run/epm-identity-sockets",
         "--entrypoint", "/bin/sh", IMAGE, "-ec", ENTRY_CMD,
     ], check=True)
+    subprocess.run(["/opt/epm/python/bin/python3","-B","/opt/epm/pilot0/operator_backup_runner.py","--slug",slug,"--register-service"],check=True)
     rolled.append(ctr_name)
 
 deadline = time.monotonic() + 90.0
@@ -738,151 +638,6 @@ for ctr in rolled:
         time.sleep(3)
 
 print(subprocess.check_output(["docker", "ps", "--format", "{{.Names}} {{.Image}} {{.Status}}"], text=True))
-PY
-}
-
-capture_operator_recovery_point() {
-  local op_id="$1" slug="$2" image_ref="$3"
-  valid_operator_id "$op_id" || die "Invalid operator_id: $op_id"
-  valid_slug "$slug" || die "Invalid workspace slug: $slug"
-  valid_image_ref "$image_ref" || die "Invalid image ref: $image_ref"
-
-  say "Capturing fresh verified R2 + Cloud KMS recovery point for reinitialized $slug ($op_id)..."
-  vm_python "$op_id" "$slug" "$image_ref" <<'PY'
-import json, sqlite3, subprocess, sys, time
-from pathlib import Path
-
-op_id, slug, image_ref = sys.argv[1:4]
-ctr_name = f"epm-op-{slug}"
-
-inv = sqlite3.connect("/srv/epm/data/host/backup-proxy/inventory.sqlite")
-try:
-    row = inv.execute(
-        "SELECT host_uid FROM operator_principals WHERE operator_id = ? AND retired_at IS NULL",
-        (op_id,),
-    ).fetchone()
-finally:
-    inv.close()
-if not row:
-    raise SystemExit(f"No active HOST_UID found in inventory.sqlite for operator {op_id}.")
-host_uid = int(row[0])
-
-dirs = [
-    f"/srv/epm/data/workspace/{op_id}",
-    f"/srv/epm/data/control/{op_id}",
-    f"/srv/epm/data/scratch/{op_id}",
-    f"/etc/epm/pilot0-operators/{op_id}",
-]
-
-backup_code = """
-import time
-from pathlib import Path
-from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
-from app.modules.hosted_access.infrastructure.operator_entry import OperatorDeployment
-from app.modules.hosted_access.infrastructure.shared_identity_entry import read_private
-from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
-from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
-from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
-from app.platform.sqlite_engine import create_sqlite_engine
-
-cfg = OperatorDeployment.model_validate_json(read_private(Path("/control/deployment.json")))
-b = cfg.binding
-clock = lambda: time.time_ns() // 1_000_000
-svc = HostedWorkspaceRecoveryService(
-    recovery_engine=create_sqlite_engine(cfg.recovery_database),
-    access_engine=create_sqlite_engine(cfg.access_database),
-    backup_engine=ChunkedAeadBackupEngine(
-        UnixBackupProxyClient(cfg.backup_proxy_socket, expected_proxy_uid=cfg.backup_proxy_uid)
-    ),
-    operator_id=b.scope.operator_id,
-    workspace_id=b.scope.workspace_id,
-    deployment_id=b.deployment_id,
-    workspace_root=Path("/data/workspace"),
-    scratch_root=cfg.scratch_directory,
-    release_ref=cfg.release_ref,
-    business_schema_revision=cfg.business_schema_revision,
-    access_schema_revision=cfg.access_schema_revision,
-    clock=clock,
-)
-sched = WorkspaceBackupScheduler(
-    svc,
-    deployment_id=b.deployment_id,
-    operator_id=b.scope.operator_id,
-    workspace_id=b.scope.workspace_id,
-    clock=clock,
-    nightly_interval_ms=1000,
-    jitter_window_seconds=0,
-)
-ran = sched.run_once()
-status = svc.read_protection_status()
-print("RUN_ONCE:", ran, status)
-if not ran:
-    raise SystemExit("Recovery backup run_once returned False.")
-"""
-
-subprocess.run(["docker", "stop", ctr_name], check=True)
-try:
-    subprocess.run(["chown", "-R", f"{host_uid}:{host_uid}", *dirs], check=True)
-    subprocess.run([
-        "docker", "run", "--rm", "--network", "none", "--read-only",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--user", f"{host_uid}:{host_uid}",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
-        "--mount", f"type=bind,source=/etc/epm/pilot0-operators/{op_id},target=/control,readonly",
-        "--mount", f"type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace",
-        "--mount", f"type=bind,source=/srv/epm/data/control/{op_id},target=/data/control",
-        "--mount", f"type=bind,source=/srv/epm/data/scratch/{op_id},target=/data/scratch",
-        "--mount", "type=bind,source=/run/epm-backup-proxy,target=/run/epm-backup-proxy",
-        "--pull", "never",
-        "--entrypoint", "/opt/epm/venv/bin/python",
-        image_ref, "-B", "-c", backup_code,
-    ], check=True)
-finally:
-    subprocess.run(["chown", "-R", "65532:65532", *dirs], check=True)
-
-subprocess.run(["docker", "start", ctr_name], check=True)
-deadline = time.monotonic() + 90.0
-while time.monotonic() < deadline:
-    out = subprocess.check_output(
-        ["docker", "inspect", "--format", "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}", ctr_name],
-        text=True,
-    ).strip()
-    if out == "running|healthy":
-        break
-    time.sleep(3)
-else:
-    raise SystemExit(f"{ctr_name} did not become healthy after backup restart.")
-
-ready_check = (
-    "import json, urllib.request; "
-    "r = urllib.request.urlopen('http://127.0.0.1:8081/health/ready', timeout=5); "
-    "body = r.read().decode(); "
-    "assert r.status == 200 and json.loads(body).get('status') == 'ready', (r.status, body); "
-    "print(r.status, body)"
-)
-ready_deadline = time.monotonic() + 90.0
-while True:
-    proc = subprocess.run(
-        ["docker", "exec", ctr_name, "/opt/epm/venv/bin/python", "-B", "-c", ready_check],
-        capture_output=True, text=True, check=False,
-    )
-    if proc.returncode == 0:
-        break
-    if time.monotonic() >= ready_deadline:
-        raise SystemExit(f"Readiness check failed for {ctr_name}:\n{proc.stdout}\n{proc.stderr}")
-    time.sleep(3)
-
-conn = sqlite3.connect("/srv/epm/data/host/h0312-identity/admin.sqlite")
-try:
-    row = conn.execute(
-        "SELECT o.operator_id, o.workspace_id, r.protection_state, r.latest_point_ref, r.verified_at "
-        "FROM operators o LEFT JOIN workspace_recovery_status r ON r.operator_id = o.operator_id "
-        "WHERE o.operator_id = ?",
-        (op_id,),
-    ).fetchone()
-    print("Admin workspace_recovery_status:", row)
-finally:
-    conn.close()
 PY
 }
 
@@ -946,6 +701,8 @@ else:
 
 if not re.fullmatch(r"[0-9a-f]{64}", new_id):
     raise SystemExit(f"Resolved Admin image ID is not 64 lowercase hex chars: {new_id!r}")
+subprocess.run(["docker","image","inspect","sha256:"+new_id],check=True,stdout=subprocess.DEVNULL)
+subprocess.run(["/opt/epm/python/bin/python3","-B","/opt/epm/pilot0/operator_backup_runner.py","--verify-admin"],check=True)
 print(f"NEW_ID={new_id}")
 
 identity_path = Path("/opt/epm/h0312/run_identity.py")
@@ -1014,16 +771,17 @@ cleanup_build_artifacts() {
   require_private_tmp_path "$BUILD_DIR"
   require_private_tmp_path "$CONTEXTS_ARCHIVE"
 
-  if confirm "Remove temporary build files on $EPM_INSTANCE (/tmp/epm-contexts.tar.gz, /tmp/build, /tmp/epm-*)?"; then
-    vm_ssh --command='sudo rm -rf /tmp/epm-contexts.tar.gz /tmp/build /tmp/epm-*'
-    say "Removed temporary build files on $EPM_INSTANCE."
-  else
-    SKIPPED+=("Remote cleanup on $EPM_INSTANCE (/tmp/epm-contexts.tar.gz, /tmp/build, /tmp/epm-*)")
+  if [[ "${REMOTE_STAGE:-}" =~ ^/tmp/epm-rollout\.[a-zA-Z0-9]{10}$ ]] && confirm "Remove this run's remote staging directory?"; then
+    vm_ssh --command="set -e; mounts=\$(findmnt -rn -o TARGET); ! printf '%s\n' \"\$mounts\" | grep -F '$REMOTE_STAGE' || exit 1; rm -rf --one-file-system -- '$REMOTE_STAGE'"
   fi
 
   if confirm "Remove local macOS build staging ($BUILD_DIR and $CONTEXTS_ARCHIVE)?"; then
     rm -rf "$BUILD_DIR" "$CONTEXTS_ARCHIVE"
-    say "Removed local build staging (kept $AGENT_BUNDLE_DIR cache)."
+    if [[ -n "${local_stage:-}" && "$AGENT_BUNDLE_DIR" == "$local_stage/agent" ]]; then
+      rm -rf "$AGENT_BUNDLE_DIR"
+      rmdir "$local_stage"
+    fi
+    say "Removed this run's local build staging."
   else
     say "Retained local staging at $BUILD_DIR and $CONTEXTS_ARCHIVE."
   fi
@@ -1107,11 +865,7 @@ action_smoke() {
 }
 
 action_cleanup() {
-  stage "Select GCP Pilot 0 host"
-  select_gcp_target
-
-  stage "Clean up temporary build artifacts"
-  cleanup_build_artifacts
+  say "Only the rollout that created staging can clean it up. No files removed."
 }
 
 action_rollback() {
@@ -1185,11 +939,15 @@ PY
   else
     say "Skipped Admin rollback."
   fi
-  note "If a workspace was reinitialized in Section 3.1, restore active.bak-<YYYYMMDD> manually before resuming writes."
+
 }
 
 action_rollout() {
-  local reinit_entries=()
+  local local_stage op_id op_slug _prev_img
+  local_stage="$(mktemp -d /private/tmp/epm-release.XXXXXXXXXX)"
+  BUILD_DIR="$local_stage/build"
+  CONTEXTS_ARCHIVE="$local_stage/contexts.tar.gz"
+  AGENT_BUNDLE_DIR="$local_stage/agent"
 
   stage "Select GCP destination, release tag, and review source"
   for tool in git gcloud npm tar uv shasum; do need "$tool"; done
@@ -1238,7 +996,7 @@ action_rollout() {
   if confirm "Build frontend bundles, package AMD64 contexts, and upload to $EPM_INSTANCE?"; then
     package_and_upload_contexts
   else
-    warn "Skipped local packaging/upload — assuming /tmp/epm-contexts.tar.gz is already on $EPM_INSTANCE."
+    warn "Skipped local packaging/upload — use existing tagged images."
   fi
 
   stage "Build immutable AMD64 OCI images on $EPM_INSTANCE (Section 2)"
@@ -1263,46 +1021,16 @@ sudo docker image inspect --format '{{.RepoTags}} {{.Id}}' epm-pilot0-operator:$
     write_env EPM_ADMIN_IMAGE_ID "$EPM_ADMIN_IMAGE_ID"
   fi
 
-  stage "Snapshot live state & optional SQLite schema reinit (Section 3.1)"
+  stage "Snapshot live state (Section 3.1)"
   snapshot_file="$snapshot_dir/${EPM_RELEASE_TAG}-$(date -u +%Y%m%dT%H%M%SZ).json"
   capture_pre_rollout_snapshot "$snapshot_file"
   say "Saved pre-rollout rollback snapshot: $snapshot_file"
   note "validate_latest_schema enforces exact DDL/CHECK equality on startup."
-  local snap_rows=() row op_id op_slug _prev_img reinit_mode
-  while IFS= read -r row; do
-    [[ -n "$row" ]] && snap_rows+=("$row")
-  done < <(list_snapshot_operators "$snapshot_file")
-
-  if confirm "Did this release modify application/database/sqlite-migrations/versions/0001_initial_schema.py (requires workspace reinit)?"; then
-    for row in "${snap_rows[@]+"${snap_rows[@]}"}"; do
-      IFS=$'\t' read -r op_id op_slug _prev_img <<< "$row"
-      [[ -n "$op_id" && -n "$op_slug" ]] || continue
-      if confirm "Back up and reinitialize workspace for $op_slug ($op_id)?"; then
-        ask EPM_REINIT_MODE "Mode for $op_slug (demo = synthetic-demo-v1, empty = empty workspace):"
-        reinit_mode="$EPM_REINIT_MODE"
-        [[ "$reinit_mode" == "demo" || "$reinit_mode" == "empty" ]] ||
-          die "Choose 'demo' or 'empty' for $op_slug."
-        reinit_operator_workspace "$op_id" "$op_slug" "$reinit_mode" "epm-pilot0-operator:${EPM_RELEASE_TAG}"
-        reinit_entries+=("${op_id}:${op_slug}")
-      fi
-    done
-  else
-    say "No business SQLite schema reinitialization selected."
-  fi
-
+  confirm "Confirmed this release can open retained workspaces without reset?" || die "Unsupported schema change. Stop rollout."
   stage "Roll canary Operator ($EPM_CANARY_SLUG) & run live smoke gate (Section 3.2)"
   confirm "Recreate canary container epm-op-$EPM_CANARY_SLUG on epm-pilot0-operator:$EPM_RELEASE_TAG?" ||
     die "Canary rollout cancelled."
   recreate_operator_containers "epm-pilot0-operator:${EPM_RELEASE_TAG}" "$EPM_CANARY_SLUG"
-
-  local entry r_op_id r_slug
-  for entry in "${reinit_entries[@]+"${reinit_entries[@]}"}"; do
-    r_op_id="${entry%%:*}"
-    r_slug="${entry#*:}"
-    if [[ "$r_slug" == "$EPM_CANARY_SLUG" ]]; then
-      capture_operator_recovery_point "$r_op_id" "$r_slug" "epm-pilot0-operator:${EPM_RELEASE_TAG}"
-    fi
-  done
 
   local canary_url="https://${EPM_CANARY_SLUG}.${EPM_DOMAIN}"
   say "Mandatory post-deploy smoke gate (SMOKE-01..SMOKE-05) on $canary_url."
@@ -1327,13 +1055,6 @@ sudo docker image inspect --format '{{.RepoTags}} {{.Id}}' epm-pilot0-operator:$
     confirm "Recreate remaining Operator containers ($remaining_slugs) on epm-pilot0-operator:$EPM_RELEASE_TAG?" ||
       die "Remaining Operator rollout cancelled (canary remains on $EPM_RELEASE_TAG)."
     recreate_operator_containers "epm-pilot0-operator:${EPM_RELEASE_TAG}" "$remaining_slugs"
-    for entry in "${reinit_entries[@]+"${reinit_entries[@]}"}"; do
-      r_op_id="${entry%%:*}"
-      r_slug="${entry#*:}"
-      if [[ "$r_slug" != "$EPM_CANARY_SLUG" ]]; then
-        capture_operator_recovery_point "$r_op_id" "$r_slug" "epm-pilot0-operator:${EPM_RELEASE_TAG}"
-      fi
-    done
   else
     say "No additional Pilot 0 Operator containers beyond canary ($EPM_CANARY_SLUG)."
   fi
@@ -1376,7 +1097,7 @@ Interactive Pilot 0 GCP rollout wizard following docs/hosting/operations/pilot0-
   inspect   Read-only check of live host services, containers, /health/ready, and Admin MANIFEST
   smoke     Run the 5-check post-deploy smoke suite (SMOKE-01..SMOKE-05) against a target URL
   rollback  Restore Operator containers and/or Admin MANIFEST from a saved pre-rollout snapshot
-  cleanup   Remove temporary build artifacts on epm-h02-host and optional local macOS staging
+  cleanup   Explain run-owned staging cleanup
 EOF
     return
   fi

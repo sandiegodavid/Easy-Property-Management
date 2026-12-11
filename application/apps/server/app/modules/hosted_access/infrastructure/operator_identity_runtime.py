@@ -267,25 +267,7 @@ def compose_operator_identity(
 
     inputs.listener.listen(8)
 
-    def current_binding():
-        if not runtime.ready or not runtime.can_write:
-            raise ProviderUnavailable()
-        binding = inputs.binding()
-        if (
-            binding.scope.workspace_id != runtime.workspace_id
-            or binding.target_origin != source_origin
-        ):
-            raise ProviderDenied()
-        return binding
-
-    lock = RLock()
-
-    @contextmanager
-    def mutation():
-        if not runtime.ready or not runtime.can_write:
-            raise ProviderUnavailable()
-        with lock, immediate_transaction(inputs.engine) as connection:
-            yield connection
+    current_binding, lock, mutation = _source_guards(runtime, inputs, source_origin)
 
     owner = DestinationIdentity(
         inputs.engine,
@@ -345,33 +327,63 @@ def compose_operator_identity(
     )
     app.state.hosted_source_lifecycle = lifecycle
 
-    def inspect_source(binding):
-        if binding != current_binding():
-            raise ProviderDenied()
-        usage = inputs.usage_reader() if inputs.usage_reader is not None else None
-        if usage is None:
-            raise ProviderUnavailable()
-        with inputs.engine.connect() as connection:
-            meta = (
-                connection.execute(
-                    text(
-                        "SELECT effective_access, access_epoch, revision FROM main.access_meta WHERE id = 1"
-                    )
-                )
-                .mappings()
-                .one()
-            )
-        if meta["access_epoch"] != binding.access_epoch:
-            raise ProviderDenied()
-        return SourceInspection(
-            binding=binding,
-            effective_enabled=meta["effective_access"] == "enabled",
-            usage_bytes=usage.used_bytes,
-            usable_bytes=usage.usable_bytes,
-            source_revision=max(meta["revision"], usage.revision),
-            observed_at=inputs.clock(),
-        )
+    inspect_source = _source_inspector(inputs, current_binding)
 
+    inspect_integrity, recheck_integrity, remediate_integrity = _integrity_handlers(
+        app, runtime, inputs, current_binding, lock
+    )
+
+    dispatch = DestinationDispatch(
+        owner,
+        runtime=runtime,
+        lifecycle=SourceIdentityDispatch(lifecycle, authenticate),
+        sessions=sessions,
+        inspector=inspect_source,
+        integrity_inspector=inspect_integrity,
+        integrity_rechecker=recheck_integrity,
+        integrity_remediator=remediate_integrity,
+    )
+    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    auth.router.redirect_slashes = False
+    auth.include_router(
+        destination_router(
+            owner,
+            inputs.central,
+            source_origin=source_origin,
+            central_origin=central_origin,
+        )
+    )
+    auth.include_router(
+        operator_security_router(
+            OperatorSecurity(
+                owner,
+                sessions,
+                lifecycle,
+                inputs.central,
+                support_contact=inputs.support_contact,
+                business_capabilities=business.capabilities if business else None,
+            ),
+            origin=source_origin,
+        )
+    )
+    _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle)
+    app.add_middleware(
+        DestinationHTTP,
+        destination=auth,
+        source_origin=source_origin,
+        business=business,
+        recovery_mode=inputs.recovery_mode,
+    )
+    identity_cm = partial(
+        own_identity_listener,
+        inputs.listener,
+        dispatch,
+        peer_uid=inputs.relay_uid,
+    )
+    return _with_scheduler(app, inputs, runtime, business, identity_cm)
+
+
+def _integrity_handlers(app, runtime, inputs, current_binding, lock):
     def _build_integrity_inspection(binding):
         backup_ready, last_point_id, last_verified_at, dirty_since = verify_hosted_backup_ready(
             inputs.recovery_service
@@ -456,7 +468,6 @@ def compose_operator_identity(
                     ),
                     runtime=runtime,
                     prepaid_checks=app.state.prepaid_check_service,
-                    recorder=app.state.audit_recorder,
                 )
             except RemediationError as error:
                 return IntegrityRemediationReply(
@@ -475,88 +486,20 @@ def compose_operator_identity(
                 target_id=request.target_id,
                 replayed=bool(outcome.get("replayed", False)),
                 recheck_cleared=bool(outcome.get("recheckCleared", False)),
-                pre_remediation_backup_ref=last_point_id,
+                pre_remediation_backup_ref=str(outcome["preRemediationBackupRef"]),
                 remaining_degraded_modules=tuple(outcome.get("remainingDegradedModules", ())),
                 observed_at=inputs.clock(),
             )
 
-    dispatch = DestinationDispatch(
-        owner,
-        runtime=runtime,
-        lifecycle=SourceIdentityDispatch(lifecycle, authenticate),
-        sessions=sessions,
-        inspector=inspect_source,
-        integrity_inspector=inspect_integrity,
-        integrity_rechecker=recheck_integrity,
-        integrity_remediator=remediate_integrity,
-    )
-    auth = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-    auth.router.redirect_slashes = False
-    auth.include_router(
-        destination_router(
-            owner,
-            inputs.central,
-            source_origin=source_origin,
-            central_origin=central_origin,
-        )
-    )
-    auth.include_router(
-        operator_security_router(
-            OperatorSecurity(
-                owner,
-                sessions,
-                lifecycle,
-                inputs.central,
-                support_contact=inputs.support_contact,
-                business_capabilities=business.capabilities if business else None,
-            ),
-            origin=source_origin,
-        )
-    )
-    if inputs.usage_reader is not None and inputs.support_contact is not None:
-        auth.include_router(
-            operator_settings_router(
-                sessions,
-                OperatorSettingsInputs(
-                    origin=source_origin,
-                    usage_reader=inputs.usage_reader,
-                    support_contact=inputs.support_contact,
-                    protection_reader=inputs.protection_reader,
-                    maintenance_reader=inputs.maintenance_reader,
-                ),
-                central=inputs.central,
-            )
-        )
-    if inputs.recovery_service is not None:
-        if getattr(inputs.recovery_service, "source_lifecycle", None) is None:
-            inputs.recovery_service.source_lifecycle = lifecycle
-        auth.include_router(
-            operator_recovery_router(
-                sessions,
-                OperatorRecoveryInputs(
-                    origin=source_origin,
-                    recovery=inputs.recovery_service,
-                    recovery_mode=inputs.recovery_mode,
-                ),
-            )
-        )
-    app.add_middleware(
-        DestinationHTTP,
-        destination=auth,
-        source_origin=source_origin,
-        business=business,
-        recovery_mode=inputs.recovery_mode,
-    )
-    identity_cm = partial(
-        own_identity_listener,
-        inputs.listener,
-        dispatch,
-        peer_uid=inputs.relay_uid,
-    )
+    return inspect_integrity, recheck_integrity, remediate_integrity
+
+
+def _with_scheduler(app, inputs, runtime, business, identity_cm):
     if inputs.background_scheduler is None:
         return identity_cm
     if business is None or inputs.recovery_service is None:
         raise ValueError("The Operator nightly scheduler requires managed business and recovery.")
+    database = business.database
     assess_late_fees = build_nightly_late_fee_callback(
         app.state.late_fee_service,
         runtime,
@@ -677,3 +620,88 @@ def create_minimal_recovery_app(
     )
     serve_identity = compose_operator_identity(app, runtime, recovery_inputs)
     return app
+
+
+def _source_guards(runtime, inputs, source_origin):
+    def current_binding():
+        if not runtime.ready or not runtime.can_write:
+            raise ProviderUnavailable()
+        binding = inputs.binding()
+        if (
+            binding.scope.workspace_id != runtime.workspace_id
+            or binding.target_origin != source_origin
+        ):
+            raise ProviderDenied()
+        return binding
+
+    lock = RLock()
+
+    @contextmanager
+    def mutation():
+        if not runtime.ready or not runtime.can_write:
+            raise ProviderUnavailable()
+        with lock, immediate_transaction(inputs.engine) as connection:
+            yield connection
+
+    return current_binding, lock, mutation
+
+
+def _source_inspector(inputs, current_binding):
+    def inspect_source(binding):
+        if binding != current_binding():
+            raise ProviderDenied()
+        usage = inputs.usage_reader() if inputs.usage_reader is not None else None
+        if usage is None:
+            raise ProviderUnavailable()
+        with inputs.engine.connect() as connection:
+            meta = (
+                connection.execute(
+                    text(
+                        "SELECT effective_access, access_epoch, revision FROM main.access_meta WHERE id = 1"
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        if meta["access_epoch"] != binding.access_epoch:
+            raise ProviderDenied()
+        return SourceInspection(
+            binding=binding,
+            effective_enabled=meta["effective_access"] == "enabled",
+            usage_bytes=usage.used_bytes,
+            usable_bytes=usage.usable_bytes,
+            source_revision=max(meta["revision"], usage.revision),
+            observed_at=inputs.clock(),
+        )
+
+    return inspect_source
+
+
+def _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle):
+    if inputs.usage_reader is not None and inputs.support_contact is not None:
+        auth.include_router(
+            operator_settings_router(
+                sessions,
+                OperatorSettingsInputs(
+                    origin=source_origin,
+                    usage_reader=inputs.usage_reader,
+                    support_contact=inputs.support_contact,
+                    protection_reader=inputs.protection_reader,
+                    maintenance_reader=inputs.maintenance_reader,
+                ),
+                central=inputs.central,
+            )
+        )
+    if inputs.recovery_service is not None:
+        if getattr(inputs.recovery_service, "source_lifecycle", None) is None:
+            inputs.recovery_service.source_lifecycle = lifecycle
+        auth.include_router(
+            operator_recovery_router(
+                sessions,
+                OperatorRecoveryInputs(
+                    origin=source_origin,
+                    recovery=inputs.recovery_service,
+                    recovery_mode=inputs.recovery_mode,
+                ),
+            )
+        )

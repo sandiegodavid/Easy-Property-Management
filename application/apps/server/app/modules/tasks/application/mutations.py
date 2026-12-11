@@ -169,6 +169,19 @@ class TaskMutationService:
                     )
                 elif command.action == "edit":
                     updated = edit_task(task, command.changes, stamp)
+                    if (task.related_entity_type, task.related_entity_id) != (
+                        updated.related_entity_type,
+                        updated.related_entity_id,
+                    ):
+                        if tx.is_source_follow_up(task):
+                            raise WaitingConflict(
+                                "Keep this follow-up linked to its original record.", task.revision
+                            )
+                        if (
+                            updated.related_entity_type == "communication"
+                            and not tx.conversation_exists(updated.related_entity_id)
+                        ):
+                            raise WaitingError("Choose an existing conversation.")
                 elif command.action == "delete":
                     if task.status != "open" or tx.has_non_dismissed_reminders(task.id):
                         raise WaitingConflict(

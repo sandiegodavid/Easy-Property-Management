@@ -206,7 +206,7 @@ class SQLiteFileUnitOfWork:
             )
 
     def archive_link(
-        self, link: FileLink, audit_change: FileAuditChange, validate_link
+        self, link: FileLink, audit_change: FileAuditChange, validate_link, on_archive=None
     ) -> FileLink:
         with immediate_transaction(self.engine) as connection:
             validate_link(connection, link)
@@ -231,6 +231,8 @@ class SQLiteFileUnitOfWork:
                 correlation_id=audit_change.correlation_id,
                 actor_kind=audit_change.actor_kind,
             )
+            if on_archive:
+                on_archive(connection, link, audit_change.correlation_id)
         return link
 
     def link_existing(
@@ -343,17 +345,14 @@ class SQLiteFileUnitOfWork:
                     actor_kind="system",
                 )
 
-    def record_cleanup_resolved(self, correlation_id: str) -> None:
+    def record_cleanup_resolved(self, correlation_id: str, *, started_at: str) -> None:
         with immediate_transaction(self.engine) as connection:
-            opened = (
-                connection.execute(
-                    select(FilePublicationCleanupAttentionModel).where(
-                        FilePublicationCleanupAttentionModel.resolved_at.is_(None)
-                    )
+            opened = connection.execute(
+                select(FilePublicationCleanupAttentionModel.__table__).where(
+                    FilePublicationCleanupAttentionModel.resolved_at.is_(None),
+                    FilePublicationCleanupAttentionModel.opened_at <= started_at,
                 )
-                .scalars()
-                .all()
-            )
+            ).all()
             resolved_at = datetime.now(UTC).isoformat()
             for attention in opened:
                 connection.execute(
@@ -433,7 +432,7 @@ class SQLiteFileCommandTransaction:
         )
         return FileLink(**row) if row else None
 
-    def archive_link(self, link, change, validate_link):
+    def archive_link(self, link, change, validate_link, on_archive=None):
         validate_link(self.connection, link)
         self.connection.execute(
             FileLinkModel.__table__.update()
@@ -451,6 +450,9 @@ class SQLiteFileCommandTransaction:
             correlation_id=change.correlation_id,
             actor_kind=change.actor_kind,
         )
+
+        if on_archive:
+            on_archive(self.connection, link, change.correlation_id)
 
     def record_operation(self, receipt):
         self.connection.execute(

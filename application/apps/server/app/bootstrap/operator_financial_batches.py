@@ -237,6 +237,13 @@ def deposit_request(action, source, payload, key):
         target = payload.get("targetId")
         if target is None:
             raise OperatorError("Select the deposit command target.")
+    command_payload = deposit_payload(action, payload, key)
+    if lease_scoped and action != "create_account":
+        command_payload.update(
+            requested_lease_id=payload["leaseId"],
+            requested_lease_term_id=payload.get("leaseTermId"),
+            requested_revision=payload["expectedRevision"],
+        )
     return fingerprint(
         FinanceCommandIdentity(
             FinanceScope("deposit_account", scope),
@@ -244,7 +251,7 @@ def deposit_request(action, source, payload, key):
             target,
             payload["expectedRevision"],
             key,
-            deposit_payload(action, payload, key),
+            command_payload,
         ).request_json
     )
 

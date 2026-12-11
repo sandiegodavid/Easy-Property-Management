@@ -16,6 +16,7 @@ On each turn, continue through checkpoints until complete. Save checkpoint and s
 
 - Report only actionable findings, grouped by module or boundary, with priority and precise file and line references, in a plain text file in `docs/pending_code_review_comments` folder
 - When addressing code review comments from `docs/pending_code_review_comments`, save a plain text response (summary of changes with file and line references, plus validation results) alongside the original review file in `docs/pending_code_review_comments` (e.g., `<review_prefix>_REVIEW_RESPONSE.txt`).
+- use Clean Code and SOLID principles(Meaningful names, Small, focused functions, Don't Repeat Yourself, KISS & YAGNI, Smart comments and error handling, Single Responsibility Principle, Open/Closed Principle, Liskov Substitution Principle, Interface Segregation Principle, Dependency Inversion Principle)
 
 ### Re-reviews and Follow-up code reviews
 
@@ -68,9 +69,8 @@ On each turn, continue through checkpoints until complete. Save checkpoint and s
 - When designing or planning, create a design doc for review.
 - When creating a new design doc, update its owning index and linking docs (such as `docs/hosting/README.md`, `docs/hosting/design/README.md`, `docs/hosting/design/HOSTED_MVP_DESIGN.md`, `docs/hosting/design/mvp/delivery-plan.md`, or `docs/active/README.md`) to link to it.
 
-## Brownfield lifecycle
+## MVP greenfield scope
 
-- Treat the project as brownfield; preserve data in supported deployed workspaces.
-- Include a supported, data-preserving migration path for every persisted schema or
-  format change, following [docs/PROJECT_LIFECYCLE.md](docs/PROJECT_LIFECYCLE.md).
-- Do not edit released migrations in place or recreate deployed stores to avoid upgrades.
+- Treat all MVP backlog items as part of the greenfield project until AI triage is delivered.
+- Keep only the latest format and schema during this greenfield phase.
+- Begin migration planning after AI triage delivery, before supporting existing pilot-user data.

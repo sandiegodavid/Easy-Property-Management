@@ -46,12 +46,18 @@ def directory(path, mode, uid=0, gid=0):
     return path
 
 
+PROXY_UID = 940
+
+
 def account(name):
     try:
         value = pwd.getpwnam(name)
     except KeyError:
-        call("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", name)
+        uid = ["--uid", str(PROXY_UID)] if name == "epm-backup-proxy" else []
+        call("useradd", "--system", *uid, "--no-create-home", "--shell", "/usr/sbin/nologin", name)
         value = pwd.getpwnam(name)
+    if name == "epm-backup-proxy" and value.pw_uid != PROXY_UID:
+        raise ValueError("Backup proxy requires UID 940")
     if value.pw_uid == 0 or value.pw_shell != "/usr/sbin/nologin":
         raise ValueError("A separate non-login host service principal is required")
     return value
@@ -183,6 +189,7 @@ def install(project, domain, tunnel_id):
     finally:
         engine.dispose()
     stops = directory(ROOT / "stops", 0o700)
+    backup_proxy_identity = account("epm-backup-proxy")
     identities = [account(name) for name in ("epm-caddy", "epm-tunnel", "epm-proxy")]
     layout = ServiceLayout(
         inventory=str(inventory),
@@ -218,7 +225,7 @@ def install(project, domain, tunnel_id):
             "ops_agent_config"
         ]()
         install_ops_agent_config(ops_yaml)
-    publish_units(config, identities)
+    publish_units(config, identities, backup_proxy_identity)
 
 
 def installation_unit(component, layout):
@@ -240,9 +247,9 @@ def installation_unit(component, layout):
     return unit
 
 
-def publish_units(config, identities):
+def publish_units(config, identities, backup_proxy_identity):
     layout = config.layout
-    tmpfiles = ["d /run/epm-projections 0755 root root -"]
+    tmpfiles = ["d /run/epm-notices 0755 root root -", "d /run/epm-projections 0755 root root -"]
     for name, identity in zip(("caddy", "tunnel", "proxy"), identities, strict=True):
         runtime = {
             "caddy": layout.gateway_runtime,
@@ -260,7 +267,6 @@ def publish_units(config, identities):
                 f"d {projection} 0750 root {identity.pw_name} -",
             ]
         )
-    backup_proxy_identity = account("epm-backup-proxy")
     bp_name = backup_proxy_identity.pw_name
     tmpfiles.extend(
         [

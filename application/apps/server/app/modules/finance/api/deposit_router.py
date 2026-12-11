@@ -158,10 +158,17 @@ class ReturnNsfReceiptInput(CommandInput):
 
 class CarryOverDepositInput(CommandInput):
     fromLeaseId: UUID
+    fromExpectedRevision: StrictInt | None = Field(None, ge=0)
     amount: str = Field(pattern=r"^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$")
     transferredOn: date
     notes: str | None = Field(None, max_length=1000)
     confirmed: StrictBool
+
+
+class VoidDepositTransferInput(CommandInput):
+    fromExpectedRevision: StrictInt = Field(ge=0)
+    confirmed: StrictBool
+    reason: str = Field(min_length=1, max_length=1000)
 
 
 class SettlementNoticeInput(CommandInput):
@@ -586,6 +593,7 @@ class TransferResponse(Contract):
 
 
 class TransferMutationResponse(TransferResponse):
+    fromAccountRevision: StrictInt | None = None
     depositAccountRevision: StrictInt
     operationId: UUID
 
@@ -635,6 +643,20 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         except FinanceError as error:
             raise domain_problem(error, status_code=422, code="finance_validation") from error
 
+    _register_accounts(service, router, ready, invoke)
+    _register_lookup(service, router, ready, invoke)
+    _register_collections(service, router, ready, invoke)
+    _register_settlements(service, router, ready, invoke)
+    _register_deductions(service, router, ready, invoke)
+    _register_credits(service, router, ready, invoke)
+    _register_decisions(service, router, ready, invoke)
+    _register_refunds(service, router, ready, invoke)
+    _register_transfers(service, router, ready, invoke)
+    _register_notices(service, router, ready, invoke)
+    return router
+
+
+def _register_accounts(service, router, ready, invoke) -> None:
     @router.post(
         "/api/leases/{lease_id}/security-deposit",
         response_model=DepositMutationResponse,
@@ -679,6 +701,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         ready()
         return invoke(lambda: service.refund_history(str(account_id)))
 
+
+def _register_lookup(service, router, ready, invoke) -> None:
     @router.get(
         "/api/security-deposits",
         response_model=DepositPageResponse,
@@ -742,6 +766,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         ready()
         return invoke(lambda: service.source_preview(str(account_id), sourceKind, str(sourceId)))
 
+
+def _register_collections(service, router, ready, invoke) -> None:
     @router.post(
         "/api/leases/{lease_id}/security-deposit/receipts",
         response_model=ReceiptMutationResponse,
@@ -858,6 +884,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_settlements(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposits/{account_id}/settlements",
         response_model=SettlementMutationResult,
@@ -922,6 +950,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_deductions(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/deductions",
         response_model=DeductionLineMutationResponse,
@@ -1007,6 +1037,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_credits(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/credits",
         response_model=CreditMutationResponse,
@@ -1073,6 +1105,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_decisions(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/approve",
         response_model=SettlementMutationResult,
@@ -1130,6 +1164,8 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_refunds(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/refunds",
         response_model=RefundMutationResponse,
@@ -1185,17 +1221,19 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         ready()
         return invoke(lambda: service.settlement(str(settlement_id)))
 
+
+def _register_transfers(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposits/{account_id}/receipts/{receipt_id}/return-nsf",
         response_model=ReceiptMutationResponse,
         operation_id="returnNsfSecurityDepositReceipt",
     )
     def return_nsf_receipt(account_id: UUID, receipt_id: UUID, data: ReturnNsfReceiptInput):
-        _ = account_id
         ready(True)
         return invoke(
             lambda: service.return_nsf_receipt(
                 str(receipt_id),
+                account_id=str(account_id),
                 returned_on=data.returnedOn.isoformat(),
                 reason=data.reason,
                 confirmed=data.confirmed,
@@ -1217,6 +1255,7 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
             lambda: service.carry_over_deposit(
                 str(lease_id),
                 from_lease_id=str(data.fromLeaseId),
+                from_expected_revision=data.fromExpectedRevision,
                 amount_minor=amount_minor,
                 transferred_on=data.transferredOn.isoformat(),
                 notes=data.notes,
@@ -1250,6 +1289,26 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         ready()
         return invoke(lambda: service.transfers(str(account_id)))
 
+    @router.post(
+        "/api/security-deposits/{account_id}/transfers/{transfer_id}/void",
+        response_model=TransferMutationResponse,
+        operation_id="voidSecurityDepositTransfer",
+    )
+    def void_transfer(account_id: UUID, transfer_id: UUID, data: VoidDepositTransferInput):
+        ready(True)
+        return invoke(
+            lambda: service.void_transfer(
+                str(account_id),
+                str(transfer_id),
+                VoidCommand(data.confirmed, data.reason),
+                idempotency_key=str(data.idempotencyKey),
+                expected_revision=data.expectedRevision,
+                from_expected_revision=data.fromExpectedRevision,
+            )
+        )
+
+
+def _register_notices(service, router, ready, invoke) -> None:
     @router.post(
         "/api/security-deposit-settlements/{settlement_id}/notice",
         response_model=SettlementMutationResult,
@@ -1298,11 +1357,11 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
         operation_id="updateSecurityDepositRefundDelivery",
     )
     def update_refund_delivery(account_id: UUID, refund_id: UUID, data: RefundDeliveryInput):
-        _ = account_id
         ready(True)
         return invoke(
             lambda: service.update_refund_delivery(
                 str(refund_id),
+                account_id=str(account_id),
                 delivery_status=data.deliveryStatus,
                 updated_on=data.updatedOn.isoformat() if data.updatedOn else None,
                 notes=data.notes,
@@ -1310,5 +1369,3 @@ def build_router(service: DepositService, runtime: WorkspaceRuntime):
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    return router

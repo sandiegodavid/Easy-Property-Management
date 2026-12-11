@@ -158,8 +158,8 @@ class _StubSessionAuthority:
     def binding(self):
         return type("_Binding", (), {"scope": self._scope})()
 
-    def authorize_with_restore(self, cookie: str, *, csrf=None, write: bool = False):
-        del csrf, write
+    def authorize_read_with_refresh(self, cookie: str, central):
+        assert central is None
         if cookie != self._token:
             raise PermissionError("invalid_cookie")
         return {"subject": "pilot-operator"}
@@ -621,6 +621,7 @@ def _verify_operator_settings_and_closed_business(
         managed = ManagedBusiness(
             app=app,
             sessions=None,
+            central=None,
             lock=None,
             inputs=ManagedBusinessInputs(readiness=lambda: False, storage=None, files=True),
             database=None,
@@ -644,6 +645,7 @@ def _verify_operator_settings_and_closed_business(
                     usage_reader=usage_store.read_usage,
                     support_contact=SUPPORT_CONTACT,
                 ),
+                central=None,
             )
         )
         cookie_name = IdentityCookiePolicy().operator

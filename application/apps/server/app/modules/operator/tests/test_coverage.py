@@ -19,7 +19,12 @@ from app.bootstrap.operator_coverage import compose_coverage_sources
 from app.modules.operator.application.coverage_models import CoverageReview, CoverageResult
 from app.modules.operator.application.coverage_service import OperatorCoverageService
 from app.modules.operator.api.router import build_router
-from app.modules.operator.domain.models import OperatorConflict, OperatorError, OperatorNotFound
+from app.modules.operator.domain.models import (
+    OperatorConflict,
+    OperatorError,
+    OperatorNotFound,
+    OperatorUnavailable,
+)
 from app.modules.operator.tests import test_directories as fixtures
 from app.modules.operator.tests import test_context_sources as populated_fixtures
 from app.modules.operator.infrastructure.unit_of_work import SQLiteOperatorUnitOfWork
@@ -91,6 +96,25 @@ def test_source_derived_areas_and_acknowledgment_cannot_fill_missing(context):
     _, acknowledged = review(service, "property", property_id, "maintenance")
     assert acknowledged["state"] == "recorded"
     validate_latest_schema(workspace.paths.database)
+
+
+def test_finance_block_preserves_replay_only(context):
+    _, _, _, service, _, space = context
+    command, first = review(service, "space", space, "rent")
+    identity = replace(service.runtime(), blocked_read_modules=frozenset({"finance"}))
+    service.runtime = lambda: identity
+    assert service.review(command) == first
+    assert service.read("space", space, "rent")["availability"] == "unavailable"
+    assert service.read("space", space, "occupancy")["availability"] == "available"
+
+    def audit_count():
+        with service.unit_of_work.engine.connect() as conn:
+            return conn.exec_driver_sql("SELECT count(*) FROM audit_events").scalar()
+
+    before = audit_count()
+    with pytest.raises(OperatorUnavailable):
+        service.review(command.model_copy(update={"idempotency_key": uuid4()}))
+    assert audit_count() == before
 
 
 def test_review_replay_precedes_source_and_date_checks(context):

@@ -15,6 +15,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from app.platform.testing_client import LocalApiClient as TestClient
@@ -41,6 +42,7 @@ from app.modules.finance.application.prepaid_check_service import PrepaidCheckSe
 from app.modules.finance.application.service import (
     FinanceService,
     _boundary_extension_piece,
+    _plan_credit_allocations,
     _schedule,
 )
 from app.modules.finance.domain.deposit_models import (
@@ -287,7 +289,14 @@ class FinanceWorkflowTests(unittest.TestCase):
                 today,
                 today + timedelta(days=getattr(self, "term_duration_days", 90)),
                 today,
-                TermCommand(100_000, "USD", "monthly", 1, 0, getattr(self, "term_clauses", {})),
+                TermCommand(
+                    100_000,
+                    "USD",
+                    "monthly",
+                    1,
+                    getattr(self, "agreed_deposit_minor", 0),
+                    getattr(self, "term_clauses", {}),
+                ),
                 (ParticipantCommand(tenant["id"], "primary_tenant"),),
             ),
         )
@@ -1641,7 +1650,7 @@ class FinanceWorkflowTests(unittest.TestCase):
         with self.assertRaises(ProductSchemaError):
             validate_latest_schema(self.workspace.paths.database)
 
-    def test_restore_rejects_unconfirmed_expense_reuse_across_approved_settlements(self):
+    def test_restore_accepts_expense_reuse_within_settlement_correction_lineage(self):
         term = self.lease["terms"][0]
         account = deposit_command(
             self.deposits,
@@ -1731,17 +1740,8 @@ class FinanceWorkflowTests(unittest.TestCase):
             first["id"],
             VoidCommand(True, "Settlement correction"),
         )
-        _, repeated_source = settlement(first["id"], duplicate_use_confirmed=True)
+        settlement(first["id"])
         validate_latest_schema(self.workspace.paths.database)
-        with self.finance.unit_of_work.engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE security_deposit_deduction_sources SET duplicate_use_confirmed = 0 WHERE id = :id"
-                ),
-                {"id": repeated_source["id"]},
-            )
-        with self.assertRaises(ProductSchemaError):
-            validate_latest_schema(self.workspace.paths.database)
 
     def test_security_deposit_http_responses_validate_the_persisted_detail_shape(self):
         term = self.lease["terms"][0]
@@ -2081,6 +2081,12 @@ class FinanceWorkflowTests(unittest.TestCase):
             )
             created = client.post("/api/rent-receipts", json=payload)
             listed = client.get("/api/rent-receipts")
+            detail = client.get(f"/api/rent-receipts/{created.json()['id']}").json()
+            self.assertEqual(
+                detail["outstandingAfterReversal"],
+                {expectation["id"]: expectation["expectedAmountMinor"]},
+            )
+            self.assertEqual(detail["impactRevision"], payload["expectedRevision"] + 1)
         self.assertEqual(invalid.status_code, 422, invalid.text)
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["paymentMethodKind"], "online_payment")
@@ -2881,7 +2887,7 @@ def test_partial_quotes_and_zero_charge_extension_preserve_coverage():
         fixture.doCleanups()
 
 
-def test_ensure_replays_a_coverage_only_update():
+def test_ensure_respects_and_replays_explicit_stop_date():
     fixture = FinanceWorkflowTests()
     fixture.term_clauses = {"proration_method": "none"}
     fixture.term_duration_days = 74
@@ -2905,10 +2911,16 @@ def test_ensure_replays_a_coverage_only_update():
         )
         key = str(uuid4())
         update = fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=key)
-        assert update["status"] == "synchronized"
+        assert update["status"] == "up_to_date"
         assert update["createdCount"] == 0
-        assert len(update["coverageExtensions"]) == 1
-        assert update["coverageExtensions"][0]["periodEndsOn"] == last_day.isoformat()
+        assert not update.get("coverageExtensions")
+        assert (
+            max(
+                row["periodEndsOn"]
+                for row in fixture.finance.list_expectations(lease_id=lease_id)["items"]
+            )
+            == (last_day - timedelta(days=2)).isoformat()
+        )
         assert fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=key) == update
         no_op_key = str(uuid4())
         no_op = fixture.finance.ensure_rent_schedule(lease_id, idempotency_key=no_op_key)
@@ -3282,6 +3294,27 @@ def test_fin011_rent_workflow_real_world_gaps_end_to_end():
             assert (
                 client.get(f"/api/leases/{lease_id}/rent-credits").json()["availableMinor"]
                 == 15_000
+            )
+
+            preview = client.post(
+                f"/api/leases/{lease_id}/rent-credits/preview",
+                json={
+                    "appliedOn": today.isoformat(),
+                    "allocations": [{"expectationId": exp2["id"], "amountMinor": 15_000}],
+                },
+            )
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["allocations"] == [
+                {
+                    "receiptId": over_ok.json()["id"],
+                    "expectationId": exp2["id"],
+                    "amountMinor": 15_000,
+                    "receivedOn": today.isoformat(),
+                }
+            ]
+            assert (
+                client.get(f"/api/leases/{lease_id}/rent-ledger").json()["rentLedgerRevision"]
+                == rev
             )
 
             # Apply $150 credit to exp2
@@ -4234,3 +4267,16 @@ def test_fin013_deposit_workflow_real_world_gaps_end_to_end():
             validate_finance_commands(connection)
     finally:
         fixture.doCleanups()
+
+
+def test_credit_plan_reroutes_flexible_receipt_when_another_can_fund_only_one_period():
+    first = SimpleNamespace(id="earlier")
+    second = SimpleNamespace(id="later")
+    targets = [
+        SimpleNamespace(expectation_id="a", amount_minor=100),
+        SimpleNamespace(expectation_id="b", amount_minor=100),
+    ]
+    assert _plan_credit_allocations([(first, 100), (second, 100)], targets, {("later", "b")}) == [
+        ("later", "a", 100),
+        ("earlier", "b", 100),
+    ]

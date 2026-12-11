@@ -55,6 +55,7 @@ class ComposedCollection:
 
 
 SOURCE_MODULE_MAP = {
+    SourceKind.COVERAGE: "finance",
     SourceKind.RENT: "finance",
     SourceKind.DEPOSIT: "finance",
     SourceKind.LATE_FEE: "finance",
@@ -304,6 +305,7 @@ class HomeCompositionService:
                     ),
                     marker,
                     supported,
+                    blocked_modules=identity.blocked_read_modules,
                 ),
                 identity,
             )
@@ -357,7 +359,7 @@ class HomeCompositionService:
         after: AttentionKey | None = None,
     ) -> ComposedCollection:
         """Internal frozen-page operation for source composition checks."""
-        _, instant = self._context()
+        identity, instant = self._context()
         instant = as_of or instant
 
         def read(tx):
@@ -375,6 +377,7 @@ class HomeCompositionService:
                 ),
                 tx.source_marker(),
                 tx.supported_sources(),
+                blocked_modules=identity.blocked_read_modules,
             )
 
         return self.unit_of_work.read(read)
@@ -396,14 +399,12 @@ class HomeCompositionService:
         dependencies = COLLECTION_DEPENDENCIES[collection]
         if not dependencies.issubset(supported):
             return _unavailable_collection(target, instant, marker, "adapter_missing")
+        if any(SOURCE_MODULE_MAP.get(source) in blocked_modules for source in dependencies):
+            return _unavailable_collection(target, instant, marker, "source_unavailable")
         try:
             pages = []
             for source in SourceKind:
                 if source in dependencies:
-                    if SOURCE_MODULE_MAP.get(source) in blocked_modules:
-                        raise OperatorSectionUnavailable(
-                            "Home source module is temporarily unavailable."
-                        )
                     page = tx.attention(source, window)
                     page.validate_window(replace(window, source_kind=source.value))
                     pages.append(page)

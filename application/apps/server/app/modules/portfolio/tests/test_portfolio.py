@@ -1823,6 +1823,22 @@ class PortfolioTests(unittest.TestCase):
                     ownerships=(OwnershipInput("local_operator"),),
                 ),
             )
+        for code in ("９４１０５", "94105-１２３４"):
+            with self.assertRaisesRegex(PortfolioError, "US postal code"):
+                inventory_command(
+                    self.service,
+                    "create_property",
+                    PropertyCreateCommand(
+                        display_name="Unicode",
+                        property_type="single_family_home",
+                        address_line_1="10 Main St",
+                        city="Portland",
+                        region="OR",
+                        postal_code=code,
+                        country_code="US",
+                        ownerships=(OwnershipInput("local_operator"),),
+                    ),
+                )
         valid_five = inventory_command(
             self.service,
             "create_property",
@@ -1838,6 +1854,14 @@ class PortfolioTests(unittest.TestCase):
             ),
         )
         self.assertEqual(valid_five.postal_code, "97201")
+        for code in ("９４１０５", "94105-１２３４"):
+            with self.assertRaisesRegex(PortfolioError, "US postal code"):
+                self.service.patch_property(
+                    valid_five.id,
+                    {"postalCode": code},
+                    expected_revision=1,
+                    idempotency_key=str(uuid4()),
+                )
         valid_nine = inventory_command(
             self.service,
             "create_property",

@@ -70,6 +70,7 @@ class ProviderProfileCommand:
             raise ProviderError("Avoid status requires a selection reason.")
 
 
+MAX_DISPLAY_ORDER = 2**63 - 1
 UNSET = object()
 
 
@@ -158,9 +159,9 @@ class ProviderCategoryCommand:
         if (
             type(self.display_order) is not int
             or isinstance(self.display_order, bool)
-            or self.display_order < 0
+            or not 0 <= self.display_order <= MAX_DISPLAY_ORDER
         ):
-            raise ProviderError("Category display order must be nonnegative.")
+            raise ProviderError("Category display order must be between 0 and 9223372036854775807.")
         object.__setattr__(self, "idempotency_key", _uuid(self.idempotency_key, "Idempotency key"))
 
 
@@ -182,9 +183,9 @@ class ProviderCategoryPatchCommand:
         if self.display_order is not UNSET and (
             type(self.display_order) is not int
             or isinstance(self.display_order, bool)
-            or self.display_order < 0
+            or not 0 <= self.display_order <= MAX_DISPLAY_ORDER
         ):
-            raise ProviderError("Category display order must be nonnegative.")
+            raise ProviderError("Category display order must be between 0 and 9223372036854775807.")
         if self.display_name is UNSET and self.description is UNSET and self.display_order is UNSET:
             raise ProviderError("Category patch cannot be empty.")
 

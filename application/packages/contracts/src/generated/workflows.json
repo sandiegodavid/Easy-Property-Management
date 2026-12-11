@@ -1701,6 +1701,7 @@
             "title": "LinkInputModel",
             "type": "object"
           },
+          "maxItems": 50,
           "title": "Links",
           "type": "array"
         },
@@ -1743,6 +1744,7 @@
             "title": "ParticipantInputModel",
             "type": "object"
           },
+          "maxItems": 50,
           "minItems": 1,
           "title": "Participants",
           "type": "array"
@@ -1878,6 +1880,7 @@
                 "title": "LinkInputModel",
                 "type": "object"
               },
+              "maxItems": 50,
               "type": "array"
             },
             {
@@ -1927,6 +1930,7 @@
                 "title": "ParticipantInputModel",
                 "type": "object"
               },
+              "maxItems": 50,
               "minItems": 1,
               "type": "array"
             },
@@ -2194,6 +2198,7 @@
             "title": "LinkInputModel",
             "type": "object"
           },
+          "maxItems": 50,
           "title": "Links",
           "type": "array"
         },
@@ -2236,6 +2241,7 @@
             "title": "ParticipantInputModel",
             "type": "object"
           },
+          "maxItems": 50,
           "minItems": 1,
           "title": "Participants",
           "type": "array"
@@ -16117,6 +16123,7 @@
           "type": "string"
         },
         "displayOrder": {
+          "maximum": 9223372036854776000,
           "minimum": 0,
           "title": "Displayorder",
           "type": "integer"
@@ -16182,6 +16189,7 @@
         "displayOrder": {
           "anyOf": [
             {
+              "maximum": 9223372036854776000,
               "minimum": 0,
               "type": "integer"
             },

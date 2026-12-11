@@ -11,7 +11,9 @@ from app.modules.finance.application.deposit_service import (
     DepositService,
     deposit_queue_step,
     draft_approval_blockers,
+    draft_queue_review_reason,
 )
+from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.command_models import FinanceCommandRevisionModel
 from app.modules.finance.infrastructure.deposit_unit_of_work import _Transaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
@@ -75,7 +77,7 @@ class SQLiteDepositAttentionReader:
             zone = row["time_zone"]
             today = window.as_of.astimezone(ZoneInfo(zone)).date()
             context = {"status": row["lease_status"], "actualMoveOutOn": row["actual_move_out_on"]}
-            received, refunded = row["received"], row["refunded"]
+            received, refunded = row["held"], row["refunded"]
             draft = settlement is not None and settlement["status"] == "draft"
             blockers = []
             if draft:
@@ -95,12 +97,12 @@ class SQLiteDepositAttentionReader:
                 context,
                 settlement,
                 replacement_id,
-                received - row["agreed_amount_minor"],
+                row["collected"] - row["agreed_amount_minor"],
                 received,
                 refunded,
                 row["unsettled"],
                 approved - refunded if approved is not None else None,
-                blockers,
+                draft_queue_review_reason(blockers),
             )
             if reason not in TITLES:
                 continue
@@ -113,9 +115,13 @@ class SQLiteDepositAttentionReader:
             deadline_only = reason == "continue_settlement"
             if due is not None:
                 # Even with no writes, a property's midnight can change queue membership.
-                boundaries = [due, due + timedelta(days=1)]
+                boundaries = [due]
+                if due < date.max:
+                    boundaries.append(due + timedelta(days=1))
                 if deadline_only and window.collection == "upcoming":
-                    boundaries.append(due - timedelta(days=window.horizon_days))
+                    boundaries.append(
+                        date.fromordinal(max(1, due.toordinal() - window.horizon_days))
+                    )
                 transitions.extend(_midnight(day, zone) for day in boundaries if day > today)
             upcoming = deadline_only and due is not None and due > today
             if window.collection == "upcoming":
@@ -193,6 +199,7 @@ SETTLEMENT_FIELDS = (
     "status",
     "settlement_due_on",
     "refund_due_minor",
+    "dispute_status",
     "eligibility_override_reason",
     "deadline_override_reason",
 )
@@ -224,6 +231,8 @@ def _queue_query(location, window):
     receipts = select(func.coalesce(func.sum(receipt.c.amount_minor), 0)).where(
         receipt.c.account_id == account.c.id, receipt.c.voided_at.is_(None)
     )
+    inbound, outbound = active_transfer_totals(account)
+    collected = receipts.scalar_subquery() + inbound
     unsettled = receipts.where(
         ~select(capture.c.receipt_id)
         .where(capture.c.settlement_id == active.c.id, capture.c.receipt_id == receipt.c.id)
@@ -243,7 +252,8 @@ def _queue_query(location, window):
         *(active.c[field].label(f"settlement_{field}") for field in SETTLEMENT_FIELDS),
         replacement.c.id.label("replacement_id"),
         replacement.c.settlement_due_on.label("replacement_due"),
-        receipts.scalar_subquery().label("received"),
+        collected.label("collected"),
+        func.max(0, collected - outbound).label("held"),
         refunded.scalar_subquery().label("refunded"),
         unsettled.scalar_subquery().label("unsettled"),
         func.coalesce(revision.c.revision, 0).label("revision"),

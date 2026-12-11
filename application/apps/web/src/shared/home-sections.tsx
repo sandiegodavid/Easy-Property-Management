@@ -298,7 +298,10 @@ export function HomeCollection({
     !stale &&
     collection?.capture.freshness === "checked";
   const extra = useHomeCardItems(collection, allItems, captureCurrent);
-  const rawItems = collection?.status === "available" ? [...collection.items, ...extra.items] : [];
+  const rawItems =
+    collection?.status === "available"
+      ? [...(extra.index ? [] : collection.items), ...extra.items]
+      : [];
   const items = [
     ...rawItems.filter(isUrgentItem),
     ...rawItems.filter((item) => !isUrgentItem(item)),
@@ -382,6 +385,12 @@ export function HomeCollection({
                 </>
               )}
             </>
+          )}
+          {extra.index > 0 && <button onClick={extra.previous}>Previous items</button>}
+          {extra.more && (
+            <button ref={extra.boundary} disabled={extra.loading} onClick={extra.advance}>
+              More items
+            </button>
           )}
           {extra.loading && <p role="status">Loading remaining {title} items…</p>}
           {extra.failed && (

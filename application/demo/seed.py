@@ -1328,7 +1328,33 @@ class Seeder:
             self.write("/api/owner-concerns", payload, label=item["key"])
 
 
+def _verify_demo(args, root, runtime, metadata, config):
+    journal = runtime / "seed-journal.json"
+    manifest = root / "workspace.json"
+    if runtime.is_symlink() or runtime.exists():
+        if runtime.is_symlink() or not all(
+            p.is_file() and not p.is_symlink() for p in (journal, metadata, config, manifest)
+        ):
+            raise DemoSeedError("Cannot verify demo ownership. Choose a new empty folder.")
+        owner = json.loads(metadata.read_text())
+        if (
+            owner.get("datasetVersion") != 1
+            or owner.get("workspacePath") != str(root)
+            or owner.get("runtimePath") != str(runtime)
+            or not owner.get("workspaceId")
+            or owner["workspaceId"] != json.loads(manifest.read_text()).get("workspaceId")
+            or json.loads(config.read_text()).get("localWorkspacePath") != str(root)
+        ):
+            raise DemoSeedError(
+                "Demo paths or workspace identity changed. Choose a new empty folder."
+            )
+        if getattr(args, "reset", False):
+            WorkspaceService.from_local_config(config).open(integrity_check=True)
+
+
 def prepare(args):
+    if args.workspace.expanduser().is_symlink():
+        raise DemoSeedError("Choose a real demo directory.")
     root = args.workspace.expanduser().resolve()
     runtime = root.parent / f"{root.name}-demo-runtime"
     journal = runtime / "seed-journal.json"
@@ -1336,7 +1362,11 @@ def prepare(args):
         raise RuntimeError(
             "Destination is populated without a demo journal; choose an empty folder."
         )
-    if getattr(args, "reset", False):
+    metadata = runtime / "seed-metadata.json"
+    config = runtime / "config.json"
+    manifest = root / "workspace.json"
+    _verify_demo(args, root, runtime, metadata, config)
+    if getattr(args, "reset", False) and runtime.exists():
         if root.exists():
             shutil.rmtree(root)
         if runtime.exists():
@@ -1347,12 +1377,20 @@ def prepare(args):
         save_json(config, {"localWorkspacePath": str(root)})
     service = WorkspaceService.from_local_config(config)
     service.initialize()
-    metadata = runtime / "seed-metadata.json"
     if metadata.exists():
         as_of = date.fromisoformat(json.loads(metadata.read_text())["asOf"])
     else:
         as_of = args.as_of or datetime.now(ZoneInfo(TIMEZONE)).date()
-        save_json(metadata, {"asOf": as_of.isoformat(), "datasetVersion": 1})
+        save_json(
+            metadata,
+            {
+                "asOf": as_of.isoformat(),
+                "datasetVersion": 1,
+                "workspacePath": str(root),
+                "runtimePath": str(runtime),
+                "workspaceId": json.loads(manifest.read_text())["workspaceId"],
+            },
+        )
         save_json(journal, {})
     return service, config, journal, runtime, as_of
 

@@ -23,6 +23,7 @@ from app.modules.finance.domain.late_fee_models import (
 from app.modules.finance.domain.models import (
     FinanceValidationError,
     PrepaidCheckCommand,
+    PrepaidCheckTransitionCommand,
     ReceiptAllocationCommand,
     RecordReceiptCommand,
     RentExpectation,
@@ -460,6 +461,13 @@ class LateFeePreviewIntegrationTests(unittest.TestCase):
                 as_of_date=(first_eligible + timedelta(days=32)).isoformat(),
                 rent_expectation_id=self.first_exp["id"],
             )
+
+        voided_check = prepaid_service.void(
+            prepaid["id"],
+            PrepaidCheckTransitionCommand(str(uuid4()), True, "Check withdrawn"),
+            expected_revision=rev,
+        )
+        rev = voided_check["rentLedgerRevision"]
 
         # Voided/returned rent receipt restores unpaid rent cleanly.
         receipt = self.finance.record_receipt(

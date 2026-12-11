@@ -140,6 +140,10 @@ export function AiGovernanceSettings() {
         cache.invalidateQueries({ queryKey: scope.key("ai-limits") }),
       ]);
     } catch (error) {
+      if (await recovery.releaseRejected(error)) {
+        setMessage(error instanceof Error ? error.message : "Review your changes and try again.");
+        return;
+      }
       setMessage(
         error instanceof Error
           ? `${error.message} ${key ? "Check the original command receipt before starting another change." : ""}`
@@ -1238,6 +1242,10 @@ export function AiDraftReview() {
       await cache.invalidateQueries({ queryKey: scope.key("ai-draft", id) });
       await cache.invalidateQueries({ queryKey: scope.key("ai-drafts") });
     } catch (error) {
+      if (await recovery.releaseRejected(error)) {
+        setMessage(error instanceof Error ? error.message : "Review your changes and try again.");
+        return;
+      }
       setMessage(
         error instanceof Error
           ? `${error.message} Review the current source and recover the original command before another decision.`

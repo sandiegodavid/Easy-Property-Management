@@ -206,6 +206,11 @@ and continued safely.
 | `updated_at` | `TIME` | No | — | Latest phase time. |
 | `accepted_at` | `TIME` | Yes | — | Operator acceptance time (`ck_restore_accepted`: non-null and `>=started_at` iff `phase='accepted'`). |
 
+
+A preview is consumed when its prepared restore operation commits. The retained
+`preview_id` is checked in the preparation transaction before another operation may
+use it. Failed preparation leaves a still-valid preview available for retry.
+
 Indexes `restore_operations_point (point_id)` and
 `restore_operations_phase (phase, updated_at, operation_id)`. Check `ck_restore_auth_window`
 enforces `execution_authorization_expires_at>authorized_at`, `started_at>=authorized_at`

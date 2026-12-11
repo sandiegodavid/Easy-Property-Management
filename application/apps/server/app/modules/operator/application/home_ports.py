@@ -48,9 +48,10 @@ class HomeSources:
     money: MoneyContextReader
     late_fees: AttentionReader
     deposits: AttentionReader
+    inspections: AttentionReader | None = None
 
     def attention_registry(self) -> Mapping[SourceKind, AttentionReader]:
-        return {
+        registry: dict[SourceKind, AttentionReader] = {
             SourceKind.TASK: self.tasks,
             SourceKind.RENT: self.rent,
             SourceKind.LATE_FEE: self.late_fees,
@@ -62,6 +63,9 @@ class HomeSources:
             SourceKind.CONCERN: self.concerns,
             SourceKind.COVERAGE: self.coverage,
         }
+        if self.inspections is not None:
+            registry[SourceKind.INSPECTION] = self.inspections
+        return registry
 
     @property
     def ready(self) -> bool:

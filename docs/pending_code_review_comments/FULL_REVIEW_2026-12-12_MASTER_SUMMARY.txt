@@ -1,0 +1,222 @@
+FULL CODEBASE REVIEW | MASTER SUMMARY | 2026-12-12
+
+149 findings across the baseline and seven waves. W7 lists 25 findings, including
+nine P2s. The plan counted one extra P2. IDs for W0 through W2 use original
+report order. See the matching COMMENTS and REVIEW_RESPONSE files in this directory
+for reproduction, code references and validation. Status below reconciles those
+responses and targeted follow-up checks. This was not a second full audit.
+
+Remediation order and cross-wave decisions
+
+1. Protect data and funds first. W1 retained control stores, W3 deduction
+   application and W3 carryover compete for the highest priority. Linux repair
+   and Finance rollback evidence are recorded in the respective responses.
+2. Keep authority and recovery consistent. W1 verifies identities, W2 validates
+   persistence and backups, W6 prevents stale device edits, and W7 gates restarts.
+   Keep these separate checks even where they protect the same operation.
+3. Preserve domain history across W3–W5. Renewal deposit transfers have a single
+   Finance reversal path. Lease voiding must respect its result. W6 checks what
+   operators can actually see and do after a conflict.
+4. Keep W0 complexity visible. All twelve named functions were decomposed.
+   The independent check now detects per-file increases. W0 records 768
+   remaining warnings outside the named C901 targets. W7 production checks
+   remain mandatory at deployment. No production changes were made.
+
+P0 | 3 findings
+
+Hosted security
+W1-01 resolved | Root symlink-following os.chown and SQLite sidecar open on operator-writable control_root
+
+Finance
+W3-01 resolved | An approved refund and a carryover can spend the same deposit.
+W3-02 resolved | Approval can apply one deduction's full amount to every linked ledger item.
+
+P1 | 63 findings
+
+Hosted security
+W1-02 resolved | IdentityRelay omits integrity intents, unconditionally denying Admin integrity routes
+W1-03 resolved | Positive eligible ingress transition self-wedges ingress_bindings and triggers host-wide containment
+W1-06 resolved | Unauthenticated per-operator login-lockout DoS on Central GET /auth/start
+W1-07 resolved | Fail-open SO_PEERCRED UID authorization on world-writable recovery-status.sock
+
+Persistence and recovery
+W2-01 resolved | Degraded operator_recovery and operator_coverage routes are completely unguarded
+W2-02 resolved | Non-atomic remediation audit event recorded in a second separate transaction
+W2-03 resolved | Local remediation accepts arbitrary unverified preRemediationBackupRef and diverges on replay schema
+
+Finance
+W3-03 resolved | A transfer-backed approval fails workspace integrity validation.
+W3-04 resolved | An NSF reversal leaves downstream transfer funds spendable.
+W3-05 resolved | Deposit approval and reversal change rent without advancing its ledger revision.
+W3-06 resolved | Carryover accepts leases with no renewal relationship.
+W3-07 resolved | A changed lease-scoped deposit request can replay as success.
+W3-08 resolved | Money Reports attribute held deposit funds to the wrong lease after carryover.
+W3-11 resolved | A replacement settlement can fail validation for reusing its predecessor's evidence.
+W3-12 resolved | Deleting a draft deduction strands its archived evidence link.
+W3-13 resolved | Ensure rent schedule can post charges beyond a confirmed stop date.
+W3-14 resolved | Finance rejects a fully unapplied receipt after accepting its request.
+W3-15 resolved | Prepaid check actions commit states that fail Finance integrity.
+W3-30 resolved | A rent adjustment owned by an approved settlement can be voided independently.
+
+Leasing and evidence
+W4-01 resolved | Voiding a renewal can strand its transferred deposit.
+W4-02 resolved | Renewal linkage alone can transfer funds between unrelated tenants.
+W4-03 resolved | Signing reads an entire tenant profile per participant.
+W4-06 resolved | Removing an observation after archiving evidence breaks retained validation.
+W4-08 resolved | An incomplete verification can clear outstanding cleanup warnings.
+W4-12 resolved | Correction retries return historical evidence without a read audit.
+W4-15 resolved | A recorded early vacancy blocks both normal and negotiated lease closure.
+W4-16 resolved | Accepting a replacement termination agreement rolls back.
+W4-17 resolved | Inline owner creation emits events the inventory rules reject.
+
+Operations
+W5-01 resolved | Replacing a declined quote invalidates the workspace.
+W5-02 resolved | Rescheduling puts a future visit on a closed issue.
+W5-03 resolved | Quote comparison loads unbounded history and repeatedly scans it.
+W5-09 resolved | Backdated vacancy concerns can commit an invalid snapshot.
+W5-10 resolved | A second correction breaks validation of an originating conversation.
+W5-12 resolved | Task edits can invalidate the originating follow-up record.
+W5-13 resolved | A Task can point to a nonexistent conversation.
+W5-14 resolved | Deleting a linked Task makes a historical communication invalid.
+W5-17 resolved | Conversation detail issues two more queries per correction.
+W5-19 resolved | Unbounded participant and link arrays amplify work under the writer.
+W5-20 resolved | Home item pages ignore blocked module status.
+W5-21 resolved | Information review can still consume blocked Finance evidence.
+W5-22 resolved | Reusing a closed attempt key strands a saved form.
+W5-23 resolved | Dispatch can exceed a newly reduced completion limit.
+
+Frontend
+W6-01 resolved | Discard can silently delete a newer draft from another device.
+W6-02 resolved | Same-tab verification loses the restore preview.
+W6-04 resolved | Integrity reports and repair approvals survive operator changes.
+W6-05 resolved | Late Admin responses can replace the selected operator.
+W6-06 resolved | Admin cannot resume acceptance after a successful restore and reload.
+W6-08 resolved | Late-fee payment allows competing attempts during preflight.
+
+Deployment and test reliability
+W7-01 resolved | A submitted capture can be reported as a verified backup after failure.
+W7-02 resolved | Explicit backup requests can exit successfully without a target.
+W7-03 resolved | One unreadable recovery store prevents later interim backups.
+W7-04 resolved | Backup can reactivate a deliberately stopped Operator.
+W7-05 resolved | Fresh provisioning can select an incompatible backup proxy UID.
+W7-06 resolved | The maintenance notice never reaches production Operator containers.
+W7-09 resolved | Rollout and rollback replace services without a verified recovery gate.
+W7-10 resolved | The schema prompt replaces retained workspaces ahead of canary approval.
+W7-11 resolved | The transfer backup command is invalid and its gate is optional.
+W7-12 resolved | Transfer can leave two committed identities inconsistent.
+W7-13 resolved | Cleanup ignores release pins in the deployed Admin schema.
+W7-14 resolved | Build cleanup deletes unrelated temporary work.
+W7-16 resolved | Demo reset can erase an unrelated sibling directory.
+W7-17 resolved | The advertised minimum Python cannot start the packaged CLI.
+W7-21 resolved | SMOKE-01 accepts overdue protection as a healthy live canary.
+
+P2 | 79 findings
+
+Baseline
+W0-01 resolved | Architecture / Module Boundary — Cross-module ORM model imports in business modules
+W0-02 resolved | Frontend / Bundle Performance — Single unsplit 2.08 MB Operator JS chunk
+
+Hosted security
+W1-04 resolved | HostAgent.execute swallows SemanticConflict on retained-receipt check, returning 503 instead of 409 Conflict
+W1-05 resolved | retire_resources lacks 7-day retirement hold enforcement and does not mark operator_principals retired/cleaned
+W1-08 resolved | Unbounded future checked_at / verified_at and token TTL in WorkspaceProtectionSummary
+W1-09 resolved | Missing required security headers on Operator /auth/* responses
+W1-11 resolved | Secret redaction bypasses in hosted_logging.py and unredacted startup tracebacks
+
+Persistence and recovery
+W2-04 resolved | WorkspaceOperationLock creates lock file with default umask and follows symlinks before chmod
+W2-05 resolved | Single-use restore preview_id consumed in memory before DB validation and never pruned
+W2-06 resolved | extract_payload_zip resets MAX_UNCOMPRESSED_BYTES per file instead of cumulatively
+
+Finance
+W3-09 resolved | Operators have no command to reverse a recorded carryover.
+W3-10 resolved | A one-row deposit directory page still processes every matching account.
+W3-16 resolved | Prepaid check readiness ignores credits and charges.
+W3-17 resolved | Supplemental rent itemization repeats amounts already billed.
+W3-18 resolved | Credit application rejects feasible allocations based on target UUID order.
+W3-19 resolved | Ensuring rent for a missing lease raises an unhandled foreign-key error.
+W3-20 resolved | Filtering to open rent can hydrate the entire retained paid ledger.
+W3-21 resolved | Late-fee catch-up ignores the property when a lease is selected.
+W3-22 resolved | An assessment's NSF drift warning depends on the other rows on its page.
+W3-23 resolved | Expense duplicate confirmation can outlive a changed matching expense.
+W3-24 resolved | Expense list cost and payload grow with correction-chain depth.
+W3-25 resolved | Linking retained expense evidence can commit after eligibility changes.
+W3-26 resolved | The owner-report API accepts a draft lease that the prepared workflow rejects.
+W3-27 resolved | The carryover regression fails before checking workspace validation.
+W3-28 resolved | The late-fee preview test never reaches receipt reversal or HTTP checks.
+W3-29 resolved | The Money reader recovery test patches a method refresh no longer calls.
+W3-31 resolved | An accepted maximum settlement date crashes Home attention.
+W3-32 resolved | Nested deposit routes ignore the account in their URL.
+W3-33 resolved | Home drops open deposit disputes that the deposit directory surfaces.
+
+Leasing and evidence
+W4-04 resolved | US ZIP validation accepts non-ASCII digits without normalization.
+W4-05 resolved | Restoring a tenant bypasses current Party and contact eligibility.
+W4-07 resolved | Archiving a photo preserves acknowledgments for the old evidence set.
+W4-09 resolved | Inventory continuation grows beyond practical request URL limits.
+W4-10 resolved | Transient local open failures quarantine intact evidence.
+W4-11 resolved | Local downloads reopen a path after integrity verification.
+W4-13 resolved | A repeated duplicate match rolls back a valid correction.
+W4-14 resolved | Same-content upload and intake admission acquire locks in opposite order.
+
+Operations
+W5-04 resolved | Declined offers can rank ahead of selectable quotes.
+W5-05 resolved | Quote expiry uses different local dates after a zone correction.
+W5-06 resolved | A single provider card can load its entire work and reference history.
+W5-07 resolved | Category display order accepts integers SQLite cannot store.
+W5-11 resolved | A discarded draft still satisfies the linked conversation filter.
+W5-15 resolved | Acknowledged reminders can crowd pending reminders out of Home.
+W5-16 resolved | The maximum timed deadline overflows Home transition arithmetic.
+W5-18 resolved | Current conversation filters miss inherited open work.
+W5-24 resolved | The failed-refresh test no longer exercises a failed refresh.
+W5-25 resolved | Two recovery tests clear the default while built-in AI is enabled.
+W5-26 resolved | Workspace integrity endpoints publish untyped success responses.
+W5-27 resolved | Thirteen recovery integrity tests expect the old error text.
+
+Frontend
+W6-03 resolved | Unsupported MFA factors leave Central in a hidden MFA flow.
+W6-07 resolved | Admin can confirm a different point from the selected radio button.
+W6-09 resolved | Deposit receipt choices silently exclude leases beyond page one.
+W6-10 resolved | Owner payment verification silently truncates matching records.
+W6-11 resolved | Lease reporting can show cached portfolio totals.
+W6-12 resolved | Outstanding balances can produce an empty owner report.
+W6-13 resolved | Owner report context misstates rent frequency and coverage.
+W6-14 resolved | Receipt reversal preview fans out one read per allocation.
+W6-15 resolved | Home cards automatically drain all continuation pages.
+W6-16 resolved | Rental conflict warning treats the first 25 leases as complete.
+W6-17 resolved | A malformed lease fragment throws after data loads.
+W6-18 resolved | Tenant duplicate confirmation can be unreachable or stale.
+W6-19 resolved | Reviewing a stale observation can overwrite newer local edits.
+W6-20 resolved | Inspection finalization ignores pending observation edits.
+W6-21 resolved | Expense linking has no exit for permanently unresolved attempts.
+W6-22 resolved | Expense form can submit an invisible provider.
+W6-23 resolved | Communication links stop after 50 tenants.
+W6-24 resolved | Appointment warnings and resolution eligibility freeze at mount.
+W6-25 resolved | Task filters drop the follow-up mode and related-record scope.
+W6-26 resolved | Participant selection triggers two competing navigations.
+W6-27 resolved | Definitive AI rejections leave the editor waiting for a receipt.
+
+Deployment and test reliability
+W7-07 resolved | Two lifecycle policies govern Operator restart.
+W7-08 resolved | Registry publication can leave admission and backup out of sync.
+W7-15 resolved | Failed downloads leave a raw workspace snapshot behind.
+W7-18 resolved | Local wheel contents depend on leftover hosted frontend builds.
+W7-19 resolved | H04 handoff qualification cannot construct its test boundary.
+W7-20 resolved | H05 sizing proceeds to restore without proving seven captures.
+W7-22 resolved | Smoke cleanup can pass with active records or discard other runs.
+W7-23 resolved | Smoke checks miss absent UI and reporting regressions.
+W7-24 resolved | Restore interruption coverage exercises exception cleanup only.
+
+P3 | 4 findings
+
+Baseline
+W0-03 resolved | Maintainability / Hidden Complexity — 784 Ruff complexity/size findings masked in server modules
+
+Hosted security
+W1-10 resolved | Missing request-body read timeout in build_admin_identity_app body() helper
+
+Operations
+W5-08 resolved | Category search interprets percent and underscore as wildcards.
+
+Deployment and test reliability
+W7-25 resolved | Home aggregation has conflicting delivery status.

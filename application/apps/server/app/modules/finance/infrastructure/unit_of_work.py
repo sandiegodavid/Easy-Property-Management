@@ -42,6 +42,9 @@ from app.modules.finance.infrastructure.lease_exit_reader import read_lease_exit
 from app.modules.finance.infrastructure.money_unit_of_work import _local_date
 from app.modules.finance.infrastructure.rent_balances import adjusted_rent
 from app.modules.finance.infrastructure.sqlalchemy_models import (
+    SecurityDepositDeductionSourceModel,
+    SecurityDepositDeductionModel,
+    SecurityDepositSettlementModel,
     LateFeeAssessmentModel,
     LateFeeLeaseWaiverModel,
     LateFeePolicyVersionModel,
@@ -69,20 +72,6 @@ from sqlalchemy import and_, case, func, literal, or_, select, text, tuple_, uni
 
 Result = TypeVar("Result")
 _PORTFOLIO_CONTEXT_UNSET = object()
-
-
-def _leases_in_rental_scope(property_id, space_id=None):
-    from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel
-    from app.modules.portfolio.infrastructure.sqlalchemy_models import SpaceModel
-
-    leases = select(LeaseModel.id)
-    if property_id is not None:
-        leases = leases.join(SpaceModel, LeaseModel.space_id == SpaceModel.id).where(
-            SpaceModel.property_id == property_id
-        )
-    if space_id is not None:
-        leases = leases.where(LeaseModel.space_id == space_id)
-    return leases
 
 
 class SQLiteFinanceUnitOfWork:
@@ -177,6 +166,15 @@ class _Tx:
         self.task_operations = task_operations
         self.pending_payment_reader = pending_payment_reader or NoOpPendingPaymentReader()
         self.lease_locations = lease_locations
+
+    def _leases_in_rental_scope(self, property_id, space_id=None):
+        locations = self.lease_locations.locations()
+        leases = select(locations.c.lease_id)
+        if property_id is not None:
+            leases = leases.where(locations.c.property_id == property_id)
+        if space_id is not None:
+            leases = leases.where(locations.c.space_id == space_id)
+        return leases
 
     def money_property_contexts(self, property_ids, lease_ids):
         spaces = self.lease_operations.lease_space_ids(self.connection, lease_ids)
@@ -292,18 +290,27 @@ class _Tx:
         )
 
     def lease_schedule_terms(self, lease_id):
-        from app.modules.leases.infrastructure.sqlalchemy_models import LeaseTermModel
-
-        term_ids = self.connection.scalars(
-            select(LeaseTermModel.id)
-            .where(LeaseTermModel.lease_id == lease_id)
-            .order_by(LeaseTermModel.effective_on, LeaseTermModel.id)
-        )
+        term_ids = self.lease_operations.schedule_term_ids(self.connection, lease_id)
         return [
             snapshot
             for term_id in term_ids
             if (snapshot := self.lease_term_snapshot(lease_id, term_id)) is not None
         ]
+
+    def retained_rent_stop(self, lease_id, term_id):
+        row = self.connection.execute(
+            text(
+                "SELECT json_extract(request_json, '$.payload.responsibility_ends_on_override'), "
+                "json_extract(request_json, '$.payload.override_reason') "
+                "FROM finance_command_operations WHERE scope_kind='rent_ledger' AND scope_id=:lease "
+                "AND action='synchronize_expectations' "
+                "AND json_extract(request_json, '$.payload.lease_term_id')=:term "
+                "AND json_extract(request_json, '$.payload.responsibility_ends_on_override') IS NOT NULL "
+                "ORDER BY sequence DESC LIMIT 1"
+            ),
+            {"lease": lease_id, "term": term_id},
+        ).first()
+        return (row[0], row[1]) if row is not None else (None, None)
 
     def rent_tracking_start(self, lease_id):
         return self.connection.scalar(
@@ -375,27 +382,28 @@ class _Tx:
         ]
 
     def properties_with_rent(self, *, after_id: str | None, limit: int):
-        from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel
-        from app.modules.portfolio.infrastructure.sqlalchemy_models import PropertyModel, SpaceModel
-
-        property_table = PropertyModel.__table__
-        name = func.unicode_casefold(property_table.c.display_name)
+        properties = SQLitePortfolioLocationRelations().properties()
+        locations = self.lease_locations.locations()
+        name = func.unicode_casefold(properties.c.property_name)
         rentals_with_rent = (
-            select(SpaceModel.property_id)
-            .join(LeaseModel, LeaseModel.space_id == SpaceModel.id)
-            .join(RentExpectationModel, RentExpectationModel.lease_id == LeaseModel.id)
+            select(locations.c.property_id)
+            .join(RentExpectationModel, RentExpectationModel.lease_id == locations.c.lease_id)
             .where(RentExpectationModel.voided_at.is_(None))
         )
         query = (
-            select(property_table.c.id, property_table.c.display_name, property_table.c.archived_at)
-            .where(property_table.c.id.in_(rentals_with_rent))
-            .order_by(name, property_table.c.id)
+            select(
+                properties.c.property_id.label("id"),
+                properties.c.property_name.label("display_name"),
+                properties.c.archived_at,
+            )
+            .where(properties.c.property_id.in_(rentals_with_rent))
+            .order_by(name, properties.c.property_id)
             .limit(limit)
         )
         if after_id is not None:
-            anchor = select(name).where(property_table.c.id == after_id)
+            anchor = select(name).where(properties.c.property_id == after_id)
             query = query.where(
-                tuple_(name, property_table.c.id) > tuple_(anchor.scalar_subquery(), after_id)
+                tuple_(name, properties.c.property_id) > tuple_(anchor.scalar_subquery(), after_id)
             )
         return list(self.connection.execute(query).mappings())
 
@@ -409,6 +417,7 @@ class _Tx:
         due_to,
         include_voided,
         voided_only,
+        open_as_of=None,
         cursor,
         limit,
         newest_first=False,
@@ -418,7 +427,9 @@ class _Tx:
             query = query.where(RentExpectationModel.lease_id == lease_id)
         if property_id is not None or space_id is not None:
             query = query.where(
-                RentExpectationModel.lease_id.in_(_leases_in_rental_scope(property_id, space_id))
+                RentExpectationModel.lease_id.in_(
+                    self._leases_in_rental_scope(property_id, space_id)
+                )
             )
         if due_from is not None:
             query = query.where(RentExpectationModel.due_on >= due_from)
@@ -428,6 +439,36 @@ class _Tx:
             query = query.where(RentExpectationModel.voided_at.is_not(None))
         elif not include_voided:
             query = query.where(RentExpectationModel.voided_at.is_(None))
+        if open_as_of is not None:
+
+            @cache
+            def local_day(zone):
+                return _local_date(open_as_of, zone) if zone else None
+
+            self.connection.connection.driver_connection.create_function(
+                "open_rent_local_date", 1, local_day, deterministic=True
+            )
+            rent = RentExpectationModel.__table__
+            locations = self.lease_locations.locations()
+            allocation = RentReceiptAllocationModel.__table__
+            receipt = RentReceiptModel.__table__
+            received = (
+                select(func.coalesce(func.sum(allocation.c.amount_minor), 0))
+                .select_from(allocation.join(receipt))
+                .where(allocation.c.expectation_id == rent.c.id, receipt.c.voided_at.is_(None))
+                .correlate(rent)
+                .scalar_subquery()
+            )
+            today = func.open_rent_local_date(locations.c.time_zone)
+            query = query.select_from(
+                rent.outerjoin(locations, locations.c.lease_id == rent.c.lease_id)
+            ).where(
+                rent.c.voided_at.is_(None),
+                or_(
+                    locations.c.time_zone.is_(None),
+                    and_(rent.c.due_on <= today, adjusted_rent(rent, today) > received),
+                ),
+            )
         if cursor is not None:
             query = query.where(
                 or_(
@@ -521,8 +562,8 @@ class _Tx:
         return RentReceipt(**dict(row)) if row else None
 
     def receipt_relationships(self, receipt):
-        from app.modules.owner_accounting.infrastructure.sqlalchemy_models import (
-            OwnerRentReportModel,
+        from app.modules.owner_accounting.infrastructure.receipt_reader import (
+            report_ids_for_verified_receipt,
         )
 
         replacements = (
@@ -548,11 +589,7 @@ class _Tx:
             if receipt.voided_at
             else None
         )
-        reports = self.connection.scalars(
-            select(OwnerRentReportModel.id)
-            .where(OwnerRentReportModel.verified_receipt_id == receipt.id)
-            .order_by(OwnerRentReportModel.id)
-        ).all()
+        reports = report_ids_for_verified_receipt(self.connection, receipt.id)
         check = self.connection.scalar(
             select(PrepaidCheckModel.id).where(PrepaidCheckModel.receipt_id == receipt.id)
         )
@@ -612,7 +649,9 @@ class _Tx:
         if lease_id is not None:
             query = query.where(RentReceiptModel.lease_id == lease_id)
         if property_id is not None:
-            query = query.where(RentReceiptModel.lease_id.in_(_leases_in_rental_scope(property_id)))
+            query = query.where(
+                RentReceiptModel.lease_id.in_(self._leases_in_rental_scope(property_id))
+            )
         if amount_minor is not None:
             query = query.where(RentReceiptModel.amount_minor == amount_minor)
         if received_from is not None:
@@ -663,7 +702,7 @@ class _Tx:
         if selected is None:
             raise LookupError(receipt_id)
         if property_id is not None:
-            scoped_leases = _leases_in_rental_scope(property_id)
+            scoped_leases = self._leases_in_rental_scope(property_id)
             if not self.connection.scalar(
                 select(
                     scoped_leases.where(
@@ -1029,6 +1068,22 @@ class _Tx:
     def insert_review(self, item):
         self.connection.execute(
             RentExpectationTimelinessReviewModel.__table__.insert().values(**item)
+        )
+
+    def settlement_owns_ledger_entry(self, field, entry_id):
+        source = SecurityDepositDeductionSourceModel.__table__
+        deductions = SecurityDepositDeductionModel.__table__
+        settlements = SecurityDepositSettlementModel.__table__
+        return bool(
+            self.connection.scalar(
+                select(source.c.id)
+                .join(deductions, source.c.deduction_id == deductions.c.id)
+                .join(settlements, deductions.c.settlement_id == settlements.c.id)
+                .where(
+                    source.c[field] == entry_id, settlements.c.status.in_(("approved", "completed"))
+                )
+                .limit(1)
+            )
         )
 
     def adjustment(self, adjustment_id):
@@ -1483,6 +1538,16 @@ class _Tx:
         return [RentExpectation(**dict(row)) for row in rows]
 
     def active_rent_allocations_by_date(self, expectation_ids, *, through_on):
+        return self._rent_allocation_history(expectation_ids, through_on, through_on)
+
+    def rent_allocation_history(self, expectation_ids, *, earliest_on, through_on):
+        return self._rent_allocation_history(
+            expectation_ids, earliest_on, through_on, include_returns=True
+        )
+
+    def _rent_allocation_history(
+        self, expectation_ids, earliest_on, through_on, *, include_returns=False
+    ):
         ids = set(expectation_ids)
         if not ids:
             return {}
@@ -1493,6 +1558,7 @@ class _Tx:
             select(
                 RentReceiptAllocationModel.expectation_id.label("expectation_id"),
                 effective_on.label("on_date"),
+                RentReceiptModel.returned_on.label("returned_on"),
                 func.sum(RentReceiptAllocationModel.amount_minor).label("total_minor"),
             )
             .join(RentReceiptModel, RentReceiptModel.id == RentReceiptAllocationModel.receipt_id)
@@ -1502,17 +1568,22 @@ class _Tx:
                     RentReceiptModel.voided_at.is_(None),
                     and_(
                         RentReceiptModel.reversal_kind == "nsf_returned",
-                        RentReceiptModel.returned_on > through_on,
+                        RentReceiptModel.returned_on > earliest_on,
                     ),
                 ),
                 effective_on <= through_on,
             )
-            .group_by(RentReceiptAllocationModel.expectation_id, effective_on)
+            .group_by(
+                RentReceiptAllocationModel.expectation_id,
+                effective_on,
+                RentReceiptModel.returned_on,
+            )
         )
         adj_part = (
             select(
                 RentExpectationAdjustmentModel.expectation_id.label("expectation_id"),
                 RentExpectationAdjustmentModel.effective_on.label("on_date"),
+                literal(None).label("returned_on"),
                 func.sum(
                     case(
                         (
@@ -1534,10 +1605,13 @@ class _Tx:
             )
         )
         rows = self.connection.execute(union_all(receipt_part, adj_part)).all()
-        grouped: dict[str, list[tuple[str, int]]] = {}
-        for expectation_id, on_date, total_minor in rows:
+        grouped = {}
+        for expectation_id, on_date, returned_on, total_minor in rows:
             if total_minor:
-                grouped.setdefault(expectation_id, []).append((on_date, int(total_minor)))
+                allocation = (on_date, int(total_minor))
+                grouped.setdefault(expectation_id, []).append(
+                    (*allocation, returned_on) if include_returns else allocation
+                )
         return grouped
 
     def active_late_fee_assessments_for_expectations(self, expectation_ids):
@@ -1904,16 +1978,7 @@ class _Tx:
         return self.pending_payment_reader.processing_for_assessments(self.connection, ids)
 
     def lease_ids_for_property(self, property_id: str) -> list[str]:
-        space_ids = self.portfolio_operations.space_ids_for_property(self.connection, property_id)
-        if not space_ids:
-            return []
-        from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel
-
-        return list(
-            self.connection.execute(
-                select(LeaseModel.id).where(LeaseModel.space_id.in_(space_ids))
-            ).scalars()
-        )
+        return list(self.connection.scalars(self._leases_in_rental_scope(property_id)))
 
     def expectation_lease_id(self, expectation_id: str) -> str | None:
         return self.connection.execute(
@@ -2039,7 +2104,7 @@ class _Tx:
         )
         if lease_id is not None:
             query = query.where(LateFeePolicyVersionModel.lease_id == lease_id)
-        elif property_id is not None:
+        if property_id is not None:
             prop_leases = self.lease_ids_for_property(property_id)
             if not prop_leases:
                 return []

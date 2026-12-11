@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from app.platform.schema_resources import HostedStore
+from app.platform.hosted_schema import initialize_store
 import shlex
 import sqlite3
 import subprocess
@@ -238,22 +240,34 @@ def test_read_admin_manifest_and_catalog_digests(tmp_path: Path) -> None:
     assert cleanup.read_admin_manifest(run_id) == f"sha256:{hex_manifest}"
 
     db_path = tmp_path / "admin.sqlite"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE qualified_releases (release_id TEXT, image_digest TEXT, created_at TEXT)"
+
+    initialize_store(
+        HostedStore.ADMIN, db_path, application_directory=Path(__file__).resolve().parents[2]
     )
-    conn.execute("CREATE TABLE operators (operator_id TEXT, current_release_id TEXT)")
+    conn = sqlite3.connect(db_path)
     old_digest = "sha256:" + "1" * 64
     latest_digest = "sha256:" + "2" * 64
+    deployment = "00000000-0000-4000-8000-000000000003"
     conn.execute(
-        "INSERT INTO qualified_releases VALUES (?, ?, ?)",
-        ("rel-1", old_digest, "2026-11-24T00:00:00Z"),
+        "INSERT INTO control_meta VALUES (1,?,'example.org','https://login.example.org',1,1)",
+        (deployment,),
     )
+    for idx, digest in enumerate([old_digest, latest_digest], 1):
+        conn.execute(
+            "INSERT INTO qualified_releases (release_id,component,artifact_kind,"
+            "artifact_digest,artifact_ref,compatibility_manifest_ref,"
+            "compatibility_manifest_sha256,qualification_ref,state,qualified_at,"
+            "revision,admin_schema_revision,admin_recovery_schema_revision) "
+            "VALUES (?,'admin','oci_image',?,'image:one','manifest:one',?,"
+            "'proof:one','qualified',?,1,'admin:1','recovery:1')",
+            (f"00000000-0000-4000-8000-{idx:012}", digest[7:], "a" * 64, idx),
+        )
     conn.execute(
-        "INSERT INTO qualified_releases VALUES (?, ?, ?)",
-        ("rel-2", latest_digest, "2026-11-25T00:00:00Z"),
+        "INSERT INTO component_deployments (component_deployment_id,deployment_id,"
+        "component,scope_kind,desired_release_id,state,revision) "
+        "VALUES (?,?,'admin','deployment',?,'pending',1)",
+        (deployment, deployment, "00000000-0000-4000-8000-000000000001"),
     )
-    conn.execute("INSERT INTO operators VALUES (?, ?)", ("op-1", "rel-1"))
     conn.commit()
     conn.close()
 
@@ -262,12 +276,7 @@ def test_read_admin_manifest_and_catalog_digests(tmp_path: Path) -> None:
     assert referenced == {old_digest}
 
 
-def test_list_tmp_build_artifacts_only_matches_epm_staging(tmp_path: Path) -> None:
-    (tmp_path / "epm-contexts.tar.gz").write_bytes(b"tar")
-    (tmp_path / "build").mkdir()
-    (tmp_path / "epm-inspector-build.abc").mkdir()
-    (tmp_path / "systemd-private-12345").mkdir()
-    (tmp_path / "other-file.txt").write_text("keep", encoding="utf-8")
-
-    found = [p.name for p in cleanup.list_tmp_build_artifacts(tmp_path)]
-    assert found == ["build", "epm-contexts.tar.gz", "epm-inspector-build.abc"]
+def test_cleanup_has_no_shared_staging_deletion():
+    assert "remove-tmp" not in wizard_functions()
+    assert "epm-*" not in wizard_functions()
+    assert not hasattr(cleanup, "action_remove_tmp")

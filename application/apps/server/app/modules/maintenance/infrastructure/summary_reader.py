@@ -1,7 +1,10 @@
 """Issue-owned bounded summaries and metadata-only context references."""
 
 from sqlalchemy import select
-from app.modules.maintenance.infrastructure.sqlalchemy_models import MaintenanceIssueModel
+from app.modules.maintenance.infrastructure.sqlalchemy_models import (
+    MaintenanceIssueExpenseLinkModel,
+    MaintenanceIssueModel,
+)
 from app.platform.sql_context_reads import bounded_page
 
 
@@ -25,3 +28,25 @@ class SQLiteIssueSummaryReader:
         if not window.include_history:
             selection = selection.where(issue.c.status.in_(("open", "in_progress")))
         return bounded_page(connection, selection, window, descending=True)
+
+
+def active_issue_links_for_expense(expense_id):
+    return select(MaintenanceIssueExpenseLinkModel.id).where(
+        MaintenanceIssueExpenseLinkModel.expense_id == expense_id,
+        MaintenanceIssueExpenseLinkModel.archived_at.is_(None),
+    )
+
+
+def open_issues_for_observations(connection, observation_ids):
+    rows = connection.execute(
+        select(MaintenanceIssueModel.inspection_observation_id, MaintenanceIssueModel.id)
+        .where(
+            MaintenanceIssueModel.inspection_observation_id.in_(observation_ids),
+            MaintenanceIssueModel.status.in_(("open", "in_progress")),
+        )
+        .order_by(MaintenanceIssueModel.created_at.desc(), MaintenanceIssueModel.id)
+    )
+    issues = {}
+    for observation_id, record_id in rows:
+        issues.setdefault(observation_id, record_id)
+    return issues

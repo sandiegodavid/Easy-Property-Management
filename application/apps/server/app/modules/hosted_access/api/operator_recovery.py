@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import asyncio
+from hashlib import sha256
 import json
 from typing import Literal
 
@@ -258,6 +259,31 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
         )
         return JSONResponse(page.model_dump(mode="json"), headers=HEADERS)
 
+    # Match the in-memory lifetime of the restore preview. Retain no cookie or grant.
+    resumable: dict[str, tuple[str, str, int]] = {}
+
+    @router.post("/api/hosted/recovery/resume")
+    async def resume_preview(request: Request) -> JSONResponse:
+        try:
+            cookie, csrf = _read_cookie_and_origin(
+                request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
+            )
+            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            challenge_id = (await _read_bounded_json(request))["challenge_id"]
+            owner, preview_id, deadline = resumable[challenge_id]
+            preview = recovery.get_preview(preview_id)
+            if (
+                owner != sha256(cookie.encode()).hexdigest()
+                or not preview
+                or deadline <= recovery.clock()
+            ):
+                raise ProviderDenied()
+            return preview_response(preview, challenge_id, deadline)
+        except Exception:
+            return JSONResponse(
+                {"error": {"code": "preview_unavailable"}}, status_code=403, headers=HEADERS
+            )
+
     @router.post("/api/hosted/recovery/preview")
     async def preview_restore(request: Request) -> JSONResponse:
         try:
@@ -285,6 +311,19 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
         except Exception as error:
             return _auth_error_response(error)
 
+        now = recovery.clock()
+        owner = sha256(cookie.encode()).hexdigest()
+        for key, (identity, _, deadline) in list(resumable.items()):
+            if deadline <= now or identity == owner:
+                del resumable[key]
+        resumable[challenge_id] = (
+            owner,
+            preview.preview_id,
+            min(preview.expires_at, challenge_deadline),
+        )
+        return preview_response(preview, challenge_id, challenge_deadline)
+
+    def preview_response(preview, challenge_id, challenge_deadline):
         return JSONResponse(
             {
                 "previewId": preview.preview_id,

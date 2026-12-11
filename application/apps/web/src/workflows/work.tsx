@@ -228,7 +228,13 @@ function ConversationParticipantFilter({
       {!!options.data?.items.length && (
         <label>
           Participant
-          <select value={selected} onChange={(event) => onSelect(event.target.value)}>
+          <select
+            value={selected}
+            onChange={(event) => {
+              event.stopPropagation();
+              onSelect(event.target.value);
+            }}
+          >
             <option value="">Choose a participant</option>
             {options.data.items.map((party) => (
               <option key={party.id} value={party.id}>
@@ -618,6 +624,8 @@ function WorkDirectory({ kind }: { kind: WorkKind }) {
               "search",
               "sortBy",
             ]) {
+              if (kind === "task" && ["followUps", "entityType", "entityId"].includes(key))
+                continue;
               const raw = data.get(key);
               const value = typeof raw === "string" ? raw : "";
               if (value && !(key === "sortBy" && value === "priority")) next.set(key, value);

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, time
 from pathlib import Path
+from uuid import uuid4
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -16,6 +17,8 @@ from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditReposi
 from app.modules.tasks.api.router import build_router
 from app.modules.tasks.application.ports import DueReminderSummary
 from app.modules.tasks.application.service import TaskError, TaskService
+from app.modules.tasks.application.mutations import TaskMutationCommand, TaskMutationService
+from app.modules.tasks.application.waiting import WaitingError
 from app.modules.tasks.domain.models import Task, TaskReminder, dismiss
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.tasks.infrastructure.unit_of_work import SQLiteTaskUnitOfWork
@@ -100,6 +103,45 @@ class TaskTests(unittest.TestCase):
         self.tasks = TaskService(
             SQLiteTaskUnitOfWork(service.paths.database, AuditRecorder(self.audit))
         )
+
+    def test_missing_communication_rolls_back_task_audit_and_receipt(self):
+        def counts():
+            with self.tasks.unit_of_work.engine.connect() as conn:
+                return [
+                    conn.exec_driver_sql(f"SELECT count(*) FROM {table}").scalar()
+                    for table in ("tasks", "audit_events", "task_creation_operations")
+                ]
+
+        before = counts()
+        with self.assertRaisesRegex(TaskError, "existing conversation"):
+            self.tasks.create_command(
+                {
+                    "title": "Call",
+                    "relatedEntityType": "communication",
+                    "relatedEntityId": str(uuid4()),
+                },
+                expected_revision=0,
+                idempotency_key=str(uuid4()),
+            )
+        self.assertEqual(before, counts())
+        task = self.tasks.create({"title": "Call"})
+        mutations = TaskMutationService(self.tasks.unit_of_work, now=lambda: datetime.now(UTC))
+        before = counts()
+        with self.assertRaisesRegex(WaitingError, "existing conversation"):
+            mutations.mutate(
+                TaskMutationCommand(
+                    task.id,
+                    "edit",
+                    1,
+                    str(uuid4()),
+                    changes=(
+                        ("related_entity_type", "communication"),
+                        ("related_entity_id", str(uuid4())),
+                    ),
+                )
+            )
+        self.assertEqual(before, counts())
+        self.assertEqual(self.tasks.get(task.id).revision, 1)
 
     def test_transitions_reminders_and_time_normalization(self) -> None:
         task = self.tasks.create(

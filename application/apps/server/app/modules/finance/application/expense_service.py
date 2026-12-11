@@ -709,9 +709,15 @@ class ExpenseService:
             item = tx.expense(expense_id)
             if item is None:
                 raise FinanceNotFoundError("Expense was not found.")
-            return self._view(
+            view = self._view(
                 tx, item, tx.expense_projection([item], include_archived_evidence=True)
             )
+            page = self._expense_correction_page(tx, expense_id, 0)
+            return {
+                **view,
+                "correctionChain": page["items"],
+                "nextCorrectionOffset": page["nextOffset"],
+            }
 
         return self.unit_of_work.read(operation)
 
@@ -720,6 +726,23 @@ class ExpenseService:
             if tx.expense(expense_id) is None:
                 raise FinanceNotFoundError("Expense was not found.")
             return tx.commands.command_revision(FinanceScope("expense", expense_id))
+
+        return self.unit_of_work.read(read)
+
+    @staticmethod
+    def _expense_correction_page(tx, expense_id, offset):
+        page_size = 10
+        rows = tx.expense_correction_page(expense_id, offset=offset, limit=page_size + 1)
+        return {
+            "items": [_expense_chain_summary(item) for item in rows[:page_size]],
+            "nextOffset": offset + page_size if len(rows) > page_size else None,
+        }
+
+    def expense_corrections(self, expense_id, *, offset):
+        def read(tx):
+            if tx.expense(expense_id) is None:
+                raise FinanceNotFoundError("Expense was not found.")
+            return self._expense_correction_page(tx, expense_id, offset)
 
         return self.unit_of_work.read(read)
 
@@ -790,7 +813,7 @@ def _expense_snapshot(item: Expense) -> dict[str, object]:
 
 
 def _duplicate_review(tx, item: Expense | ExpenseDuplicateReviewCommand) -> dict[str, object]:
-    matches, count = tx.duplicate_expenses(item)
+    matches, identities = tx.duplicate_expenses(item)
     candidates = [_duplicate_summary(match) for match in matches]
     token = None
     if candidates:
@@ -801,7 +824,9 @@ def _duplicate_review(tx, item: Expense | ExpenseDuplicateReviewCommand) -> dict
             item.provider_party_id,
             None if item.provider_party_id else normalized_label(item.payee_name),
         )
-        token = sha256(dumps([payment, count, candidates], sort_keys=True).encode()).hexdigest()
+        token = sha256(
+            dumps([payment, identities, candidates], sort_keys=True).encode()
+        ).hexdigest()
     return {"candidates": candidates, "reviewToken": token}
 
 

@@ -1,3 +1,4 @@
+import { choicePages } from "./choice-pages";
 import { LeaseRentCredit, RentScheduleCheck } from "./rent-readiness";
 import { LeaseRentStatement } from "./rent-print";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -699,6 +700,29 @@ function useLeaseDepositAccount(id: string, lease: Lease | undefined) {
   });
 }
 
+function canCarryDeposit(prior: Lease, renewal: Lease) {
+  const roles = ["primary_tenant", "co_tenant", "business_signatory"];
+  const start = renewal.occupancyStartsOn;
+  const boundary = prior.actualMoveOutOn ?? start;
+  const responsible = new Set(
+    prior.participants
+      .filter(
+        (p) =>
+          roles.includes(p.participantRole) &&
+          p.startsOn < boundary &&
+          (!p.endsOn || p.endsOn >= boundary),
+      )
+      .map((p) => p.tenantPartyId),
+  );
+  return renewal.participants.some(
+    (p) =>
+      responsible.has(p.tenantPartyId) &&
+      roles.includes(p.participantRole) &&
+      p.startsOn <= start &&
+      (!p.endsOn || p.endsOn > start),
+  );
+}
+
 function RenewalMoneyReview({
   lease,
   predecessorId,
@@ -784,9 +808,15 @@ function RenewalMoneyReview({
                         Review prior deposit balance
                       </Link>
                     </p>
-                    {held > 0 ? (
+                    {held > 0 && prior.data && !canCarryDeposit(prior.data, lease) ? (
+                      <p>
+                        Settle the prior deposit separately. No responsible tenant continued into
+                        this renewal.
+                      </p>
+                    ) : held > 0 && prior.data ? (
                       <RenewalDepositCarryOver
                         fromLeaseId={predecessorId}
+                        fromRevision={deposit.data.depositAccountRevision}
                         toLeaseId={lease.id}
                         availableAmount={held.toFixed(2)}
                         defaultDate={lease.contractStartsOn}
@@ -831,7 +861,12 @@ function LeaseRecord({ id }: { id: string }) {
   });
   useEffect(() => {
     if (!lease.data || !location.hash) return;
-    const anchor = decodeURIComponent(location.hash.slice(1));
+    let anchor;
+    try {
+      anchor = decodeURIComponent(location.hash.slice(1));
+    } catch {
+      return;
+    }
     if (!anchor) return;
     const target = document.getElementById(anchor);
     if (!target) return;
@@ -2521,11 +2556,13 @@ function DraftRentalReview({ values }: { values: Record<string, unknown> }) {
     enabled: !!rental,
     retry: false,
     queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/leases/directory", {
-          signal,
-          params: { query: { spaceId: rental, limit: 25 } },
-        }),
+      choicePages(async (cursor) =>
+        readResult(
+          await api.GET("/api/leases/directory", {
+            signal,
+            params: { query: { cursor, spaceId: rental, limit: 25 } },
+          }),
+        ),
       ),
   });
   const start = typeof values.occupancyStartsOn === "string" ? values.occupancyStartsOn : "";

@@ -9,6 +9,8 @@ from fastapi.responses import HTMLResponse
 
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 
+from app.platform.hosted_security_headers import API_SECURITY_HEADERS
+
 MAX_FORM_BYTES = 20000
 
 
@@ -33,7 +35,7 @@ def transfer_form(origin, path, fields, *, heading, button):
         f'<script nonce="{nonce}">document.getElementById("transfer").requestSubmit();</script>'
         "</html>",
         headers={
-            "Cache-Control": "no-store",
+            **API_SECURITY_HEADERS,
             "Referrer-Policy": "strict-origin",
             "Content-Security-Policy": (
                 f"default-src 'none'; script-src 'nonce-{nonce}'; "

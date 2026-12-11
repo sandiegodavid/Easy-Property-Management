@@ -1,6 +1,7 @@
 """Protected, installed Admin and central login composition on one TLS listener."""
 
 import argparse
+import logging
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from ipaddress import IPv4Address, ip_address, ip_network
@@ -49,6 +50,7 @@ from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     RecoveryStatusRelayServer,
 )
 from app.modules.hosted_recovery.infrastructure.scheduler import AdminControlBackupScheduler
+from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
 from app.platform.hosted_contracts.values import Contract, Reference
 from app.platform.config import application_root
 from app.platform.hosted_artifacts import load_manifest
@@ -221,7 +223,7 @@ def owned_relay_status_socket(directory: Path):
         listener.bind(str(path))
         inode = path.lstat().st_ino
         try:
-            path.chmod(0o666)
+            path.chmod(0o660)
             listener.listen(8)
             yield listener
         finally:
@@ -449,7 +451,7 @@ def create_app(config_path):
                             relay_server = RecoveryStatusRelayServer(
                                 summary_listener,
                                 recovery_ingest,
-                                allowed_uids=None,
+                                allowed_uid=configuration.host_relay_uid,
                             )
                             relay_server.start()
                         if admin_scheduler is not None:
@@ -500,6 +502,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--health-port", type=int, default=8081)
     args = parser.parse_args()
+    configure_hosted_logging("shared_identity")
     try:
         inspect("admin")
         if load_manifest(application_root() / "hosted-candidate.json").ui != "compiled_identity":
@@ -509,7 +512,14 @@ def main():
             lambda: bool(getattr(app.state, "epm_ready", False)), port=args.health_port
         ):
             run_identity_tls(app, configuration.listen_address, args)
-    except Exception:
+    except Exception as error:
+        emit_structured_event(
+            logging.getLogger(__name__),
+            "shared_identity",
+            "startup_failed",
+            severity="ERROR",
+            error_type=type(error).__name__,
+        )
         parser.exit(3, "The protected shared identity candidate is unavailable.\n")
 
 

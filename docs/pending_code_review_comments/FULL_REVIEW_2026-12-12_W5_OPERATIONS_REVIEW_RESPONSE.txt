@@ -1,0 +1,160 @@
+Wave 5 operations review response
+2026-12-12
+
+Server references start at application/apps/server/app/modules/.
+Web references start at application/apps/web/src/workflows/.
+
+Maintenance
+
+W5-01 resolved — maintenance/infrastructure/schema_validation.py:206,542
+Accept declined and withdrawn predecessors while checking replacement history.
+The encrypted restore test covers both paths (maintenance/tests/test_workflow.py:718).
+
+W5-02 resolved — maintenance/application/service.py:467,700,1499
+Scheduling and rescheduling require an open or in-progress issue and active
+property and rental inside the write transaction. Existing visit outcomes
+can still be recorded (maintenance/tests/test_workflow.py:882).
+
+W5-03 resolved — maintenance/infrastructure/unit_of_work.py:1271,
+maintenance/application/service.py:1513, maintenance/api/router.py:1128,
+web quote-context.tsx:243
+Order and page quotes in SQL, fetch one extra row to detect another page,
+and batch page summaries. Previous and next controls navigate 50 at a time.
+The API caps pages at 100. See maintenance/tests/test_workflow.py:718,2042.
+
+W5-04 resolved — maintenance/infrastructure/unit_of_work.py:1093,1293
+Both detail and comparison put declined and withdrawn quotes last.
+
+W5-05 resolved — maintenance/application/service.py:939,1140,1495,
+maintenance/infrastructure/unit_of_work.py:1287
+Use the current property zone for quote dates, expiry and assignment.
+Preserve the original report zone. See maintenance/tests/test_workflow.py:2003.
+
+Providers
+
+W5-06 resolved — vendors/infrastructure/unit_of_work.py:251,553
+Count active work, references and reputation links by provider for the page.
+The regression checks query columns and archived rows (vendors/tests/test_vendors.py:533).
+
+W5-07 resolved — vendors/application/service.py:73,162,186, vendors/api/router.py:229,236
+Category creation and edits reject display orders above SQLite's signed
+integer maximum. See vendors/tests/test_vendors.py:410.
+
+W5-08 resolved — vendors/infrastructure/unit_of_work.py:135,377
+Escape literal percent and underscore characters in category searches.
+
+Owner concerns
+
+W5-09 resolved — owner_management/application/service.py:143,402,410,737,
+owner_management/application/commands.py:69,208, owner_management/infrastructure/schema_validation.py:236
+Record unknown occupancy for gaps. Normalize legacy null snapshots when
+reading and replaying without rewriting audit history or stored receipts.
+
+W5-10 resolved — owner_management/infrastructure/schema_validation.py:197
+Follow reciprocal correction links through the recorded conversation using
+a cycle-safe recursive query. Keep attribution on the original conversation.
+Encrypted restore and replay cover both fixes (owner_management/tests/test_command_readiness.py:607).
+
+W5-11 resolved — ../bootstrap/owner_concern_context.py:569
+Exclude discarded conversations from linked filtering, consistent with counts.
+See owner_management/tests/test_command_readiness.py:809.
+
+Tasks and conversations
+
+W5-12 resolved — tasks/application/mutations.py:176, tasks/infrastructure/unit_of_work.py:435
+Use creation audit correlation to protect the original follow-up association.
+Standalone links remain editable. See communications/tests/test_communications.py:794.
+
+W5-13 resolved — tasks/infrastructure/unit_of_work.py:451,466, tasks/application/mutations.py:182
+Validate conversation targets on the writing connection for creation and edits.
+Invalid targets leave no task changes, audit or receipt (tasks/tests/test_tasks.py:107).
+
+W5-14 resolved — ../bootstrap/communication_context.py:124,177,
+communications/infrastructure/schema_validation.py:251
+Accept retained references to deleted tasks during integrity validation while
+rejecting new links to them. See communications/tests/test_communications.py:854.
+
+W5-15 resolved — tasks/infrastructure/attention_reader.py:217,338
+Only pending reminders count toward Home previews and the next reminder.
+Acknowledgments remain in history (tasks/tests/test_attention_reader.py:146).
+
+W5-16 resolved — tasks/domain/attention.py:54
+Skip an unrepresentable transition beyond the maximum UTC deadline.
+See tasks/tests/test_attention_reader.py:164.
+
+W5-17 resolved — ../bootstrap/communication_context.py:242,284,
+communications/application/service.py:675, web work-records.tsx:422
+Resolve correction ancestry and original subjects in bulk. Page inherited
+tasks in stable groups of 50. Tests cover eight corrections and a 51-task
+boundary (communications/tests/test_communications.py:766,794).
+
+W5-18 resolved — ../bootstrap/communication_context.py:306,331
+Use the same ancestry for active work counts and filtering without moving
+the original task to another conversation.
+
+W5-19 resolved — communications/api/router.py:72,88,122,
+communications/application/service.py:44,310,872,1005,
+../bootstrap/communication_context.py:39,97,186, ../bootstrap/operator_recovery.py:245
+Limit each command to 50 participants and 50 links. Batch participant and
+link validation by type, including draft recovery. Tests exercise maximum
+size and invalid input rollback (communications/tests/test_communications.py:867).
+
+Operator and AI
+
+W5-20 resolved — operator/application/home_service.py:308,380,402
+Check blocked dependencies before reading initial and subsequent Home pages.
+See operator/tests/test_home_api.py:98.
+
+W5-21 resolved — operator/application/home_service.py:58,
+operator/application/coverage_service.py:99, operator/application/directory_service.py:211,
+operator/application/overview_service.py:199, ../bootstrap/operator_recovery.py:74
+Block review reads, drafts and new writes that require unavailable Finance
+evidence. Preserve replay of completed reviews (operator/tests/test_coverage.py:101,
+operator/tests/test_coverage_integration.py:141).
+
+W5-22 resolved — operator/application/service.py:465, operator/infrastructure/unit_of_work.py:455
+Check the receipt namespace for a closed attempt after replay lookup and
+before preparing a draft. See operator/tests/test_inventory_recovery.py:440.
+
+W5-23 resolved — ai_governance/application/service.py:390,605
+Dispatch with the smaller of reserved and currently permitted completion
+limits. See ai_governance/tests/test_governance.py:401.
+
+Regression tests and contracts
+
+W5-24 resolved — tasks/tests/test_waiting.py:716
+Inject the refresh failure at open_tiered and assert the call occurred.
+
+W5-25 resolved — operator/tests/test_ai_recovery.py:443
+Check that clearing the default while enabled returns 422 without revision
+changes. Disable built-in AI when clearing the default in the valid path.
+
+W5-26 resolved — ../platform/remediation_registry.py:300-362,
+operator/tests/test_endpoint_contracts.py:367
+Type integrity findings, suggested actions, rechecks and remediation results.
+Regenerated OpenAPI and web contracts.
+
+W5-27 resolved — operator/tests/test_operator.py:45,374,376,400,476,479
+Align the recovery fixture with receipt namespaces and check the current
+integrity error wording while retaining rejection and cleanup assertions.
+
+Focused validation on 2026-12-12
+
+The following runs overlap. Counts are reported separately.
+- Maintenance, vendors, owner management, tasks, AI governance and Operator
+  during implementation had 1,198 passes and 20 failures. All 20 failed
+  cases passed on targeted rerun after the quote projection and recovery
+  fixture fixes.
+- Operator recovery and endpoint contract selection passed 147 tests.
+- Cross-module W5 regression selection passed 97 tests.
+- Additional encrypted restore and inherited pagination selection passed 3 tests.
+- Playwright work.spec.ts passed 3 cases covering appointments and provider
+  quotes, conversation draft and optional follow-up, and saved concern links.
+- Contract generation, contract check and web packaging passed. Vite reported
+  a chunk-size warning.
+- npm run lint, npm run format:check and npm run typecheck passed.
+- Ruff check and format --check passed for all 49 changed Python files.
+- git diff --check passed.
+
+Updated manual/maintenance.md:29-40 and manual/tasks-and-evidence.md for the
+workflow changes. No database schema change or hosted deployment.

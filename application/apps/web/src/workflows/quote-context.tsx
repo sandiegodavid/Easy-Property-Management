@@ -217,13 +217,14 @@ export function QuoteComparison({
   documents: (quoteId: string) => ReactNode;
 }) {
   const { scope } = useWorkspace();
+  const [offset, setOffset] = useState(0);
   const result = useQuery({
-    queryKey: scope.key("maintenance-quote-comparison", id),
+    queryKey: scope.key("maintenance-quote-comparison", id, offset),
     queryFn: async ({ signal }) =>
       readResult(
         await api.GET("/api/maintenance-issues/{issue_id}/quote-comparison", {
           signal,
-          params: { path: { issue_id: id } },
+          params: { path: { issue_id: id }, query: { offset } },
         }),
       ),
   });
@@ -237,6 +238,16 @@ export function QuoteComparison({
           </Link>
         )}
       </div>
+      {offset > 0 && (
+        <button type="button" onClick={() => setOffset(offset - 50)}>
+          Previous quotes
+        </button>
+      )}
+      {result.data?.nextOffset != null && (
+        <button type="button" onClick={() => setOffset(offset + 50)}>
+          Next quotes
+        </button>
+      )}
       {result.isPending && <p role="status">Loading bounded comparison…</p>}
       {result.error && <p role="alert">Comparison unavailable: {result.error.message}</p>}
       {result.data?.quotes.length === 0 && <p>No quotes recorded yet.</p>}

@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar } from "@epm/contracts/workflows";
@@ -21,6 +21,8 @@ type PendingExpense = {
   linkKey: string;
   revision: number;
   expenseId?: string;
+  body?: components["schemas"]["ExpenseInput"];
+  terminal?: boolean;
 };
 
 function readPendingExpense(key: string): PendingExpense | undefined {
@@ -37,7 +39,14 @@ function readPendingExpense(key: string): PendingExpense | undefined {
       revision >= 0 &&
       (expenseId === undefined || typeof expenseId === "string")
     )
-      return { expenseKey, linkKey, revision, expenseId };
+      return {
+        expenseKey,
+        linkKey,
+        revision,
+        expenseId,
+        terminal: record(value).terminal === true,
+        body: record(value).body as PendingExpense["body"],
+      };
   } catch {
     // The form checks storage availability again before starting a payment.
   }
@@ -137,18 +146,53 @@ export function IssueRecordAndLinkExpense({
       ),
   });
 
-  const providers = useQuery({
-    queryKey: scope.key("issue-expense-providers", showArchived),
+  const [search, setSearch] = useState("");
+  const [retryPayment, setRetryPayment] = useState(false);
+  const providers = useInfiniteQuery({
+    queryKey: scope.key("issue-expense-providers", showArchived, search),
+    initialPageParam: undefined as string | undefined,
+
     enabled: !pending,
-    queryFn: async ({ signal }) =>
+    queryFn: async ({ signal, pageParam }) =>
       readResult(
         await api.GET("/api/providers", {
           signal,
-          params: { query: { archiveState: showArchived ? "all" : "active", limit: 100 } },
+          params: {
+            query: {
+              cursor: pageParam,
+              search: search.trim() || undefined,
+              archiveState: showArchived ? "all" : "active",
+              limit: 100,
+            },
+          },
+        }),
+      ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+  });
+
+  const providerOptions: {
+    party: { id: string; displayName: string };
+    profile: { archivedAt?: string | null };
+  }[] = providers.data?.pages.flatMap((p) => p.items) ?? [];
+  const selectedProvider = useQuery({
+    queryKey: scope.key("issue-expense-selected", providerPartyId),
+    enabled:
+      !!providerPartyId && !pending && !providerOptions.some((p) => p.party.id === providerPartyId),
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/providers/{party_id}", {
+          signal,
+          params: { path: { party_id: providerPartyId }, query: { includeArchived: true } },
         }),
       ),
   });
-
+  if (
+    selectedProvider.data?.party.id === providerPartyId &&
+    !providerOptions.some((p) => p.party.id === providerPartyId)
+  )
+    providerOptions.unshift(selectedProvider.data);
+  const missingProvider =
+    !!providerPartyId && !providerOptions.some((p) => p.party.id === providerPartyId);
   const property = useQuery({
     queryKey: scope.key("portfolio-record", propertyId),
     enabled: !pending && Boolean(propertyId),
@@ -168,9 +212,7 @@ export function IssueRecordAndLinkExpense({
     categories.data?.some((item) => item.id === categoryId && item.archivedAt) ||
     property.data?.archivedAt ||
     property.data?.spaces.some((space) => space.id === spaceId && space.archivedAt) ||
-    providers.data?.items.some(
-      (item) => item.party.id === providerPartyId && item.profile.archivedAt,
-    ),
+    providerOptions.some((item) => item.party.id === providerPartyId && item.profile.archivedAt),
   );
   const [historicalReason, setHistoricalReason] = useState("");
 
@@ -188,6 +230,7 @@ export function IssueRecordAndLinkExpense({
         if (!/^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$/.test(normalizedAmount))
           throw new Error("Enter a valid dollar amount (for example, 150 or 150.00).");
         if (!description.trim()) throw new Error("Enter a description for the expense.");
+        if (missingProvider) throw new Error("Review the selected provider before saving.");
         if (!providerPartyId && !payeeName.trim())
           throw new Error("Choose a saved provider or enter a merchant / payee name.");
         if (paidByKind === "party" && !paidByPartyId)
@@ -214,7 +257,7 @@ export function IssueRecordAndLinkExpense({
           expectedRevision: 0,
           idempotencyKey: attempt.expenseKey,
         };
-        // Keep only the command identifiers so a reload can check the Finance receipt.
+        attempt = { ...attempt, body };
         remember(attempt);
         try {
           const created = await mutation(async () => {
@@ -226,7 +269,7 @@ export function IssueRecordAndLinkExpense({
             }
             return response;
           });
-          attempt = { ...attempt, expenseId: created.id };
+          attempt = { ...attempt, body: undefined, expenseId: created.id };
           remember(attempt);
         } catch (error) {
           if (error instanceof MutationFailure && !error.outcomeUnknown) clearPending();
@@ -239,15 +282,37 @@ export function IssueRecordAndLinkExpense({
         const response = await api.GET("/api/finance/command-operations/{idempotency_key}", {
           params: { path: { idempotency_key: attempt.expenseKey } },
         });
-        if (response.response.status === 404)
-          throw new Error(
-            "No saved payment was found for this attempt yet. Check again before recording another payment.",
-          );
-        const receipt = readResult(response);
-        if (receipt.scopeKind !== "expense" || receipt.action !== "record_expense")
-          throw new Error("The original payment could not be confirmed.");
-        expenseId = receipt.scopeId;
-        attempt = { ...attempt, expenseId };
+        if (response.response.status === 404) {
+          const body = attempt.body;
+          if (!body || body.idempotencyKey !== attempt.expenseKey || body.propertyId !== propertyId)
+            throw new Error(
+              "No payment found. The original details are unavailable. Review Money before continuing.",
+            );
+          if (!retryPayment) {
+            setRetryPayment(true);
+            throw new Error("No payment found. Retry the original payment with the same details.");
+          }
+          try {
+            const created = await mutation(() => api.POST("/api/expenses", { body }));
+            expenseId = created.id;
+          } catch (error) {
+            if (
+              error instanceof MutationFailure &&
+              !error.outcomeUnknown &&
+              [400, 422].includes(error.status)
+            ) {
+              clearPending();
+              setRetryPayment(false);
+            }
+            throw error;
+          }
+        } else {
+          const receipt = readResult(response);
+          if (receipt.scopeKind !== "expense" || receipt.action !== "record_expense")
+            throw new Error("The original payment could not be confirmed.");
+          expenseId = receipt.scopeId;
+        }
+        attempt = { ...attempt, body: undefined, expenseId };
         remember(attempt);
       }
 
@@ -273,6 +338,12 @@ export function IssueRecordAndLinkExpense({
             throw new Error("The issue changed. Try linking the recorded payment again.");
           }
         }
+        if (
+          error instanceof MutationFailure &&
+          !error.outcomeUnknown &&
+          [400, 404, 409, 422].includes(error.status)
+        )
+          remember({ ...attempt, terminal: true });
         throw error;
       }
       clearPending();
@@ -292,14 +363,27 @@ export function IssueRecordAndLinkExpense({
     return (
       <section className="tidy-form-section" aria-label="Resume linking a payment">
         <p role="status">
-          {pending.expenseId
-            ? "Payment recorded in Money. Finish linking it to this issue."
-            : "The payment needs checking. Check the original attempt before recording another payment."}
+          {pending.terminal
+            ? "The payment is saved in Money. You can close this failed link without removing the payment."
+            : pending.expenseId
+              ? "Payment recorded in Money. Finish linking it to this issue."
+              : "The payment needs checking. Check the original attempt before recording another payment."}
         </p>
         {formError && <p role="alert">{formError}</p>}
         <div className="workflow-actions-inline">
           {pending.expenseId && (
             <Link to={`/money?record=expense&id=${pending.expenseId}`}>View recorded expense</Link>
+          )}
+          {pending.terminal && pending.expenseId && (
+            <button
+              disabled={disabled}
+              onClick={() => {
+                clearPending();
+                onLinked();
+              }}
+            >
+              Close without linking
+            </button>
           )}
           <button
             type="button"
@@ -313,7 +397,9 @@ export function IssueRecordAndLinkExpense({
               ? "Finishing payment link…"
               : pending.expenseId
                 ? "Retry linking recorded payment"
-                : "Check recorded payment"}
+                : retryPayment
+                  ? "Retry original payment"
+                  : "Check recorded payment"}
           </button>
         </div>
       </section>
@@ -449,6 +535,23 @@ export function IssueRecordAndLinkExpense({
           <h3>Payee &amp; payer</h3>
           <div className="tidy-form-grid">
             <div className="workflow-field">
+              <label>
+                Find provider
+                <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+              </label>
+              {providers.hasNextPage && (
+                <button type="button" onClick={() => void providers.fetchNextPage()}>
+                  More providers
+                </button>
+              )}
+              {providers.isError && (
+                <button type="button" onClick={() => void providers.refetch()}>
+                  Retry providers
+                </button>
+              )}
+              {missingProvider && (
+                <p role="alert">Check the assigned provider or choose another before saving.</p>
+              )}
               <label htmlFor={`${id}-provider`}>Saved provider (optional)</label>
               <select
                 id={`${id}-provider`}
@@ -461,8 +564,11 @@ export function IssueRecordAndLinkExpense({
                   });
                 }}
               >
+                {missingProvider && (
+                  <option value={providerPartyId}>Assigned provider unavailable</option>
+                )}
                 <option value="">None (enter merchant name)</option>
-                {providers.data?.items.map((item) => (
+                {providerOptions.map((item) => (
                   <option key={item.party.id} value={item.party.id}>
                     {item.party.displayName}
                     {item.profile.archivedAt ? " · Archived" : ""}
@@ -537,7 +643,7 @@ export function IssueRecordAndLinkExpense({
                 if (categories.data?.some((item) => item.id === categoryId && item.archivedAt))
                   setCategoryId("");
                 if (
-                  providers.data?.items.some(
+                  providerOptions.some(
                     (item) => item.party.id === providerPartyId && item.profile.archivedAt,
                   )
                 )
@@ -590,7 +696,7 @@ export function IssueRecordAndLinkExpense({
       </div>
 
       <div className="workflow-actions-inline" role="group" aria-label="Form actions">
-        <button type="submit" disabled={disabled}>
+        <button type="submit" disabled={disabled || missingProvider}>
           {submit.isPending ? "Recording & linking…" : "Record & link expense"}
         </button>
       </div>

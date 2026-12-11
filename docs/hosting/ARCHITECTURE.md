@@ -50,7 +50,7 @@ Executable DDL and table-level dictionaries live in [../database/overview.md](..
 | `hosted-access` | Operator (`epm-pilot0-operator`) | `/srv/epm/data/control/<operator_id>/access.sqlite` | `access_meta` (`effective_access`, `access_epoch`, `effective_policy_id`, `subject`), operator browser sessions, CSRF, and revocation freshness cache. |
 | `recovery` | Operator (`epm-pilot0-operator`) | `/srv/epm/data/control/<operator_id>/recovery.sqlite` | `recovery_meta` (`source_generation`, `restore_generation`, `active_business_ref`, KMS key ref, R2 namespace prefix) and `backup_state` (`protection_state`, `last_point_id`, failure tracking). |
 
-**Post-Pilot 0 Schema Evolution Rule:** Once live operator workspaces exist, schema changes must evolve existing stores safely via forward-only Alembic migrations without recreating stores or losing data (see [design/mvp/implementation-contracts.md](design/mvp/implementation-contracts.md) and [research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md](research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md)).
+**Future schema evolution:** The project remains greenfield through AI triage delivery. Reassess migration requirements before admitting pilot users. See [implementation contracts](design/mvp/implementation-contracts.md) and the [schema upgrade research](research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md).
 
 ---
 

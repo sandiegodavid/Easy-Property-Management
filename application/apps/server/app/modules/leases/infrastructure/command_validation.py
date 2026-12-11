@@ -217,12 +217,15 @@ def _history(connection, source_operations: SourceTimelineOperationReader):
         connection.exec_driver_sql("SELECT id, lease_id FROM lease_termination_cases").all()
     )
     current_states = {lease_id: Lease(**lease).to_dict() for lease_id, lease in leases.items()}
-    extra: dict[str, object] = {"early_moves": {}, "children": {}}
+    accepted_cases = set()
+    extra: dict[str, object] = {"early_moves": {}, "children": {}, "accepted_cases": accepted_cases}
 
     def prove(ctx: ProofContext) -> None:
         row, request, response, after = ctx.row, ctx.request, ctx.response, ctx.after
         action = row["action"]
         lease = leases[row["lease_id"]]
+        if action == "accept_termination_proposal":
+            accepted_cases.add(response["id"])
         early_moves = extra["early_moves"]
         assert isinstance(early_moves, dict)
         early_move_out = early_moves.get(row["lease_id"])

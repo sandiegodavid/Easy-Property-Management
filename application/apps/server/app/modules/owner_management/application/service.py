@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from app.modules.owner_management.application.ports import OwnerConcernUnitOfWork
 from app.modules.owner_management.application.commands import (
     ConcernCommand,
+    snapshot_view,
     execute_concern_command,
     fingerprint as command_fingerprint,
 )
@@ -139,8 +140,10 @@ class OwnerConcernService:
                     None,
                     None,
                     command.replaces_concern_id,
-                    context.get("occupancy_status") if command.concern_type == "vacancy" else None,
-                    context.get("availability_status")
+                    (context.get("occupancy_status") or "unknown")
+                    if command.concern_type == "vacancy"
+                    else None,
+                    (context.get("availability_status") or "unknown")
                     if command.concern_type == "vacancy"
                     else None,
                     context.get("available_on") if command.concern_type == "vacancy" else None,
@@ -396,13 +399,17 @@ class OwnerConcernService:
     def command_operation(self, operation_id: str) -> dict[str, object]:
         self._identifier(operation_id)
         return self.unit_of_work.read(
-            lambda tx: loads(_required(tx.command_operation(operation_id))["result_json"])
+            lambda tx: snapshot_view(
+                loads(_required(tx.command_operation(operation_id))["result_json"])
+            )
         )
 
     def command_operation_by_key(self, key: str) -> dict[str, object]:
         self._identifier(key)
         return self.unit_of_work.read(
-            lambda tx: loads(_required(tx.command_operation_by_key(key))["result_json"])
+            lambda tx: snapshot_view(
+                loads(_required(tx.command_operation_by_key(key))["result_json"])
+            )
         )
 
     @staticmethod
@@ -727,7 +734,7 @@ class OwnerConcernService:
         return self._view(tx, concern, live=True)
 
     def _view(self, tx, concern, *, live=False):
-        data = concern.to_dict()
+        data = snapshot_view(concern.to_dict())
         tasks = tx.task_views([concern.id]).get(concern.id, [])
         data["followUpTasks"] = (
             tasks

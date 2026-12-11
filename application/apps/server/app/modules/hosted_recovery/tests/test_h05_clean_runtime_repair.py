@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +16,10 @@ from sqlalchemy import text
 
 from app.modules.host_agent.infrastructure.repair_runtime import (
     CleanRuntimeRepairer,
+    CleanRuntimeRepairError,
+    validate_control_files,
     RepairPaths,
+    RepairRuntimeIntent,
 )
 from app.modules.hosted_admin.api.router import build_admin_lite_router
 from app.modules.hosted_admin.application.errors import AdminConflictError
@@ -357,3 +364,76 @@ def test_admin_router_repair_runtime_and_operation_lookup(tmp_path: Path):
     assert get_resp.status_code == 200
     assert get_resp.json()["operation"]["operation_id"] == op_id
     assert get_resp.json()["state"] == "pending"
+
+
+@pytest.mark.parametrize("store", ["access", "recovery"])
+def test_retained_store_requires_regular_single_link_sidecars(tmp_path, store):
+    for name in ("access", "recovery"):
+        (tmp_path / f"{name}.sqlite").touch()
+    (tmp_path / f"{store}.sqlite-wal").mkdir()
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with pytest.raises(CleanRuntimeRepairError, match="unsafe"):
+            validate_control_files(fd, os.geteuid(), os.getegid())
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or os.geteuid() != 0, reason="requires disposable Linux root"
+)
+def test_native_control_worker_revokes_as_inventory_principal():
+    # SQLite resolves the pinned descriptor to its canonical path. The worker
+    # cannot traverse pytest’s private parent directory.
+    with TemporaryDirectory(dir="/tmp") as root:
+        _exercise_native_control_worker(Path(root))
+
+
+def _exercise_native_control_worker(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    now = env["clock"].now
+    _enable_access_and_create_session(
+        env["acc_engine"], clock_ms=now, cookie_value="A" * 43, csrf_value="C" * 43
+    )
+    with env["acc_engine"].connect() as conn:
+        binding = conn.scalar(text("SELECT binding_id FROM access_meta"))
+    for name in ("rec_engine", "acc_engine"):
+        env[name].dispose()
+    paths = RepairPaths(tmp_path / "workspace", tmp_path / "control", tmp_path / "scratch")
+    uid = 20001
+    tmp_path.chmod(0o711)
+    for entry in [paths.control_root, *paths.control_root.iterdir()]:
+        os.chown(entry, uid, uid)
+    inventory = Mock()
+    inventory.auth_target.return_value = dict(
+        host_uid=uid, host_gid=uid, operator_id=OP_ID, workspace_id=WS_ID, resource_generation=1
+    )
+    repairer = CleanRuntimeRepairer(
+        admin_engine=Mock(),
+        paths_for=Mock(),
+        stop_container=Mock(),
+        replace_container=Mock(),
+        application_directory=APP_DIR,
+        clock=env["clock"],
+        inventory=inventory,
+    )
+    intent = RepairRuntimeIntent(
+        str(uuid4()),
+        "running",
+        OP_ID,
+        WS_ID,
+        DEPLOYMENT_ID,
+        binding,
+        RELEASE_ID,
+        ARTIFACT_DIGEST,
+        1,
+        1,
+        1,
+    )
+    run = repairer._validate_retained_stores_and_revoke_sessions
+    assert run(intent, paths)[1] == 1
+    assert run(intent, paths)[1] == 0
+    assert all(item.stat().st_uid == uid for item in paths.control_root.iterdir())
+    inventory.auth_target.return_value["host_uid"] = uid + 1
+    with pytest.raises(CleanRuntimeRepairError, match="ownership"):
+        run(intent, paths)

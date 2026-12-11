@@ -96,6 +96,9 @@ def build_admin_recovery_router(
             )
             return JSONResponse(
                 {
+                    "pendingAcceptance": await run_in_threadpool(
+                        recovery.pending_acceptance, actor
+                    ),
                     "mode": mode.mode,
                     "reason": mode.reason,
                     "activeAdminResourceRef": mode.active_admin_resource_ref,

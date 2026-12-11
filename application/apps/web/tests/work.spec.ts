@@ -77,6 +77,14 @@ test("Task summary reminders use browser time and expanded follow-ups use their 
   await expect(directory.getByText(/^Follow-up:/)).toContainText(sourceTime);
   await expect(directory.getByText(/^Task deadline:/)).toContainText(sourceTime);
   await expect(directory).not.toContainText(instant);
+  const overdue = page.waitForRequest(
+    (r) =>
+      r.url().includes("/api/tasks/follow-ups?") &&
+      new URL(r.url()).searchParams.get("state") === "overdue",
+  );
+  await directory.getByLabel("Follow-up state").selectOption("overdue");
+  await overdue;
+  expect(new URL(page.url()).searchParams.get("followUps")).toBe("true");
 });
 test("Task summary panels distinguish undated and all-day deadlines without boolean fact dumps", async ({
   page,
@@ -1079,6 +1087,7 @@ test("Task priority and due filters combine with context and preserve cursor pag
   await directory.getByRole("combobox", { name: "Priority", exact: true }).selectOption("high");
   await directory.getByRole("combobox", { name: "Due period", exact: true }).selectOption("nodate");
   await expect(directory.getByRole("link", { name: /^Filtered task / })).toHaveCount(25);
+  expect(new URL(page.url()).searchParams.get("entityId")).toBe(f.issue.id);
   await expect(directory).not.toContainText("Excluded");
   const seen = new Set(
     await directory
@@ -1629,7 +1638,7 @@ test("Appointment completion does not resolve issue or establish completed work"
   );
   await openAction(page, "maintenance.appointment.finish", f.issue.id, current.appointments[0].id);
   await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByLabel("Reason").fill("Attended inspection");
+  await page.getByLabel("Visit outcome note").fill("Attended inspection");
   await save(page, "Finish appointment");
   const after = await get<Schemas["IssueResponse"]>(
     request,
@@ -1762,7 +1771,7 @@ test("appointment rescheduling and follow-up filtering preserve independent issu
     .getByLabel("Ends at", { exact: true })
     .fill(new Date(end.getTime() + 86400000).toISOString().slice(0, 16));
   await page
-    .getByRole("textbox", { name: "Reschedule reason", exact: true })
+    .getByRole("textbox", { name: "Reschedule reason (required)", exact: true })
     .fill("Owner requested tomorrow");
   await save(page, "Reschedule appointment");
   await openAction(page, "maintenance.follow_up.create", f.issue.id);
@@ -4417,3 +4426,39 @@ test("Adding a Provider from a Maintenance quote keeps the unfinished quote and 
   await page.getByLabel("Received on (required)").fill(f.property.effectiveLocalDate);
   await save(page, "Record provider quote");
 });
+
+for (const status of ["active", "outcome_unknown"]) {
+  test(`Outdated ${status} list action cannot change a newer form`, async ({ page }) => {
+    const id = crypto.randomUUID();
+    const initial = {
+      id,
+      status,
+      revision: 1,
+      formKey: "task.create",
+      savedAt: new Date().toISOString(),
+      schemaVersion: 1,
+    };
+    let writes = 0;
+    await page.route("**/api/operator/recovery**", (route) => {
+      if (route.request().method() !== "GET") {
+        writes++;
+        return route.abort();
+      }
+      return route.fulfill({
+        json: route.request().url().endsWith(id)
+          ? { ...initial, revision: 2, payload: { title: "newer" } }
+          : { items: [initial], matchingTotal: 1, asOf: initial.savedAt, nextCursor: null },
+      });
+    });
+    await page.goto("/settings/recovery");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page
+      .getByRole("button", {
+        name: status === "active" ? "Discard" : "Check submission",
+        exact: true,
+      })
+      .click();
+    await expect(page.getByText(/This form changed/)).toBeVisible();
+    expect(writes).toBe(0);
+  });
+}

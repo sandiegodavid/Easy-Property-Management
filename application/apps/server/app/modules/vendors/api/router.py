@@ -23,6 +23,7 @@ from app.modules.parties.application.service import (
     PartyValidationError,
 )
 from app.modules.vendors.application.service import (
+    MAX_DISPLAY_ORDER,
     provider_ids_from_api,
     UNSET,
     PossibleDuplicateParty,
@@ -225,14 +226,14 @@ class ArchiveConfirmation(Confirmation):
 class CategoryInput(ProviderConcurrency):
     displayName: str = Field(min_length=1, max_length=160)
     description: str | None = Field(None, max_length=1000)
-    displayOrder: int = Field(ge=0, strict=True)
+    displayOrder: int = Field(ge=0, le=MAX_DISPLAY_ORDER, strict=True)
     idempotencyKey: UUID
 
 
 class CategoryPatchInput(ExistingProviderConcurrency):
     displayName: str | None = Field(None, min_length=1, max_length=160)
     description: str | None = Field(None, max_length=1000)
-    displayOrder: int | None = Field(None, ge=0, strict=True)
+    displayOrder: int | None = Field(None, ge=0, le=MAX_DISPLAY_ORDER, strict=True)
 
     @model_validator(mode="after")
     def nonempty(self):

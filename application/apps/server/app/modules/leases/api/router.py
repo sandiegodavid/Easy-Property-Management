@@ -545,6 +545,17 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
         except LeaseError as error:
             raise domain_problem(error, status_code=400, code="lease_validation") from error
 
+    _register_directory(service, runtime, leases, ready, invoke)
+    _register_details(service, leases, ready, invoke)
+    _register_terms(service, leases, ready, invoke)
+    _register_lifecycle(service, leases, ready, invoke)
+    _register_renewals(service, leases, ready, invoke)
+    _register_termination(service, router, leases, ready, invoke)
+    router.include_router(leases)
+    return router
+
+
+def _register_directory(service, runtime, leases, ready, invoke) -> None:
     @leases.post(
         "",
         status_code=status.HTTP_201_CREATED,
@@ -638,6 +649,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             )
         )
 
+
+def _register_details(service, leases, ready, invoke) -> None:
     @leases.get("/{lease_id}", response_model=LeaseResponse, operation_id="getLease")
     def get(lease_id: UUID):
         ready()
@@ -699,6 +712,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
         ready()
         return invoke(lambda: service.operating_note(str(lease_id), str(note_id)))
 
+
+def _register_terms(service, leases, ready, invoke) -> None:
     @leases.patch("/{lease_id}", response_model=LeaseMutationResponse, operation_id="leasePatch")
     def patch(lease_id: UUID, data: LeasePatchRequest):
         ready(True)
@@ -796,6 +811,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             )
         )
 
+
+def _register_lifecycle(service, leases, ready, invoke) -> None:
     @leases.post(
         "/{lease_id}/execute", response_model=TimelineLeaseResponse, operation_id="leaseExecute"
     )
@@ -916,6 +933,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             )
         )
 
+
+def _register_renewals(service, leases, ready, invoke) -> None:
     @leases.post(
         "/{lease_id}/renewal-options",
         status_code=201,
@@ -985,6 +1004,8 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
             )
         )
 
+
+def _register_termination(service, router, leases, ready, invoke) -> None:
     @leases.post(
         "/{lease_id}/termination-cases",
         status_code=201,
@@ -1099,9 +1120,6 @@ def build_router(service: LeaseService, runtime: WorkspaceRuntime) -> APIRouter:
                 idempotency_key=data.idempotencyKey,
             )
         )
-
-    router.include_router(leases)
-    return router
 
 
 def _term_command(data: TermRequest) -> TermCommand:

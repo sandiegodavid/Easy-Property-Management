@@ -43,6 +43,48 @@ test("hosted sidebar shows external Google Form links for feedback and invite re
   await expect(inviteLink).toHaveAttribute("target", "_blank");
 });
 
+test("Home defers the packaged Money workspace until navigation", async ({ page }) => {
+  const moneyChunk = /\/assets\/money-[0-9a-f]+\.js$/;
+  const homeRequests: string[] = [];
+  page.on("request", (request) => homeRequests.push(request.url()));
+  await page.goto("/home");
+  await expect(page.getByRole("heading", { name: "Your day, in view", exact: true })).toBeVisible();
+  expect(homeRequests.some((url) => moneyChunk.test(url))).toBe(false);
+
+  const [chunk] = await Promise.all([
+    page.waitForResponse((response) => moneyChunk.test(response.url())),
+    page
+      .getByRole("navigation", { name: "Primary navigation" })
+      .getByRole("link", { name: "Money", exact: true })
+      .click(),
+  ]);
+  expect(chunk.ok()).toBe(true);
+  await expect(page.getByRole("heading", { name: "Money", exact: true })).toBeVisible();
+});
+
+test("system appearance is the default and explicit settings override it", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  // Older versions stored the rendered theme even without an explicit selection.
+  await page.addInitScript(() => localStorage.setItem("epm.appearance", "light"));
+  await page.goto("/settings/navigation");
+  const html = page.locator("html");
+  const system = page.getByRole("radio", { name: "Use system appearance" });
+  await expect(system).toBeChecked();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.getByRole("radio", { name: "Dark", exact: true }).check();
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("radio", { name: "Dark", exact: true })).toBeChecked();
+  await system.check();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.reload();
+  await expect(system).toBeChecked();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+});
+
 test("brand follows the selected appearance on desktop and mobile after reload", async ({
   page,
 }) => {
@@ -53,13 +95,12 @@ test("brand follows the selected appearance on desktop and mobile after reload",
       if (reload) await page.reload();
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
-        const brand = page.locator(".workspace-brand:visible img");
+        const brand = page.locator("img.workspace-brand:visible");
         await expect(brand).toHaveCount(1);
         await expect(brand).toBeVisible();
-        const asset = width < 768 ? "logo-4" : "logo-text-4";
         await expect
           .poll(() => brand.evaluate((image) => (image as HTMLImageElement).currentSrc))
-          .toMatch(new RegExp(`${asset}-${appearance.toLowerCase()}[^/]*\\.png$`));
+          .toMatch(new RegExp(`stedana-logo-${appearance.toLowerCase()}[^/]*\\.png$`));
         await expect
           .poll(() => brand.evaluate((image) => (image as HTMLImageElement).naturalWidth))
           .toBeGreaterThan(0);

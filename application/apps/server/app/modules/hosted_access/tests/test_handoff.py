@@ -1,6 +1,7 @@
 """H03.7 tests use real owning stores, Ed25519 evidence and independent browser jars."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import re
 from pathlib import Path
 from unittest.mock import Mock
@@ -1425,6 +1426,13 @@ def test_managed_entry_serves_packaged_security_on_registered_https_only(handoff
 
 @pytest.fixture
 def managed_business(handoffs, tmp_path, monkeypatch):
+    with managed_operator(handoffs, tmp_path, monkeypatch) as (app, origin, *state):
+        with TestClient(app, base_url=origin) as client:
+            yield client, app, *state
+
+
+@contextmanager
+def managed_operator(handoffs, tmp_path, monkeypatch, web_build_path=None):
     import json
     import os
     import socket
@@ -1474,6 +1482,7 @@ def managed_business(handoffs, tmp_path, monkeypatch):
         )
         app = create_app(
             configuration,
+            web_build_path=web_build_path,
             operator_identity_inputs=OperatorIdentityInputs(
                 engine=owner.engine,
                 binding=lambda: binding,
@@ -1488,8 +1497,16 @@ def managed_business(handoffs, tmp_path, monkeypatch):
                 business=ManagedBusinessInputs(readiness, budget, files=True),
             ),
         )
-        with TestClient(app, base_url=binding.target_origin) as client:
-            yield client, app, workspace, owner, tick, headers(first), headers(second), readiness
+        yield (
+            app,
+            binding.target_origin,
+            workspace,
+            owner,
+            tick,
+            headers(first),
+            headers(second),
+            readiness,
+        )
 
 
 def test_managed_business_orders_draft_claims_and_late_commits(managed_business):

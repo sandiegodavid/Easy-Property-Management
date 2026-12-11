@@ -15,6 +15,7 @@ def run_identity_tls(app, address, args):
         port=args.port,
         proxy_headers=False,
         access_log=False,
+        log_config=None,
         ssl_keyfile=str(args.tls_key),
         ssl_certfile=str(args.tls_certificate),
         ws="none",

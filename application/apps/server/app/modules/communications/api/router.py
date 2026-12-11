@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
 
 from app.modules.communications.application.service import (
+    MAX_CHILDREN,
     CommunicationCommand,
     CommunicationConflictError,
     CommunicationError,
@@ -68,8 +69,8 @@ class CommunicationInput(Contract):
     body: str = Field(min_length=1, max_length=10_000)
     occurredAtUtc: AwareDatetime | None = None
     occurredTimezone: str | None = None
-    participants: list[ParticipantInputModel] = Field(min_length=1)
-    links: list[LinkInputModel] = Field(default_factory=list)
+    participants: list[ParticipantInputModel] = Field(max_length=MAX_CHILDREN, min_length=1)
+    links: list[LinkInputModel] = Field(max_length=MAX_CHILDREN, default_factory=list)
     followUp: FollowUpInputModel | None = None
     record: bool = False
     idempotencyKey: UUID
@@ -83,8 +84,10 @@ class PatchInput(Contract):
     body: str | None = Field(default=None, min_length=1, max_length=10_000)
     occurredAtUtc: AwareDatetime | None = None
     occurredTimezone: str | None = None
-    participants: list[ParticipantInputModel] | None = Field(default=None, min_length=1)
-    links: list[LinkInputModel] | None = None
+    participants: list[ParticipantInputModel] | None = Field(
+        max_length=MAX_CHILDREN, default=None, min_length=1
+    )
+    links: list[LinkInputModel] | None = Field(None, max_length=MAX_CHILDREN)
     idempotencyKey: UUID
 
     @model_validator(mode="after")
@@ -116,8 +119,8 @@ class CorrectionInput(Contract):
     body: str = Field(min_length=1, max_length=10_000)
     occurredAtUtc: AwareDatetime | None = None
     occurredTimezone: str | None = None
-    participants: list[ParticipantInputModel] = Field(min_length=1)
-    links: list[LinkInputModel] = Field(default_factory=list)
+    participants: list[ParticipantInputModel] = Field(max_length=MAX_CHILDREN, min_length=1)
+    links: list[LinkInputModel] = Field(max_length=MAX_CHILDREN, default_factory=list)
     followUp: FollowUpInputModel | None = None
     correctionReason: str = Field(min_length=1, max_length=1000)
     idempotencyKey: UUID
@@ -178,6 +181,7 @@ class EarlierFollowUpResponse(FollowUpResponse):
 
 class CommunicationDetailResponse(CommunicationResponse):
     earlierFollowUpTasks: list[EarlierFollowUpResponse]
+    nextEarlierOffset: int | None = None
 
 
 class CommunicationListParticipant(Contract):
@@ -385,8 +389,8 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         dependencies=[Depends(ready)],
         operation_id="getCommunication",
     )
-    def get(communication_id: UUID):
-        return invoke(lambda: service.get(str(communication_id)))
+    def get(communication_id: UUID, earlierOffset: int = Query(0, ge=0, le=2**63 - 1)):
+        return invoke(lambda: service.get(str(communication_id), earlierOffset))
 
     @router.patch(
         "/{communication_id}",

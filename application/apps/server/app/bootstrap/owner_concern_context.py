@@ -564,7 +564,9 @@ class SQLiteOwnerConcernContext:
         if filters.get("linked_communication") is not None:
             linked = (
                 select(CommunicationLinkModel.id)
+                .join(CommunicationModel)
                 .where(
+                    CommunicationModel.status != "discarded",
                     CommunicationLinkModel.entity_type == "owner_concern",
                     CommunicationLinkModel.entity_id == concern_model.id,
                 )

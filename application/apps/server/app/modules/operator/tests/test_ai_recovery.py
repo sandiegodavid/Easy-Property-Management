@@ -440,12 +440,26 @@ def exercise_configuration(ready):
         {"expectedRevision": 1, "defaultConnectionId": original["id"], "builtInEnabled": True},
         "1",
     )
+    rejected = ready.client.put(
+        "/api/ai/settings",
+        json={
+            "expectedRevision": settings["revision"],
+            "defaultConnectionId": None,
+            "idempotencyKey": str(uuid4()),
+        },
+    )
+    assert rejected.status_code == 422
+    assert ready.configuration.settings()["revision"] == settings["revision"]
     run(
         ready,
         "ai.settings.update",
         "PUT",
         "/api/ai/settings",
-        {"expectedRevision": settings["revision"], "defaultConnectionId": None},
+        {
+            "expectedRevision": settings["revision"],
+            "defaultConnectionId": None,
+            "builtInEnabled": False,
+        },
         "1",
     )
     run(

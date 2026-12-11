@@ -57,7 +57,7 @@ class HostAgent:
                 retained_existing, _, _ = self.inventory.retained(command)
                 if retained_existing.state in {"applied", "rejected", "superseded"}:
                     return retained_existing
-            except Exception:
+            except HostAgentDenied:
                 pass
             if is_eligible_ingress and (
                 self.eligible_proof_verifier is None

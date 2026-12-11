@@ -181,11 +181,10 @@ function destination(
       label: "Back to property",
     };
   if (form.startsWith("party.")) {
-    if (
-      back.split(/[?#]/, 1)[0] === `/owners/${parent}/overview` ||
-      back.split(/[?#]/, 1)[0] === `/owners/${parent}/details`
-    )
-      return { to: `/owners/${parent}/overview`, label: "Back to owner" };
+    const backPath = back.split(/[?#]/, 1)[0];
+    if (backPath === `/owners/${parent}/details`)
+      return { to: back, label: "Back to owner details" };
+    if (backPath === `/owners/${parent}/overview`) return { to: back, label: "Back to owner" };
     return back.startsWith("/tenants")
       ? { to: back, label: "Back to tenant" }
       : { to: `/parties?identity=${parent}`, label: "Back to contact details" };

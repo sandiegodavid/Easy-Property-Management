@@ -452,6 +452,19 @@ class SQLiteOperatorTransaction:
     def attempt_fingerprint(self, value, key):
         return self.references.attempt_fingerprint(value, key, connection=self.connection)
 
+    def attempt_closed(self, value, key):
+        from app.platform.attempt_fences import CommandAttemptFenceModel as Fence
+
+        return (
+            self.connection.scalar(
+                select(Fence.id).where(
+                    Fence.receipt_table == self.references.attempt_namespace(value["form_key"]),
+                    Fence.attempt_key == key,
+                )
+            )
+            is not None
+        )
+
     def close_attempt(self, value, instant):
         from app.platform.attempt_fences import CommandAttemptFenceModel
         from app.modules.operator.domain.models import OperatorConflict

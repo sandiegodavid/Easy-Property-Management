@@ -1,3 +1,7 @@
+import { api } from "@epm/contracts";
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspace } from "../app/workspace-gate";
+import { readResult } from "./reads";
 import type { components } from "@epm/contracts/generated";
 import { record, scalar } from "@epm/contracts/workflows";
 import { SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -9,45 +13,23 @@ type Credit = components["schemas"]["RentCreditSummaryResponse"];
 type Period = components["schemas"]["ExpectationResponse"];
 type Values = Record<string, unknown>;
 
-function reviewCredit(credit: Credit, values: Values, periods: Period[]) {
-  const sources = credit.sources.map((source) => ({ ...source, applied: 0 }));
-  const targets = (Array.isArray(values.allocations) ? values.allocations.map(record) : [])
-    .map((row) => ({
-      id: scalar(row.expectationId),
-      amount: typeof row.amountMinor === "number" ? row.amountMinor : 0,
-    }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-  let problem: string | undefined;
-  let total = 0;
+function creditTargets(values: Values, periods: Period[]) {
+  const targets = (Array.isArray(values.allocations) ? values.allocations.map(record) : []).map(
+    (row) => ({
+      expectationId: scalar(row.expectationId),
+      amountMinor: typeof row.amountMinor === "number" ? row.amountMinor : 0,
+    }),
+  );
   const seen = new Set<string>();
   for (const target of targets) {
-    const period = periods.find((candidate) => candidate.id === target.id);
-    if (!period || target.amount <= 0 || seen.has(target.id)) {
-      problem = "Choose a different open rent period for each positive amount.";
-      break;
-    }
-    seen.add(target.id);
-    if (target.amount > period.outstandingAmountMinor) {
-      problem = "The amount is more than this rent period still owes.";
-      break;
-    }
-    let remaining = target.amount;
-    for (const source of sources) {
-      if (source.receivedOn > scalar(values.appliedOn) || source.expectationIds.includes(target.id))
-        continue;
-      const take = Math.min(remaining, source.availableMinor - source.applied);
-      source.applied += take;
-      remaining -= take;
-      if (!remaining) break;
-    }
-    if (remaining) {
-      problem =
-        "There is not enough eligible credit for this period. A receipt already applied here cannot be used again, and receipts must be dated on or before the application date.";
-      break;
-    }
-    total += target.amount;
+    const period = periods.find((candidate) => candidate.id === target.expectationId);
+    if (!period || period.voidedAt || target.amountMinor <= 0 || seen.has(target.expectationId))
+      return { problem: "Choose a different open rent period for each positive amount.", targets };
+    if (target.amountMinor > period.outstandingAmountMinor)
+      return { problem: "The amount is more than this rent period still owes.", targets };
+    seen.add(target.expectationId);
   }
-  return { sources, total, problem };
+  return { targets, problem: undefined };
 }
 
 export function rentChangeProblem({
@@ -80,27 +62,39 @@ export function rentChangeProblem({
     )
       return "Enter a credit no greater than the amount still due.";
   }
-  if (credit) return reviewCredit(credit, values, periods).problem;
+  if (credit) return creditTargets(values, periods).problem;
 }
 
 export function RentCreditPreview({
+  leaseId,
   summary,
   values,
   periods,
   partial,
-  loadSources,
-  loadingSources,
-  sourceLoadFailed,
 }: {
+  leaseId: string;
   summary: Credit;
   values: Values;
   periods: Period[];
   partial: boolean;
-  loadSources: () => void;
-  loadingSources: boolean;
-  sourceLoadFailed: boolean;
 }) {
-  const { sources, total, problem } = reviewCredit(summary, values, periods);
+  const { scope } = useWorkspace();
+  const { targets, problem } = creditTargets(values, periods);
+  const appliedOn = scalar(values.appliedOn);
+  const preview = useQuery({
+    queryKey: scope.key("rent-credit-plan", leaseId, appliedOn, JSON.stringify(targets)),
+    enabled: Boolean(appliedOn && !problem && targets.length),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.POST("/api/leases/{lease_id}/rent-credits/preview", {
+          signal,
+          params: { path: { lease_id: leaseId } },
+          body: { appliedOn, allocations: targets },
+        }),
+      ),
+  });
+  const total = preview.data?.appliedAmountMinor ?? 0;
   return (
     <section aria-label="Tenant credit review">
       <p>Available credit: {formatUsd(cents(summary.availableMinor))}.</p>
@@ -108,37 +102,28 @@ export function RentCreditPreview({
         <p>No open rent in the loaded periods. Review the lease rent schedule for more periods.</p>
       )}
       {partial && <p>More rent periods are available to load.</p>}
-      {summary.nextSourceOffset != null && (
+      {problem && <p>{problem}</p>}
+      {preview.isFetching && <p role="status">Checking eligible receipts…</p>}
+      {preview.error && <p>{preview.error.message}</p>}
+      {total > 0 && (
         <p>
-          More credit receipts are available.{" "}
-          <button type="button" onClick={loadSources} disabled={loadingSources}>
-            {sourceLoadFailed ? "Retry loading credit receipts" : "Load more credit receipts"}
-          </button>
+          Applying {formatUsd(cents(total))}. Credit left:{" "}
+          {formatUsd(cents(summary.availableMinor - total))}.
         </p>
       )}
-      {problem ? (
-        <p>{problem}</p>
-      ) : (
-        total > 0 && (
-          <p>
-            Applying {formatUsd(cents(total))}. Credit left:{" "}
-            {formatUsd(cents(summary.availableMinor - total))}.
-          </p>
-        )
-      )}
-      {sources.some((source) => source.applied > 0) && !problem && (
+      {!!preview.data?.allocations.length && (
         <ul>
-          {sources
-            .filter((source) => source.applied > 0)
-            .map((source) => (
-              <li key={source.receiptId}>
-                <Link to={"/money?record=receipt&id=" + source.receiptId}>
-                  Receipt from {formatDate(source.receivedOn)}
-                </Link>
-                {" · "}
-                {formatUsd(cents(source.applied))}
-              </li>
-            ))}
+          {preview.data.allocations.map((allocation) => (
+            <li key={allocation.receiptId + ":" + allocation.expectationId}>
+              <Link to={"/money?record=receipt&id=" + allocation.receiptId}>
+                Receipt from {formatDate(allocation.receivedOn)}
+              </Link>
+              {" · "}
+              {formatUsd(cents(allocation.amountMinor))}
+              {" to "}
+              {rentPeriodLabel(periods.find((period) => period.id === allocation.expectationId)!)}
+            </li>
+          ))}
         </ul>
       )}
       {periods.some((period) => period.outstandingAmountMinor > 0 && !period.voidedAt) && (

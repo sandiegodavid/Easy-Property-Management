@@ -116,6 +116,7 @@ class AttentionWindow:
             "owner_rent_report",
             "owner_concern",
             "lease",
+            "inspection",
             "maintenance_appointment",
             "coverage",
         ]
@@ -146,6 +147,7 @@ class AttentionWindow:
             "owner_rent_report",
             "owner_concern",
             "lease",
+            "inspection",
             "maintenance_appointment",
             "coverage",
         ):
@@ -198,6 +200,11 @@ class AttentionFact:
     space_name: str | None = None
     related_source: AttentionSourceContext | None = None
     settlement_id: UUID | None = None
+    report_id: UUID | None = None
+    inspection_kind: Literal["pre_move_in", "post_move_out", "comparison"] | None = None
+    inspection_action: (
+        Literal["start", "continue", "correct", "review", "await_move_out"] | None
+    ) = None
 
     def __post_init__(self):
         if (

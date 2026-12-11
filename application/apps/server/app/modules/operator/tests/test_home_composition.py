@@ -229,9 +229,9 @@ def test_all_source_streams_and_sections_respect_query_budgets(record_property):
         statements.clear()
         live = service.attention(AttentionQuery(scope=scope, limit=10))
         assert live.needs_action == home.needs_action
-        assert len(statements) <= 26, len(statements)
+        assert len(statements) <= 27, len(statements)
         record_property("mixed_live_selects", len(statements))
-        assert home_count + len(statements) <= 90
+        assert home_count + len(statements) <= 91
         all_items, after = [], None
         while True:
             page = service.collection(

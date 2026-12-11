@@ -16,6 +16,8 @@ SENSITIVE_KEY_MARKERS = (
     "cookie",
     "authorization",
     "password",
+    "passphrase",
+    "signature",
     "private_key",
     "wrapped_dek",
     "raw_dek",
@@ -40,13 +42,25 @@ _BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}")
 _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"
 )
-_COOKIE_KV_RE = re.compile(
-    r"(?i)\b(__Host-[A-Za-z0-9_.-]+|session|csrf|oobCode|apiKey|key|code|token|x-csrf-token|x-epm-csrf)=[^;&\s]{4,}"
+_KEY_VALUE_RE = re.compile(
+    r"""(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)=(?:"[^"]*"|'[^']*'|[^;&\s]+)"""
 )
+_EXACT_SECRET_KEYS = {"session", "apikey", "key", "code"}
+
+
+def _redact_pair(match: re.Match[str]) -> str:
+    key = match[1]
+    if (
+        key.lower() in _EXACT_SECRET_KEYS
+        or key.lower().startswith("__host-")
+        or _is_sensitive_key(key)
+    ):
+        return f"{key}={REDACTED}"
+    return match[0]
 
 
 def _is_sensitive_key(key: str) -> bool:
-    lowered = key.strip().lower()
+    lowered = key.strip().lower().replace("-", "_")
     return any(marker in lowered for marker in SENSITIVE_KEY_MARKERS)
 
 
@@ -54,7 +68,7 @@ def redact_string(value: str) -> str:
     """Strip Bearer/Basic tokens, JWTs, query secrets, and cookie values from log strings."""
     cleaned = _BEARER_RE.sub(r"\1 [REDACTED]", value)
     cleaned = _JWT_RE.sub(REDACTED, cleaned)
-    cleaned = _COOKIE_KV_RE.sub(r"\1=[REDACTED]", cleaned)
+    cleaned = _KEY_VALUE_RE.sub(_redact_pair, cleaned)
     if len(cleaned) > MAX_STRING_VALUE_LEN:
         return cleaned[:MAX_STRING_VALUE_LEN] + "..."
     return cleaned
@@ -137,3 +151,9 @@ class StructuredJsonFormatter(logging.Formatter):
             severity=record.levelname,
             message=raw_message,
         )
+
+
+def configure_hosted_logging(component: str) -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(StructuredJsonFormatter(component))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)

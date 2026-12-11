@@ -6,9 +6,12 @@ from http import HTTPStatus
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+
+from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 from app.bootstrap.api import create_app
 from app.modules.workspace.application.service import LocalConfig, WorkspaceService
@@ -76,7 +79,7 @@ def test_local_integrity_endpoints_reject_unknown_action_and_missing_backup(
             },
         )
         assert bad_finding.status_code == HTTPStatus.CONFLICT
-        assert bad_finding.json()["detail"]["code"] == "finding_changed"
+        assert bad_finding.json()["detail"]["code"] == "pre_remediation_backup_required"
 
 
 def test_support_actor_scope_records_system_admin_audit_without_impersonating_operator(
@@ -106,8 +109,25 @@ def test_support_actor_scope_records_system_admin_audit_without_impersonating_op
             def __init__(self) -> None:
                 self.calls = 0
 
-            def void(self, check_id, cmd, *, expected_revision):
+            def void(self, check_id, cmd, *, expected_revision, on_void, command_context):
                 self.calls += 1
+                engine = create_sqlite_engine(db_path)
+                try:
+                    with immediate_transaction(engine) as connection:
+                        tx = SimpleNamespace(
+                            record_change=lambda **event: recorder.record_change(
+                                connection.connection.dbapi_connection, **event
+                            ),
+                        )
+                        on_void(
+                            tx,
+                            SimpleNamespace(
+                                correlation_id=str(uuid4()),
+                                committed_at="2026-12-09T00:00:00+00:00",
+                            ),
+                        )
+                finally:
+                    engine.dispose()
                 return {
                     "id": check_id,
                     "status": "voided",
@@ -140,7 +160,6 @@ def test_support_actor_scope_records_system_admin_audit_without_impersonating_op
                 ),
                 runtime=runtime,
                 prepaid_checks=fake_prepaid,
-                recorder=recorder,
             )
             raise AssertionError("Expected pre_remediation_backup_required")
         except RemediationError as error:
@@ -165,7 +184,6 @@ def test_support_actor_scope_records_system_admin_audit_without_impersonating_op
             ),
             runtime=runtime,
             prepaid_checks=fake_prepaid,
-            recorder=recorder,
         )
         assert outcome["replayed"] is False
         assert fake_prepaid.calls == 1

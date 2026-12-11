@@ -1,6 +1,6 @@
 import { record, scalar } from "@epm/contracts/workflows";
 import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { useWorkspace } from "../app/workspace-gate";
@@ -51,9 +51,25 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
   const hasRefunds =
     Boolean(item.activeRefundedAmount) && scalar(item.activeRefundedAmount) !== "0.00";
   const refunds = Array.isArray(item.refunds) ? item.refunds.map(record) : [];
-  const correctionChain = Array.isArray(item.correctionChain)
-    ? item.correctionChain.map(record)
-    : [];
+  const nextOffset =
+    typeof item.nextCorrectionOffset === "number" ? item.nextCorrectionOffset : undefined;
+  const corrections = useInfiniteQuery({
+    queryKey: scope.key("expense-corrections", expenseId, item.expenseRevision, nextOffset),
+    enabled: false,
+    initialPageParam: nextOffset ?? 0,
+    queryFn: ({ signal, pageParam }) =>
+      api
+        .GET("/api/expenses/{expense_id}/corrections", {
+          signal,
+          params: { path: { expense_id: expenseId }, query: { offset: pageParam } },
+        })
+        .then(readResult),
+    getNextPageParam: (page) => page.nextOffset ?? undefined,
+  });
+  const correctionChain = [
+    ...(Array.isArray(item.correctionChain) ? item.correctionChain.map(record) : []),
+    ...(corrections.data?.pages.flatMap((page) => page.items.map(record)) ?? []),
+  ];
   const replacesExpenseId = scalar(item.replacesExpenseId);
   const showCorrectionHistory = correctionChain.length > 1 || Boolean(replacesExpenseId);
   return (
@@ -276,6 +292,17 @@ export function ExpenseDetail({ item }: { item: Record<string, unknown> }) {
               </Link>
               .
             </p>
+          )}
+          {(corrections.data ? corrections.hasNextPage : nextOffset !== undefined) && (
+            <button
+              type="button"
+              disabled={corrections.isFetchingNextPage}
+              onClick={() => void corrections.fetchNextPage()}
+            >
+              {corrections.isFetchNextPageError
+                ? "Retry correction history"
+                : "Load more corrections"}
+            </button>
           )}
         </section>
       )}

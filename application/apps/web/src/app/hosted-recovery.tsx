@@ -197,6 +197,7 @@ export function HostedRecovery({
 }) {
   const hosted = forceVisible || managedHostedMode();
   const [stepUpPopup] = useState(takePendingStepUpPopup);
+  const returned = useRef<ReturnType<typeof readStepUpHash>>(null);
   const [stepUpDelivered, setStepUpDelivered] = useState<boolean | null>(null);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [selectedPointId, setSelectedPointId] = useState<string>("");
@@ -264,18 +265,47 @@ export function HostedRecovery({
   useEffect(() => {
     if (!hosted || stepUpPopup) return;
     const controller = new AbortController();
+    returned.current ??= readStepUpHash();
+    if (returned.current)
+      window.history.replaceState(
+        window.history.state,
+        "",
+        window.location.pathname + window.location.search,
+      );
     let active = true;
     void recoveryFetch<OperatorRecoveryStatusPayload>("/api/hosted/recovery/status", {
       signal: controller.signal,
     }).then(
       (payload) => {
         if (!active) return;
+        const callback = returned.current;
+        if (callback) {
+          void recoveryFetch<RestorePreviewPayload>("/api/hosted/recovery/resume", {
+            method: "POST",
+            signal: controller.signal,
+            body: { challenge_id: callback.challengeId },
+          })
+            .then((result) => {
+              if (!active) return;
+              if (result.stepUpChallengeId !== callback.challengeId) throw new Error();
+              setSelectedPointId(result.pointId);
+              setPreview(result);
+              setRecentAuthGrant(callback.grant);
+            })
+            .catch(() => {
+              if (active) setActionError("Verification expired. Preview the restore again.");
+            })
+            .finally(() => {
+              if (active) {
+                returned.current = null;
+                setLoadState({ status: "ready", payload });
+              }
+            });
+          return;
+        }
         setLoadState({ status: "ready", payload });
         const items = payload.catalog.data?.items ?? [];
-        setSelectedPointId((prev) => {
-          if (prev && items.some((item) => item.resource_id === prev)) return prev;
-          return payload.selected_point_id ?? items[0]?.resource_id ?? "";
-        });
+        setSelectedPointId(payload.selected_point_id ?? items[0]?.resource_id ?? "");
         const existingOp =
           payload.startup.pendingAcceptanceId ?? payload.startup.interruptedRestoreId ?? "";
         if (existingOp) {
@@ -402,6 +432,9 @@ export function HostedRecovery({
 
   async function handlePreview() {
     if (!selectedPointId) return;
+    setPreview(null);
+    setRecentAuthGrant("");
+    setConfirmChecked(false);
     setBusy(true);
     setActionError("");
     setActionStatus("");
@@ -410,6 +443,7 @@ export function HostedRecovery({
         method: "POST",
         body: { point_id: selectedPointId },
       });
+      if (result.pointId !== selectedPointId) throw new Error("Preview selection changed.");
       setPreview(result);
       setConfirmKey(createIdempotencyKey("restore"));
       setConfirmChecked(false);
@@ -425,7 +459,13 @@ export function HostedRecovery({
 
   async function handleConfirmRestore(event: React.FormEvent) {
     event.preventDefault();
-    if (!preview || !confirmChecked || !recentAuthGrant.trim()) return;
+    if (
+      !preview ||
+      preview.pointId !== selectedPointId ||
+      !confirmChecked ||
+      !recentAuthGrant.trim()
+    )
+      return;
     setBusy(true);
     setActionError("");
     setActionStatus("");
@@ -446,6 +486,8 @@ export function HostedRecovery({
       const opId = outcome.operation?.operation_id ?? "";
       if (opId) setOperationId(opId);
       setPreview(null);
+      setRecentAuthGrant("");
+      setConfirmChecked(false);
       setConfirmChecked(false);
       setRecentAuthGrant("");
       setActionStatus(
@@ -495,6 +537,8 @@ export function HostedRecovery({
         body: { operation_id: targetOpId },
       });
       setPreview(null);
+      setRecentAuthGrant("");
+      setConfirmChecked(false);
       setOperationId("");
       setOperationDetail(null);
       setActionStatus("Restored workspace accepted.");
@@ -725,6 +769,8 @@ export function HostedRecovery({
                     onChange={() => {
                       setSelectedPointId(point.resource_id);
                       setPreview(null);
+                      setRecentAuthGrant("");
+                      setConfirmChecked(false);
                       setConfirmChecked(false);
                       setRecentAuthGrant("");
                     }}

@@ -143,6 +143,7 @@ class FinanceTransaction(Protocol):
         due_to: str | None,
         include_voided: bool,
         voided_only: bool,
+        open_as_of: str | None = None,
         cursor: tuple[str, str] | None,
         limit: int,
         newest_first: bool = False,

@@ -258,3 +258,56 @@ def test_central_proxy_stays_on_the_exact_private_peer_and_project():
     assert "other-project-123.firebaseapp.com" not in policy.hosts
     with pytest.raises(HostAgentDenied):
         identity_provider_policy("operator", firebase_project=inputs.firebase_project)
+
+
+def test_integrity_intents_use_the_registered_source_endpoint(monkeypatch):
+    roles = []
+    from app.modules.host_agent.infrastructure import identity_relay
+    from app.modules.hosted_access.application.handoff_channel import (
+        ExecuteIntegrityRemediation,
+        InspectIntegrity,
+        RecheckIntegrity,
+    )
+    from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+
+    binding = IdentityBinding(
+        deployment_id=ID,
+        scope={"operator_id": ID, "workspace_id": OTHER},
+        binding_id=ID,
+        resource_generation=1,
+        access_epoch=2,
+        assignment_revision=1,
+        registered_origin_id=ID,
+        target_origin="https://owner.example.invalid",
+        issuer="realm",
+        subject="synthetic",
+    )
+
+    def resolve(deployment, scope, epoch):
+        assert (deployment, scope, epoch) == (ID, binding.scope, 2)
+        return SimpleNamespace(path=Path("/unused/registered-source.sock"), uid=1000)
+
+    def invoke(path, request, *, expected_uid, deadline):
+        assert (path, expected_uid, deadline) == (Path("/unused/registered-source.sock"), 1000, 123)
+        roles.append(request.method)
+
+    monkeypatch.setattr(identity_relay, "invoke_identity", invoke)
+    relay = identity_relay.IdentityRelay(SimpleNamespace(resolve_identity_source=resolve))
+    for intent in (
+        InspectIntegrity(binding=binding),
+        RecheckIntegrity(binding=binding),
+        ExecuteIntegrityRemediation(
+            binding=binding,
+            action_id="review",
+            target_id=ID,
+            expected_target_revision=1,
+            expected_finding_digest="a" * 64,
+            approval_reason="Review complete",
+            consent_reference="fixture-consent",
+            principal_id=ID,
+            admin_operation_id=OTHER,
+            idempotency_key=ID,
+        ),
+    ):
+        relay(intent, deadline=123)
+    assert roles == ["inspect_integrity", "recheck_integrity", "execute_integrity_remediation"]

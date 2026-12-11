@@ -151,7 +151,12 @@ test("owner workspace tabs open every section and View transactions keeps the ow
     await expect(page.getByText("Person", { exact: true })).toHaveCount(1);
     const ownershipStatus = page.getByRole("combobox", { name: "Ownership status", exact: true });
     if (section === "properties") {
-      await expect(ownershipStatus.getByRole("option")).toHaveText(["Current", "Former", "All"]);
+      await expect(ownershipStatus.getByRole("option")).toHaveText([
+        "Current",
+        "Former",
+        "Scheduled",
+        "All",
+      ]);
     } else {
       await expect(ownershipStatus).toHaveCount(0);
     }

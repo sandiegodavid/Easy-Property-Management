@@ -2520,7 +2520,9 @@ test("inspection rebase preserves a concurrent condition change and repairs a st
   await expect(page.getByText(/Showing all rooms/)).toBeVisible();
   const card = page.getByRole("region", { name: "Counter", exact: true });
   await card.getByRole("button", { name: "Edit", exact: true }).click();
-  await card.getByLabel("Notes", { exact: true }).fill("Check the finish next visit.");
+  await card.getByRole("textbox", { name: "Notes" }).fill("First edit");
+  await expect(page.getByText(/Save or cancel these edits/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Finalize report" })).toHaveCount(0);
   const concurrent = await request.patch(`/api/condition-observations/${observation.id}`, {
     data: {
       expectedRevision: draft.revision,
@@ -2531,7 +2533,27 @@ test("inspection rebase preserves a concurrent condition change and repairs a st
   expect(concurrent.ok(), await concurrent.text()).toBe(true);
   await card.getByRole("button", { name: "Save", exact: true }).click();
   await expect(card.getByRole("alert")).toBeVisible();
-  await card.getByRole("button", { name: "Review latest observation" }).click();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    `**/api/condition-reports/${draft.id}`,
+    async (route) => {
+      await gate;
+      return route.continue();
+    },
+    { times: 1 },
+  );
+  const review = card.getByRole("button", { name: "Review latest observation" });
+  await review.click();
+  await card.getByRole("textbox", { name: "Notes" }).fill("Check the finish next visit.");
+  release();
+  await expect(review).toBeEnabled();
+  await expect(card.getByRole("textbox", { name: "Notes" })).toHaveValue(
+    "Check the finish next visit.",
+  );
+  await review.click();
   await expect(card.locator("select").first()).toHaveValue("poor");
   await card.getByRole("button", { name: "Save", exact: true }).click();
   await expect(card.getByText("Observation saved.")).toBeVisible();
@@ -2671,3 +2693,54 @@ test("inspection preserves archived templates, correction evidence, and follow-u
   await page.goto(`/inspections/${draft.id}`);
   await expect(page.getByRole("button", { name: "Correct report", exact: true })).toBeVisible();
 });
+
+for (const inline of [false, true])
+  test(`Tenant contact duplicate confirmation clears after editing (inline=${inline})`, async ({
+    page,
+    request,
+  }) => {
+    const { tenant, property, today } = await fixture(request);
+    if (inline) {
+      await page.goto(`/leasing?workflow=lease.create&tenantPartyId=${tenant.id}`);
+      await page
+        .getByRole("combobox", { name: "Property (required)", exact: true })
+        .selectOption(property.id);
+      await page.getByLabel("Lease starts on (required)", { exact: true }).fill(today);
+      await page.getByRole("button", { name: "Add participant", exact: true }).click();
+      await page.getByRole("button", { name: "+ New tenant", exact: true }).last().click();
+    } else await page.goto("/tenants?workflow=tenant.create");
+    const surface = inline
+      ? page.getByRole("dialog", { name: "New tenant" })
+      : page.locator("main").last();
+    await surface
+      .getByLabel("Display name (required)", { exact: true })
+      .fill("New person " + crypto.randomUUID());
+    await surface
+      .getByRole("combobox", { name: "ID type (required)", exact: true })
+      .selectOption("passport");
+    await surface
+      .getByLabel("Last four letters or digits (required)", { exact: true })
+      .fill("T123");
+    await surface.getByRole("button", { name: "Add email" }).click();
+    const email = surface.locator('input[type="email"]').first();
+    await email.fill("same@example.com");
+    await page.route("**/api/tenants", (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          detail: {
+            code: "tenant_duplicate",
+            message: "Existing contact",
+            candidatePartyIds: [tenant.id],
+          },
+        },
+      }),
+    );
+    await surface.locator('button[type="submit"]').last().click();
+    const confirmation = surface
+      .getByRole("alert", { name: "Possible duplicate" })
+      .getByRole("checkbox");
+    await confirmation.check();
+    await email.fill("different@example.com");
+    await expect(confirmation).not.toBeChecked();
+  });

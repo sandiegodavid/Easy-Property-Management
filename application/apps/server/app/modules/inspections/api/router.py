@@ -183,6 +183,7 @@ class ObservationResponse(Contract):
     notes: str | None
     sortOrder: int
     files: list[EvidenceResponse]
+    hasRetainedEvidence: bool = False
     priorObservationId: str | None
     usePriorEvidence: bool
     priorFiles: list[EvidenceResponse]

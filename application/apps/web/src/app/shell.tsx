@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@epm/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -29,21 +29,14 @@ import {
 import { PreferencesProvider, PreferenceSettings, usePreferences } from "./preferences";
 import { RecoveryPage } from "../shared/recovery-page";
 import { Directory, ContextOverview, ContextNavigator } from "../shared/context-reads";
+import { PortfolioCommand, PortfolioRecord, PropertyCreateButton } from "../workflows/portfolio";
 import {
-  PortfolioCommand,
-  PortfolioEntry,
-  PortfolioRecord,
-  PropertyCreateButton,
-} from "../workflows/portfolio";
-import { IdentityWorkspace } from "../workflows/identity";
-import { ProviderWorkspace } from "../workflows/providers";
-import { LeasingWorkspace } from "../workflows/leasing";
-import { InspectionWorkspace } from "../workflows/inspections";
-import { MoneyWorkspace } from "../workflows/money";
-import { WorkWorkspace } from "../workflows/work";
+  PortfolioOpening,
+  PortfolioStatusSummary,
+  usePortfolioStatusSummary,
+} from "../workflows/portfolio-status";
 import { MetadataSearch } from "../shared/search";
 import { CoveragePage, CoverageResume } from "../shared/coverage";
-import { AiDraftReview, AiGovernanceSettings } from "../workflows/ai-governance";
 import { Home } from "../shared/home";
 import { HomeCollectionPage } from "../shared/home-collection-page";
 import { HomeInventoryPage } from "../shared/home-inventory-page";
@@ -60,6 +53,31 @@ import { ContactList } from "../workflows/identity-detail";
 import { HostedMaintenanceBanner } from "./hosted-settings";
 import { hostedMode } from "./hosted-session-state";
 import { useFeedbackAvailability } from "./product-feedback";
+
+const IdentityWorkspace = lazy(() =>
+  import("../workflows/identity").then((view) => ({ default: view.IdentityWorkspace })),
+);
+const ProviderWorkspace = lazy(() =>
+  import("../workflows/providers").then((view) => ({ default: view.ProviderWorkspace })),
+);
+const LeasingWorkspace = lazy(() =>
+  import("../workflows/leasing").then((view) => ({ default: view.LeasingWorkspace })),
+);
+const InspectionWorkspace = lazy(() =>
+  import("../workflows/inspections").then((view) => ({ default: view.InspectionWorkspace })),
+);
+const MoneyWorkspace = lazy(() =>
+  import("../workflows/money").then((view) => ({ default: view.MoneyWorkspace })),
+);
+const WorkWorkspace = lazy(() =>
+  import("../workflows/work").then((view) => ({ default: view.WorkWorkspace })),
+);
+const AiDraftReview = lazy(() =>
+  import("../workflows/ai-governance").then((view) => ({ default: view.AiDraftReview })),
+);
+const AiGovernanceSettings = lazy(() =>
+  import("../workflows/ai-governance").then((view) => ({ default: view.AiGovernanceSettings })),
+);
 
 function NavigationIcon({
   kind,
@@ -217,15 +235,26 @@ function PropertiesPage() {
   return params.has("workflow") ? (
     <PortfolioCommand key={params.toString()} />
   ) : (
-    <>
-      <Directory
-        kind="property"
-        headingAction={<PropertyCreateButton />}
-        beforeFilters={<PortfolioEntry />}
-      />
-    </>
+    <PropertiesDirectory />
   );
 }
+
+function PropertiesDirectory() {
+  const summary = usePortfolioStatusSummary();
+  return (
+    <Directory
+      kind="property"
+      headingAction={<PropertyCreateButton />}
+      headingAside={<PortfolioOpening {...summary} />}
+      beforeFilters={
+        <section aria-label="Property setup">
+          <PortfolioStatusSummary {...summary} />
+        </section>
+      }
+    />
+  );
+}
+
 function PropertyDetails({ tab }: { tab: string }) {
   const { id = "" } = useParams();
   if (tab === "units") return <PortfolioRecord id={id} view="spaces" />;
@@ -288,6 +317,7 @@ function useContextOwner(id: string, enabled: boolean) {
   });
 }
 function OwnerDetails() {
+  const location = useLocation();
   const { scope } = useWorkspace();
   const owner = useOutletContext<ReturnType<typeof useContextOwner>>();
   const id = owner.data?.id;
@@ -310,11 +340,13 @@ function OwnerDetails() {
           ),
         ),
       );
-      const items = pages.flatMap((page) => {
+      return pages.flatMap((page, index) => {
         const properties = page.sections.properties;
-        return properties?.kind === "properties" ? (properties.items ?? []) : [];
+        const relationship = index === 0 ? "current" : "scheduled";
+        return properties?.kind === "properties"
+          ? (properties.items ?? []).map((property) => ({ property, relationship }))
+          : [];
       });
-      return [...new Map(items.map((item) => [item.id, item])).values()];
     },
   });
   if (owner.error)
@@ -334,50 +366,58 @@ function OwnerDetails() {
       {scope.canWrite && (
         <div className="person-tenant-lifecycle">
           {!archived && roles.length > 0 ? (
-            <details>
-              <summary>Why can’t I archive this owner?</summary>
-              <p>
-                Archive applies to the shared person or organization. End any current or scheduled
-                ownership and close active roles first.
-              </p>
-              {hasOwnership && (
-                <>
-                  {blockers.error && (
-                    <button type="button" onClick={() => void blockers.refetch()}>
-                      Retry blocking properties
-                    </button>
-                  )}
-                  <ul>
-                    {blockers.data?.map((item) => (
-                      <li key={item.id}>
-                        <Link to={`/properties/${item.id}/overview`}>{item.displayName}</Link>
-                        {item.status === "archived"
-                          ? " · Restore the property before changing ownership."
-                          : " · Review or change ownership."}
-                      </li>
-                    ))}
-                  </ul>
-                  <Link to={`/owners/${id}/properties?relationshipScope=all`}>
-                    Review all related properties
-                  </Link>
-                </>
+            <section aria-label="Owner archive status">
+              <h3>Archiving unavailable</h3>
+              <ul>
+                {hasOwnership && !blockers.data?.length && (
+                  <li>
+                    This owner has current or scheduled ownership.{" "}
+                    <Link to={`/owners/${id}/properties?relationshipScope=all`}>
+                      Review related properties
+                    </Link>
+                  </li>
+                )}
+                {blockers.data?.map(({ property, relationship }) => (
+                  <li key={`${property.id}-${relationship}`}>
+                    This owner has {relationship} ownership at {property.displayName}.{" "}
+                    <Link to={`/properties/${property.id}/overview`}>
+                      {property.status === "archived"
+                        ? "Review archived property"
+                        : "Review ownership"}
+                      {" at "}
+                      {property.displayName}
+                    </Link>
+                  </li>
+                ))}
+                {roles.includes("tenant") && (
+                  <li>
+                    This owner also has an active tenant role.{" "}
+                    <Link to={`/tenants?identity=${id}`}>Review tenant role</Link>
+                  </li>
+                )}
+                {roles.includes("provider") && (
+                  <li>
+                    This owner also has an active service provider role.{" "}
+                    <Link to={`/providers/${id}`}>Review service provider role</Link>
+                  </li>
+                )}
+              </ul>
+              {blockers.error && (
+                <button type="button" onClick={() => void blockers.refetch()}>
+                  Retry blocking properties
+                </button>
               )}
-              {roles.includes("tenant") && (
-                <p>
-                  <Link to={`/tenants?identity=${id}`}>Review tenant role</Link>
-                </p>
+              {!!blockers.data?.length && (
+                <Link to={`/owners/${id}/properties?relationshipScope=all`}>
+                  Review all related properties
+                </Link>
               )}
-              {roles.includes("provider") && (
-                <p>
-                  <Link to="/providers">Review service provider role</Link>
-                </p>
-              )}
-            </details>
+            </section>
           ) : (
             <Link
               className="button-link"
               to={`/owners?workflow=${archived ? "party.restore" : "party.archive"}&target=${id}`}
-              state={{ returnTo: `/owners/${id}/overview` }}
+              state={{ returnTo: location.pathname + location.search }}
             >
               {archived ? "Restore owner" : "Archive owner"}
             </Link>
@@ -628,7 +668,9 @@ function Layout() {
                 <ParentBackLink to="/settings">← Back to Settings</ParentBackLink>
               )}
             {location.pathname === "/search" && <ParentBackLink to="/home" />}
-            <Outlet />
+            <Suspense fallback={<p role="status">Loading page…</p>}>
+              <Outlet />
+            </Suspense>
           </PageAsOfProvider>
         </section>
       </section>
@@ -713,9 +755,6 @@ export function ApplicationShell() {
                 {kind === "property" && (
                   <Route path="setup" element={<Navigate to="../overview" replace />} />
                 )}
-                {kind === "owner" && (
-                  <Route path="details" element={<Navigate to="../overview" replace />} />
-                )}
                 {(kind === "property" ? propertySections : ownerSections).map((section) => (
                   <Route
                     key={section}
@@ -723,11 +762,8 @@ export function ApplicationShell() {
                     element={
                       kind === "property" && section === "units" ? (
                         <PropertyDetails tab={section} />
-                      ) : kind === "owner" && section === "overview" ? (
-                        <>
-                          <OwnerDetails />
-                          <ContextOverview kind={kind} tab={section} />
-                        </>
+                      ) : kind === "owner" && section === "details" ? (
+                        <OwnerDetails />
                       ) : (
                         <ContextOverview kind={kind} tab={section} />
                       )

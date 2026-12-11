@@ -214,7 +214,7 @@ class SQLiteTaskAttentionReader:
                 func.min(case((due, r.c.remind_at_utc))).label("first_due"),
                 func.min(case((~due, r.c.remind_at_utc))).label("next_reminder"),
             )
-            .where(r.c.status.in_(("pending", "acknowledged")))
+            .where(r.c.status == "pending")
             .group_by(r.c.task_id)
             .subquery("task_attention_reminders")
         )
@@ -335,7 +335,7 @@ class SQLiteTaskAttentionReader:
             )
             .where(
                 r.c.task_id.in_(identities),
-                r.c.status.in_(("pending", "acknowledged")),
+                r.c.status == "pending",
                 func.task_attention_due(r.c.remind_at_utc, window.as_of.isoformat()),
             )
             .subquery()

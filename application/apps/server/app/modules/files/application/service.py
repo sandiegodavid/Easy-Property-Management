@@ -55,9 +55,34 @@ class FileAttachmentBatch:
         self.connection = connection
         self._leases: list[Any] = []
         self._by_digest: dict[str, Any] = {}
+        self._reserved = False
         self._closed: str | None = None
         self._correlation_id: str | None = None
         self._cleanup_incomplete: PublicationCleanupIncomplete | None = None
+
+    def reserve(self, sources, correlation):
+        self._correlation_id = correlation
+        for digest, source in sorted(sources):
+            self._publish(digest, source)
+        self._reserved = True
+
+    def _publish(self, digest, source):
+        content = self._by_digest.get(digest)
+        if content is None:
+            if self._reserved:
+                raise FileError("Attachment changed during preparation.")
+            content = self.service.content_store.store(source)
+            if content.content_sha256 != digest:
+                try:
+                    content.rollback()
+                finally:
+                    raise FileError(
+                        "Published file content changed while it was prepared.",
+                        "file_integrity_failed",
+                    )
+            self._by_digest[digest] = content
+            self._leases.append(content)
+        return content
 
     def add(
         self,
@@ -77,19 +102,7 @@ class FileAttachmentBatch:
         link = self.service._new_link(entity_type, entity_id, purpose)
         self.service._validate_link(self.connection, link, generic_upload=not owning_workflow)
         digest = _source_digest(source)
-        content = self._by_digest.get(digest)
-        if content is None:
-            content = self.service.content_store.store(source)
-            if content.content_sha256 != digest:
-                try:
-                    content.rollback()
-                finally:
-                    raise FileError(
-                        "Published file content changed while it was prepared.",
-                        "file_integrity_failed",
-                    )
-            self._by_digest[digest] = content
-            self._leases.append(content)
+        content = self._publish(digest, source)
         item = self.service._stored_item(content, original_name, media_type)
         self.service._write_on_connection(self.connection, item, link, correlation_id)
         # The caller-owned batch needs the stable association ID to create
@@ -186,8 +199,20 @@ class FileService:
             getattr(content_store, "storage_provider", "local"): content_store,
             **(additional_stores or {}),
         }
+        self._archive_handlers = {}
         self.policy_registry = FileLinkPolicyRegistry(link_validators)
         self.link_validators = self.policy_registry.as_mapping()
+
+    def register_archive_handler(self, entity_type, handler):
+        self._archive_handlers[entity_type] = handler
+
+    def _archive_handler(self, link):
+        handler = self._archive_handlers.get(link.entity_type)
+        if handler is None and getattr(
+            self.link_validators.get(link.entity_type), "requires_archive_handler", False
+        ):
+            raise FileError("Evidence service unavailable.", "file_provider_unavailable")
+        return handler
 
     def attachment_batch(self, connection: Any) -> FileAttachmentBatch:
         return FileAttachmentBatch(self, connection)
@@ -348,7 +373,9 @@ class FileService:
                 record_change=lambda **_kw: None,
             )
             scope.observe(EmittedAudit(change.entity_type, change.entity_id, change.action))
-            tx.archive_link(archived, change, validator.validate_archive)
+            tx.archive_link(
+                archived, change, validator.validate_archive, self._archive_handler(archived)
+            )
             result = _link_snapshot(archived) | {
                 "id": link_id,
                 "revision": 2,
@@ -503,6 +530,7 @@ class FileService:
         entity_id: str,
         purpose: str,
         correlation_id: str | None = None,
+        validate_source=None,
     ) -> FileLink:
         """Internal-only association command; it never creates another file row."""
         link = self._new_link(entity_type, entity_id, purpose)
@@ -518,6 +546,12 @@ class FileService:
         linked = FileLink(
             link.id, link.entity_type, link.entity_id, link.purpose, link.created_at, file_id
         )
+
+        def validate(connection, candidate):
+            validator.validate_create(connection, candidate)
+            if validate_source is not None:
+                validate_source(connection, candidate)
+
         try:
             self.unit_of_work.link_existing(
                 linked,
@@ -529,7 +563,7 @@ class FileService:
                     "file_linked",
                     correlation,
                 ),
-                lambda connection, candidate: validator.validate_create(connection, candidate),
+                validate,
             )
         except (ValueError, IntegrityError) as error:
             raise FileError(str(error), "file_lifecycle_conflict") from error
@@ -586,13 +620,14 @@ class FileService:
             self.unit_of_work.archive_link(
                 archived,
                 audit,
-                lambda connection, candidate: validator.validate_archive(connection, candidate),
+                validator.validate_archive,
+                self._archive_handler(archived),
             )
         except ValueError as error:
             raise FileError(str(error), "file_lifecycle_conflict") from error
         return _link_snapshot(archived) | {"id": archived.id}
 
-    def content_path(self, item: StoredFile) -> Path:
+    def content_path(self, item: StoredFile, *, download=False) -> Path:
         if item.storage_state != "available":
             raise FileError(
                 "Only available file content can be retrieved.", "file_content_unavailable"
@@ -603,6 +638,8 @@ class FileService:
                 "The configured content store cannot retrieve this file.",
                 "file_provider_unavailable",
             )
+        if download:
+            return store.download_snapshot(item)
         return store.path_for(item)
 
     def _new_link(self, entity_type: str, entity_id: str, purpose: str) -> FileLink:

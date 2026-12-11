@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useInfiniteQuery, type InfiniteData } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import type { components } from "@epm/contracts/generated";
@@ -18,6 +18,12 @@ export function useHomeCardItems(
   const { scope } = useWorkspace();
   const section = collection?.status === "available" ? collection : undefined;
   const canLoad = visible && captureCurrent;
+  const capture = JSON.stringify([section?.collection, section?.capture, section?.nextCursor]);
+  const [position, setPosition] = useState({ capture, index: 0 });
+  const index = position.capture === capture ? position.index : 0;
+  const [requested, request] = useState("");
+  const boundary = useRef<HTMLButtonElement>(null);
+  const demand = requested === capture;
   const query = useInfiniteQuery<
     Collection,
     Error,
@@ -32,7 +38,8 @@ export function useHomeCardItems(
       section?.capture.sourceRevision,
       section?.nextCursor,
     ),
-    enabled: (current) => canLoad && !!section?.nextCursor && current.state.status !== "error",
+    enabled: (current) =>
+      demand && canLoad && !!section?.nextCursor && current.state.status !== "error",
     initialPageParam: section?.nextCursor ?? "",
     retry: false,
     refetchOnWindowFocus: false,
@@ -83,18 +90,57 @@ export function useHomeCardItems(
     },
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
+  const pages = query.data?.pages;
+  const page = pages?.[index];
+  const more = !!(page ? page.nextCursor : section?.nextCursor);
+  const load = () => {
+    if (!demand) request(capture);
+    else if (query.hasNextPage && !query.isFetching) void query.fetchNextPage();
+  };
   const { hasNextPage, isFetching, isError, fetchNextPage } = query;
   useEffect(() => {
-    if (canLoad && hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [canLoad, hasNextPage, isFetching, isError, fetchNextPage]);
-  const seen = new Set(section?.items.map((item) => item.key));
-  const items = (query.data?.pages.flatMap((page) => page.items) ?? []).filter((item) => {
-    if (seen.has(item.key)) return false;
-    seen.add(item.key);
-    return true;
-  });
+    const node = boundary.current;
+    if (!node || !canLoad || !more || isError) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (!demand) request(capture);
+        else if (hasNextPage && !isFetching && pages?.length === index + 1) void fetchNextPage();
+      },
+      { rootMargin: "300px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [
+    canLoad,
+    more,
+    capture,
+    demand,
+    index,
+    pages?.length,
+    hasNextPage,
+    isFetching,
+    isError,
+    fetchNextPage,
+  ]);
+  const seen = new Set(index === 0 ? section?.items.map((i) => i.key) : []);
   return {
-    items: visible ? items : [],
+    boundary,
+    index,
+    more: canLoad && more && !query.isError,
+    advance: () => {
+      if (!page) {
+        load();
+        return;
+      }
+      if (pages?.[index + 1]) setPosition({ capture, index: index + 1 });
+      else
+        void query.fetchNextPage().then((result) => {
+          if (result.data?.pages[index + 1]) setPosition({ capture, index: index + 1 });
+        });
+    },
+    previous: () => setPosition({ capture, index: index - 1 }),
+    items: visible ? (page?.items.filter((item) => !seen.has(item.key)) ?? []) : [],
     loading: canLoad && query.isFetching,
     failed: canLoad && query.isError,
     captureChanged: query.error instanceof HomeCardCaptureChanged,

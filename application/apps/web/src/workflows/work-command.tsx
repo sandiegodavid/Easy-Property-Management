@@ -1,5 +1,6 @@
 import { useRelatedRecordMeta } from "./task-related-record";
 import { ZonedDateTimeInput } from "../shared/zoned-date-time";
+import { useAppointmentClock } from "./appointment-clock";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -197,7 +198,7 @@ export function WorkCommand() {
   }>();
   const [reviewedConcern, setReviewedConcern] = useState<Source>();
   const [identities, setIdentities] = useState<Choices["partyId"]>([]);
-  const [nowMs] = useState(() => Date.now());
+
   const transferExpenseLink = params.get("replacesLinkId");
   const [expenseLinkMode, setExpenseLinkMode] = useState<"record" | "existing">(
     transferExpenseLink ? "existing" : "record",
@@ -322,6 +323,11 @@ export function WorkCommand() {
       ),
     retry: false,
   });
+  const nowMs = useAppointmentClock(
+    workChildren(loaded.data?.value ?? {}, "appointments").map((a) =>
+      Date.parse(scalar(a.startsAtUtc)),
+    ),
+  );
   if (
     !definition ||
     !["task.", "maintenance.", "communication.", "owner_concern."].some((prefix) =>
@@ -911,7 +917,9 @@ export function WorkCommand() {
                   : definition.formKey === "maintenance.issue.resolve" ||
                       definition.formKey === "maintenance.issue.cancel"
                     ? () =>
-                        upcomingAppointments.length > 0
+                        upcomingAppointments.some(
+                          (a) => Date.parse(scalar(a.startsAtUtc)) > Date.now(),
+                        )
                           ? `Complete or cancel the upcoming scheduled appointment before ${definition.formKey === "maintenance.issue.resolve" ? "resolving" : "cancelling"} this issue.`
                           : undefined
                     : definition.formKey === "maintenance.expense.link"

@@ -42,7 +42,13 @@ export function TenantCreateFields({
           ),
         }}
         value={values}
-        onChange={(next) => onChange(record(next))}
+        onChange={(next) =>
+          onChange(
+            keys.includes("displayName")
+              ? { ...record(next), confirmedNewParty: false }
+              : record(next),
+          )
+        }
         disabled={disabled}
         showChangeControls={false}
       />
@@ -58,7 +64,7 @@ export function TenantCreateFields({
         <OwnerContactFields
           value={values.contacts}
           disabled={disabled}
-          onChange={(contacts) => onChange({ ...values, contacts })}
+          onChange={(contacts) => onChange({ ...values, contacts, confirmedNewParty: false })}
         />
       </section>
       <section className="tidy-form-section" aria-label="Official identification">
@@ -420,6 +426,14 @@ export function IdentityWorkspace() {
               : undefined
           }
           sourceId={target}
+          onDuplicateParty={
+            definition.formKey === "tenant.create"
+              ? () =>
+                  setDuplicateWarning(
+                    "A name or contact matches an existing person. Confirm only if this is a separate tenant.",
+                  )
+              : undefined
+          }
           childId={child}
           revision={revision}
           initial={initial}

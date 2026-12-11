@@ -500,6 +500,8 @@ class OwnerRentReportService:
         context = tx.lease_context(command.lease_id)
         if context is None:
             raise OwnerReportNotFoundError("Lease was not found.")
+        if tx.lease_report_status(command.lease_id) not in {"executed", "ended", "terminated"}:
+            raise OwnerReportConflictError("Record owner rent reports for signed leases only.")
         party = tx.owner_party(command.owner_party_id)
         if party is None:
             raise OwnerReportNotFoundError("Owner party was not found.")

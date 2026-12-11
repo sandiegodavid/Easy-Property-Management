@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import stat
@@ -133,6 +134,22 @@ class FilesystemContentStore:
                 time.sleep(0.05)
 
     def path_for(self, item: StoredFile) -> Path:
+        return self._verified(item)
+
+    def download_snapshot(self, item):
+        try:
+            with tempfile.NamedTemporaryFile(delete=False) as output:
+                try:
+                    self._verified(item, output)
+                    output.flush()
+                    return Path(output.name)
+                except BaseException:
+                    Path(output.name).unlink(missing_ok=True)
+                    raise
+        except OSError as error:
+            raise FileError("Local storage is unavailable.", "file_provider_unavailable") from error
+
+    def _verified(self, item, output=None):
         if item.storage_provider != "local" or item.local_relative_path is None:
             raise FileError(
                 "The file does not have a local content location.", "file_content_unavailable"
@@ -141,14 +158,16 @@ class FilesystemContentStore:
             raise FileError(
                 "Stored file content has an invalid managed locator.", "file_integrity_failed"
             )
-        self._managed_directory()
         path = self.files_root / item.local_relative_path
         try:
-            digest, actual = _hash_regular_file(path)
+            self._managed_directory()
+            digest, actual = _hash_regular_file(path, output)
         except FileNotFoundError as error:
             raise FileError(
                 "Stored file content is unavailable.", "file_content_unavailable"
             ) from error
+        except OSError as error:
+            raise FileError("Local storage is unavailable.", "file_provider_unavailable") from error
         if actual != item.size_bytes or digest != item.content_sha256:
             raise FileError(
                 "Stored file content failed its integrity check.", "file_integrity_failed"
@@ -417,6 +436,10 @@ class S3ContentStore:
                 "S3 content is temporarily unavailable.", "file_provider_unavailable"
             ) from error
 
+    def download_snapshot(self, item: StoredFile) -> Path:
+        # S3 retrieval already stages a verified, private version-pinned file.
+        return self.path_for(item)
+
     def materialize(
         self,
         bucket: str,
@@ -511,16 +534,19 @@ def _hash_bounded(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def _hash_regular_file(path: Path) -> tuple[str, int]:
+def _hash_regular_file(path: Path, output=None) -> tuple[str, int]:
     """Read a managed object through one no-follow descriptor."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
     except FileNotFoundError:
         raise
     except OSError as error:
         raise FileError(
-            "Stored file content is unsafe or unavailable.", "file_integrity_failed"
+            "Stored file content is unsafe or unavailable.",
+            "file_integrity_failed"
+            if error.errno in {errno.ELOOP, errno.EISDIR, errno.ENXIO}
+            else "file_provider_unavailable",
         ) from error
     try:
         metadata = os.fstat(descriptor)
@@ -532,6 +558,10 @@ def _hash_regular_file(path: Path) -> tuple[str, int]:
             while chunk := source.read(1024 * 1024):
                 size += len(chunk)
                 digest.update(chunk)
+                if output is not None:
+                    output.write(chunk)
         return digest.hexdigest(), size
+    except OSError as error:
+        raise FileError("Local storage is unavailable.", "file_provider_unavailable") from error
     finally:
         os.close(descriptor)

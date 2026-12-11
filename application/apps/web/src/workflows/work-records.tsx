@@ -59,6 +59,7 @@ export async function loadWorkRecord(
   kind: WorkKind,
   id: string,
   signal?: AbortSignal,
+  earlierOffset = 0,
 ): Promise<Record<string, unknown>> {
   switch (kind) {
     case "issue":
@@ -75,7 +76,7 @@ export async function loadWorkRecord(
         readResult(
           await api.GET("/api/communications/{communication_id}", {
             signal,
-            params: { path: { communication_id: id } },
+            params: { path: { communication_id: id }, query: { earlierOffset } },
           }),
         ),
       );
@@ -101,10 +102,12 @@ export function workChildren(value: Record<string, unknown>, key: string) {
 }
 export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
   const { scope } = useWorkspace();
+  const [page, setPage] = useState({ id, offset: 0 });
+  const earlierOffset = page.id === id ? page.offset : 0;
   const result = useQuery({
-    queryKey: scope.key("work-record", kind, id),
+    queryKey: scope.key("work-record", kind, id, earlierOffset),
     retry: false,
-    queryFn: ({ signal }) => loadWorkRecord(kind, id, signal),
+    queryFn: ({ signal }) => loadWorkRecord(kind, id, signal, earlierOffset),
   });
   const value = result.data;
   const reminderZone = useFormTimeZone({}, value ?? {}, kind === "task" && !!value);
@@ -408,12 +411,22 @@ export function WorkRecord({ kind, id }: { kind: WorkKind; id: string }) {
                   </ul>
                 </section>
               )}
-              {!!workChildren(value, "earlierFollowUpTasks").length && (
+              {(earlierOffset > 0 || !!workChildren(value, "earlierFollowUpTasks").length) && (
                 <section
                   className="conversation-related"
                   aria-label="Follow-up tasks from earlier versions"
                 >
                   <h3>Open follow-ups from earlier versions</h3>
+                  {earlierOffset > 0 && (
+                    <button onClick={() => setPage({ id, offset: earlierOffset - 50 })}>
+                      Previous follow-ups
+                    </button>
+                  )}
+                  {value.nextEarlierOffset != null && (
+                    <button onClick={() => setPage({ id, offset: earlierOffset + 50 })}>
+                      Next follow-ups
+                    </button>
+                  )}
                   <ul>
                     {workChildren(value, "earlierFollowUpTasks").map((task) => (
                       <li key={scalar(task.id)}>

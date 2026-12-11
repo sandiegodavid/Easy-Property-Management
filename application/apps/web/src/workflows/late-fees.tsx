@@ -289,6 +289,7 @@ function useOpsRecoveryCommand(
 ) {
   const { scope } = useWorkspace();
   const queryClient = useQueryClient();
+  const submitting = useRef(false);
   const activeAttemptRef = useRef<ActiveAttempt | null>(null);
   const [status, setStatus] = useState<"editing" | "submitting" | "rejected" | "outcome_unknown">(
     "editing",
@@ -331,93 +332,138 @@ function useOpsRecoveryCommand(
       );
       return { ok: false };
     }
-    // Exhaust all pages of live OPS-001 state before starting a new attempt; fail closed on error.
+    if (submitting.current) return { ok: false };
+    submitting.current = true;
     try {
-      const liveItems = await fetchAllRecoveryRecords();
-      const livePending = liveItems.find(
-        (item) =>
-          item.sourceKind === "lease" &&
-          item.sourceId === leaseId &&
-          item.formKey === formKey &&
-          item.status === "outcome_unknown",
-      );
-      if (livePending) {
-        void queryClient.invalidateQueries({
-          queryKey: scope.key("lease-late-fee-recovery", leaseId),
-        });
-        setStatus("outcome_unknown");
+      setStatus("submitting");
+      // Exhaust all pages of live OPS-001 state before starting a new attempt; fail closed on error.
+      try {
+        const liveItems = await fetchAllRecoveryRecords();
+        const livePending = liveItems.find(
+          (item) =>
+            item.sourceKind === "lease" &&
+            item.sourceId === leaseId &&
+            item.formKey === formKey &&
+            item.status === "outcome_unknown",
+        );
+        if (livePending) {
+          void queryClient.invalidateQueries({
+            queryKey: scope.key("lease-late-fee-recovery", leaseId),
+          });
+          setStatus("outcome_unknown");
+          setErrorMessage(
+            `A previous "${label}" submission has an unknown outcome. Check the committed outcome before submitting again.`,
+          );
+          return { ok: false };
+        }
+      } catch {
+        setStatus("rejected");
         setErrorMessage(
-          `A previous "${label}" submission has an unknown outcome. Check the committed outcome before submitting again.`,
+          "Unable to verify whether a previous submission is still pending. Retry once recovery checks are available.",
         );
         return { ok: false };
       }
-    } catch {
-      setStatus("rejected");
-      setErrorMessage(
-        "Unable to verify whether a previous submission is still pending. Retry once recovery checks are available.",
-      );
-      return { ok: false };
-    }
-    setStatus("submitting");
-    setErrorMessage(null);
-    const recordId = crypto.randomUUID();
-    const attemptKey = crypto.randomUUID();
-    let prepared: components["schemas"]["RecoveryResponse"];
-    let leaseToken: string | undefined;
-    try {
-      leaseToken = await claimHostedDraftLease(recordId, 0);
-      const saved = await recoveryApi.save(
-        recordId,
-        {
-          formKey,
-          schemaVersion: 1,
-          sourceKind: "lease",
-          sourceId: leaseId,
-          baseSourceRevision: String(expectedRevision),
-          expectedRevision: 0,
-          idempotencyKey: crypto.randomUUID(),
-          payload: recoveryPayload,
-        },
-        leaseToken,
-      );
-      prepared = await recoveryApi.prepare(
-        recordId,
-        {
-          expectedRevision: saved.revision,
-          idempotencyKey: crypto.randomUUID(),
-          attemptKey,
-        },
-        leaseToken,
-      );
-    } catch (error) {
-      setStatus("rejected");
-      setErrorMessage(extractApiError(error));
-      return { ok: false, error };
-    }
+      setErrorMessage(null);
+      const recordId = crypto.randomUUID();
+      const attemptKey = crypto.randomUUID();
+      let prepared: components["schemas"]["RecoveryResponse"];
+      let leaseToken: string | undefined;
+      try {
+        leaseToken = await claimHostedDraftLease(recordId, 0);
+        const saved = await recoveryApi.save(
+          recordId,
+          {
+            formKey,
+            schemaVersion: 1,
+            sourceKind: "lease",
+            sourceId: leaseId,
+            baseSourceRevision: String(expectedRevision),
+            expectedRevision: 0,
+            idempotencyKey: crypto.randomUUID(),
+            payload: recoveryPayload,
+          },
+          leaseToken,
+        );
+        prepared = await recoveryApi.prepare(
+          recordId,
+          {
+            expectedRevision: saved.revision,
+            idempotencyKey: crypto.randomUUID(),
+            attemptKey,
+          },
+          leaseToken,
+        );
+      } catch (error) {
+        setStatus("rejected");
+        setErrorMessage(extractApiError(error));
+        return { ok: false, error };
+      }
 
-    const dispatchedKey = prepared.attemptKey ?? attemptKey;
-    activeAttemptRef.current = {
-      recordId: prepared.id,
-      revision: prepared.revision,
-      attemptKey: dispatchedKey,
-    };
-    void queryClient.invalidateQueries({ queryKey: scope.key("lease-late-fee-recovery", leaseId) });
+      const dispatchedKey = prepared.attemptKey ?? attemptKey;
+      activeAttemptRef.current = {
+        recordId: prepared.id,
+        revision: prepared.revision,
+        attemptKey: dispatchedKey,
+      };
+      void queryClient.invalidateQueries({
+        queryKey: scope.key("lease-late-fee-recovery", leaseId),
+      });
 
-    try {
-      const dispatchHeaders = leaseToken
-        ? { "X-EPM-Draft-Lease": leaseToken, "X-EPM-Prepared-Form": prepared.id }
-        : undefined;
-      const response = await dispatch(dispatchedKey, dispatchHeaders);
-      if (response.error) {
-        const problem = normalizeApiError(response.response.status, response.error);
-        if (
-          response.response.status >= 500 &&
-          !isStorageQuotaRejection(response.response.status, problem.code)
-        ) {
-          throw new Error(problem.message);
+      try {
+        const dispatchHeaders = leaseToken
+          ? { "X-EPM-Draft-Lease": leaseToken, "X-EPM-Prepared-Form": prepared.id }
+          : undefined;
+        const response = await dispatch(dispatchedKey, dispatchHeaders);
+        if (response.error) {
+          const problem = normalizeApiError(response.response.status, response.error);
+          if (
+            response.response.status >= 500 &&
+            !isStorageQuotaRejection(response.response.status, problem.code)
+          ) {
+            throw new Error(problem.message);
+          }
+          try {
+            const editable = await recoveryApi.returnToEditing(
+              prepared.id,
+              {
+                expectedRevision: prepared.revision,
+                idempotencyKey: crypto.randomUUID(),
+              },
+              leaseToken,
+            );
+            await recoveryApi.discard(
+              prepared.id,
+              {
+                expectedRevision: editable.revision,
+                idempotencyKey: crypto.randomUUID(),
+              },
+              leaseToken,
+            );
+          } catch {
+            // Non-fatal cleanup; server remains authoritative.
+          }
+          activeAttemptRef.current = null;
+          void queryClient.invalidateQueries({
+            queryKey: scope.key("lease-late-fee-recovery", leaseId),
+          });
+          setStatus("rejected");
+          if (problem.code === "finance_revision_conflict") {
+            await Promise.all(
+              [
+                "lease-late-fee-policies",
+                "lease-late-fee-waiver",
+                "late-fee-assessment-detail",
+                "combined-receipt-open-rent",
+                "open-fee-payment-targets",
+                "money-record",
+              ].map((view) => queryClient.invalidateQueries({ queryKey: scope.key(view) })),
+            );
+          }
+          setErrorMessage(extractApiError(response.error));
+          return { ok: false, error: response.error };
         }
         try {
-          const editable = await recoveryApi.returnToEditing(
+          await recoveryApi.reconcile(
             prepared.id,
             {
               expectedRevision: prepared.revision,
@@ -425,66 +471,29 @@ function useOpsRecoveryCommand(
             },
             leaseToken,
           );
-          await recoveryApi.discard(
-            prepared.id,
-            {
-              expectedRevision: editable.revision,
-              idempotencyKey: crypto.randomUUID(),
-            },
-            leaseToken,
-          );
         } catch {
-          // Non-fatal cleanup; server remains authoritative.
+          // Finance already committed; OPS record will reconcile cleanly if checked later.
         }
         activeAttemptRef.current = null;
         void queryClient.invalidateQueries({
           queryKey: scope.key("lease-late-fee-recovery", leaseId),
         });
-        setStatus("rejected");
-        if (problem.code === "finance_revision_conflict") {
-          await Promise.all(
-            [
-              "lease-late-fee-policies",
-              "lease-late-fee-waiver",
-              "late-fee-assessment-detail",
-              "combined-receipt-open-rent",
-              "open-fee-payment-targets",
-              "money-record",
-            ].map((view) => queryClient.invalidateQueries({ queryKey: scope.key(view) })),
-          );
-        }
-        setErrorMessage(extractApiError(response.error));
-        return { ok: false, error: response.error };
-      }
-      try {
-        await recoveryApi.reconcile(
-          prepared.id,
-          {
-            expectedRevision: prepared.revision,
-            idempotencyKey: crypto.randomUUID(),
-          },
-          leaseToken,
-        );
+        setStatus("editing");
+        setErrorMessage(null);
+        invalidateLateFeeBalances(queryClient, scope);
+        return { ok: true, data: response.data, attemptKey: dispatchedKey };
       } catch {
-        // Finance already committed; OPS record will reconcile cleanly if checked later.
+        setStatus("outcome_unknown");
+        setErrorMessage(
+          `The response for "${label}" was lost. Check the committed outcome before retrying to avoid duplicates.`,
+        );
+        void queryClient.invalidateQueries({
+          queryKey: scope.key("lease-late-fee-recovery", leaseId),
+        });
+        return { ok: false };
       }
-      activeAttemptRef.current = null;
-      void queryClient.invalidateQueries({
-        queryKey: scope.key("lease-late-fee-recovery", leaseId),
-      });
-      setStatus("editing");
-      setErrorMessage(null);
-      invalidateLateFeeBalances(queryClient, scope);
-      return { ok: true, data: response.data, attemptKey: dispatchedKey };
-    } catch {
-      setStatus("outcome_unknown");
-      setErrorMessage(
-        `The response for "${label}" was lost. Check the committed outcome before retrying to avoid duplicates.`,
-      );
-      void queryClient.invalidateQueries({
-        queryKey: scope.key("lease-late-fee-recovery", leaseId),
-      });
-      return { ok: false };
+    } finally {
+      submitting.current = false;
     }
   }
 

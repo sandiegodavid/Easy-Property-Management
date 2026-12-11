@@ -1,0 +1,333 @@
+FULL CODEBASE REVIEW — WAVE 3: FINANCIAL CORE & OWNER ACCOUNTING
+Review date: 2026-12-11
+Reviewed source: hosted_mvp at 325bc12e59429169d7cb7af4b812dc101909bd44
+Scope: slices 3A and 3B. References are relative to the repository root.
+
+SECURITY DEPOSITS
+
+W3-01 [P0] An approved refund and a carryover can spend the same deposit.
+  application/apps/server/app/modules/finance/application/deposit_service.py:2176
+  application/apps/server/app/modules/finance/application/deposit_service.py:1873
+  Carryover ignores funds committed by an approved settlement. The original
+  refund checks only its frozen approval and prior payments. A disposable
+  workspace accepted two $1,000 refunds against one $1,000 receipt after
+  approval, full carryover, and approval on the successor. Use one available
+  funds rule for transfers, approvals and refunds. Fence both account
+  revisions and preserve existing records for reconciliation.
+
+W3-02 [P0] Approval can apply one deduction's full amount to every linked ledger item.
+  application/apps/server/app/modules/finance/application/deposit_service.py:1696
+  application/apps/server/app/modules/finance/application/deposit_service.py:1725
+  Approval independently caps each source at the full deduction amount.
+  A $400 deduction linked to two rent periods credited $400 to each, while
+  the settlement deducted $400 and still authorized a $600 refund from
+  $1,000. Require explicit per-source allocations within the deduction total,
+  or permit one applying source per line. Preserve the existing audit trail.
+
+W3-03 [P1] A transfer-backed approval fails workspace integrity validation.
+  application/apps/server/app/modules/finance/application/deposit_service.py:1670
+  application/apps/server/app/modules/finance/application/deposit_service.py:1786
+  application/apps/server/app/modules/finance/infrastructure/schema_validation.py:372
+  application/apps/server/app/platform/product_migrations.py:330
+  Approval freezes a total that includes net transfers. Validation compares
+  it only with captured cash receipts. With the original cash receipt still
+  active, the successor's $1,000 approval persisted and validate_latest_schema
+  rejected it as incompatible FIN-008 data. Freeze incoming/outgoing transfer
+  membership and qualify reopen, export and restore with a data-preserving repair.
+
+W3-04 [P1] An NSF reversal leaves downstream transfer funds spendable.
+  application/apps/server/app/modules/finance/application/deposit_service.py:748
+  application/apps/server/app/modules/finance/application/deposit_service.py:778
+  application/apps/server/app/modules/finance/application/deposit_service.py:1670
+  The predecessor receipt can be returned with its outgoing transfer active.
+  The probe retained the $1,000 transfer after NSF and approved a $1,000
+  successor refund against bounced funds. Check downstream commitments on
+  receipt void and NSF and provide an audited correction that preserves the
+  return date.
+
+W3-05 [P1] Deposit approval and reversal change rent without advancing its ledger revision.
+  application/apps/server/app/modules/finance/application/deposit_service.py:1707
+  application/apps/server/app/modules/finance/application/deposit_service.py:2081
+  application/apps/server/app/modules/finance/infrastructure/deposit_unit_of_work.py:645
+  application/apps/server/app/modules/finance/infrastructure/deposit_unit_of_work.py:677
+  Approval and reversal write rent adjustments or late-fee receipts directly
+  under a deposit-scoped command. The approval probe changed rent balances by
+  $800 while rentLedgerRevision stayed at 1. Existing forms can pass their
+  revision check against changed balances. Persist a correlated rent-ledger
+  result and advance that revision in the same transaction.
+
+W3-06 [P1] Carryover accepts leases with no renewal relationship.
+  application/apps/server/app/modules/finance/api/deposit_router.py:1208
+  application/apps/server/app/modules/finance/application/deposit_service.py:2164
+  application/apps/server/app/modules/finance/tests/test_consumer_commands.py:434
+  docs/modules/finance.md:90
+  The fixture transfers funds between leases on different properties with no
+  predecessor relationship. The transaction checks account existence and
+  destination context but never checks Lease renewal lineage. Require a
+  matching signed renewal from the Lease-owned port within the write.
+
+W3-07 [P1] A changed lease-scoped deposit request can replay as success.
+  application/apps/server/app/modules/finance/api/deposit_router.py:751
+  application/apps/server/app/modules/finance/application/deposit_service.py:269
+  application/apps/server/app/modules/finance/application/deposit_service.py:287
+  The service substitutes the stored account and revision before comparing
+  requests. An HTTP receipt replay using a nonexistent lease URL returned
+  the same 201 result. Changing the selected term and revision also replayed.
+  Bind lease, term and caller revision separately from the resolved account
+  and internal revision so exact retries after implicit creation still work.
+
+W3-08 [P1] Money Reports attribute held deposit funds to the wrong lease after carryover.
+  application/apps/server/app/modules/finance/infrastructure/money_unit_of_work.py:419
+  application/apps/server/app/modules/finance/infrastructure/money_unit_of_work.py:457
+  application/apps/server/app/modules/finance/infrastructure/money_unit_of_work.py:724
+  application/apps/server/app/modules/finance/infrastructure/deposit_attention_reader.py:78
+  After a $1,000 carryover, the HTTP report gave the predecessor a $1,000
+  obligation and the successor zero. Funds held listed only the predecessor.
+  Home attention also supplies cash receipts alone to the shared queue rules.
+  Reuse transfer-aware facts in reports, filters, drill-down and Home. Keep
+  cash activity separate and test both properties and the portfolio total.
+
+W3-09 [P2] Operators have no command to reverse a recorded carryover.
+  docs/modules/finance.md:90
+  application/apps/server/app/modules/finance/api/deposit_router.py:1208
+  application/apps/server/app/modules/finance/api/deposit_router.py:1245
+  The guide describes voidable transfers. The API can record and list them.
+  Add a confirmed, audited reversal that fences both accounts and checks
+  later transfers, settlements and refunds before changing either balance.
+
+W3-10 [P2] A one-row deposit directory page still processes every matching account.
+  application/apps/server/app/modules/finance/infrastructure/deposit_unit_of_work.py:250
+  application/apps/server/app/modules/finance/application/deposit_service.py:439
+  application/apps/server/app/modules/finance/application/deposit_service.py:493
+  Each page loads and enriches all accounts, then sorts and serializes the
+  full result for the cursor before slicing. Select the bounded page in
+  SQL, compute counts separately and use a source marker and date boundaries
+  for changed-view detection.
+
+W3-11 [P1] A replacement settlement can fail validation for reusing its predecessor's evidence.
+  application/apps/server/app/modules/finance/infrastructure/deposit_unit_of_work.py:755
+  application/apps/server/app/modules/finance/application/deposit_service.py:977
+  application/apps/server/app/modules/finance/infrastructure/schema_validation.py:456
+  The write excludes voided predecessors from the expense-reuse check.
+  Retained validation counts predecessors that were previously approved.
+  Copying the same evidence into the replacement and approving succeeded,
+  then validate_latest_schema rejected it. Distinguish correction lineage
+  from unrelated reuse in both checks.
+
+W3-12 [P1] Deleting a draft deduction strands its archived evidence link.
+  application/apps/server/app/modules/finance/application/deposit_service.py:1192
+  application/apps/server/app/modules/finance/application/deposit_file_links.py:48
+  application/apps/server/app/modules/files/infrastructure/schema_validation.py:245
+  A draft deduction can be deleted after archiving its evidence. Files
+  still validates archived links, and the deposit policy requires a live
+  deduction. The normal archive-and-delete sequence caused validation to
+  reject the workspace. Preserve a tombstone or verify the retained link
+  against the owning deletion audit. Cover reopen, export and restore.
+
+RENT, PREPAID CHECKS AND LATE FEES
+
+W3-13 [P1] Ensure rent schedule can post charges beyond a confirmed stop date.
+  application/apps/server/app/modules/finance/api/router.py:912
+  application/apps/server/app/modules/finance/application/service.py:1155
+  application/apps/server/app/modules/finance/application/service.py:1438
+  application/apps/server/app/modules/finance/application/service.py:1705
+  Rolling generation drops the confirmed responsibility override and uses
+  the later contract boundary. After a January 11 stop, Ensure posted January
+  12–31 and four additional months. Honor the stop or require renewed review
+  if Lease facts conflict. Test that retries preserve the ledger.
+
+W3-14 [P1] Finance rejects a fully unapplied receipt after accepting its request.
+  application/apps/server/app/modules/finance/api/router.py:200
+  application/apps/server/app/modules/finance/domain/models.py:178
+  application/apps/server/app/modules/finance/application/receipt_handoff.py:142
+  application/apps/server/app/modules/finance/application/command_specs.py:70
+  A positive receipt with allowUnappliedCredit and no allocations passes the
+  request checks, then rolls back with an unhandled CommandSpecViolationError
+  because the spec requires at least one allocation audit. Derive the expected
+  events from the accepted request and cover posting, replay and restore.
+
+W3-15 [P1] Prepaid check actions commit states that fail Finance integrity.
+  application/apps/server/app/modules/finance/application/receipt_handoff.py:83
+  application/apps/server/app/modules/finance/application/service.py:676
+  application/apps/server/app/modules/finance/infrastructure/schema_validation.py:251
+  application/apps/server/app/modules/finance/tests/test_finance.py:792
+  Integrity rejects a scheduled check with an active allocation, although the
+  workflow can record its receipt and link it in a later command. It also
+  rejects a scheduled check whose unpaid expectation was voided, a transition
+  the rent command permits. Both states failed validation in SQLite. Accept
+  supported intermediate states and fence expectation void until the check is
+  resolved or coordinated within the same transaction.
+
+W3-16 [P2] Prepaid check readiness ignores credits and charges.
+  application/apps/server/app/modules/finance/application/prepaid_check_service.py:73
+  application/apps/server/app/modules/finance/application/prepaid_check_service.py:742
+  application/apps/server/app/modules/finance/application/prepaid_check_service.py:875
+  application/apps/server/app/modules/finance/application/receipt_handoff.py:92
+  After a $1 concession, the queue still offered Deposit but the write
+  rejected the check for exceeding the adjusted amount. A charge can leave a
+  residual even though the check is described as covering the full period.
+  Share adjustment-aware eligibility across scheduling, replacement and
+  deposit. Preserve the physical check amount and explain any mismatch.
+
+W3-17 [P2] Supplemental rent itemization repeats amounts already billed.
+  application/apps/server/app/modules/finance/application/service.py:1847
+  application/apps/server/app/modules/finance/application/service.py:1907
+  application/apps/server/app/modules/finance/tests/test_finance.py:2509
+  The extension computes an incremental total but copies the cumulative
+  itemization. A $161.29 supplemental charge displayed $516.13 base and
+  $100 parking, including parking already billed in full. Calculate and
+  store component deltas against the retained pieces and assert that the
+  itemization reconciles to the supplemental amount.
+
+W3-18 [P2] Credit application rejects feasible allocations based on target UUID order.
+  application/apps/server/app/modules/finance/application/service.py:1024
+  application/apps/server/app/modules/finance/application/service.py:1031
+  application/apps/server/app/modules/finance/application/service.py:1081
+  With two targets, the first receipt can fund either and the later receipt
+  can fund only the first. Greedy assignment uses the flexible receipt on
+  the first target and aborts, even though swapping the assignments funds
+  both. Plan the full eligible allocation before writing and share the plan
+  with the preview. Keep the existing receipt/target uniqueness rule.
+
+W3-19 [P2] Ensuring rent for a missing lease raises an unhandled foreign-key error.
+  application/apps/server/app/modules/finance/application/service.py:1124
+  application/apps/server/app/modules/finance/application/service.py:1155
+  application/apps/server/app/modules/finance/infrastructure/command_models.py:33
+  A valid UUID for a missing Lease enters the not_eligible branch and tries
+  to persist a no-op ledger scope. SQLite rejects the absent Lease FK.
+  Check Lease existence after exact replay lookup and return the typed
+  missing-Lease result before creating a command scope.
+
+W3-20 [P2] Filtering to open rent can hydrate the entire retained paid ledger.
+  application/apps/server/app/modules/finance/application/service.py:394
+  application/apps/server/app/modules/finance/infrastructure/unit_of_work.py:808
+  application/apps/server/app/modules/finance/infrastructure/money_unit_of_work.py:508
+  Status filtering happens after chunk hydration. A one-row open page on an
+  all-paid portfolio visits every retained period and loads allocation,
+  review, check and adjustment data for each rejected chunk. Filter via the
+  shared set-based balance projection before hydrating and test query bounds.
+
+W3-21 [P2] Late-fee catch-up ignores the property when a lease is selected.
+  application/apps/server/app/modules/finance/api/late_fee_router.py:696
+  application/apps/server/app/modules/finance/application/late_fee_service.py:1094
+  application/apps/server/app/modules/finance/infrastructure/unit_of_work.py:2021
+  Candidate selection uses the lease predicate alone. A valid lease combined
+  with an unrelated property still received an assessment. Require all
+  supplied filters to match or reject combinations at the API.
+
+W3-22 [P2] An assessment's NSF drift warning depends on the other rows on its page.
+  application/apps/server/app/modules/finance/application/late_fee_service.py:1575
+  application/apps/server/app/modules/finance/application/late_fee_service.py:1614
+  application/apps/server/app/modules/finance/infrastructure/unit_of_work.py:1491
+  The page loads receipts at its maximum review date, dropping a receipt
+  returned by then even if active at an older review. The older assessment
+  showed no drift in detail and showed drift beside a newer assessment.
+  Evaluate each row's cutoff in the batched query.
+
+EXPENSES AND OWNER ACCOUNTING
+
+W3-23 [P2] Expense duplicate confirmation can outlive a changed matching expense.
+  application/apps/server/app/modules/finance/infrastructure/expense_unit_of_work.py:259
+  application/apps/server/app/modules/finance/application/expense_service.py:376
+  application/apps/server/app/modules/finance/application/expense_service.py:792
+  Swapping the hidden eleventh match left the first ten candidates and count
+  identical. The stale token authorized another write. Bind the confirmation
+  to all matching identities or a revision of the matching set.
+
+W3-24 [P2] Expense list cost and payload grow with correction-chain depth.
+  application/apps/server/app/modules/finance/infrastructure/expense_unit_of_work.py:355
+  application/apps/server/app/modules/finance/infrastructure/expense_unit_of_work.py:361
+  application/apps/server/app/modules/finance/tests/test_expenses.py:576
+  Twelve corrections raised a one-row list from 2 to 14 Expense SELECTs and
+  from 1 to 13 lineage entries. Use set-based traversal and bound the list
+  projection. Page the complete chain on detail.
+
+W3-25 [P2] Linking retained expense evidence can commit after eligibility changes.
+  application/apps/server/app/modules/finance/api/expense_router.py:575
+  application/apps/server/app/modules/finance/api/expense_router.py:597
+  application/apps/server/app/modules/finance/application/file_links.py:33
+  Replacement and predecessor-link checks run before the Files write.
+  Voiding the replacement between those steps still returned HTTP 200 and
+  added the link. Recheck both predicates in the Files transaction through
+  the owning ports.
+
+W3-26 [P2] The owner-report API accepts a draft lease that the prepared workflow rejects.
+  application/apps/server/app/modules/owner_accounting/application/service.py:499
+  application/apps/server/app/modules/owner_accounting/infrastructure/unit_of_work.py:191
+  application/apps/server/app/modules/owner_accounting/infrastructure/recovery_reader.py:44
+  The write accepted a pending report for a draft lease while creation
+  readiness reported source_unavailable. Apply one Lease-owned eligibility
+  policy on both paths and test draft, voided, executed and historical cases.
+
+REGRESSION COVERAGE
+
+W3-27 [P2] The carryover regression fails before checking workspace validation.
+  application/apps/server/app/modules/finance/tests/test_consumer_commands.py:395
+  application/apps/server/app/modules/finance/tests/test_consumer_commands.py:499
+  application/apps/server/app/modules/finance/tests/test_consumer_commands.py:506
+  application/apps/server/app/modules/finance/tests/test_consumer_commands.py:551
+  The fixture records $1,000 against $0 agreed, then expects zero variance and
+  Holding. It stops before validate_latest_schema. Later receipt fixtures use
+  stale constructor arguments and approval omits the reviewed fingerprint.
+  Build a signed, linked renewal with explicit deposit terms and validate
+  the committed workspace before the additional queue assertions.
+
+W3-28 [P2] The late-fee preview test never reaches receipt reversal or HTTP checks.
+  application/apps/server/app/modules/finance/tests/test_late_fee_preview.py:465
+  application/apps/server/app/modules/finance/application/receipt_handoff.py:83
+  The test leaves a prepaid check scheduled and tries to post a bank transfer
+  to the same rent period. Finance rejects the combination. Retain the check
+  warning assertions, then transition the check or use a separate expectation
+  for the receipt and HTTP assertions.
+
+W3-29 [P2] The Money reader recovery test patches a method refresh no longer calls.
+  application/apps/server/app/modules/finance/tests/test_money_summary.py:1389
+  application/apps/server/app/modules/workspace/application/runtime.py:141
+  The test mocks open, while refresh calls open_tiered. Runtime stays ready
+  and the assertion fails before testing the Money readers. Inject failure
+  through the tiered validation path and verify readers stay unavailable
+  through retry until real validation succeeds.
+
+DEPOSIT CORRECTION AND ATTENTION
+
+W3-30 [P1] A rent adjustment owned by an approved settlement can be voided independently.
+  application/apps/server/app/modules/finance/api/router.py:872
+  application/apps/server/app/modules/finance/application/service.py:857
+  application/apps/server/app/modules/finance/application/deposit_service.py:2079
+  The HTTP adjustment void restored $300 of outstanding rent while the
+  approved settlement still showed the reduction as applied and retained
+  its $200 refund authorization. The operator can collect the same debt
+  again. Guard settlement-owned adjustments and check the equivalent
+  late-fee receipt path. Correct both ledgers through the settlement.
+
+W3-31 [P2] An accepted maximum settlement date crashes Home attention.
+  application/apps/server/app/modules/finance/infrastructure/deposit_attention_reader.py:105
+  application/apps/server/app/modules/finance/infrastructure/deposit_attention_reader.py:116
+  A draft due 9999-12-31 saved successfully, then Home attention and
+  Upcoming returned HTTP 500 while calculating the next day. Skip
+  transitions past the maximum date or enforce a supported range while
+  keeping already retained dates readable.
+
+W3-32 [P2] Nested deposit routes ignore the account in their URL.
+  application/apps/server/app/modules/finance/api/deposit_router.py:1193
+  application/apps/server/app/modules/finance/api/deposit_router.py:1300
+  NSF and refund-delivery handlers discard account_id and act on the child
+  ID. An inconsistent URL can operate on a different deposit when its child
+  revision matches. Bind parent and child into the command identity and check
+  their relationship in the write transaction.
+
+W3-33 [P2] Home drops open deposit disputes that the deposit directory surfaces.
+  application/apps/server/app/modules/finance/infrastructure/deposit_attention_reader.py:69
+  application/apps/server/app/modules/finance/infrastructure/deposit_attention_reader.py:191
+  application/apps/server/app/modules/finance/infrastructure/deposit_unit_of_work.py:218
+  application/apps/server/app/modules/finance/application/deposit_service.py:3134
+  The directory showed open_dispute on a completed settlement while Home
+  reported zero matching deposit items. Home's settlement projection omits
+  dispute_status. Share the queue inputs and test approved and completed
+  disputes from the same retained records.
+
+VALIDATION
+  Focused pytest across Finance, Owner Accounting and Operator Finance
+  command forms ran 252 tests: 249 passed and 3 failed (W3-27 through W3-29).
+  Additional disposable SQLite and LocalApiClient probes verified command,
+  reporting, recovery and concurrency findings. No hosted actions were run.

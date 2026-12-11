@@ -233,7 +233,9 @@ class WorkspaceBackupScheduler:
             expected_revision=rev,
             access_epoch=1,
             payload=Capture(
-                capture_policy_ref="free-nightly-v1",
+                capture_policy_ref="policy:fresh-offsite"
+                if force_capture and assess_late_fees is None
+                else "free-nightly-v1",
                 expected_checkpoint_revision=rev,
             ),
         )
@@ -243,7 +245,9 @@ class WorkspaceBackupScheduler:
             intent=intent,
             request_hash=semantic_hash(intent),
         )
-        self.recovery_service.execute(actor, command)
+        outcome = self.recovery_service.execute(actor, command)
+        if outcome.state != "succeeded":
+            raise RuntimeError(f"Workspace capture failed ({outcome.error_code})")
         return True
 
     async def run_forever(

@@ -269,6 +269,18 @@ def test_corrupt_business_recovery_mode_and_operator_step_up_exact_confirmation(
         preview_id = preview_data["previewId"]
         exact_hash = preview_data["exactRequestHash"]
         challenge_id = preview_data["stepUpChallengeId"]
+        resumed = client.post(
+            "/api/hosted/recovery/resume", json={"challenge_id": challenge_id}, headers=headers_post
+        )
+        assert resumed.json() == preview_data
+        assert (
+            client.post(
+                "/api/hosted/recovery/resume",
+                json={"challenge_id": "unknown"},
+                headers=headers_post,
+            ).status_code
+            == 403
+        )
 
         # Confirm with wrong/forged step-up grant -> rejected (401).
         bad_confirm = client.post(
@@ -415,6 +427,145 @@ def test_cross_workspace_replay_path_key_denial(tmp_path: Path):
         assert resp.status_code == 400
     finally:
         cleanup()
+
+
+def _prepare_restore_retry(tmp_path):
+    env = _setup_workspace_fixture(tmp_path)
+    service = env["service"]
+    point_id = service.execute(*_capture_cmd("prepare-retry")).result.point_id
+    scope = WorkspaceScope(operator_id=OP_ID, workspace_id=WS_ID)
+    actor = OperatorAuthority(
+        deployment_id=DEPLOYMENT_ID, scope=scope, identity_proof_ref="session:owner"
+    )
+    preview = service.preview_restore(actor, point_id=point_id)
+    confirm_actor = OperatorRestoreAuthority(
+        deployment_id=DEPLOYMENT_ID,
+        scope=scope,
+        identity_proof_ref="session:owner",
+        step_up_ref="stepup:owner",
+        step_up_at=env["clock"].now,
+        confirmed_request_hash=preview.exact_request_hash,
+    )
+    kwargs = dict(
+        point_id=point_id,
+        preview_id=preview.preview_id,
+        idempotency_key="restore-preparation-retry",
+        authorized_subject="owner",
+    )
+
+    return env, preview, confirm_actor, kwargs
+
+
+def test_restore_preparation_preserves_existing_target(tmp_path):
+    env, _, actor, kwargs = _prepare_restore_retry(tmp_path)
+    service = env["service"]
+    target = service.workspace_root / "incarnation-2"
+    target.mkdir()
+    marker = target / "existing"
+    marker.write_text("preserve")
+    assert service.confirm_restore(actor, **kwargs).state == OperationState.FAILED
+    assert marker.read_text() == "preserve"
+
+
+def test_restore_preparation_rollback_keeps_preview_available(tmp_path, monkeypatch):
+    env, preview, confirm_actor, kwargs = _prepare_restore_retry(tmp_path)
+    service = env["service"]
+
+    def fail(*_args, **_kwargs):
+        raise sqlite3.OperationalError("Transient audit write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_record_audit", fail)
+        with pytest.raises(sqlite3.OperationalError, match="Transient"):
+            service.confirm_restore(confirm_actor, **kwargs)
+    assert service.get_preview(preview.preview_id) == preview
+    with env["rec_engine"].connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM restore_operations")) == 0
+    result = service.confirm_restore(confirm_actor, **kwargs)
+    assert result.state == OperationState.SUCCEEDED
+    assert service.get_preview(preview.preview_id) is None
+    assert service.confirm_restore(confirm_actor, **kwargs).operation == result.operation
+
+
+def test_process_loss_before_switch_remains_fenced(tmp_path: Path):
+    env = _setup_workspace_fixture(tmp_path)
+    service: HostedWorkspaceRecoveryService = env["service"]
+    clock = env["clock"]
+
+    out1 = service.execute(*_capture_cmd("cap-v1"))
+    assert out1.result is not None
+    point_v1 = out1.result.point_id
+
+    # Mutate business DB after point_v1 so we can verify rollback + healthy pre-state preservation.
+    conn = sqlite3.connect(env["biz_db"])
+    try:
+        conn.execute("INSERT INTO properties VALUES ('p-after', 'Post-Backup Villa')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    own_scope = WorkspaceScope(operator_id=OP_ID, workspace_id=WS_ID)
+    own_actor = OperatorAuthority(
+        deployment_id=DEPLOYMENT_ID, scope=own_scope, identity_proof_ref=f"session:{OP_ID}"
+    )
+
+    import multiprocessing
+    import os
+
+    prev_fail = service.preview_restore(own_actor, point_id=point_v1)
+    restore_actor_fail = OperatorRestoreAuthority(
+        deployment_id=DEPLOYMENT_ID,
+        scope=own_scope,
+        identity_proof_ref=f"session:{OP_ID}",
+        step_up_ref="stepup:fail-test",
+        step_up_at=clock.now,
+        confirmed_request_hash=prev_fail.exact_request_hash,
+    )
+
+    def interrupt():
+        from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+
+        engine = env["acc_engine"]
+        service.source_lifecycle = SourceLifecycle(
+            engine, mutation=engine.begin, binding=lambda: _make_binding(engine), clock=clock
+        )
+        service.confirm_restore(
+            restore_actor_fail,
+            point_id=point_v1,
+            preview_id=prev_fail.preview_id,
+            idempotency_key="restore-crash-1",
+            authorized_subject="op-alpha",
+            before_switch_hook=lambda _: os._exit(73),
+        )
+
+    child = multiprocessing.get_context("fork").Process(target=interrupt)
+    child.start()
+    child.join(20)
+    assert child.exitcode == 73
+    for key in ("rec_engine", "acc_engine"):
+        env[key].dispose()
+    service.reconcile_startup()
+    assert service.detect_startup_mode().reason == "interrupted_restore_present"
+    with env["acc_engine"].connect() as conn:
+        assert conn.scalar(text("SELECT maintenance_operation_id FROM access_meta WHERE id=1"))
+    with env["rec_engine"].connect() as conn:
+        assert (
+            conn.scalar(text("SELECT active_business_ref FROM recovery_meta WHERE id=1"))
+            == "incarnation-1"
+        )
+    with sqlite3.connect(env["biz_db"]) as conn:
+        assert conn.execute("SELECT name FROM properties WHERE id='p-after'").fetchone() == (
+            "Post-Backup Villa",
+        )
+    replay = service.confirm_restore(
+        restore_actor_fail,
+        point_id=point_v1,
+        preview_id=prev_fail.preview_id,
+        idempotency_key="restore-crash-1",
+        authorized_subject="op-alpha",
+    )
+    assert replay.state != OperationState.SUCCEEDED
+    assert service.detect_startup_mode().reason == "interrupted_restore_present"
 
 
 def test_crash_safe_locator_switch_rollback_and_healthy_prior_tree(tmp_path: Path):

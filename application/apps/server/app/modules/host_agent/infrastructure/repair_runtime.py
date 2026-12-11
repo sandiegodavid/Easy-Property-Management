@@ -13,6 +13,9 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 import os
+import stat
+import subprocess
+import sys
 from pathlib import Path
 
 from sqlalchemy import Engine, text
@@ -245,109 +248,67 @@ class CleanRuntimeRepairer:
     def _validate_retained_stores_and_revoke_sessions(
         self, intent: RepairRuntimeIntent, paths: RepairPaths
     ) -> tuple[str, int]:
-        access_path = paths.control_root / "access.sqlite"
-        recovery_path = paths.control_root / "recovery.sqlite"
-        if not access_path.is_file() or access_path.is_symlink():
-            raise CleanRuntimeRepairError("access_store_invalid", "Retained access.sqlite missing.")
-        if not recovery_path.is_file() or recovery_path.is_symlink():
+        root = paths.control_root
+        try:
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
             raise CleanRuntimeRepairError(
-                "recovery_store_invalid", "Retained recovery.sqlite missing."
+                "control_store_invalid", "Retained control directory is unavailable."
+            ) from error
+        try:
+            if os.geteuid() != 0:
+                validate_control_files(directory, os.geteuid(), os.getegid())
+                pinned = Path(f"/proc/self/fd/{directory}")
+                return repair_control_stores(
+                    intent,
+                    pinned if pinned.is_dir() else root,
+                    self.application_directory,
+                    self.clock(),
+                )
+            if self.inventory is None:
+                raise HostAgentDenied()
+            registered = self.inventory.auth_target(binding_id=intent.binding_id)
+            uid, gid = registered["host_uid"], registered["host_gid"]
+            if (
+                not uid
+                or not gid
+                or registered["operator_id"] != intent.operator_id
+                or registered["workspace_id"] != intent.workspace_id
+                or registered["resource_generation"] != intent.expected_resource_generation
+            ):
+                raise HostAgentDenied()
+            validate_control_files(directory, uid, gid)
+            pinned = Path(f"/proc/self/fd/{directory}")
+            if not pinned.is_dir():
+                raise HostAgentDenied()
+            child = subprocess.run(
+                [sys.executable, "-I", "-m", __name__],
+                input=json.dumps(
+                    {
+                        "intent": intent.__dict__,
+                        "directory": directory,
+                        "application_directory": str(self.application_directory),
+                        "now": self.clock(),
+                    }
+                ),
+                text=True,
+                capture_output=True,
+                timeout=60,
+                pass_fds=(directory,),
+                user=uid,
+                group=gid,
+                extra_groups=[],
+                env={"PATH": os.defpath},
+                check=True,
             )
-
-        rec_engine = create_sqlite_engine(recovery_path)
-        try:
-            with rec_engine.connect() as conn:
-                try:
-                    validate_schema(
-                        conn,
-                        HostedStore.RECOVERY,
-                        application_directory=self.application_directory,
-                    )
-                except HostedSchemaError as error:
-                    raise CleanRuntimeRepairError(
-                        "recovery_store_invalid", "Retained recovery.sqlite schema invalid."
-                    ) from error
-                rec_meta = (
-                    conn.execute(
-                        text(
-                            "SELECT workspace_id, active_business_ref, encryption_key_ref "
-                            "FROM recovery_meta WHERE id = 1"
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
+            result = json.loads(child.stdout)
+            if "error_code" in result:
+                raise CleanRuntimeRepairError(
+                    result["error_code"], "Retained control stores are invalid."
                 )
-                if rec_meta is None or rec_meta["workspace_id"] != intent.workspace_id:
-                    raise CleanRuntimeRepairError(
-                        "recovery_store_mismatch", "Retained recovery_meta workspace mismatch."
-                    )
-                active_business_ref = str(rec_meta["active_business_ref"])
+            return result["active_business_ref"], result["revoked"]
         finally:
-            rec_engine.dispose()
-
-        access_stat = access_path.stat()
-        acc_engine = create_sqlite_engine(access_path)
-        try:
-            with immediate_transaction(acc_engine) as conn:
-                try:
-                    validate_schema(
-                        conn,
-                        HostedStore.HOSTED_ACCESS,
-                        application_directory=self.application_directory,
-                    )
-                except HostedSchemaError as error:
-                    raise CleanRuntimeRepairError(
-                        "access_store_invalid", "Retained access.sqlite schema invalid."
-                    ) from error
-                acc_meta = (
-                    conn.execute(
-                        text(
-                            "SELECT deployment_id, operator_id, workspace_id, binding_id, "
-                            "resource_generation, access_epoch, not_before "
-                            "FROM access_meta WHERE id = 1"
-                        )
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if (
-                    acc_meta is None
-                    or acc_meta["deployment_id"] != intent.deployment_id
-                    or acc_meta["operator_id"] != intent.operator_id
-                    or acc_meta["workspace_id"] != intent.workspace_id
-                    or acc_meta["binding_id"] != intent.binding_id
-                    or int(acc_meta["resource_generation"]) != intent.expected_resource_generation
-                    or int(acc_meta["access_epoch"]) != intent.access_epoch
-                ):
-                    raise CleanRuntimeRepairError(
-                        "access_store_mismatch", "Retained access_meta identity mismatch."
-                    )
-                now = self.clock()
-                revoked = conn.execute(
-                    text("UPDATE access_sessions SET revoked_at = :now WHERE revoked_at IS NULL"),
-                    {"now": now},
-                ).rowcount
-                conn.execute(
-                    text(
-                        "UPDATE access_meta SET "
-                        "session_generation = session_generation + 1, "
-                        "not_before = MAX(not_before, :nb), "
-                        "revision = revision + 1 "
-                        "WHERE id = 1"
-                    ),
-                    {"nb": now + 1},
-                )
-            with acc_engine.connect() as conn:
-                conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
-        finally:
-            acc_engine.dispose()
-        if os.geteuid() == 0:
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                candidate = Path(f"{access_path}{suffix}")
-                if candidate.exists():
-                    os.chown(candidate, access_stat.st_uid, access_stat.st_gid)
-
-        return active_business_ref, int(revoked or 0)
+            os.close(directory)
 
     def _update_inventory_binding(self, intent: RepairRuntimeIntent, *, container_ref: str) -> None:
         if self.inventory is None:
@@ -443,3 +404,140 @@ class CleanRuntimeRepairer:
                     recovery_mode_required=True,
                     error_code="repair_runtime_failed",
                 )
+
+
+def validate_control_files(directory: int, uid: int, gid: int) -> None:
+    root = os.fstat(directory)
+    if (root.st_uid, root.st_gid) != (uid, gid):
+        raise CleanRuntimeRepairError(
+            "control_store_invalid", "Control directory ownership differs."
+        )
+    for store in ("access", "recovery"):
+        code = f"{store}_store_invalid"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                info = os.stat(f"{store}.sqlite{suffix}", dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError as error:
+                if suffix:
+                    continue
+                raise CleanRuntimeRepairError(code, "Retained control store is missing.") from error
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or (info.st_uid, info.st_gid) != (uid, gid)
+            ):
+                raise CleanRuntimeRepairError(code, "Retained control store file is unsafe.")
+
+
+def repair_control_stores(intent, root: Path, application_directory: Path, now: int):
+    if os.geteuid() == 0:
+        raise HostAgentDenied()
+    access_path = root / "access.sqlite"
+    recovery_path = root / "recovery.sqlite"
+    rec_engine = create_sqlite_engine(recovery_path)
+    try:
+        with rec_engine.connect() as conn:
+            try:
+                validate_schema(
+                    conn,
+                    HostedStore.RECOVERY,
+                    application_directory=application_directory,
+                )
+            except HostedSchemaError as error:
+                raise CleanRuntimeRepairError(
+                    "recovery_store_invalid", "Retained recovery.sqlite schema invalid."
+                ) from error
+            rec_meta = (
+                conn.execute(
+                    text(
+                        "SELECT workspace_id, active_business_ref, encryption_key_ref "
+                        "FROM recovery_meta WHERE id = 1"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if rec_meta is None or rec_meta["workspace_id"] != intent.workspace_id:
+                raise CleanRuntimeRepairError(
+                    "recovery_store_mismatch", "Retained recovery_meta workspace mismatch."
+                )
+            active_business_ref = str(rec_meta["active_business_ref"])
+    finally:
+        rec_engine.dispose()
+
+    acc_engine = create_sqlite_engine(access_path)
+    try:
+        with immediate_transaction(acc_engine) as conn:
+            try:
+                validate_schema(
+                    conn,
+                    HostedStore.HOSTED_ACCESS,
+                    application_directory=application_directory,
+                )
+            except HostedSchemaError as error:
+                raise CleanRuntimeRepairError(
+                    "access_store_invalid", "Retained access.sqlite schema invalid."
+                ) from error
+            acc_meta = (
+                conn.execute(
+                    text(
+                        "SELECT deployment_id, operator_id, workspace_id, binding_id, "
+                        "resource_generation, access_epoch, not_before "
+                        "FROM access_meta WHERE id = 1"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                acc_meta is None
+                or acc_meta["deployment_id"] != intent.deployment_id
+                or acc_meta["operator_id"] != intent.operator_id
+                or acc_meta["workspace_id"] != intent.workspace_id
+                or acc_meta["binding_id"] != intent.binding_id
+                or int(acc_meta["resource_generation"]) != intent.expected_resource_generation
+                or int(acc_meta["access_epoch"]) != intent.access_epoch
+            ):
+                raise CleanRuntimeRepairError(
+                    "access_store_mismatch", "Retained access_meta identity mismatch."
+                )
+            revoked = conn.execute(
+                text("UPDATE access_sessions SET revoked_at = :now WHERE revoked_at IS NULL"),
+                {"now": now},
+            ).rowcount
+            conn.execute(
+                text(
+                    "UPDATE access_meta SET "
+                    "session_generation = session_generation + 1, "
+                    "not_before = MAX(not_before, :nb), "
+                    "revision = revision + 1 "
+                    "WHERE id = 1"
+                ),
+                {"nb": now + 1},
+            )
+        with acc_engine.connect() as conn:
+            conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
+    finally:
+        acc_engine.dispose()
+    return active_business_ref, int(revoked or 0)
+
+
+def _control_worker() -> None:
+    request = json.load(sys.stdin)
+    directory = int(request["directory"])
+    try:
+        validate_control_files(directory, os.geteuid(), os.getegid())
+        reference, revoked = repair_control_stores(
+            RepairRuntimeIntent(**request["intent"]),
+            Path(f"/proc/self/fd/{directory}"),
+            Path(request["application_directory"]),
+            int(request["now"]),
+        )
+    except CleanRuntimeRepairError as error:
+        print(json.dumps({"error_code": error.code}))
+    else:
+        print(json.dumps({"active_business_ref": reference, "revoked": revoked}))
+
+
+if __name__ == "__main__":
+    _control_worker()

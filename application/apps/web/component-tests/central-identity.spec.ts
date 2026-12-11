@@ -92,7 +92,27 @@ test("enabled email sign-in gives inbox and resend instructions in the original 
     expect(value).toEqual({ email: "operator@example.invalid", flowId: flow });
     return route.fulfill({ json: { state: "sent", attemptId: flow } });
   });
+  await page.route("**/firebase_app.js*", (r) =>
+    r.fulfill({ contentType: "text/javascript", body: "export const initializeApp=value=>value;" }),
+  );
+  await page.route("**/firebase_auth.js*", (r) =>
+    r.fulfill({
+      contentType: "text/javascript",
+      body: `
+export const inMemoryPersistence={},browserPopupRedirectResolver={},initializeAuth=()=>({}),signOut=async()=>{};
+export class GoogleAuthProvider{setCustomParameters(){}}
+export const signInWithPopup=async()=>{throw {code:"auth/multi-factor-auth-required"}};
+export const getMultiFactorResolver=()=>({hints:[{factorId:"phone"}]});
+export const TotpMultiFactorGenerator={FACTOR_ID:"totp"};
+`,
+    }),
+  );
+  await page.route("**/auth/start?*", (r) =>
+    r.fulfill({ json: { attemptId: flow, firebase: { apiKey: "synthetic" } } }),
+  );
   await page.goto("/central/index.html?flow=" + flow);
+  await page.getByText("Continue with Google").click();
+  await expect(page.getByRole("status")).toContainText("approved authenticator");
   await page.getByLabel("Email address (required)").fill("operator@example.invalid");
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
   await expect(page.getByRole("status")).toContainText("Check your email");

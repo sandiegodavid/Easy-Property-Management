@@ -46,11 +46,16 @@ def recovery_request_fingerprint(
     elif request["scopeKind"] == "deposit_account" and request["action"] == "create_account":
         request["scopeId"] = key
     elif (
-        lease_id is not None
-        and request["scopeKind"] == "deposit_account"
+        request["scopeKind"] == "deposit_account"
+        and (lease_id is not None or "requested_lease_id" in request["payload"])
         and request["action"] in {"record_receipt", "create_settlement"}
     ):
-        request.update(scopeId=key, targetId=lease_id, expectedRevision=0)
+        payload = request["payload"]
+        request.update(
+            scopeId=key,
+            targetId=payload.get("requested_lease_id", lease_id),
+            expectedRevision=payload.get("requested_revision", 0),
+        )
     return fingerprint(canonical_json(request))
 
 

@@ -18,6 +18,7 @@ class SourceKind(StrEnum):
     REPORT = "owner_rent_report"
     CONCERN = "owner_concern"
     LEASE = "lease"
+    INSPECTION = "inspection"
     APPOINTMENT = "maintenance_appointment"
     COVERAGE = "coverage"
     LATE_FEE = "late_fee_assessment"

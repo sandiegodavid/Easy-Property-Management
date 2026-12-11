@@ -218,7 +218,18 @@ class IdentityRelay:
             return invoke_identity(
                 endpoint.path, call, expected_uid=endpoint.uid, deadline=deadline
             )
-        elif isinstance(call, (ObserveDestination, LookupIssuance, ObserveRecent, InspectSource)):
+        elif isinstance(
+            call,
+            (
+                ObserveDestination,
+                LookupIssuance,
+                ObserveRecent,
+                InspectSource,
+                InspectIntegrity,
+                RecheckIntegrity,
+                ExecuteIntegrityRemediation,
+            ),
+        ):
             intent = call.binding
         else:
             raise HostAgentDenied()

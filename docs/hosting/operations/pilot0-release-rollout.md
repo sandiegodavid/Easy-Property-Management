@@ -17,9 +17,9 @@ and the [announced maintenance procedure](backup-restore-and-maintenance.md#5-an
   changes. The wizard's full path runs its initial canary gate before its optional
   Admin deployment. A coupled release must pass with the new shared service already
   active while the remaining Operator containers are on their previous images.
-- Treat the wizard's workspace reinitialization prompt as a disposable fixture
-  operation. Keep it off for retained live data. A schema change needs a qualified
-  data-preserving upgrade or a schema-compatible release build. See the
+- Confirm schema compatibility before rollout. The wizard preserves existing
+  workspaces. Stop for incompatible changes and qualify a data-preserving
+  upgrade first. See the
   [schema upgrade design](../research/SQLITE_SCHEMA_UPGRADE_WORKFLOW_2026-10-31.md).
 
 ```bash
@@ -139,68 +139,17 @@ Record the exact `sha256:...` image IDs printed at the end.
 
 ### Recreate the selected Operator containers
 
-Recreate only the selected containers using `/etc/epm/pilot0-operators/registry.json`. Compare the installed `/opt/epm/pilot0/launch_operator.py` with the example and preserve the current mounts, bindings, network and runtime flags.
+Install matching versions of `operator_backup_runner.py` and `launch_operator.py`
+under `/opt/epm/pilot0/` first. Verify the serving image supports forced fresh
+captures. Stop if the running version cannot prove a fresh point.
 
-> **Gotcha (Do Not Pass `--health-cmd`):** `Dockerfile.operator` already embeds an exec-form `HEALTHCHECK` against `127.0.0.1:8081/health/live`. Do **not** pass `--health-cmd` to `docker run` when recreating containers — overriding it with shell-escaped quotes causes Docker to mark healthy containers `(unhealthy)`.
-
-```bash
-export OPERATOR_IMAGE_ID='sha256:<verified-image-id>'
-export TARGET_SLUGS='demo-a' # Use explicit remaining slugs only after the canary passes.
-
-(
-set -e
-printf '%s\n' "$OPERATOR_IMAGE_ID" | grep -Eq '^sha256:[0-9a-f]{64}$'
-printf '%s\n' "$TARGET_SLUGS" | grep -Eq '^[a-z0-9-]+(,[a-z0-9-]+)*$'
-gcloud compute ssh "$INSTANCE" --project="$PROJECT_ID" --zone="$ZONE" --tunnel-through-iap --command="
-sudo python3 - << 'PY'
-import json, subprocess, time
-from pathlib import Path
-
-IMAGE = '$OPERATOR_IMAGE_ID'  # exact sha256: image ID from the offline build
-wanted = set('$TARGET_SLUGS'.split(','))
-CENTRAL_UID = 65532
-reg = json.loads(Path('/etc/epm/pilot0-operators/registry.json').read_text())
-
-ops = [(op_id, op) for op_id, op in reg['operators'].items() if op['workspace_slug'] in wanted]
-if {op['workspace_slug'] for _, op in ops} != wanted:
-    raise SystemExit('Unknown slug in TARGET_SLUGS.')
-for op_id, op in ops:
-    slug = op['workspace_slug']
-    ctr_name = f'epm-op-{slug}'
-    net_name = f'epm-op-{slug}'
-    op_ip = op['ip']
-    op_dir = f'/etc/epm/pilot0-operators/{op_id}'
-    print(f'Recreating {ctr_name} ({op_id}, {op_ip})...')
-    subprocess.run(['docker', 'rm', '-f', ctr_name], check=False, capture_output=True)
-    stale = Path(f'/run/epm-operator-sockets/{op_id}/{op_id}.sock')
-    if stale.exists():
-        stale.unlink()
-    subprocess.run([
-        'docker', 'run', '-d', '--name', ctr_name, '--restart', 'unless-stopped',
-        '--pull', 'never', '--user', f'{CENTRAL_UID}:{CENTRAL_UID}',
-        '--network', net_name, '--ip', op_ip,
-        '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=32m',
-        '--mount', f'type=bind,source={op_dir},target=/control,readonly',
-        '--mount', f'type=bind,source=/srv/epm/data/workspace/{op_id},target=/data/workspace',
-        '--mount', f'type=bind,source=/srv/epm/data/control/{op_id},target=/data/control',
-        '--mount', f'type=bind,source=/srv/epm/data/scratch/{op_id},target=/data/scratch',
-        '--mount', 'type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity',
-        '--mount', f'type=bind,source=/run/epm-operator-sockets/{op_id},target=/run/epm-identity-sockets',
-        '--entrypoint', '/bin/sh', IMAGE, '-ec',
-        'rm -f /run/epm-identity-sockets/*.sock; mkdir -m 700 /tmp/epm-identity-sockets; exec /opt/epm/venv/bin/python -B -m app.modules.hosted_access.infrastructure.operator_entry --configuration /control/deployment.json --tls-key /control/tls.key --tls-certificate /control/tls.pem',
-    ], check=True)
-
-time.sleep(35)
-print(subprocess.check_output(['docker', 'ps', '--format', '{{.Names}} {{.Image}} {{.Status}}'], text=True))
-PY
-"
-)
-```
-
-Verify both readiness and Docker health:
-- `docker ps` reports `(healthy)` for every `epm-op-<slug>` container.
-- Inside each container, `GET http://127.0.0.1:8081/health/ready` returns `200 {"status":"ready"}`.
+Use the rollout wizard's Operator replacement step for the selected cohort.
+For coupled releases, complete the Admin change first. Resolve each image ID,
+keep ingress independently fenced, and follow the [restart checks](backup-restore-and-maintenance.md#capture-ownership).
+The wizard requires a successful targeted backup before removing each container,
+including during rollback. It registers the replacement with
+`epm-pilot0-operator@<slug>.service`. Confirm the unit is active and the container
+healthy with Docker restart policy `no` before opening ingress for smoke checks.
 
 ### Live smoke gate and rollback
 
@@ -237,6 +186,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
    NEW_ID=\$(sudo docker image inspect --format '{{.Id}}' '$ADMIN_IMAGE_ID' | sed 's/^sha256://')
    printf '%s\n' \"\$NEW_ID\" | grep -Eq '^[0-9a-f]{64}$'
    echo \"NEW_ID=\$NEW_ID\"
+   sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
    sudo cp -p /opt/epm/h0312/run_identity.py /opt/epm/h0312/run_identity.py.bak-\$(date -u +%Y%m%dT%H%M%SZ)
    sudo python3 -c '
    import os, re, stat, sys, tempfile
@@ -258,6 +208,7 @@ reopens. Verify readiness and rerun the live gate after rollback.
        Path(tmp).unlink(missing_ok=True)
    ' \"\$NEW_ID\"
    sudo grep -n '^MANIFEST = ' /opt/epm/h0312/run_identity.py
+   sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
    sudo systemctl restart epm-h03-identity.service
    sleep 20
    sudo systemctl is-active epm-h03-identity.service epm-gateway.service epm-tunnel.service epm-backup-proxy.service epm-host-guardian.service google-cloud-ops-agent.service
@@ -294,7 +245,7 @@ When old Pilot 0 OCI images, exited containers, Docker build cache, or legacy qu
 # Read-only inventory of disk usage and KEEP vs. REMOVABLE items
 bash application/scripts/epm-pilot0-release-cleanup.sh inspect
 
-# Interactive 6-stage cleanup wizard (stopped containers, unused images, build cache, /tmp, unreferenced /opt/epm dirs)
+# Interactive cleanup wizard (stopped containers, unused images, build cache, unreferenced /opt/epm dirs)
 bash application/scripts/epm-pilot0-release-cleanup.sh cleanup
 ```
 

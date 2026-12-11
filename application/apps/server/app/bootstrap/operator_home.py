@@ -16,6 +16,9 @@ from app.modules.finance.infrastructure.task_attention_locations import (
     SQLiteFinanceTaskLocations,
     SQLitePrepaidCheckReminderTitles,
 )
+from app.modules.inspections.infrastructure.attention_reader import (
+    SQLiteInspectionAttentionReader,
+)
 from app.modules.inspections.infrastructure.context_reader import SQLiteInspectionContextReader
 from app.modules.leases.infrastructure.attention_reader import SQLiteLeaseAttentionReader
 from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
@@ -89,4 +92,5 @@ def compose_home_sources():
             SQLiteInspectionContextReader(),
             SQLiteFileLinkReader(),
         ),
+        inspections=SQLiteInspectionAttentionReader(leases),
     )

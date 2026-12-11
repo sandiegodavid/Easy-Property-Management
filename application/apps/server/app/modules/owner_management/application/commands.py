@@ -66,6 +66,13 @@ class ConcernCommand:
         }
 
 
+def snapshot_view(data):
+    # Normalize legacy snapshots without rewriting signed receipt or audit bytes.
+    if data.get("concernType") == "vacancy" and data.get("observedOccupancyStatus") is None:
+        data["observedOccupancyStatus"] = "unknown"
+    return data
+
+
 def start(tx, command, view):
     prior = tx.command_operation_by_key(command.idempotency_key)
     if prior:
@@ -73,7 +80,7 @@ def start(tx, command, view):
             raise OwnerConcernConflictError(
                 "Key was used for a different concern command.", "idempotency_conflict"
             )
-        return loads(prior["result_json"])
+        return snapshot_view(loads(prior["result_json"]))
     if command.concern_id is not None:
         current = tx.concern(command.concern_id)
         if current is None:
@@ -173,7 +180,7 @@ def execute_concern_command(
             },
         )
 
-    return execute_spec_command(
+    result = execute_spec_command(
         spec,
         CONCERN_RECEIPT_ADAPTER,
         SpecCommandRequest(
@@ -198,3 +205,4 @@ def execute_concern_command(
             marker_reason="owner_concern_command_recorded",
         ),
     )
+    return snapshot_view(result)

@@ -6,7 +6,7 @@ These steps are for the installer/product owner. The current release uses a loca
 
 ## 1. Prepare the application
 
-Obtain the approved application checkout from the product owner. You need Python 3.12 or newer, Node.js 22.13 or newer with npm, and `uv` on PATH to build it. Use the machine's approved installation method for those tools. Node is needed for building, not everyday serving of compiled assets.
+Obtain the approved application checkout from the product owner. You need Python 3.14 or newer, Node.js 22.13 or newer with npm, and `uv` on PATH to build it. Use the machine's approved installation method for those tools. Node is needed for building, not everyday serving of compiled assets.
 
 ### Install Python dependencies and build the wheel
 
@@ -22,7 +22,7 @@ python -m pip install -e '.[dev]'
 
 The script installs locked Node dependencies with `npm ci`, runs lint/format/type checks, validates generated contracts, builds React and packages it with Python. It then checks the wheel's Python entry point, compiled assets and archive integrity. Successful completion prints **Wheel ready:** followed by the absolute artifact path under `application/dist/`.
 
-The filename currently follows `easy_property_management-<version>-py3-none-any.whl`; the version comes from `application/pyproject.toml`. The script does not install the wheel, copy assets into the running checkout, initialize a workspace or change live configuration. Complete asset staging and workspace setup below.
+The filename currently follows `easy_property_management-<version>-py3-none-any.whl`; the version comes from `application/pyproject.toml`. The script installs the wheel in a temporary directory to check CLI startup. It leaves the running checkout, workspace and live configuration unchanged. Complete asset staging and workspace setup below.
 
 ### Rebuild and select the interpreter
 

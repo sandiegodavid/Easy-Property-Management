@@ -18,6 +18,15 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 MAX_CONFIG = 8 * 1024 * 1024
 
 
+def workspace_route(sources, row):
+    from app.modules.host_agent.infrastructure.auth_registration import RegisteredSources
+
+    endpoint = sources.resolve_eligible(row)
+    if isinstance(sources, RegisteredSources):
+        row = row.model_copy(update={"workspace_manifest_sha256": semantic_hash(endpoint.manifest)})
+    return row, endpoint
+
+
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
@@ -203,7 +212,7 @@ class Gateway:
                 self.inventory.eligible_ready() if hasattr(self.inventory, "eligible_ready") else ()
             )
             eligible = tuple(
-                (row, self.auth_endpoints.resolve_eligible(row))
+                workspace_route(self.auth_endpoints, row)
                 for row in sorted(eligible_rows, key=lambda item: item.binding_id)
                 if row.desired_state == "eligible"
             )

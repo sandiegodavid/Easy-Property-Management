@@ -1169,6 +1169,8 @@ test("Maintenance expense duplicate review resets when the merchant changes", as
 });
 
 for (const interrupted of [
+  "payment never sent",
+  "terminal rejection",
   "link rejected",
   "link response lost",
   "payment response lost",
@@ -1199,6 +1201,8 @@ for (const interrupted of [
     await page.route("**/api/expenses", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       paymentRequests += 1;
+      if (interrupted === "payment never sent" && paymentRequests === 1)
+        return route.abort("failed");
       if (interrupted === "payment response lost" && paymentRequests === 1) {
         expect((await route.fetch()).status()).toBe(201);
         return route.abort("failed");
@@ -1207,6 +1211,8 @@ for (const interrupted of [
     });
     await page.route(`**${linksPath}`, async (route) => {
       linkRequests += 1;
+      if (interrupted === "terminal rejection")
+        return route.fulfill({ status: 400, json: { detail: "Expense no longer eligible." } });
       if (linkRequests === 1 && ["link rejected", "issue revision changed"].includes(interrupted))
         return route.fulfill({ status: 503, json: { detail: "Link temporarily unavailable." } });
       if (linkRequests === 1 && interrupted === "link response lost") {
@@ -1228,6 +1234,27 @@ for (const interrupted of [
     await expect(recovery.getByRole("alert")).toBeVisible();
 
     const expensesPath = `/api/expenses?propertyId=${f.property.id}`;
+    if (interrupted === "payment never sent") {
+      await page.reload();
+      await recovery.getByText("Check recorded payment").click();
+      await recovery.getByText("Retry original payment").click();
+      await expect(page).toHaveURL(`/maintenance?record=issue&id=${issue.id}`);
+      expect((await get<Schemas["ExpensePageResponse"]>(request, expensesPath)).items).toHaveLength(
+        1,
+      );
+      expect(paymentRequests).toBe(2);
+      return;
+    }
+    if (interrupted === "terminal rejection") {
+      await page.reload();
+      await recovery.getByText("Close without linking").click();
+      await page.goto(workflow);
+      await expect(recovery).toHaveCount(0);
+      expect((await get<Schemas["ExpensePageResponse"]>(request, expensesPath)).items).toHaveLength(
+        1,
+      );
+      return;
+    }
     const saved = (await get<Schemas["ExpensePageResponse"]>(request, expensesPath)).items;
     expect(saved).toHaveLength(1);
     if (interrupted === "issue revision changed")
@@ -2079,7 +2106,13 @@ test("a bank return reopens rent and appears in the allocation history", async (
     allocations: [{ expectationId: period.id, amountMinor: 25000 }],
   });
   await page.goto(`/money?record=receipt&id=${receipt.id}`);
+  let reads = 0;
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.startsWith("/api/rent-expectations/")) reads++;
+  });
   await page.getByRole("button", { name: "Record bank return", exact: true }).click();
+  await expect(page.getByText(/Still due afterward/)).toBeVisible();
+  expect(reads).toBe(0);
   await expect(page.getByLabel(/Bank return date/)).toHaveValue(f.today);
   await page.getByLabel(/Reason/).fill("Bank returned this transfer");
   await page
@@ -2658,6 +2691,22 @@ for (const mode of ["existing", "create"] as const)
     await expect(
       page.getByRole("button", { name: "Reject owner rent report", exact: true }),
     ).toBeVisible();
+    if (mode === "existing") {
+      await page.route("**/api/rent-receipts?*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("cursor") === "later")
+          return route.fulfill({ json: { items: [receipt], nextCursor: null } });
+        return route.fulfill({
+          json: {
+            items: Array.from({ length: 100 }, () => ({
+              ...receipt,
+              voidedAt: "2026-01-01T00:00:00Z",
+            })),
+            nextCursor: "later",
+          },
+        });
+      });
+    }
     await page.getByRole("button", { name: "Verify owner rent report", exact: true }).click();
     await page
       .getByLabel(mode === "existing" ? "Link an existing receipt" : "Create a new receipt")
@@ -3587,6 +3636,108 @@ async function depositFixture(request: APIRequestContext, f: Awaited<ReturnType<
   });
   return { account, receipt };
 }
+
+test("renewal deposit carryover can be voided from the renewal account", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request, 0, false, true);
+  const original = await get<Schemas["LeaseResponse"]>(request, `/api/leases/${f.lease.id}`);
+  const startsOn = original.contractEndsOn!;
+  const option = await post<Schemas["LeaseMutationResponse"]>(
+    request,
+    `/api/leases/${original.id}/renewal-options`,
+    {
+      proposedStartsOn: startsOn,
+      expectedLeaseRevision: original.leaseRevision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+  const optionId = option.renewalOptions[0].id;
+  const decision = await request.patch(`/api/leases/${original.id}/renewal-options/${optionId}`, {
+    data: {
+      status: "exercised",
+      decidedOn: f.today,
+      expectedLeaseRevision: option.leaseRevision,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  });
+  expect(decision.ok(), await decision.text()).toBe(true);
+
+  const renewal = await post<Schemas["LeaseMutationResponse"]>(request, "/api/leases", {
+    expectedLeaseRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+    spaceId: f.property.spaces[0].id,
+    leaseKind: "residential",
+    contractStartsOn: startsOn,
+    occupancyStartsOn: startsOn,
+    predecessorLeaseId: original.id,
+    renewalOptionId: optionId,
+    initialTerm: {
+      baseRentMinor: 100000,
+      currencyCode: "USD",
+      paymentFrequency: "monthly",
+      paymentDueDay: 1,
+      agreedSecurityDepositMinor: 100000,
+    },
+    participants: [{ tenantPartyId: f.tenant.id, participantRole: "primary_tenant" }],
+  });
+  const property = await get<Schemas["app__modules__portfolio__api__router__PropertyResponse"]>(
+    request,
+    `/api/properties/${f.property.id}`,
+  );
+  await post(request, `/api/leases/${renewal.id}/execute`, {
+    expectedLeaseRevision: renewal.leaseRevision,
+    expectedRevision: property.spaces[0].revision,
+    idempotencyKey: crypto.randomUUID(),
+    confirmed: true,
+    executedOn: f.today,
+  });
+
+  const receipt = await post<
+    Schemas["app__modules__finance__api__deposit_router__ReceiptMutationResponse"]
+  >(request, `/api/leases/${original.id}/security-deposit/receipts`, {
+    amount: "1000.00",
+    receivedOn: f.today,
+    receivedByKind: "local_operator",
+    currencyCode: "USD",
+    expectedRevision: 0,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  const transfer = await post<Schemas["TransferMutationResponse"]>(
+    request,
+    `/api/leases/${renewal.id}/security-deposit/carry-over`,
+    {
+      fromLeaseId: original.id,
+      fromExpectedRevision: receipt.depositAccountRevision,
+      amount: "1000.00",
+      transferredOn: startsOn,
+      confirmed: true,
+      expectedRevision: 0,
+      idempotencyKey: crypto.randomUUID(),
+    },
+  );
+
+  await page.goto(`/money?record=deposit&id=${transfer.toAccountId}`);
+  const carryovers = page.getByRole("region", { name: "Deposit carryovers" });
+  await expect(carryovers).toContainText("USD 1,000.00");
+  await carryovers.getByRole("button", { name: "Void carryover", exact: true }).click();
+  const submit = carryovers.getByRole("button", { name: "Void deposit carryover", exact: true });
+  await expect(submit).toBeDisabled();
+  await carryovers.getByLabel("Reason").fill("The renewed lease has a separately paid deposit");
+  await carryovers.getByRole("checkbox", { name: /confirm this carryover/ }).check();
+  await submit.click();
+  await expect(carryovers.getByRole("status")).toHaveText("Deposit carryover voided.");
+  await expect(carryovers).toContainText(
+    "Voided · The renewed lease has a separately paid deposit",
+  );
+  const prior = await get<Schemas["DepositResponse"]>(
+    request,
+    `/api/security-deposits/${transfer.fromAccountId}`,
+  );
+  expect(prior.transferredOutAmount).toBe("0.00");
+  expect(prior.depositAccountRevision).toBe(receipt.depositAccountRevision + 2);
+});
 
 test("deposit queue identifies whole-property scope and clears visible filters", async ({
   page,
@@ -4787,7 +4938,7 @@ test("deposit settlement corrections explain captured receipts and retain refund
   await expect(statement).toContainText("Move-out date");
   await expect(statement).toContainText("USD 400.00");
   await expect(statement).toContainText("Calculation recorded at approval");
-  const accountActivity = statement.getByRole("region", { name: "Deposit account activity" });
+  const accountActivity = statement.getByRole("region", { name: "Security deposit activity" });
   await expect(accountActivity.getByText(/^As of /)).toBeVisible();
   await expect(accountActivity).toContainText("Authorized by this settlement");
   await expect(accountActivity).toContainText(f.tenant.displayName);
@@ -4798,7 +4949,7 @@ test("deposit settlement corrections explain captured receipts and retain refund
   await page.goto(
     `/money?tab=reporting&report=deposits&fromOn=${f.start}&throughOn=${f.through}&propertyId=${f.property.id}`,
   );
-  await page.getByRole("link", { name: "View deposit accounts", exact: true }).click();
+  await page.getByRole("link", { name: "View security deposits", exact: true }).click();
   const obligation = page.locator(".deposit-obligation-card");
   await expect(obligation).toContainText(f.property.displayName);
   await expect(obligation).toContainText(f.property.spaces[0].displayName);
@@ -4869,11 +5020,13 @@ test("deposit settlement corrections explain captured receipts and retain refund
     page.getByRole("link", { name: "Review voided settlement", exact: true }),
   ).toHaveAttribute("href", `/money?record=settlement&id=${draft.id}`);
   await page.goto(`/money?record=deposit&id=${account.id}`);
+  const reviewVoided = page.getByRole("link", { name: "Review voided settlement", exact: true });
+  await expect(reviewVoided).toBeVisible();
   const accountRoute = `**/api/security-deposits/${account.id}`;
   await page.route(accountRoute, (route) =>
     route.fulfill({ status: 503, json: { detail: "Unavailable" } }),
   );
-  await page.getByRole("link", { name: "Review voided settlement", exact: true }).click();
+  await reviewVoided.click();
   await expect(page.getByRole("alert")).toContainText(
     "Replacement availability could not be checked.",
   );
@@ -4881,7 +5034,7 @@ test("deposit settlement corrections explain captured receipts and retain refund
     page.getByRole("link", { name: "Prepare replacement settlement", exact: true }),
   ).toHaveCount(0);
   await page.unroute(accountRoute);
-  await page.getByRole("button", { name: "Retry deposit account", exact: true }).click();
+  await page.getByRole("button", { name: "Retry security deposit", exact: true }).click();
   await expect(
     page.getByText("Recorded refunds still count after voiding the settlement."),
   ).toBeVisible();
@@ -5724,7 +5877,7 @@ test("reporting drill-down retains its period and scope without reusing another 
   expect(propertyHref.searchParams.get("throughOn")).toBe(f.today);
   expect(propertyHref.searchParams.has("cursor")).toBe(false);
   await reporting.getByRole("combobox", { name: "Report", exact: true }).selectOption("deposits");
-  const obligation = reporting.getByRole("link", { name: "View deposit accounts", exact: true });
+  const obligation = reporting.getByRole("link", { name: "View security deposits", exact: true });
   await expect(obligation).toBeVisible();
   const href = new URL((await obligation.getAttribute("href"))!, page.url());
   expect(href.searchParams.has("cursor")).toBe(false);
@@ -5800,9 +5953,10 @@ test("Reports makes whole-property scope explicit for lease and owner entry poin
   await expect(report.getByRole("region", { name: "Income & expenses totals" })).toContainText(
     "USD 120.01",
   );
-  await page.goto(
-    `/money?tab=reporting&propertyId=${f.property.id}&ownerId=${crypto.randomUUID()}`,
-  );
+  await page.goBack();
+  await expect(report.getByRole("link", { name: "View property reporting" })).toBeVisible();
+  await expect(report.getByRole("region", { name: "Income & expenses totals" })).toHaveCount(0);
+  await page.goto(`/money?tab=reporting&propertyId=${f.property.id}&ownerId=${f.owner}`);
   await expect(
     report.getByText("This whole-property report includes activity for all owners.", {
       exact: false,
@@ -5810,5 +5964,38 @@ test("Reports makes whole-property scope explicit for lease and owner entry poin
   ).toBeVisible();
   await expect(report.getByRole("region", { name: "Income & expenses totals" })).toContainText(
     "USD 120.01",
+  );
+});
+
+test("Deposit choices require all pages before assuming a single lease", async ({
+  page,
+  request,
+}) => {
+  const f = await fixture(request);
+  let fail = true;
+  await page.route("**/api/leases/directory?*", (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get("cursor");
+    if (cursor && fail) {
+      fail = false;
+      return route.fulfill({ status: 503, json: { detail: "Unavailable" } });
+    }
+    return route.fulfill({
+      json: {
+        items: [{ ...f.lease, status: "executed", id: cursor ? crypto.randomUUID() : f.lease.id }],
+        nextCursor: cursor ? null : "more",
+      },
+    });
+  });
+  await page.goto(
+    `/money?workflow=finance.deposit_receipt.create_for_lease&propertyId=${f.property.id}`,
+  );
+  await page.getByRole("alert").getByText("Retry").click();
+  await expect(
+    page.getByRole("combobox", { name: "Select a lease", exact: true }).locator("option"),
+  ).toHaveCount(3);
+  await page.goto(`/money?tab=reporting&ownerId=${f.owner}&report=outstanding`);
+  await expect(page.getByRole("link", { name: "Choose an owner property" })).toHaveAttribute(
+    "href",
+    `/owners/${f.owner}/properties`,
   );
 });

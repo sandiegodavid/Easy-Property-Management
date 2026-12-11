@@ -220,10 +220,10 @@ stage_pre_transfer_backup() {
   say "prevents the workspace from entering Degraded state after container restart."
 
   if confirm "Capture and verify a fresh off-host backup for $WORKSPACE_SLUG now?"; then
-    vm_ssh "sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/operator_backup_runner.py '$WORKSPACE_SLUG'"
+    vm_ssh "sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --slug '$WORKSPACE_SLUG' --operator '$OPERATOR_ID' --force && sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin"
     ok "Pre-transfer backup completed for $WORKSPACE_SLUG."
   else
-    SKIPPED+=("Capture fresh off-host backup for $WORKSPACE_SLUG before container restart")
+    die "Transfer requires a verified backup."
   fi
   pause
 }
@@ -248,6 +248,7 @@ op_id, slug, new_email = sys.argv[1], sys.argv[2], sys.argv[3].strip().lower()
 now = int(time.time() * 1000)
 
 ac = sqlite3.connect("/srv/epm/data/host/h0312-identity/admin.sqlite")
+ac.execute("BEGIN IMMEDIATE")
 row = ac.execute(
     "SELECT workspace_slug, issuer, invited_email, access_epoch, setup_state "
     "FROM operators WHERE operator_id = ?",
@@ -265,41 +266,47 @@ conflict = ac.execute(
 ).fetchone()
 assert conflict is None, f"Email {new_email} is already bound to operator {conflict}"
 
-new_epoch = int(current_epoch) + 1
-ac.execute(
-    "UPDATE operators "
-    "SET invited_email = ?, email_key = ?, subject = NULL, setup_state = 'ready_for_claim', "
-    "    access_epoch = ?, revision = revision + 1, updated_at = ? "
-    "WHERE operator_id = ?",
-    (new_email, new_email_key, new_epoch, now, op_id),
-)
-ac.execute(
-    "UPDATE invitations SET state = 'revoked', revision = revision + 1 "
-    "WHERE operator_id = ? AND state IN ('pending_delivery', 'sent')",
-    (op_id,),
-)
-ac.commit()
-ac.close()
-
-oc = sqlite3.connect(f"/srv/epm/data/control/{op_id}/access.sqlite")
-oc.execute(
-    "UPDATE access_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE revoked_at IS NULL",
-    (now,),
-)
-oc.execute(
-    "UPDATE access_meta "
-    "SET email_key = ?, subject = NULL, effective_access = 'disabled', "
-    "    access_epoch = ?, session_generation = session_generation + 1, revision = revision + 1 "
-    "WHERE id = 1",
-    (new_email_key, new_epoch),
-)
+# The disabled access row is the durable transfer intent. A retry reuses its epoch.
+new_epoch = current_epoch if old_email == new_email else current_epoch+1
+if old_email == new_email and setup_state != "ready_for_claim":
+    raise SystemExit("This address is already assigned.")
+oc = sqlite3.connect(f"file:/srv/epm/data/control/{op_id}/access.sqlite?mode=rw",uri=True)
+oc.execute("BEGIN IMMEDIATE")
+binding=oc.execute("SELECT email_key,access_epoch,effective_access,subject FROM access_meta WHERE id=1 AND operator_id=?", (op_id,)).fetchone()
+pending=(new_email_key,new_epoch,"disabled",None)
+if binding != pending:
+    if old_email == new_email or not binding or binding[:2] != (f"{issuer}:{old_email}",current_epoch):
+        raise SystemExit("Unresolved access transfer. Resume with the original destination.")
+    oc.execute("UPDATE access_sessions SET revoked_at=? WHERE revoked_at IS NULL",(now,))
+    changed=oc.execute(
+        "UPDATE access_meta SET email_key=?, subject=NULL, effective_access='disabled', "
+        "access_epoch=?, session_generation=session_generation+1, revision=revision+1 "
+        "WHERE id=1 AND operator_id=? AND access_epoch=?",
+        (new_email_key,new_epoch,op_id,current_epoch))
+    if changed.rowcount != 1:
+        raise SystemExit("Access changed during transfer.")
 oc.commit()
+if old_email != new_email:
+    changed=ac.execute(
+        "UPDATE operators SET invited_email=?, email_key=?, subject=NULL, setup_state='ready_for_claim', "
+        "access_epoch=?, revision=revision+1, updated_at=? WHERE operator_id=? AND access_epoch=? AND invited_email=?",
+        (new_email,new_email_key,new_epoch,now,op_id,current_epoch,old_email))
+    if changed.rowcount != 1:
+        raise SystemExit("Assignment changed. Access remains disabled.")
+    ac.execute("UPDATE managed_identity_sessions SET revoked_at=?,revision=revision+1 WHERE operator_id=? AND revoked_at IS NULL",(now,op_id))
+    ac.execute("UPDATE invitations SET state='revoked', revision=revision+1 WHERE operator_id=? AND state IN ('pending_delivery','sent')",(op_id,))
+    ac.commit()
+if (ac.execute("SELECT email_key,access_epoch,setup_state,subject FROM operators WHERE operator_id=?",(op_id,)).fetchone() != (new_email_key,new_epoch,"ready_for_claim",None)
+    or oc.execute("SELECT email_key,access_epoch,effective_access,subject FROM access_meta WHERE id=1 AND operator_id=?",(op_id,)).fetchone()!=pending):
+    raise SystemExit("Transfer not reconciled. Do not send an invitation.")
 oc.close()
+ac.close()
 print(f"Rebound {slug} ({op_id}): {old_email} -> {new_email} (access_epoch={new_epoch})")
 PY
 
 chown -R 65532:65532 "/srv/epm/data/host/h0312-identity" "/srv/epm/data/control/\$OPERATOR_ID"
 /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "\$OPERATOR_ID"
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
 systemctl restart epm-h03-identity.service
 sleep 20
 EOF
@@ -319,6 +326,7 @@ stage_issue_invitation_and_sync() {
   fi
 
   if confirm "Sync assignment_revision on $GCP_INSTANCE now? (Run after issuing/delivering invitation)"; then
+    stage_pre_transfer_backup
     vm_ssh "sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py '$OPERATOR_ID' && sudo systemctl restart epm-h03-identity.service && sleep 20"
     ok "Synced assignment_revision and restarted epm-h03-identity.service."
   else
@@ -332,6 +340,7 @@ stage_complete_new_claim() {
   step "Have the new owner ($NEW_EMAIL) open their claim URL and complete 'Continue with Google'."
 
   if confirm "Run Pilot 0 manual claim completion binding now? (Only after $NEW_EMAIL completed first Google verification)"; then
+    stage_pre_transfer_backup
     vm_ssh "sudo bash -s" <<EOF
 set -euo pipefail
 OPERATOR_ID='$OPERATOR_ID'
@@ -342,36 +351,45 @@ import sqlite3, sys, time
 op_id = sys.argv[1]
 now = int(time.time() * 1000)
 ac = sqlite3.connect("/srv/epm/data/host/h0312-identity/admin.sqlite")
-current_sub = ac.execute("SELECT subject FROM operators WHERE operator_id = ?", (op_id,)).fetchone()
-if current_sub and current_sub[0]:
-    print("Operator already bound to subject:", current_sub[0])
-    ac.close()
-else:
-    row = ac.execute(
-        "SELECT issuer, subject FROM managed_identity_sessions WHERE operator_id = ? ORDER BY issued_at DESC LIMIT 1",
-        (op_id,),
-    ).fetchone()
-    assert row, "No verified managed_identity_sessions row found yet"
-    issuer, sub = row
+ac.execute("BEGIN IMMEDIATE")
+issuer,key,epoch,sub,changed_at=ac.execute(
+    "SELECT issuer,email_key,access_epoch,subject,updated_at FROM operators WHERE operator_id=?",
+    (op_id,)).fetchone()
+if key != f"{issuer}:$NEW_EMAIL":
+    raise SystemExit("Assignment changed before claim completion.")
+if not sub:
+    verified=ac.execute(
+        "SELECT subject FROM managed_identity_sessions WHERE operator_id=? AND issuer=? "
+        "AND email_key=? AND purpose='operator' AND revoked_at IS NULL AND issued_at>=? "
+        "AND provider_valid_until>? AND revocation_valid_until>? ORDER BY issued_at DESC LIMIT 1",
+        (op_id,issuer,key,changed_at,now,now)).fetchone()
+    if not verified:
+        raise SystemExit("A fresh verified session for the new address is required.")
+    sub=verified[0]
+    if ac.execute(
+        "UPDATE operators SET subject=?, setup_state='active',revision=revision+1,updated_at=? "
+        "WHERE operator_id=? AND access_epoch=? AND setup_state='ready_for_claim'",
+        (sub,now,op_id,epoch)).rowcount!=1:
+        raise SystemExit("Claim is no longer pending.")
     ac.execute(
-        "UPDATE operators SET subject = ?, setup_state = 'active', revision = revision + 1, updated_at = ? WHERE operator_id = ?",
-        (sub, now, op_id),
-    )
-    ac.execute(
-        "UPDATE invitations SET state = 'claimed', claimed_issuer = ?, claimed_subject = ?, claimed_at = ?, revision = revision + 1 "
-        "WHERE operator_id = ? AND state IN ('pending_delivery', 'sent')",
-        (issuer, sub, now, op_id),
-    )
-    ac.commit(); ac.close()
-
-    oc = sqlite3.connect(f"/srv/epm/data/control/{op_id}/access.sqlite")
-    oc.execute("UPDATE access_meta SET subject = ?, effective_access = 'enabled', revision = revision + 1 WHERE id = 1", (sub,))
-    oc.commit(); oc.close()
-    print("Bound verified subject:", issuer, sub)
+        "UPDATE invitations SET state='claimed',claimed_issuer=?,claimed_subject=?,claimed_at=?,revision=revision+1 "
+        "WHERE operator_id=? AND state IN ('pending_delivery','sent')",
+        (issuer,sub,now,op_id))
+ac.commit()
+oc=sqlite3.connect(f"file:/srv/epm/data/control/{op_id}/access.sqlite?mode=rw",uri=True)
+with oc:
+    if oc.execute(
+        "UPDATE access_meta SET subject=?,effective_access='enabled',revision=revision+1 "
+        "WHERE id=1 AND operator_id=? AND email_key=? AND access_epoch=? AND (subject IS NULL OR subject=?)",
+        (sub,op_id,key,epoch,sub)).rowcount!=1:
+        raise SystemExit("Claim does not match the access store.")
+oc.close()
+ac.close()
 PY
 
 chown -R 65532:65532 "/srv/epm/data/host/h0312-identity" "/srv/epm/data/control/\$OPERATOR_ID"
 /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "\$OPERATOR_ID"
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
 systemctl restart epm-h03-identity.service
 sleep 20
 EOF

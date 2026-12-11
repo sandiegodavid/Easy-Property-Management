@@ -288,9 +288,13 @@ function AddRelatedRecordPicker({
         }
         case "tenants": {
           const res = readResult(
-            await api.GET("/api/operator/tenants", { signal, params: { query: { limit: 50 } } }),
+            await api.GET("/api/operator/tenants", {
+              signal,
+              params: { query: { limit: 50, cursor: pageParam } },
+            }),
           );
           return {
+            nextCursor: res.groups.tenants.nextCursor,
             items: (res.groups.tenants.items ?? []).map((item) => ({
               entityType: "party",
               entityId: item.target.entityId,

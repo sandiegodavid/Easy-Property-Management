@@ -12,7 +12,7 @@ Python and public assets, and verifies the resulting wheel in application/dist.
   --install-deps  Run npm ci before building (requires registry access/cache).
   --help         Show this help.
 
-Prerequisites: Python >=3.12 with the project backend dependencies, Node >=22.13,
+Prerequisites: Python >=3.14 with the project backend dependencies, Node >=22.13,
 npm, uv, and cached Python build dependencies (the packager uses uv --offline).
 Set EPM_PYTHON to an interpreter path to override environment discovery.
 This builds an artifact; it does not install it or modify a workspace/config.
@@ -46,7 +46,7 @@ EPM_PYTHON="$("$build_python" -c 'import sys; print(sys.executable)')"
 export EPM_PYTHON
 cd -- "$application_dir"
 
-"$EPM_PYTHON" -c 'import sys; sys.exit("Python >=3.12 is required.") if sys.version_info < (3, 12) else None'
+"$EPM_PYTHON" -c 'import sys; sys.exit("Python >=3.14 is required.") if sys.version_info < (3, 14) else None'
 node --input-type=module -e '
 const [major, minor] = process.versions.node.split(".").map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {

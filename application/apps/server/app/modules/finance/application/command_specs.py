@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app.platform.command_history import CommandSpec, EventRule, ReceiptAdapter
+from app.platform.command_history import CommandSpec, CommandVariant, EventRule, ReceiptAdapter
 
 
 def _biz(
@@ -74,6 +74,7 @@ _RENT_LEDGER_SPECS: dict[str, tuple[bool, tuple[EventRule, ...]]] = {
             _biz("rent_receipt_allocation", "created", min_count=1, max_count=None),
         ),
     ),
+    "deposit_settlement_ledger_change": (False, ()),
     "void_receipt": (False, (_biz("rent_receipt", "voided"),)),
     "return_nsf": (False, (_biz("rent_receipt", "returned_nsf"),)),
     "void_expectation": (False, (_biz("rent_expectation", "voided"),)),
@@ -240,6 +241,8 @@ _DEPOSIT_SPECS: dict[str, tuple[bool, tuple[EventRule, ...]]] = {
         ),
     ),
     "return_nsf_receipt": (False, (_biz("security_deposit_receipt", "returned_nsf"),)),
+    "advance_carryover_predecessor": (False, ()),
+    "void_deposit_transfer": (False, (_biz("security_deposit_transfer", "voided"),)),
     "carry_over_deposit": (False, (_biz("security_deposit_transfer", "created"),)),
     "sync_agreed_amount": (True, (_biz("security_deposit_account", "agreed_amount_synced"),)),
     "record_settlement_notice": (
@@ -268,6 +271,18 @@ def _build_specs() -> dict[str, CommandSpec]:
                 noop_policy="allowed" if noop_allowed else "never",
                 noop_events="unchanged_chain_snapshot" if noop_allowed else "none",
                 event_rules=_scope_rules(*rules),
+                variants=(
+                    CommandVariant(
+                        name="fully_unapplied_receipt",
+                        matcher=lambda ctx: (
+                            ctx.request["payload"].get("allow_unapplied_credit") is True
+                            and not ctx.request["payload"].get("allocations")
+                        ),
+                        event_rules=_scope_rules(_biz("rent_receipt", "recorded")),
+                    ),
+                )
+                if action == "record_receipt"
+                else (),
             )
     return specs
 

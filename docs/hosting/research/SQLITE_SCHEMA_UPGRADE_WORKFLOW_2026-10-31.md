@@ -7,7 +7,7 @@ Revised November 25, 2026. Design decisions accepted for future release qualific
 
 ## 1. When an upgrade path becomes necessary
 
-Historical context: the initial releases were developed against one latest schema per store. EPM is now brownfield; future releases must preserve supported stores and every accepted write through qualified forward migrations. The October C6 incident illustrates why schema identity matters. Two builds shipped different audit constraints under the same Alembic revision. A version comparison could not identify which schema a workspace actually contained. Current requirements are in the [project lifecycle policy](../../PROJECT_LIFECYCLE.md).
+During the current greenfield phase, EPM keeps one latest schema per store. Migration planning begins after AI triage is delivered and before pilot users are admitted. The October C6 incident illustrates why schema identity matters. Two builds shipped different audit constraints under the same Alembic revision. A version comparison could not identify which schema a workspace actually contained.
 
 ## 2. Existing implementation boundary
 

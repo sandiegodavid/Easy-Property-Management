@@ -196,7 +196,9 @@ def _section(tx, name, context):
     }
     if name == "money" and query.from_on is None:
         return _unavailable(base, "money_period_required")
-    if SECTION_SOURCES[name] in context.blocked_read_modules:
+    if SECTION_SOURCES[name] in context.blocked_read_modules or (
+        name == "coverage" and "finance" in context.blocked_read_modules
+    ):
         return _unavailable(base, "source_read_unavailable")
     try:
         return _read_section(tx, base, context)

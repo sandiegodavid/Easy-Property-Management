@@ -248,8 +248,9 @@ def _validate_data(connection, context: CommunicationContextOperations | None) -
             raise MigrationSchemaError("COM-001 follow-up task reference is invalid.") from error
         for row in link_rows:
             try:
-                validator = getattr(context, "validate_retained_link", context.validate_link)
-                current_zone = validator(connection, row["entity_type"], row["entity_id"])
+                current_zone = context.validate_retained_link(
+                    connection, row["entity_type"], row["entity_id"]
+                )
             except (KeyError, ValueError) as error:
                 raise MigrationSchemaError("COM-001 typed link target is invalid.") from error
             snapshot = row["property_timezone_snapshot"]
@@ -330,90 +331,18 @@ def _validate_receipt(connection, row, by_id) -> None:
         response = json.loads(row["response_json"])
         expected = row["expected_revision"]
         result_revision = row["result_revision"]
-        if (
-            type(expected) is not int
-            or expected < 0
-            or type(result_revision) is not int
-            or result_revision < 1
-        ):
-            raise ValueError("revision")
-        if request.keys() != {"action", "target", "value", "expectedRevision"}:
-            raise ValueError("request shape")
-        if (
-            request["action"] != row["action"]
-            or request["target"] != row["target_communication_id"]
-            or request["expectedRevision"] != expected
-        ):
-            raise ValueError("request metadata")
+        _validate_request_identity(row, request, expected, result_revision)
         value = request["value"]
         action = row["action"]
-        if action == "corrected":
-            if (
-                not isinstance(value, list)
-                or len(value) != 2
-                or not isinstance(value[1], str)
-                or not 1 <= len(value[1].strip()) <= 1000
-                or value[1] != value[1].strip()
-            ):
-                raise ValueError("correction")
-            payload = _request_payload(value[0], patch=False)
-            command = (payload, value[1])
-        elif action == "created":
-            command = _request_payload(value, patch=False)
-        elif action == "patched":
-            command = _request_payload(value, patch=True)
-        elif action == "recorded":
-            command = FollowUpInput(**value) if value is not None else None
-        elif action == "discarded" and value is None:
-            command = None
-        else:
-            raise ValueError("action")
-        if action in {"created", "corrected"}:
-            payload = command[0] if action == "corrected" else command
-            if payload.occurred_at_utc is None:
-                occurrence = (
-                    by_id[row["target_communication_id"]]["occurred_at_utc"]
-                    if action == "corrected"
-                    else response["createdAt"]
-                )
-                if response["occurredAtUtc"] != occurrence:
-                    raise ValueError("server occurrence time")
+        command = _receipt_command(action, value)
+        _validate_occurrence(row, command, action, by_id, response)
         if (
             _request(action, request["target"], command, expected) != row["request_json"]
             or hashlib.sha256(row["request_json"].encode()).hexdigest()
             != row["request_fingerprint"]
         ):
             raise ValueError("fingerprint")
-        if _canonical(response) != row["response_json"]:
-            raise ValueError("response canonicalization")
-        core_keys = Communication(**dict(by_id[row["result_communication_id"]])).to_dict().keys()
-        if response.keys() != set(core_keys) | {
-            "participants",
-            "links",
-            "followUpTasks",
-            "operationId",
-            "outcome",
-        }:
-            raise ValueError("response shape")
-        if type(response["revision"]) is not int or not response["participants"]:
-            raise ValueError("response revision or participants")
-        _validate_payload_result(command, action, response, row["follow_up_task_id"])
-        if (
-            response["operationId"] != row["id"]
-            or response["id"] != row["result_communication_id"]
-            or response["revision"] != result_revision
-            or response["outcome"] != row["outcome"]
-        ):
-            raise ValueError("response identity")
-        if row["outcome"] not in {"applied", "no_op"}:
-            raise ValueError("outcome")
-        if action == "created" and expected != 0 or action != "created" and expected < 1:
-            raise ValueError("expected revision")
-        predicted = (
-            1 if action in {"created", "corrected"} else expected + (row["outcome"] == "applied")
-        )
-        if predicted != result_revision or result_revision > by_id[response["id"]]["revision"]:
-            raise ValueError("result revision")
+        core_keys = _validate_response(row, response, by_id, command)
         events = list(
             connection.execute(
                 text(
@@ -423,117 +352,11 @@ def _validate_receipt(connection, row, by_id) -> None:
             ).mappings()
         )
         if row["outcome"] == "no_op":
-            if action != "patched" or events or row["follow_up_task_id"] is not None:
-                raise ValueError("no-op audit")
-            prior = (
-                connection.execute(
-                    text(
-                        "SELECT response_json FROM communication_operations WHERE result_communication_id = :id AND result_revision = :revision AND outcome = 'applied'"
-                    ),
-                    {"id": response["id"], "revision": expected},
-                )
-                .scalars()
-                .all()
-            )
-            if len(prior) != 1:
-                raise ValueError("no-op history")
-            original = json.loads(prior[0])
-            if (
-                any(response[key] != original[key] for key in core_keys)
-                or response["status"] != "draft"
-            ):
-                raise ValueError("no-op snapshot")
-            for collection in ("participants", "links"):
-
-                def clean(items):
-                    return [
-                        {key: value for key, value in item.items() if key != "context"}
-                        for item in items
-                    ]
-
-                if clean(response[collection]) != clean(original[collection]):
-                    raise ValueError("no-op children")
-            if response["followUpTasks"]:
-                raise ValueError("draft follow-up")
+            _validate_unchanged_receipt(connection, row, events, response, core_keys)
             return
-        result_action = {
-            "created": "created",
-            "corrected": "created",
-            "recorded": "recorded",
-            "patched": "updated",
-            "discarded": "discarded",
-        }[action]
-        matching = [
-            event
-            for event in events
-            if event["entity_type"] == "communication"
-            and event["entity_id"] == response["id"]
-            and event["action"] == result_action
-        ]
-        if len(matching) != 1:
-            raise ValueError("result audit")
-        after = json.loads(matching[0]["after_snapshot"])
-        keys = Communication(**dict(by_id[response["id"]])).to_dict().keys()
-        if after != {key: response[key] for key in keys}:
-            raise ValueError("result snapshot")
-        if (
-            action in {"patched", "recorded", "discarded"}
-            and json.loads(matching[0]["before_snapshot"])["revision"] != expected
-        ):
-            raise ValueError("before revision")
-        if action == "corrected":
-            source_events = [
-                event
-                for event in events
-                if event["entity_type"] == "communication"
-                and event["entity_id"] == row["target_communication_id"]
-                and event["action"] == "superseded"
-            ]
-            if (
-                len(source_events) != 1
-                or json.loads(source_events[0]["before_snapshot"])["revision"] != expected
-                or json.loads(source_events[0]["after_snapshot"])["revision"] != expected + 1
-            ):
-                raise ValueError("correction revision")
-        for kind, collection in (
-            ("communication_participant", "participants"),
-            ("communication_link", "links"),
-        ):
-            for child in response[collection]:
-                _uuid(child["id"], collection)
-                if child["communicationId"] != response["id"]:
-                    raise ValueError("child parent")
-                child_events = list(
-                    connection.execute(
-                        text(
-                            "SELECT after_snapshot FROM audit_events WHERE entity_type = :kind AND entity_id = :id AND action IN ('created','updated')"
-                        ),
-                        {"kind": kind, "id": child["id"]},
-                    ).mappings()
-                )
-                snapshot = {key: value for key, value in child.items() if key != "context"}
-                if not any(
-                    json.loads(event["after_snapshot"]) == snapshot for event in child_events
-                ):
-                    raise ValueError("child snapshot")
-        task_id = row["follow_up_task_id"]
-        if task_id is not None and task_id not in {
-            task["id"] for task in response["followUpTasks"]
-        }:
-            raise ValueError("follow-up receipt")
-        for task in response["followUpTasks"]:
-            task_events = connection.execute(
-                text(
-                    "SELECT after_snapshot FROM audit_events WHERE entity_type = 'task' AND entity_id = :id"
-                ),
-                {"id": task["id"]},
-            ).scalars()
-            if not any(
-                all(json.loads(snapshot).get(key) == value for key, value in task.items())
-                for snapshot in task_events
-                if snapshot
-            ):
-                raise ValueError("follow-up snapshot")
+        _validate_receipt_audits(row, response, by_id, events)
+        _validate_child_events(response, connection)
+        _validate_receipt_tasks(row, response, connection)
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise MigrationSchemaError("COM-001 immutable command receipt is invalid.") from error
 
@@ -814,3 +637,213 @@ def _validate_operation_coverage(by_id, operations) -> None:
     }
     if set(by_id) - results:
         raise MigrationSchemaError("COM-001 communication operation history is incomplete.")
+
+
+def _receipt_command(action, value):
+    if action == "corrected":
+        if (
+            not isinstance(value, list)
+            or len(value) != 2
+            or not isinstance(value[1], str)
+            or not 1 <= len(value[1].strip()) <= 1000
+            or value[1] != value[1].strip()
+        ):
+            raise ValueError("correction")
+        payload = _request_payload(value[0], patch=False)
+        command = (payload, value[1])
+    elif action == "created":
+        command = _request_payload(value, patch=False)
+    elif action == "patched":
+        command = _request_payload(value, patch=True)
+    elif action == "recorded":
+        command = FollowUpInput(**value) if value is not None else None
+    elif action == "discarded" and value is None:
+        command = None
+    else:
+        raise ValueError("action")
+    return command
+
+
+def _validate_unchanged_receipt(connection, row, events, response, core_keys):
+    expected = row["expected_revision"]
+    if row["action"] != "patched" or events or row["follow_up_task_id"] is not None:
+        raise ValueError("no-op audit")
+    prior = (
+        connection.execute(
+            text(
+                "SELECT response_json FROM communication_operations WHERE result_communication_id = :id AND result_revision = :revision AND outcome = 'applied'"
+            ),
+            {"id": response["id"], "revision": expected},
+        )
+        .scalars()
+        .all()
+    )
+    if len(prior) != 1:
+        raise ValueError("no-op history")
+    original = json.loads(prior[0])
+    if any(response[key] != original[key] for key in core_keys) or response["status"] != "draft":
+        raise ValueError("no-op snapshot")
+    for collection in ("participants", "links"):
+
+        def clean(items):
+            return [
+                {key: value for key, value in item.items() if key != "context"} for item in items
+            ]
+
+        if clean(response[collection]) != clean(original[collection]):
+            raise ValueError("no-op children")
+    if response["followUpTasks"]:
+        raise ValueError("draft follow-up")
+
+
+def _validate_child_events(response, connection):
+    for kind, collection in (
+        ("communication_participant", "participants"),
+        ("communication_link", "links"),
+    ):
+        for child in response[collection]:
+            _uuid(child["id"], collection)
+            if child["communicationId"] != response["id"]:
+                raise ValueError("child parent")
+            child_events = list(
+                connection.execute(
+                    text(
+                        "SELECT after_snapshot FROM audit_events WHERE entity_type = :kind AND entity_id = :id AND action IN ('created','updated')"
+                    ),
+                    {"kind": kind, "id": child["id"]},
+                ).mappings()
+            )
+            snapshot = {key: value for key, value in child.items() if key != "context"}
+            if not any(json.loads(event["after_snapshot"]) == snapshot for event in child_events):
+                raise ValueError("child snapshot")
+
+
+def _validate_request_identity(row, request, expected, result_revision):
+    if (
+        type(expected) is not int
+        or expected < 0
+        or type(result_revision) is not int
+        or result_revision < 1
+    ):
+        raise ValueError("revision")
+    if request.keys() != {"action", "target", "value", "expectedRevision"}:
+        raise ValueError("request shape")
+    if (
+        request["action"] != row["action"]
+        or request["target"] != row["target_communication_id"]
+        or request["expectedRevision"] != expected
+    ):
+        raise ValueError("request metadata")
+
+
+def _validate_occurrence(row, command, action, by_id, response):
+    if action in {"created", "corrected"}:
+        payload = command[0] if action == "corrected" else command
+        if payload.occurred_at_utc is None:
+            occurrence = (
+                by_id[row["target_communication_id"]]["occurred_at_utc"]
+                if action == "corrected"
+                else response["createdAt"]
+            )
+            if response["occurredAtUtc"] != occurrence:
+                raise ValueError("server occurrence time")
+
+
+def _validate_response(row, response, by_id, command):
+    action = row["action"]
+    expected = row["expected_revision"]
+    result_revision = row["result_revision"]
+    if _canonical(response) != row["response_json"]:
+        raise ValueError("response canonicalization")
+    core_keys = Communication(**dict(by_id[row["result_communication_id"]])).to_dict().keys()
+    if response.keys() != set(core_keys) | {
+        "participants",
+        "links",
+        "followUpTasks",
+        "operationId",
+        "outcome",
+    }:
+        raise ValueError("response shape")
+    if type(response["revision"]) is not int or not response["participants"]:
+        raise ValueError("response revision or participants")
+    _validate_payload_result(command, action, response, row["follow_up_task_id"])
+    if (
+        response["operationId"] != row["id"]
+        or response["id"] != row["result_communication_id"]
+        or response["revision"] != result_revision
+        or response["outcome"] != row["outcome"]
+    ):
+        raise ValueError("response identity")
+    if row["outcome"] not in {"applied", "no_op"}:
+        raise ValueError("outcome")
+    if action == "created" and expected != 0 or action != "created" and expected < 1:
+        raise ValueError("expected revision")
+    predicted = (
+        1 if action in {"created", "corrected"} else expected + (row["outcome"] == "applied")
+    )
+    if predicted != result_revision or result_revision > by_id[response["id"]]["revision"]:
+        raise ValueError("result revision")
+    return core_keys
+
+
+def _validate_receipt_audits(row, response, by_id, events):
+    action = row["action"]
+    expected = row["expected_revision"]
+    result_action = {
+        "created": "created",
+        "corrected": "created",
+        "recorded": "recorded",
+        "patched": "updated",
+        "discarded": "discarded",
+    }[action]
+    matching = [
+        event
+        for event in events
+        if event["entity_type"] == "communication"
+        and event["entity_id"] == response["id"]
+        and event["action"] == result_action
+    ]
+    if len(matching) != 1:
+        raise ValueError("result audit")
+    after = json.loads(matching[0]["after_snapshot"])
+    keys = Communication(**dict(by_id[response["id"]])).to_dict().keys()
+    if after != {key: response[key] for key in keys}:
+        raise ValueError("result snapshot")
+    if (
+        action in {"patched", "recorded", "discarded"}
+        and json.loads(matching[0]["before_snapshot"])["revision"] != expected
+    ):
+        raise ValueError("before revision")
+    if action == "corrected":
+        source_events = [
+            event
+            for event in events
+            if event["entity_type"] == "communication"
+            and event["entity_id"] == row["target_communication_id"]
+            and event["action"] == "superseded"
+        ]
+        if (
+            len(source_events) != 1
+            or json.loads(source_events[0]["before_snapshot"])["revision"] != expected
+            or json.loads(source_events[0]["after_snapshot"])["revision"] != expected + 1
+        ):
+            raise ValueError("correction revision")
+
+
+def _validate_receipt_tasks(row, response, connection):
+    task_id = row["follow_up_task_id"]
+    if task_id is not None and task_id not in {task["id"] for task in response["followUpTasks"]}:
+        raise ValueError("follow-up receipt")
+    for task in response["followUpTasks"]:
+        task_events = connection.execute(
+            text(
+                "SELECT after_snapshot FROM audit_events WHERE entity_type = 'task' AND entity_id = :id"
+            ),
+            {"id": task["id"]},
+        ).scalars()
+        if not any(
+            all(json.loads(snapshot).get(key) == value for key, value in task.items())
+            for snapshot in task_events
+            if snapshot
+        ):
+            raise ValueError("follow-up snapshot")

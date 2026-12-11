@@ -1014,3 +1014,20 @@ class BackupServiceTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(BackupError, "atomic archive publication"):
                 self.backups.configure_destination(self.root / "unsupported-destination")
+
+
+def test_payload_extract_enforces_cumulative_size(tmp_path, monkeypatch):
+    import zipfile
+    import pytest
+    from app.modules.workspace.infrastructure import encrypted_archive as archive
+
+    package = tmp_path / "payload.zip"
+    with zipfile.ZipFile(package, "w") as target:
+        target.writestr("workspace/first", b"1234")
+        target.writestr("workspace/second", b"5678")
+    contents = archive.ArchiveContents(
+        {}, {"files": [{"path": "workspace/first"}, {"path": "workspace/second"}]}, 2, 8
+    )
+    monkeypatch.setattr(archive, "MAX_UNCOMPRESSED_BYTES", 7)
+    with pytest.raises(archive.ArchiveError, match="size limit"):
+        archive.extract_payload_zip(package, tmp_path / "extracted", contents)

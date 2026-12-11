@@ -188,6 +188,10 @@ class _Tx:
     def record_change(self, **change):
         self.owner.recorder.record_change(self.connection.connection.driver_connection, **change)
 
+    def lease_report_status(self, lease_id):
+        lease = self.owner.leases.lease_status(self.connection, lease_id)
+        return lease["status"] if lease else None
+
     def lease_context(self, lease_id):
         space_id = self.owner.leases.lease_space_id(self.connection, lease_id)
         return (

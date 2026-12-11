@@ -156,6 +156,19 @@ def _variants_for(
     pairs: tuple[tuple[str, str], ...],
     optional: tuple[tuple[str, str], ...],
 ) -> tuple[CommandVariant, ...]:
+    if action == "accept_termination_proposal":
+        return (
+            CommandVariant(
+                name="replace_agreement",
+                matcher=lambda ctx: ctx.response["id"] in ctx.extra.get("accepted_cases", set()),
+                event_rules=(
+                    *_rules(pairs),
+                    EventRule(
+                        "lease_termination_proposal", "countered", role="business", owned=False
+                    ),
+                ),
+            ),
+        )
     if action == "void":
         return (
             CommandVariant(

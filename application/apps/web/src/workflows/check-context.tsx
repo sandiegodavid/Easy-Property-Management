@@ -123,6 +123,8 @@ export function prepaidCheckNextStep(check: Record<string, unknown>) {
       );
     case "payer_inactive":
       return "The payer is no longer an active lease participant. Review the lease before depositing this check.";
+    case "rent_amount_changed":
+      return "Rent credits or charges changed the amount due. Review the rent record before depositing this check.";
     case "rent_unavailable":
       return "This rent period is no longer eligible for a prepaid check. Review the rent record.";
     default:

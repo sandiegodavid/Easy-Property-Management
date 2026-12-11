@@ -49,8 +49,12 @@ def next_transition(due, zone, all_day, follow_up, reminder, captured):
         candidates.append(datetime.combine(tomorrow, time.min, timezone).astimezone(UTC))
         boundary = datetime.fromisoformat(deadline_boundary(due, zone, all_day))
         if not all_day:
-            boundary += timedelta(microseconds=1)
-        if boundary > now:
+            boundary = (
+                boundary + timedelta(microseconds=1)
+                if boundary < datetime.max.replace(tzinfo=UTC)
+                else None
+            )
+        if boundary is not None and boundary > now:
             candidates.append(boundary)
     for value in (follow_up, reminder):
         if value is not None and datetime.fromisoformat(value) > now:

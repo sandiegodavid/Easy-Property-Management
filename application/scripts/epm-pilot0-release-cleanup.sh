@@ -191,8 +191,6 @@ DEFAULT_PROJECT="project-47b72bb7-ba90-42c9-910"
 DEFAULT_ZONE="us-west1-b"
 DEFAULT_INSTANCE="epm-h02-host"
 
-LOCAL_BUILD_DIR="/private/tmp/epm-build"
-LOCAL_CONTEXTS_ARCHIVE="/private/tmp/epm-contexts.tar.gz"
 
 HOST_SERVICES=(
   epm-h03-identity.service
@@ -412,7 +410,7 @@ action_cleanup() {
       ;;
   esac
 
-  stage "Prune Docker build cache, /tmp staging & unreferenced /opt/epm dirs"
+  stage "Prune Docker build cache & unreferenced /opt/epm dirs"
   say "1. Docker Build Cache:"
   note "  dangling — removes only unused/dangling build cache (fast next build)"
   note "  all      — reclaims the full unused build cache (next build takes ~1-2 min longer)"
@@ -441,22 +439,7 @@ action_cleanup() {
   esac
 
   printf '\n'
-  say "2. Temporary build staging (/tmp/epm-contexts.tar.gz, /tmp/build, /tmp/epm-*):"
-  if confirm "Remove temporary EPM build staging files in /tmp on $EPM_INSTANCE?"; then
-    run_cleanup_helper remove-tmp
-  else
-    SKIPPED+=("Remote /tmp staging cleanup")
-  fi
-
-  if [[ "$(uname -s)" == Darwin ]] && [[ -e "$LOCAL_BUILD_DIR" || -e "$LOCAL_CONTEXTS_ARCHIVE" ]]; then
-    if confirm "Also remove local macOS staging ($LOCAL_BUILD_DIR, $LOCAL_CONTEXTS_ARCHIVE; keeps /private/tmp/epm-agent-bundle)?"; then
-      rm -rf "$LOCAL_BUILD_DIR" "$LOCAL_CONTEXTS_ARCHIVE"
-      say "Removed local macOS build staging."
-    fi
-  fi
-
-  printf '\n'
-  say "3. Unreferenced /opt/epm qualification & legacy agent directories:"
+  say "2. Unreferenced /opt/epm qualification & legacy agent directories:"
   note "Core runtime dirs (python, agent-bundle, demo, h0312, pilot0, host-agent, tools)"
   note "and anything referenced by systemd, /etc/epm, symlinks, or running processes are protected."
   local opt_choice=""
@@ -515,7 +498,7 @@ Usage: bash application/scripts/epm-pilot0-release-cleanup.sh [cleanup|inspect]
 
 Interactive Pilot 0 hosting release cleanup wizard to reclaim disk space on epm-h02-host:
   cleanup   Inspect and interactively remove stopped containers, unused Docker images,
-            Docker build cache, /tmp staging, and unreferenced /opt/epm directories
+            Docker build cache, and unreferenced /opt/epm directories
   inspect   Read-only disk usage and KEEP vs. REMOVABLE release inventory
 
 Always protects running containers, active Admin MANIFEST image, latest/referenced

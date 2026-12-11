@@ -145,6 +145,8 @@ def test_waiting_cannot_hide_overdue_task_or_due_reminder(database):
         [
             reminder(1001, 2, NOW),
             reminder(1002, 2, NOW - timedelta(hours=1), "acknowledged"),
+            reminder(1004, 2, NOW - timedelta(hours=2), "acknowledged"),
+            reminder(1005, 2, NOW - timedelta(hours=3), "acknowledged"),
             reminder(1003, 3, NOW, "dismissed"),
         ],
     )
@@ -153,10 +155,20 @@ def test_waiting_cannot_hide_overdue_task_or_due_reminder(database):
         waiting = reader.attention(connection, window("waiting"))
     assert action.matching_total == 2
     assert action.candidates[0].key.source_id == identity(1)
-    assert action.candidates[1].child_count == 2
-    assert len(action.candidates[1].children) == 2
+    assert action.candidates[1].child_count == 1
+    assert len(action.candidates[1].children) == 1
     assert waiting.matching_total == 1
     assert waiting.candidates[0].key.source_id == identity(3)
+
+
+def test_maximum_timed_deadline(database):
+    engine, reader = database
+    insert(
+        engine,
+        [task(1, due_at_utc=datetime.max.replace(tzinfo=UTC).isoformat(), due_timezone="UTC")],
+    )
+    with engine.begin() as connection:
+        assert reader.attention(connection, window()).matching_total == 0
 
 
 def test_all_day_deadlines_and_selected_horizon_use_task_local_dates(database):

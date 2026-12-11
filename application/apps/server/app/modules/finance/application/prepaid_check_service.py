@@ -43,6 +43,7 @@ _REMINDER_TITLES = {
     "rent_paid": "Review prepaid check · rent already paid",
     "rent_partially_paid": "Review prepaid check · rent partly paid",
     "payer_inactive": "Review prepaid check · payer no longer eligible",
+    "rent_amount_changed": "Review prepaid check · rent amount changed",
     "rent_unavailable": "Review prepaid check · rent period unavailable",
 }
 
@@ -329,6 +330,8 @@ class PrepaidCheckService:
                 else None
             )
             allocated = tx.allocated_amount(item.expectation_id)
+            if existing_receipt is None:
+                self._require_matching_balance(tx, expectation, self._today(zone, instant))
             if existing_receipt is None and allocated:
                 raise self._conflict("Prepaid-check expectation is no longer open.")
             if existing_receipt is not None and allocated != item.amount_minor:
@@ -472,7 +475,13 @@ class PrepaidCheckService:
         )
 
     def void(
-        self, check_id: str, command: PrepaidCheckTransitionCommand, *, expected_revision: int
+        self,
+        check_id: str,
+        command: PrepaidCheckTransitionCommand,
+        *,
+        expected_revision: int,
+        on_void=None,
+        command_context: dict[str, object] | None = None,
     ) -> dict[str, object]:
         if command.reason is None:
             raise FinanceError("A void reason is required.")
@@ -519,6 +528,8 @@ class PrepaidCheckService:
                 reason="prepaid_check_voided",
                 correlation_id=correlation,
             )
+            if on_void is not None:
+                on_void(tx, context)
             return self._view(tx, updated, instant)
 
         return self._command_write(
@@ -528,7 +539,7 @@ class PrepaidCheckService:
             command=command,
             expected_revision=expected_revision,
             instant=instant,
-            extra={},
+            extra=command_context or {},
         )
 
     def replace(
@@ -736,7 +747,16 @@ class PrepaidCheckService:
                 "A prepaid check requires a fully open expectation.",
                 "prepaid_check_expectation_not_open",
             )
+        self._require_matching_balance(tx, expectation, self._today(zone, instant))
         return expectation, zone
+
+    def _require_matching_balance(self, tx, expectation, today):
+        credit, charge = tx.active_adjustment_totals(expectation.id, through_on=today.isoformat())
+        if credit != charge:
+            raise self._conflict(
+                "The prepaid check must match the full rent amount after credits and charges.",
+                "prepaid_check_ineligible_expectation",
+            )
 
     @staticmethod
     def _conflict(
@@ -865,8 +885,16 @@ class PrepaidCheckService:
                 action["nextDepositAction"] = "rent_unavailable"
                 continue
             allocations = active_allocations[item.expectation_id]
-            rent_paid = (
-                sum(row["amountMinor"] for row in allocations) == expectation.expected_amount_minor
+            local_date = instant.astimezone(ZoneInfo(context.time_zone)).date().isoformat()
+            net_adjustment = sum(
+                adjustment.amount_minor
+                if adjustment.adjustment_kind == "charge"
+                else -adjustment.amount_minor
+                for adjustment in projection[expectation.id]["adjustments"]
+                if not adjustment.voided_at and adjustment.effective_on <= local_date
+            )
+            rent_paid = sum(row["amountMinor"] for row in allocations) >= max(
+                0, expectation.expected_amount_minor + net_adjustment
             )
             action["rentPaid"] = rent_paid
             matching_receipt = None
@@ -893,7 +921,6 @@ class PrepaidCheckService:
                         }
             if matching_receipt:
                 action["linkableReceipt"] = _receipt_summary(matching_receipt)
-            local_date = instant.astimezone(ZoneInfo(context.time_zone)).date().isoformat()
             payer_active = any(
                 starts_on <= local_date and (ends_on is None or local_date < ends_on)
                 for starts_on, ends_on in periods.get((item.lease_id, item.payer_party_id), [])
@@ -902,6 +929,8 @@ class PrepaidCheckService:
                 action["nextDepositAction"] = "receipt_mismatch"
             elif allocations and not matching_receipt:
                 action["nextDepositAction"] = "rent_paid" if rent_paid else "rent_partially_paid"
+            elif net_adjustment and not matching_receipt:
+                action["nextDepositAction"] = "rent_amount_changed"
             elif not payer_active:
                 action["nextDepositAction"] = "payer_inactive"
             elif item.check_dated_on > local_date:

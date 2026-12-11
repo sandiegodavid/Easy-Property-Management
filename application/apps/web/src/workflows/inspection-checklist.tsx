@@ -35,10 +35,12 @@ export function InspectionChecklist({
   const protectedIds = new Set(
     report.areas
       .flatMap((area) => area.observations)
-      .filter((item) =>
-        item.files.some((file) =>
-          file.links.some((link) => link.entityId === item.id && !link.archivedAt),
-        ),
+      .filter(
+        (item) =>
+          item.hasRetainedEvidence ||
+          item.files.some((file) =>
+            file.links.some((link) => link.entityId === item.id && !link.archivedAt),
+          ),
       )
       .map((item) => item.id),
   );
@@ -47,8 +49,8 @@ export function InspectionChecklist({
   return (
     <section aria-label="Inspection checklist" className="tidy-form-sections">
       <p>
-        Rename, reorder, or add rooms and items. Existing observations keep their attachments.
-        Archive active evidence on the report before removing its observation.
+        Rename, reorder, or add rooms and items. Existing observations keep their attachments. Items
+        with active or archived evidence can be edited but cannot be removed.
       </p>
       {areas.map((area, index) => {
         const observations = rows(area.observations);

@@ -401,11 +401,12 @@ def test_revoked_central_cookie_cannot_inspect_claim_receipts(central, central_s
         )
 
 
-def test_attempt_capacity_rejects_before_adding_a_row(central, central_start):
+def test_attempt_capacity_evicts_unverified_google_attempts(central, central_start):
     service, tick, _ = central
-    for _ in range(32):
-        central_start(service, tick)
-    with pytest.raises(ProviderDenied):
-        central_start(service, tick)
+    attempts = [central_start(service, tick)[0] for _ in range(32)]
+    replacement, _ = central_start(service, tick)
     with service.engine.connect() as connection:
-        assert connection.scalar(text("SELECT count(*) FROM main.login_attempts")) == 32
+        retained = set(connection.scalars(text("SELECT attempt_id FROM main.login_attempts")))
+    assert len(retained) == 32
+    assert min(attempts) not in retained
+    assert replacement in retained

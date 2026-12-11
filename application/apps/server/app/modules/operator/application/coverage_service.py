@@ -94,6 +94,11 @@ class OperatorCoverageService:
                 if previous["request_fingerprint"] != digest:
                     raise OperatorConflict("Review key was used with different content.")
                 return json.loads(previous["result_json"])
+            if (
+                command.area in {"rent", "deposit"}
+                and "finance" in self.runtime().blocked_read_modules
+            ):
+                raise OperatorUnavailable("Financial evidence is unavailable.")
             facts = tx.coverage_facts(subject, command.area, as_of=instant)
             if facts is None:
                 raise OperatorNotFound("Coverage subject was not found.")

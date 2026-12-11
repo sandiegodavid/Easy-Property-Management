@@ -223,7 +223,7 @@ def test_build_remote_images_uses_offline_amd64_flags_and_records_digests(tmp_pa
         f'  printf "EPM_IMG_OPERATOR=%s\\n" {shlex.quote(SAMPLE_OP_ID)}\n'
         f'  printf "EPM_IMG_ADMIN=%s\\n" {shlex.quote(SAMPLE_ADMIN_ID)}\n'
         "}\n"
-        "build_remote_images"
+        "REMOTE_STAGE=/tmp/epm-rollout.abcdefghij\nbuild_remote_images"
     )
     assert res.returncode == 0, res.stderr
     assert "--platform linux/amd64 --network=none --provenance=false" in res.stdout
@@ -241,7 +241,7 @@ def test_build_remote_images_fails_if_digests_missing(tmp_path: Path) -> None:
         "EPM_INSTANCE=epm-h02-host\n"
         "EPM_RELEASE_TAG=pilot0-20261126-ui\n"
         'vm_ssh() { echo "no ids printed"; }\n'
-        "build_remote_images"
+        "REMOTE_STAGE=/tmp/epm-rollout.abcdefghij\nbuild_remote_images"
     )
     assert res.returncode != 0
     assert "Failed to capture Operator image ID" in res.stderr
@@ -261,30 +261,11 @@ def test_recreate_operator_containers_never_passes_health_cmd() -> None:
     assert "http://127.0.0.1:8081/health/ready" in res.stdout
 
 
-def test_reinit_operator_workspace_preserves_workspace_id_and_rejects_bad_mode() -> None:
-    bad = run_shell(f"reinit_operator_workspace op-1 demo-a invalid {shlex.quote(SAMPLE_OP_ID)}")
-    assert bad.returncode != 0
-    assert "Invalid reinit mode" in bad.stderr
-
-    ok = run_shell(
-        'vm_python() { printf "ARGS:%s\\n" "$*"; cat; }\n'
-        f"reinit_operator_workspace op-1 demo-a demo {shlex.quote(SAMPLE_OP_ID)}"
-    )
-    assert ok.returncode == 0, ok.stderr
-    assert f"ARGS:op-1 demo-a demo {SAMPLE_OP_ID}" in ok.stdout
-    assert "workspace_metadata SET workspace_id = ?" in ok.stdout
-    assert 'new_ws_json["workspaceId"] = original_ws_id' in ok.stdout
-
-
-def test_capture_operator_recovery_point_restores_ownership_in_finally() -> None:
-    res = run_shell(
-        'vm_python() { printf "ARGS:%s\\n" "$*"; cat; }\n'
-        f"capture_operator_recovery_point op-1 demo-a {shlex.quote(SAMPLE_OP_ID)}"
-    )
-    assert res.returncode == 0, res.stderr
-    assert "finally:" in res.stdout
-    assert '"65532:65532"' in res.stdout
-    assert "WorkspaceBackupScheduler" in res.stdout
+def test_rollout_never_resets_and_requires_verified_capture_before_removal():
+    script = (Path(__file__).parents[1] / "epm-pilot0-rollout.sh").read_text()
+    assert "reinit_operator_workspace" not in script
+    assert script.index("operator_backup_runner.py") < script.index('"docker", "rm"')
+    assert script.index("--verify-admin") < script.index('"systemctl", "restart"')
 
 
 def test_smoke_gate_requires_storage_state_for_https_and_halts_on_failure(tmp_path: Path) -> None:
@@ -420,7 +401,7 @@ def test_cleanup_build_artifacts_respects_confirmations_and_keeps_bundle_cache(
         "cleanup_build_artifacts"
     )
     assert res.returncode == 0, res.stderr
-    assert "SSH:--command=sudo rm -rf /tmp/epm-contexts.tar.gz /tmp/build /tmp/epm-*" in res.stdout
+    assert "SSH:" not in res.stdout
     assert not build_dir.exists()
     assert not archive.exists()
     assert bundle.exists()

@@ -472,68 +472,24 @@ stage_launch_and_initial_backup() {
   say "Launching epm-op-$WORKSPACE_SLUG, restarting epm-h03-identity.service, and capturing initial R2 + Cloud KMS recovery point."
 
   if ! confirm "Launch container and capture initial verified backup now?"; then
-    SKIPPED+=("Step 3a launch & initial verified backup (skipped by operator)")
-    return
+    die "Launch and verified backup are required before invitation."
   fi
 
   vm_ssh "sudo bash -s" <<EOF
 set -euo pipefail
 OPERATOR_ID='$OPERATOR_ID'
 WORKSPACE_SLUG='$WORKSPACE_SLUG'
-HOST_UID='$HOST_UID'
-OPERATOR_IMAGE='$OPERATOR_IMAGE'
-
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
+if docker inspect "epm-op-\$WORKSPACE_SLUG" >/dev/null 2>&1; then
+  /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --slug "\$WORKSPACE_SLUG" --force
+fi
 /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "\$OPERATOR_ID"
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
 systemctl restart epm-h03-identity.service
 sleep 20
 systemctl is-active epm-backup-proxy.service epm-h03-identity.service epm-gateway.service epm-tunnel.service epm-host-guardian.service
 
-docker stop "epm-op-\$WORKSPACE_SLUG"
-chown -R "\$HOST_UID:\$HOST_UID" \
-  "/srv/epm/data/workspace/\$OPERATOR_ID" \
-  "/srv/epm/data/control/\$OPERATOR_ID" \
-  "/srv/epm/data/scratch/\$OPERATOR_ID" \
-  "/etc/epm/pilot0-operators/\$OPERATOR_ID"
-
-docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --user "\$HOST_UID:\$HOST_UID" --tmpfs /tmp:rw,nosuid,nodev,noexec,size=32m \
-  --mount "type=bind,source=/etc/epm/pilot0-operators/\$OPERATOR_ID,target=/control,readonly" \
-  --mount "type=bind,source=/srv/epm/data/workspace/\$OPERATOR_ID,target=/data/workspace" \
-  --mount "type=bind,source=/srv/epm/data/control/\$OPERATOR_ID,target=/data/control" \
-  --mount "type=bind,source=/srv/epm/data/scratch/\$OPERATOR_ID,target=/data/scratch" \
-  --mount type=bind,source=/run/epm-backup-proxy,target=/run/epm-backup-proxy \
-  --pull never --entrypoint /opt/epm/venv/bin/python "\$OPERATOR_IMAGE" -B -c '
-import time
-from pathlib import Path
-from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
-from app.modules.hosted_access.infrastructure.operator_entry import OperatorDeployment
-from app.modules.hosted_access.infrastructure.shared_identity_entry import read_private
-from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
-from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
-from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
-from app.platform.sqlite_engine import create_sqlite_engine
-
-cfg = OperatorDeployment.model_validate_json(read_private(Path("/control/deployment.json")))
-b = cfg.binding; clock = lambda: time.time_ns() // 1_000_000
-svc = HostedWorkspaceRecoveryService(
-    recovery_engine=create_sqlite_engine(cfg.recovery_database),
-    access_engine=create_sqlite_engine(cfg.access_database),
-    backup_engine=ChunkedAeadBackupEngine(UnixBackupProxyClient(cfg.backup_proxy_socket, expected_proxy_uid=cfg.backup_proxy_uid)),
-    operator_id=b.scope.operator_id, workspace_id=b.scope.workspace_id, deployment_id=b.deployment_id,
-    workspace_root=Path("/data/workspace"), scratch_root=cfg.scratch_directory, release_ref=cfg.release_ref,
-    business_schema_revision=cfg.business_schema_revision, access_schema_revision=cfg.access_schema_revision, clock=clock,
-)
-sched = WorkspaceBackupScheduler(svc, deployment_id=b.deployment_id, operator_id=b.scope.operator_id, workspace_id=b.scope.workspace_id, clock=clock, nightly_interval_ms=1000, jitter_window_seconds=0)
-print("RUN_ONCE:", sched.run_once(), svc.read_protection_status())
-'
-
-chown -R 65532:65532 \
-  "/srv/epm/data/workspace/\$OPERATOR_ID" \
-  "/srv/epm/data/control/\$OPERATOR_ID" \
-  "/srv/epm/data/scratch/\$OPERATOR_ID" \
-  "/etc/epm/pilot0-operators/\$OPERATOR_ID"
-docker start "epm-op-\$WORKSPACE_SLUG"
-sleep 12
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --operator "\$OPERATOR_ID" --slug "\$WORKSPACE_SLUG" --force
 EOF
   ok "Container launched and initial verified backup captured."
   pause
@@ -559,18 +515,24 @@ import sqlite3, sys
 conn = sqlite3.connect(\"/srv/epm/data/host/h0312-identity/admin.sqlite\")
 row = conn.execute(
     \"SELECT o.operator_id, o.workspace_id, r.protection_state, r.latest_point_ref, r.captured_at, r.verified_at, r.observed_at \"
-    \"FROM operators o LEFT JOIN workspace_recovery_status r ON r.operator_id = o.operator_id \"
+    \"FROM operators o LEFT JOIN workspace_recovery_status r ON r.operator_id = o.operator_id AND r.workspace_id=o.workspace_id AND r.dirty_since IS NULL \"
     \"WHERE o.workspace_slug = ?\",
     (sys.argv[1],),
 ).fetchone()
+if not row or not row[3] or not row[5]:
+    raise SystemExit(1)
+local = sqlite3.connect(f\"file:/srv/epm/data/control/{row[0]}/recovery.sqlite?mode=ro\",uri=True)
+point = local.execute(\"SELECT last_point_id FROM backup_state WHERE id=1 AND dirty_since IS NULL AND last_error_code IS NULL\").fetchone()
+if not point or row[3] != f\"manifest:{point[0]}\":
+    raise SystemExit(1)
 print(row)
 conn.close()
 ' '$WORKSPACE_SLUG'")"
   say "$projection_out"
-  if [[ "$projection_out" == *"'healthy'"* ]]; then
+  if [[ "$projection_out" == *"'healthy'"* || "$projection_out" == *"'unchanged'"* ]]; then
     ok "Admin recovery-status projection reports healthy."
   else
-    warn "Admin recovery-status projection is not yet healthy. Check operator logs for relay warnings before treating backup reporting as complete."
+    die "Admin recovery-status projection is not yet healthy. Check operator logs for relay warnings before treating backup reporting as complete."
   fi
 
   printf '\n'
@@ -600,7 +562,7 @@ stage_invitation_sync_and_claim() {
   fi
 
   if confirm "Sync assignment_revision on $GCP_INSTANCE now? (Run after issuing/delivering invitation)"; then
-    vm_ssh "sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py '$OPERATOR_ID' && sudo systemctl restart epm-h03-identity.service && sleep 20"
+    vm_ssh "sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --slug '$WORKSPACE_SLUG' --force && sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin && sudo /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py '$OPERATOR_ID' && sudo systemctl restart epm-h03-identity.service && sleep 20"
     ok "Synced assignment_revision and restarted epm-h03-identity.service."
   else
     SKIPPED+=("Step 4.2 sync assignment_revision (launch_operator.py + restart epm-h03-identity.service)")
@@ -609,6 +571,7 @@ stage_invitation_sync_and_claim() {
   printf '\n'
   step "Have the operator open their claim URL and complete 'Continue with Google'."
   if confirm "Run Pilot 0 manual claim completion binding now? (Only after operator completed first Google verification)"; then
+    vm_ssh "sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --slug '$WORKSPACE_SLUG' --force && sudo /opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin"
     vm_ssh "sudo bash -s" <<EOF
 set -euo pipefail
 OPERATOR_ID='$OPERATOR_ID'
@@ -649,6 +612,7 @@ PY
 
 chown -R 65532:65532 "/srv/epm/data/host/h0312-identity" "/srv/epm/data/control/\$OPERATOR_ID"
 /opt/epm/host-agent/bin/python -B /opt/epm/pilot0/launch_operator.py "\$OPERATOR_ID"
+/opt/epm/python/bin/python3 -B /opt/epm/pilot0/operator_backup_runner.py --verify-admin
 systemctl restart epm-h03-identity.service
 sleep 20
 EOF

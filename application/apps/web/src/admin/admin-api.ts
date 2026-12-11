@@ -237,6 +237,7 @@ export interface AdminControlPoint {
 }
 
 export interface AdminControlRecoveryStatus {
+  pendingAcceptance?: { operationId: string; phase: string } | null;
   mode: "normal" | "recovery";
   reason: string | null;
   activeAdminResourceRef: string | null;

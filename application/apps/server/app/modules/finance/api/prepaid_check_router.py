@@ -123,6 +123,7 @@ class PrepaidCheckResponse(Contract):
             "rent_partially_paid",
             "receipt_mismatch",
             "payer_inactive",
+            "rent_amount_changed",
             "rent_unavailable",
         ]
         | None

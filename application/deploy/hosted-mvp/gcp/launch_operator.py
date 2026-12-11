@@ -1,6 +1,8 @@
 """Launch a provisioned Pilot 0 Operator container and register it for Central + Caddy/Tunnel."""
 
 from datetime import UTC, datetime, timedelta
+import fcntl
+import tempfile
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ ADMIN_DB = Path("/srv/epm/data/host/h0312-identity/admin.sqlite")
 ADMIN_SIGNER = Path("/srv/epm/data/host/h0312-identity/signer")
 OP_BASE = Path("/etc/epm/pilot0-operators")
 REG_PATH = OP_BASE / "registry.json"
+RUNTIME_REGISTRY = Path("/run/epm-operator-sockets/registry.json")
 OPERATOR_DEFAULTS_PATH = OP_BASE / "operator-defaults.json"
 BASELINE_RELEASE_ID = "00000000-0000-4000-8000-000000000610"
 BASELINE_CATALOG_DIGEST = "7b0e6791a60ddf3faac7d7633e992fcbcb0fd557021aaf001b2f144a7427864e"
@@ -146,6 +149,9 @@ def _start_container(
     net_name = f"epm-op-{slug}"
     ctr_name = f"epm-op-{slug}"
 
+    unit = f"epm-pilot0-operator@{slug}.service"
+    if run("systemctl", "is-active", unit, check=False) == "active":
+        run("systemctl", "stop", unit)
     run("docker", "rm", "-f", ctr_name, check=False)
     stale_sock = sock_dir / f"{operator_id}.sock"
     if stale_sock.exists():
@@ -170,12 +176,11 @@ def _start_container(
 
     ctr_id = run(
         "docker",
-        "run",
-        "-d",
+        "create",
         "--name",
         ctr_name,
         "--restart",
-        "unless-stopped",
+        "no",
         "--pull",
         "never",
         "--user",
@@ -200,6 +205,8 @@ def _start_container(
         "--mount",
         f"type=bind,source=/srv/epm/data/scratch/{operator_id},target=/data/scratch",
         "--mount",
+        "type=bind,source=/run/epm-notices,target=/run/epm,readonly",
+        "--mount",
         "type=bind,source=/run/epm-central-identity,target=/run/epm-central-identity",
         "--mount",
         f"type=bind,source=/run/epm-operator-sockets/{operator_id},target=/run/epm-identity-sockets",
@@ -209,21 +216,53 @@ def _start_container(
         "-ec",
         OPERATOR_ENTRY_CMD,
     )
+    run(
+        "/opt/epm/python/bin/python3",
+        "-B",
+        "/opt/epm/pilot0/operator_backup_runner.py",
+        "--slug",
+        slug,
+        "--register-service",
+    )
     return ctr_name, ctr_id
 
 
 def _save_registry(registry: dict) -> None:
+    RUNTIME_REGISTRY.parent.mkdir(exist_ok=True)
     payload = json.dumps(registry, indent=2) + "\n"
-    REG_PATH.write_text(payload)
-    os.chown(REG_PATH, 0, CENTRAL_UID)
-    REG_PATH.chmod(0o640)
-    run_reg = Path("/run/epm-operator-sockets/registry.json")
-    run_reg.write_text(payload)
-    os.chown(run_reg, 0, CENTRAL_UID)
-    run_reg.chmod(0o640)
+    for path in (REG_PATH, RUNTIME_REGISTRY):
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            out.write(payload.encode())
+            os.fchown(out.fileno(), 0, CENTRAL_UID)
+            os.fchmod(out.fileno(), 0o640)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, path)
+        fd = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def main() -> int:
+    REG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with (REG_PATH.parent / ".launch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _launch()
+
+
+def _allocate_slot(operator_id):
+    registry = json.loads(REG_PATH.read_text()) if REG_PATH.exists() else {"operators": {}}
+    _save_registry(registry)
+    existing = registry["operators"].get(operator_id)
+    used_slots = {v["slot"] for v in registry["operators"].values()}
+    slot = existing["slot"] if existing else next(i for i in range(1, 250) if i not in used_slots)
+
+    return registry, slot
+
+
+def _launch() -> int:
     if len(sys.argv) == RESOLVE_ARGC and sys.argv[1] == "--resolve-image":
         image_id, _ = resolve_image(sys.argv[2])
         print(image_id)
@@ -234,8 +273,6 @@ def main() -> int:
     image_id, release_ref = resolve_image(operator_id)
     op, meta, row_m = _load_operator_and_access(operator_id)
     _, workspace_id, slug, _issuer, support_contact, access_epoch, op_revision, op_subject = op
-    deployment_id, base_domain, login_origin = meta
-
     current_image = run(
         "docker",
         "container",
@@ -250,11 +287,8 @@ def main() -> int:
             "Existing Operator image differs from the assignment. Use the rollout runbook."
         )
 
-    registry = json.loads(REG_PATH.read_text()) if REG_PATH.exists() else {"operators": {}}
-    existing = registry["operators"].get(operator_id)
-    used_slots = {v["slot"] for v in registry["operators"].values()}
-    slot = existing["slot"] if existing else next(i for i in range(1, 250) if i not in used_slots)
-
+    registry, slot = _allocate_slot(operator_id)
+    deployment_id, base_domain, login_origin = meta
     gw_ip = f"10.248.{slot}.1"
     op_ip = f"10.248.{slot}.2"
     host = f"{slug}.{base_domain}"
@@ -336,12 +370,6 @@ def main() -> int:
     }
     write_private(op_dir / "deployment.json", json.dumps(deployment, indent=2).encode())
 
-    ctr_name, ctr_id = _start_container(
-        operator_id=operator_id,
-        slug=slug,
-        slot=slot,
-        image_id=image_id,
-    )
     registry["operators"][operator_id] = {
         "operator_id": operator_id,
         "workspace_id": workspace_id,
@@ -358,6 +386,13 @@ def main() -> int:
         },
     }
     _save_registry(registry)
+    Path("/run/epm-notices").mkdir(mode=0o755, exist_ok=True)
+    ctr_name, ctr_id = _start_container(
+        operator_id=operator_id,
+        slug=slug,
+        slot=slot,
+        image_id=image_id,
+    )
     print(json.dumps({"container": ctr_name, "id": ctr_id[:12], "url": target_origin, "ip": op_ip}))
     return 0
 

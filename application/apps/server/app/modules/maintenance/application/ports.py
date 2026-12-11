@@ -76,7 +76,9 @@ class MaintenanceTransaction(Protocol):
     def projection(
         self, issue_ids: list[str], *, include_detail: bool = True
     ) -> dict[str, Mapping[str, object]]: ...
-    def comparison_projection(self, issue_id: str) -> dict[str, Mapping[str, object]]: ...
+    def comparison_projection(
+        self, issue_id: str, limit: int, offset: int
+    ) -> dict[str, Mapping[str, object]]: ...
     def work_journal_page(
         self,
         *,

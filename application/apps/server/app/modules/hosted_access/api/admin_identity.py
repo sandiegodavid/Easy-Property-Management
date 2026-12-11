@@ -1,5 +1,6 @@
 """Explicit Admin-only ASGI composition for protected identity deployment."""
 
+import asyncio
 import json
 
 from fastapi import FastAPI, Request
@@ -70,7 +71,7 @@ def build_admin_identity_app(
             response = await call_next(request)
         except ProviderDenied:
             response = JSONResponse({"message": "Start Admin sign-in again."}, status_code=401)
-        except ProviderUnavailable:
+        except ProviderUnavailable, TimeoutError:
             response = JSONResponse(
                 {"message": "Sign-in is temporarily unavailable."}, status_code=503
             )
@@ -97,10 +98,11 @@ def build_admin_identity_app(
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise ProviderDenied()
         raw = bytearray()
-        async for chunk in request.stream():
-            raw.extend(chunk)
-            if len(raw) > MAX_BODY:
-                raise ProviderDenied()
+        async with asyncio.timeout(10):
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw) > MAX_BODY:
+                    raise ProviderDenied()
 
         def unique(pairs):
             result = {}

@@ -27,6 +27,7 @@ from app.modules.hosted_access.application.source_contracts import (
     VerifyRestoreBinding,
 )
 from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
+    MAX_SUMMARY_TTL_MS,
     WorkspaceProtectionSummary,
     sign_protection_summary,
 )
@@ -84,7 +85,6 @@ logger = logging.getLogger("epm.workspace.hosted_recovery")
 OVERDUE_THRESHOLD_MS = 28 * 60 * 60 * 1000  # 28 hours (D10)
 DEFAULT_RETENTION_POINTS = 7
 DEFAULT_RETENTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
-SUMMARY_TTL_MS = 5 * 60 * 1000
 PREVIEW_TTL_MS = 10 * 60 * 1000  # 10 minutes (D4)
 STEP_UP_TTL_MS = 10 * 60 * 1000  # 10 minutes (D4)
 EXECUTION_AUTH_TTL_MS = 5 * 60 * 1000  # 5 minutes (D4)
@@ -445,7 +445,6 @@ class HostedWorkspaceRecoveryService:
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
         self._previews: dict[str, RestorePreview] = {}
-        self._consumed_previews: set[str] = set()
 
     def _active_business_paths(self, conn) -> tuple[Path, Path, int, str]:
         meta = (
@@ -557,7 +556,7 @@ class HostedWorkspaceRecoveryService:
             active_operation_ref=None,
             key_id=self.summary_key_id,
             issued_at=now,
-            expires_at=now + SUMMARY_TTL_MS,
+            expires_at=now + MAX_SUMMARY_TTL_MS,
         )
         return sign_protection_summary(summary, private_key=self.summary_signer_key)
 
@@ -1134,7 +1133,8 @@ class HostedWorkspaceRecoveryService:
 
         # Phase 3: Unchanged fast-path (never overwrite captured_at / verified_at).
         if (
-            last_point_id is not None
+            command.intent.payload.capture_policy_ref != "policy:fresh-offsite"
+            and last_point_id is not None
             and last_point_verified
             and protected_biz == live.business_revision
             and protected_files == live.files_generation
@@ -2067,14 +2067,7 @@ class HostedWorkspaceRecoveryService:
         if existing is not None:
             return existing
 
-        preview = self._previews.get(preview_id)
-        if preview is None or preview_id in self._consumed_previews:
-            raise RestoreDeniedError("Restore preview is missing, expired, or already used.")
-        if preview.point_id != point_id or preview.workspace_id != self.workspace_id:
-            raise RestoreDeniedError("Restore confirmation does not match previewed point.")
-        if now > preview.expires_at:
-            self._previews.pop(preview_id, None)
-            raise RestoreDeniedError("Restore preview has expired.")
+        preview = _require_restore_preview(self, preview_id, point_id, now)
 
         scope = WorkspaceScope(operator_id=self.operator_id, workspace_id=self.workspace_id)
         op_id = operation_id or str(uuid4())
@@ -2098,47 +2091,19 @@ class HostedWorkspaceRecoveryService:
                 request_hash=semantic_hash(intent),
             )
 
-        if isinstance(actor, OperatorRestoreAuthority):
-            if now - actor.step_up_at > STEP_UP_TTL_MS or actor.step_up_at > now:
-                raise RestoreDeniedError("Recent strong step-up authentication has expired.")
-            if actor.confirmed_request_hash not in {
-                preview.exact_request_hash,
-                command.request_hash,
-            }:
-                raise RestoreDeniedError("Step-up confirmation hash does not match preview.")
-        elif actor.confirmed_request_hash not in {preview.exact_request_hash, command.request_hash}:
-            raise RestoreDeniedError("Local restore confirmation hash does not match preview.")
-
-        current_epoch = self._current_access_epoch()
-        if current_epoch != preview.source_epoch:
-            raise RestoreDeniedError("Workspace access_epoch changed since preview; preview again.")
+        _require_restore_confirmation(self, actor, preview, command, now)
 
         # Probe existing tree OUTSIDE any SQLite write transaction (#15).
-        with self.recovery_engine.connect() as conn:
-            prior_ref_probe = str(
-                conn.execute(
-                    text("SELECT active_business_ref FROM recovery_meta WHERE id = 1")
-                ).scalar_one()
-            )
-        prior_dir = (self.workspace_root / prior_ref_probe).resolve()
-        prior_db = _business_db_path(prior_dir)
-        prior_tree_kind: Literal["healthy_pre_state", "forensic_damaged"] = "healthy_pre_state"
-        try:
-            probe_live_workspace_state(prior_db, prior_dir)
-        except WorkspaceStateUnreadable:
-            prior_tree_kind = "forensic_damaged"
+        prior_tree_kind = _prior_tree_kind(self)
 
         if not self._op_lock.acquire(blocking=False):
             raise BackupConflictError()
 
         target_dir: Path | None = None
         switched = False
+        prepared = False
         auth_expires_at = now + EXECUTION_AUTH_TTL_MS
         try:
-            # Consume preview single-use now that we own the exclusive lock.
-            self._consumed_previews.add(preview_id)
-            self._previews.pop(preview_id, None)
-
             with immediate_transaction(self.recovery_engine) as conn:
                 existing = self._lookup_idempotent(
                     conn,
@@ -2148,31 +2113,7 @@ class HostedWorkspaceRecoveryService:
                 )
                 if existing is not None:
                     return existing
-                point = (
-                    conn.execute(
-                        text(
-                            "SELECT point_id, workspace_id, manifest_ref, manifest_sha256, "
-                            "state, schema_revision, access_schema_revision "
-                            "FROM recovery_points WHERE point_id = :pid"
-                        ),
-                        {"pid": point_id},
-                    )
-                    .mappings()
-                    .first()
-                )
-                if (
-                    point is None
-                    or point["workspace_id"] != self.workspace_id
-                    or point["state"] != "verified"
-                ):
-                    raise RestoreDeniedError(
-                        "Selected recovery point is unavailable or unverified."
-                    )
-                if (
-                    point["schema_revision"] != self.business_schema_revision
-                    or point["access_schema_revision"] != self.access_schema_revision
-                ):
-                    raise RestoreDeniedError("Selected recovery point schema is incompatible.")
+                point = _verified_restore_point(self, conn, preview_id, preview, point_id)
 
                 meta = (
                     conn.execute(
@@ -2260,34 +2201,14 @@ class HostedWorkspaceRecoveryService:
                     },
                 )
 
-            # Enforce D4 execution authorization TTL before fencing (#16).
-            if self.clock() > auth_expires_at:
-                raise RestoreDeniedError("Restore execution authorization expired before fencing.")
+            prepared = True
+            self._previews.pop(preview_id, None)
 
-            # Phase: fenced (maintenance_fence + drain + close live business DB connections).
-            self._run_source_fence(kind="maintenance_fence", op_id=op_id)
-            self._run_source_fence(kind="drain", op_id=op_id)
-            if self.close_business_connections is not None:
-                self.close_business_connections()
-            fenced_at = self.clock()
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET phase = 'fenced', updated_at = :now "
-                        "WHERE operation_id = :op_id"
-                    ),
-                    {"now": fenced_at, "op_id": op_id},
-                )
+            # Enforce D4 execution authorization TTL before fencing (#16).
+            _fence_for_restore(self, op_id, auth_expires_at)
 
             # Phase: restored -> download, verify AEAD + digests into fresh sibling directory.
-            target_dir = (self.workspace_root / target_ref).resolve()
-            try:
-                target_dir.relative_to(self.workspace_root.resolve())
-            except ValueError as error:
-                raise RecoveryIntegrityError("Restore target escapes workspace root.") from error
-            if target_dir.exists():
-                raise RecoveryIntegrityError("Target incarnation directory already exists.")
-            target_dir.mkdir(mode=0o700, parents=False)
+            target_dir = _create_restore_target(self, target_ref)
 
             self.backup_engine.restore_point(
                 manifest_ref=object_key_for_manifest_ref(manifest_ref),
@@ -2302,46 +2223,7 @@ class HostedWorkspaceRecoveryService:
             # Materialize restored workspace directory layout expected by WorkspaceService.open():
             # database/property-management.sqlite, files/<local_relative_path>, exports/, backups/,
             # and workspace.json.
-            for subdir in ("database", "files", "exports", "backups"):
-                subpath = target_dir / subdir
-                subpath.mkdir(mode=0o700, exist_ok=True)
-                os.chmod(subpath, 0o700)
-            flat_db = target_dir / "property-management.sqlite"
-            nested_db = target_dir / "database" / "property-management.sqlite"
-            if flat_db.is_file() and not nested_db.exists():
-                shutil.move(str(flat_db), str(nested_db))
-                os.chmod(nested_db, 0o600)
-            # backup_engine.restore_point() already writes each retained file to
-            # target_dir / "files" / item.relative_path, matching WorkspaceFileStore layout.
-            # Materialize workspace.json manifest from restored workspace_metadata (or clock fallback).
-            manifest_path = target_dir / "workspace.json"
-            if not manifest_path.exists():
-                created_at_iso = datetime.fromtimestamp(self.clock() / 1000, tz=UTC).isoformat()
-                if nested_db.is_file():
-                    meta_conn = sqlite3.connect(nested_db.as_uri() + "?mode=ro", uri=True)
-                    try:
-                        has_meta = meta_conn.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_metadata'"
-                        ).fetchone()
-                        if has_meta is not None:
-                            row_meta = meta_conn.execute(
-                                "SELECT created_at FROM workspace_metadata LIMIT 1"
-                            ).fetchone()
-                            if row_meta and isinstance(row_meta[0], str) and row_meta[0].strip():
-                                created_at_iso = row_meta[0]
-                    finally:
-                        meta_conn.close()
-                manifest_payload = {
-                    "workspaceId": self.workspace_id,
-                    "formatVersion": 1,
-                    "createdAt": created_at_iso,
-                    "databasePath": "database/property-management.sqlite",
-                }
-                manifest_path.write_text(
-                    json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8"
-                )
-                os.chmod(manifest_path, 0o600)
-
+            _prepare_restored_layout(target_dir, self.workspace_id, self.clock)
             restored_at = self.clock()
             with immediate_transaction(self.recovery_engine) as conn:
                 conn.execute(
@@ -2353,22 +2235,9 @@ class HostedWorkspaceRecoveryService:
                 )
 
             # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
-            restored_db = _business_db_path(target_dir)
-            val_conn = sqlite3.connect(restored_db.as_uri() + "?mode=ro", uri=True)
-            try:
-                integrity = val_conn.execute("PRAGMA integrity_check").fetchone()
-                if not integrity or integrity[0] != "ok":
-                    raise RecoveryIntegrityError("Restored SQLite database failed integrity_check.")
-            finally:
-                val_conn.close()
-            probe_live_workspace_state(restored_db, target_dir)
+            _check_restored_database(target_dir)
 
-            if before_switch_hook is not None:
-                before_switch_hook(target_dir)
-
-            # Enforce D4 execution authorization TTL before switching active_business_ref (#16).
-            if self.clock() > auth_expires_at:
-                raise RestoreDeniedError("Restore execution authorization expired before switch.")
+            _require_restore_switch(self, before_switch_hook, target_dir, auth_expires_at)
 
             validated_at = self.clock()
             with immediate_transaction(self.recovery_engine) as conn:
@@ -2446,15 +2315,9 @@ class HostedWorkspaceRecoveryService:
                 result=result,
             )
         except Exception as error:
-            # Clean up unvalidated staging tree ONLY if active_business_ref has NOT switched (#12).
-            if not switched and target_dir is not None and target_dir.exists():
-                shutil.rmtree(target_dir, ignore_errors=True)
-            # Release maintenance_operation_id fence on pre-switch failure (#11) so workspace is not wedged.
-            if not switched:
-                try:
-                    self._release_maintenance_fence(op_id)
-                except Exception:
-                    logger.warning("Failed to release maintenance fence after restore rollback.")
+            if not prepared:
+                raise
+            _clean_up_failed_restore(self, switched, target_dir, op_id)
             err_code = error.code if isinstance(error, HostedRecoveryError) else "restore_failed"
             failed_at = self.clock()
             with immediate_transaction(self.recovery_engine) as conn:
@@ -2690,3 +2553,188 @@ class HostedWorkspaceRecoveryService:
             imported_points=imported,
             skipped_points=skipped,
         )
+
+
+def _prepare_restored_layout(target_dir, workspace_id, clock):
+    for subdir in ("database", "files", "exports", "backups"):
+        subpath = target_dir / subdir
+        subpath.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(subpath, 0o700)
+    flat_db = target_dir / "property-management.sqlite"
+    nested_db = target_dir / "database" / "property-management.sqlite"
+    if flat_db.is_file() and not nested_db.exists():
+        shutil.move(str(flat_db), str(nested_db))
+        os.chmod(nested_db, 0o600)
+    # backup_engine.restore_point() already writes each retained file to
+    # target_dir / "files" / item.relative_path, matching WorkspaceFileStore layout.
+    # Materialize workspace.json manifest from restored workspace_metadata (or clock fallback).
+    manifest_path = target_dir / "workspace.json"
+    if not manifest_path.exists():
+        created_at_iso = datetime.fromtimestamp(clock() / 1000, tz=UTC).isoformat()
+        if nested_db.is_file():
+            meta_conn = sqlite3.connect(nested_db.as_uri() + "?mode=ro", uri=True)
+            try:
+                has_meta = meta_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_metadata'"
+                ).fetchone()
+                if has_meta is not None:
+                    row_meta = meta_conn.execute(
+                        "SELECT created_at FROM workspace_metadata LIMIT 1"
+                    ).fetchone()
+                    if row_meta and isinstance(row_meta[0], str) and row_meta[0].strip():
+                        created_at_iso = row_meta[0]
+            finally:
+                meta_conn.close()
+        manifest_payload = {
+            "workspaceId": workspace_id,
+            "formatVersion": 1,
+            "createdAt": created_at_iso,
+            "databasePath": "database/property-management.sqlite",
+        }
+        manifest_path.write_text(json.dumps(manifest_payload, indent=2) + "\n", encoding="utf-8")
+        os.chmod(manifest_path, 0o600)
+
+
+def _require_restore_preview(service, preview_id, point_id, now):
+    preview = service._previews.get(preview_id)
+    if preview is None:
+        raise RestoreDeniedError("Restore preview is missing, expired, or already used.")
+    if preview.point_id != point_id or preview.workspace_id != service.workspace_id:
+        raise RestoreDeniedError("Restore confirmation does not match previewed point.")
+    if now > preview.expires_at:
+        service._previews.pop(preview_id, None)
+        raise RestoreDeniedError("Restore preview has expired.")
+    return preview
+
+
+def _require_restore_confirmation(service, actor, preview, command, now):
+    if isinstance(actor, OperatorRestoreAuthority):
+        if now - actor.step_up_at > STEP_UP_TTL_MS or actor.step_up_at > now:
+            raise RestoreDeniedError("Recent strong step-up authentication has expired.")
+        if actor.confirmed_request_hash not in {
+            preview.exact_request_hash,
+            command.request_hash,
+        }:
+            raise RestoreDeniedError("Step-up confirmation hash does not match preview.")
+    elif actor.confirmed_request_hash not in {preview.exact_request_hash, command.request_hash}:
+        raise RestoreDeniedError("Local restore confirmation hash does not match preview.")
+
+    current_epoch = service._current_access_epoch()
+    if current_epoch != preview.source_epoch:
+        raise RestoreDeniedError("Workspace access_epoch changed since preview; preview again.")
+
+
+def _prior_tree_kind(service):
+    with service.recovery_engine.connect() as conn:
+        prior_ref_probe = str(
+            conn.execute(
+                text("SELECT active_business_ref FROM recovery_meta WHERE id = 1")
+            ).scalar_one()
+        )
+    prior_dir = (service.workspace_root / prior_ref_probe).resolve()
+    prior_db = _business_db_path(prior_dir)
+    prior_tree_kind: Literal["healthy_pre_state", "forensic_damaged"] = "healthy_pre_state"
+    try:
+        probe_live_workspace_state(prior_db, prior_dir)
+    except WorkspaceStateUnreadable:
+        prior_tree_kind = "forensic_damaged"
+    return prior_tree_kind
+
+
+def _verified_restore_point(service, conn, preview_id, preview, point_id):
+    if service._previews.get(preview_id) is not preview or service.clock() >= preview.expires_at:
+        raise RestoreDeniedError("Restore preview is missing, expired, or already used.")
+    if conn.scalar(
+        text("SELECT 1 FROM restore_operations WHERE preview_id = :id LIMIT 1"),
+        {"id": preview_id},
+    ):
+        raise RestoreDeniedError("Restore preview is already used.")
+    point = (
+        conn.execute(
+            text(
+                "SELECT point_id, workspace_id, manifest_ref, manifest_sha256, "
+                "state, schema_revision, access_schema_revision "
+                "FROM recovery_points WHERE point_id = :pid"
+            ),
+            {"pid": point_id},
+        )
+        .mappings()
+        .first()
+    )
+    if (
+        point is None
+        or point["workspace_id"] != service.workspace_id
+        or point["state"] != "verified"
+    ):
+        raise RestoreDeniedError("Selected recovery point is unavailable or unverified.")
+    if (
+        point["schema_revision"] != service.business_schema_revision
+        or point["access_schema_revision"] != service.access_schema_revision
+    ):
+        raise RestoreDeniedError("Selected recovery point schema is incompatible.")
+    return point
+
+
+def _check_restored_database(target_dir):
+    restored_db = _business_db_path(target_dir)
+    val_conn = sqlite3.connect(restored_db.as_uri() + "?mode=ro", uri=True)
+    try:
+        integrity = val_conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise RecoveryIntegrityError("Restored SQLite database failed integrity_check.")
+    finally:
+        val_conn.close()
+    probe_live_workspace_state(restored_db, target_dir)
+
+
+def _fence_for_restore(service, op_id, auth_expires_at):
+    if service.clock() > auth_expires_at:
+        raise RestoreDeniedError("Restore execution authorization expired before fencing.")
+
+    # Phase: fenced (maintenance_fence + drain + close live business DB connections).
+    service._run_source_fence(kind="maintenance_fence", op_id=op_id)
+    service._run_source_fence(kind="drain", op_id=op_id)
+    if service.close_business_connections is not None:
+        service.close_business_connections()
+    fenced_at = service.clock()
+    with immediate_transaction(service.recovery_engine) as conn:
+        conn.execute(
+            text(
+                "UPDATE restore_operations SET phase = 'fenced', updated_at = :now "
+                "WHERE operation_id = :op_id"
+            ),
+            {"now": fenced_at, "op_id": op_id},
+        )
+
+
+def _create_restore_target(service, target_ref):
+    target_dir = (service.workspace_root / target_ref).resolve()
+    try:
+        target_dir.relative_to(service.workspace_root.resolve())
+    except ValueError as error:
+        raise RecoveryIntegrityError("Restore target escapes workspace root.") from error
+    if target_dir.exists():
+        raise RecoveryIntegrityError("Target incarnation directory already exists.")
+    target_dir.mkdir(mode=0o700, parents=False)
+    return target_dir
+
+
+def _require_restore_switch(service, before_switch_hook, target_dir, auth_expires_at):
+    if before_switch_hook is not None:
+        before_switch_hook(target_dir)
+
+    # Enforce D4 execution authorization TTL before switching active_business_ref (#16).
+    if service.clock() > auth_expires_at:
+        raise RestoreDeniedError("Restore execution authorization expired before switch.")
+
+
+def _clean_up_failed_restore(service, switched, target_dir, op_id):
+    # Clean up unvalidated staging tree ONLY if active_business_ref has NOT switched (#12).
+    if not switched and target_dir is not None and target_dir.exists():
+        shutil.rmtree(target_dir, ignore_errors=True)
+    # Release maintenance_operation_id fence on pre-switch failure (#11) so workspace is not wedged.
+    if not switched:
+        try:
+            service._release_maintenance_fence(op_id)
+        except Exception:
+            logger.warning("Failed to release maintenance fence after restore rollback.")

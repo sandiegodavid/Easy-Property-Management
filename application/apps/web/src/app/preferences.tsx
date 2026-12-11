@@ -14,7 +14,14 @@ import { hostedMode, managedHostedMode } from "./hosted-session-state";
 import { HostedSettings } from "./hosted-settings";
 import { defaultOrder, destination } from "./destinations";
 import { mutation, MutationFailure } from "../shared/mutations";
-import { applyAppearance, preferredAppearance } from "./theme";
+import {
+  appearanceKey,
+  applyAppearance,
+  preferredAppearance,
+  saveAppearance,
+  systemDarkScheme,
+  type Appearance,
+} from "./theme";
 import {
   homeRefreshChoices,
   homeRefreshKey,
@@ -37,10 +44,8 @@ const PreferenceContext = createContext<ReturnType<typeof usePreferenceState> | 
 function usePreferenceState() {
   const { bootstrap, scope } = useWorkspace();
   const [saved, setSaved] = useState(bootstrap.preferences);
-  const [draft, setDraft] = useState(() => {
-    const initial = bootstrap.preferences ?? defaults;
-    return { ...initial, appearance: preferredAppearance(initial.appearance) };
-  });
+  const [draft, setDraft] = useState(bootstrap.preferences ?? defaults);
+  const [appearance, setAppearance] = useState(preferredAppearance);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -69,14 +74,32 @@ function usePreferenceState() {
     saved !== null &&
     bootstrap.capabilities.includes("operator.preferences");
   useLayoutEffect(() => {
-    applyAppearance(draft.appearance);
-  }, [draft.appearance]);
+    const updateTheme = () => applyAppearance(appearance);
+    updateTheme();
+    if (appearance !== "system") return;
+    const scheme = window.matchMedia(systemDarkScheme);
+    scheme.addEventListener("change", updateTheme);
+    return () => scheme.removeEventListener("change", updateTheme);
+  }, [appearance]);
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === appearanceKey || event.key === null) setAppearance(preferredAppearance());
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, []);
+
+  function changeAppearance(value: Appearance) {
+    setAppearance(value);
+    saveAppearance(value);
+  }
 
   async function save() {
     if (!writable || pending || conflict) return;
     scope.requireWrite();
     const command = attempt ?? {
-      appearance: draft.appearance,
+      appearance: appearance === "system" ? draft.appearance : appearance,
       destinationOrder: draft.destinationOrder,
       hiddenDestinationIds: draft.hiddenDestinationIds,
       expectedRevision: saved.revision,
@@ -130,19 +153,21 @@ function usePreferenceState() {
     setDraft({ ...defaults, revision: saved?.revision ?? draft.revision });
     setAttempt(null);
     setConflict(false);
+    changeAppearance("system");
     setHomeRefreshMinutes(5);
     setMessage("Defaults loaded. Click Save preferences to apply.");
   }
 
   const hasUnsavedChanges =
     saved !== null &&
-    (draft.appearance !== saved.appearance ||
-      draft.destinationOrder.join(",") !== saved.destinationOrder.join(",") ||
+    (draft.destinationOrder.join(",") !== saved.destinationOrder.join(",") ||
       draft.hiddenDestinationIds.join(",") !== saved.hiddenDestinationIds.join(","));
 
   return {
     draft,
     setDraft,
+    appearance,
+    changeAppearance,
     writable,
     pending,
     message,
@@ -172,6 +197,8 @@ export function PreferenceSettings() {
   const {
     draft,
     setDraft,
+    appearance,
+    changeAppearance,
     writable,
     pending,
     message,
@@ -217,21 +244,26 @@ export function PreferenceSettings() {
           Preference editing requires available preferences and workspace write access.
         </p>
       )}
-      <fieldset className="settings-card" disabled={!editable}>
+      <fieldset className="settings-card">
         <legend>Appearance</legend>
         <div className="settings-radio-row">
-          {(["light", "dark"] as const).map((appearance) => (
-            <label key={appearance}>
+          {(["system", "light", "dark"] as const).map((option) => (
+            <label key={option}>
               <input
                 type="radio"
                 name="appearance"
-                checked={draft.appearance === appearance}
-                onChange={() => setDraft({ ...draft, appearance })}
+                checked={appearance === option}
+                onChange={() => changeAppearance(option)}
               />
-              {appearance === "light" ? "Light" : "Dark"}
+              {option === "system"
+                ? "Use system appearance"
+                : option === "light"
+                  ? "Light"
+                  : "Dark"}
             </label>
           ))}
         </div>
+        <p className="ui-muted">Appearance is saved automatically for this browser.</p>
       </fieldset>
       <fieldset className="settings-card">
         <legend>Home</legend>
@@ -313,8 +345,8 @@ export function PreferenceSettings() {
       <div className="settings-save-bar">
         <p className="ui-muted">
           {hasUnsavedChanges
-            ? "You have unsaved appearance or navigation changes. Click Save preferences to apply them."
-            : "Use Save preferences to save your appearance and navigation choices."}
+            ? "You have unsaved navigation changes. Click Save preferences to apply them."
+            : "Use Save preferences to save your navigation choices."}
         </p>
         <div className="settings-card-actions">
           <button

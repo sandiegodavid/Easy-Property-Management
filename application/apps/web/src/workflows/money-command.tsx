@@ -1,3 +1,4 @@
+import { choicePages } from "./choice-pages";
 import { RentScheduleCheck } from "./rent-readiness";
 import { RentCreditFields, RentCreditPreview, rentChangeProblem } from "./rent-change-fields";
 import {
@@ -109,22 +110,29 @@ type Source = {
     periods: ReceiptPeriods["items"];
     nextCursor?: string | null;
   };
-  prepaidCheckReplacement?: { payer: string; rentPeriod: string };
+  prepaidCheckReplacement?: { payer: string; rentPeriod: string; problem?: string };
   receivedToday?: string;
   rentScheduleDefaults?: { leaseTermId?: string; scheduleAnchorOn?: string; throughOn?: string };
   depositLease?: DepositLeaseSummary;
 };
+function checkEligibleBalance(period: ReceiptPeriods["items"][number]) {
+  return (
+    !period.voidedAt &&
+    !period.isPartialPeriod &&
+    !period.isProrated &&
+    period.receivedAmountMinor === 0 &&
+    period.outstandingAmountMinor > 0 &&
+    period.netExpectedAmountMinor === period.expectedAmountMinor
+  );
+}
+
 function expectationChoices(periods: ReceiptPeriods["items"], prepaid: boolean): Choices[string] {
   return periods
     .filter(
       (item) =>
         !item.voidedAt &&
         item.outstandingAmountMinor > 0 &&
-        (!prepaid ||
-          (!item.prepaidCheck &&
-            !item.isPartialPeriod &&
-            !item.isProrated &&
-            item.outstandingAmountMinor === item.expectedAmountMinor)),
+        (!prepaid || (!item.prepaidCheck && checkEligibleBalance(item))),
     )
     .map((item) => ({
       id: item.id,
@@ -324,17 +332,30 @@ async function commandSource(
             : await loadMoneyRecord(kind, child, signal);
       if (value.leaseId !== target)
         throw new Error("This record does not belong to the selected rent ledger.");
+      if (
+        (definition.formKey === "finance.rent_receipt.void" ||
+          definition.formKey === "finance.rent_receipt.return_nsf") &&
+        value.impactRevision !== source.revision
+      )
+        throw new Error("The rent ledger changed. Reload to review the current balances.");
       source.children = [value];
       if (definition.formKey === "finance.prepaid_check.replace") {
         const payerId = scalar(value.payerPartyId);
-        const period = record(value.expectation);
-        const payer = names.get(payerId) ?? (await partyNames([payerId], signal)).get(payerId);
+        const [period, payer] = await Promise.all([
+          api
+            .GET("/api/rent-expectations/{expectation_id}", {
+              signal,
+              params: { path: { expectation_id: scalar(value.expectationId) } },
+            })
+            .then(readResult),
+          names.get(payerId) ?? partyNames([payerId], signal).then((found) => found.get(payerId)),
+        ]);
         source.prepaidCheckReplacement = {
           payer: payer ?? "Payer name unavailable",
-          rentPeriod: rentPeriodLabel({
-            periodStartsOn: scalar(period.periodStartsOn),
-            periodEndsOn: scalar(period.periodEndsOn),
-          }),
+          rentPeriod: rentPeriodLabel(period),
+          problem: checkEligibleBalance(period)
+            ? undefined
+            : "Review the rent period. Replacement requires a full unpaid period with the original rent amount.",
         };
       }
       if (definition.formKey === "finance.prepaid_check.deposit") {
@@ -453,17 +474,21 @@ async function commandSource(
           params: { path: { lease_id: id } },
         }),
       ).rentLedgerRevision;
-      const expectations = readResult(
-        await api.GET("/api/rent-expectations", {
-          signal,
-          params: { query: { leaseId: id, pageSize: 100 } },
-        }),
+      const expectations = await choicePages(async (cursor) =>
+        readResult(
+          await api.GET("/api/rent-expectations", {
+            signal,
+            params: { query: { cursor, leaseId: id, pageSize: 100 } },
+          }),
+        ),
       );
-      const receipts = readResult(
-        await api.GET("/api/rent-receipts", {
-          signal,
-          params: { query: { leaseId: id, pageSize: 100 } },
-        }),
+      const receipts = await choicePages(async (cursor) =>
+        readResult(
+          await api.GET("/api/rent-receipts", {
+            signal,
+            params: { query: { cursor, leaseId: id, pageSize: 100 } },
+          }),
+        ),
       );
       source.choices.expectationId = expectations.items.map((item) => ({
         id: item.id,
@@ -653,25 +678,30 @@ export function MoneyCommand() {
     retry: false,
     queryFn: async ({ signal }) => {
       const [leasesPage, depositsPage] = await Promise.all([
-        api
-          .GET("/api/leases/directory", {
-            signal,
-            params: {
-              query: {
-                ...(depositPropertyId ? { propertyId: depositPropertyId } : {}),
-                ...(leaseDepositReceipt || leaseDepositSettlement ? {} : { status: "executed" }),
-                limit: 50,
+        choicePages((cursor) =>
+          api
+            .GET("/api/leases/directory", {
+              signal,
+              params: {
+                query: {
+                  ...(depositPropertyId ? { propertyId: depositPropertyId } : {}),
+                  ...(leaseDepositReceipt || leaseDepositSettlement ? {} : { status: "executed" }),
+                  cursor,
+                  limit: 50,
+                },
               },
-            },
-          })
-          .then(readResult),
+            })
+            .then(readResult),
+        ),
         depositPropertyId
-          ? api
-              .GET("/api/security-deposits", {
-                signal,
-                params: { query: { propertyId: depositPropertyId, pageSize: 100 } },
-              })
-              .then(readResult)
+          ? choicePages((cursor) =>
+              api
+                .GET("/api/security-deposits", {
+                  signal,
+                  params: { query: { cursor, propertyId: depositPropertyId, pageSize: 100 } },
+                })
+                .then(readResult),
+            )
           : Promise.resolve({ items: [] as { leaseId: string }[] }),
       ]);
       const eligibleItems = leasesPage.items.filter((item) =>
@@ -767,34 +797,6 @@ export function MoneyCommand() {
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const creditSummary = source.data?.rentCredit;
-  const moreCreditSources = useInfiniteQuery({
-    queryKey: [
-      ...sourceKey,
-      "credit-sources",
-      source.data?.revision,
-      creditSummary?.nextSourceOffset,
-    ],
-    enabled: false,
-    initialPageParam: creditSummary?.nextSourceOffset ?? 0,
-    queryFn: ({ signal, pageParam }) =>
-      api
-        .GET("/api/leases/{lease_id}/rent-credits", {
-          signal,
-          params: { path: { lease_id: target! }, query: { sourceOffset: pageParam } },
-        })
-        .then(readResult),
-    getNextPageParam: (page) => page.nextSourceOffset ?? undefined,
-  });
-  const loadedCredit = creditSummary && {
-    ...creditSummary,
-    sources: [
-      ...creditSummary.sources,
-      ...(moreCreditSources.data?.pages.flatMap((page) => page.sources) ?? []),
-    ],
-    nextSourceOffset: moreCreditSources.data
-      ? (moreCreditSources.data.pages.at(-1)?.nextSourceOffset ?? null)
-      : creditSummary.nextSourceOffset,
-  };
   const creditPeriods = Array.from(
     new Map(
       [
@@ -888,6 +890,13 @@ export function MoneyCommand() {
           priorReceipt.error?.message ??
           priorExpense.error?.message ??
           priorReport.error?.message}
+      </p>
+    );
+  if (propertyDepositLeases.isEnabled && propertyDepositLeases.isError)
+    return (
+      <p role="alert">
+        Lease choices unavailable.{" "}
+        <button onClick={() => void propertyDepositLeases.refetch()}>Retry</button>
       </p>
     );
   if (leaseDepositAction && !leaseId && !resume && !completed)
@@ -2378,7 +2387,9 @@ export function MoneyCommand() {
                   : schedulingPrepaidCheck
                     ? (values) => schedulePrepaidCheckProblem(values, choices, state.receivedToday)
                     : replacingPrepaidCheck
-                      ? (values) => replacePrepaidCheckProblem(values, state.receivedToday)
+                      ? (values) =>
+                          state.prepaidCheckReplacement?.problem ??
+                          replacePrepaidCheckProblem(values, state.receivedToday)
                       : voidingPrepaidCheck
                         ? voidPrepaidCheckProblem
                         : returningPrepaidCheck
@@ -2470,12 +2481,10 @@ export function MoneyCommand() {
                 />
               ) : definition.formKey === "finance.rent_receipt.create" ? (
                 <ReceiptRemainingNote values={values} />
-              ) : applyRentCredit && loadedCredit ? (
+              ) : applyRentCredit && creditSummary ? (
                 <RentCreditPreview
-                  summary={loadedCredit}
-                  loadSources={() => void moreCreditSources.fetchNextPage()}
-                  loadingSources={moreCreditSources.isFetchingNextPage}
-                  sourceLoadFailed={moreCreditSources.isFetchNextPageError}
+                  leaseId={target!}
+                  summary={creditSummary}
                   values={values}
                   periods={creditPeriods}
                   partial={creditHasMore}
@@ -2678,7 +2687,7 @@ export function MoneyCommand() {
                   adjustment: rentAdjustment,
                   bankReturn,
                   selected,
-                  credit: loadedCredit,
+                  credit: creditSummary,
                   periods: creditPeriods,
                 });
                 if (problem) throw new Error(problem);

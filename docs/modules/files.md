@@ -18,13 +18,13 @@ Every association uses the owning entity/purpose policy on the caller's transact
 
 Logical metadata and bytes have no physical-delete lifecycle. An incorrect association can be archived only with owning approval, confirmation/reason, expected link revision and UUID key. Active link revision is 1 and archived revision 2; archival is irreversible. Display missing/quarantined evidence explicitly, with unavailable download rather than an empty list.
 
-Content GET verifies exact bytes without persisting state transitions. Return attachment disposition and nosniff. Explicit writer-locked verification sets missing/quarantined/restored available and records audit; outages are not misclassified as missing. Backup/export verifies all retained content and fails visibly on unavailable evidence.
+Content GET streams a private verified snapshot and removes it when delivery finishes or fails. Operational read errors leave integrity state unchanged. Return attachment disposition and nosniff. Explicit writer-locked verification sets missing/quarantined/restored available and records audit; outages are not misclassified as missing. Backup/export verifies all retained content and fails visibly on unavailable evidence.
 
 ## Command recovery and integrity
 
 Upload/archive retain immutable original receipts. Fingerprints include verified content identity and normalized metadata/context, or link revision/confirmation/reason. Same-key replay precedes later target-state changes. Key/ID lookup is indexed and never republishes bytes. Lost upload responses are reconciled before another attempt.
 
-Storage verification is a separate explicit operation with paged remote reconciliation, not an OPS recoverable business command. S3 scans are bounded to 1,000 versions per page; incomplete scans cannot report clean. Startup validates schema/retained data without an unbounded remote scan. Restoring local availability requires the exact original bytes; corrupt immutable remote content requires a new logical file and an explicit corrected association.
+Storage verification is a separate explicit operation with paged remote reconciliation, not an OPS recoverable business command. S3 scans are bounded to 1,000 versions per page; incomplete scans cannot report clean. Verification keeps up to eight pending scans in memory per service. Each continuation is a single-use random token valid for 15 minutes. Restart the scan after a process restart, token expiry, eviction or file inventory change. Cleanup resolution requires a clean result across all stores and excludes warnings opened after the scan started. Startup validates schema/retained data without an unbounded remote scan. Restoring local availability requires the exact original bytes; corrupt immutable remote content requires a new logical file and an explicit corrected association.
 
 ## API families
 

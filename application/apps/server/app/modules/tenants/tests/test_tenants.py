@@ -136,6 +136,32 @@ class TenantTests(unittest.TestCase):
         self.assertIsNone(archived["archivedAt"])
         self.assertIsNotNone(archived["profile"]["archivedAt"])
         self.assertEqual(tenant["id"], party.id)
+        portfolio.archive_party(party.id, confirmed=True)
+        with self.assertRaises(TenantConflictError):
+            self.tenant_command("restore", party.id)
+        portfolio.restore_party(party.id)
+        args = dict(expected_revision=archived["revision"], idempotency_key=str(uuid4()))
+        self.assertEqual(
+            self.tenants.restore(party.id, **args), self.tenants.restore(party.id, **args)
+        )
+
+    def test_restore_checks_archived_preference(self):
+        tenant = self.tenant_command(
+            "create",
+            TenantCreateCommand(
+                "individual", "Pref", contacts=(ContactMethodCommand("email", "pref@example.test"),)
+            ),
+        )
+        key = tenant["contactMethods"][0]["id"]
+        self.tenant_command(
+            "update_profile",
+            tenant["id"],
+            TenantProfilePatchCommand.from_mapping({"preferredContactMethodId": key}),
+        )
+        self.tenant_command("archive", tenant["id"], confirmed=True)
+        self.contact_command("archive", tenant["id"], key, confirmed=True)
+        with self.assertRaisesRegex(TenantConflictError, "preferred contact"):
+            self.tenant_command("restore", tenant["id"])
 
     def test_preferred_contact_requires_explicit_change_before_archive(self) -> None:
         tenant = self.tenant_command(

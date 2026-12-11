@@ -171,8 +171,7 @@ def destination_router(
                     f"{central_origin}/auth/start?{params}",
                     status_code=303,
                 )
-                response.headers["Cache-Control"] = "no-store"
-                response.headers["Referrer-Policy"] = "no-referrer"
+                response.headers.update(API_SECURITY_HEADERS)
                 return response
             else:
                 raise ProviderDenied()
@@ -185,8 +184,8 @@ def destination_router(
                 samesite="lax",
                 max_age=max(0, (result.attempt.expires_at - owner.clock()) // 1000),
             )
-            response.headers["Cache-Control"] = "no-store"
-            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            for name, value in API_SECURITY_HEADERS.items():
+                response.headers.setdefault(name, value)
             return response
         except (ProviderDenied, ProviderUnavailable, TimeoutError, ValueError) as error:
             return denied(error)
@@ -212,7 +211,7 @@ def destination_router(
             '<p><a href="/sign-in">Cancel</a></p></main></html>',
             status_code=409,
             headers={
-                "Cache-Control": "no-store",
+                **API_SECURITY_HEADERS,
                 "Referrer-Policy": "same-origin",
                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
                 "X-Content-Type-Options": "nosniff",
@@ -266,7 +265,7 @@ def destination_router(
             response.delete_cookie(
                 cookies.source_challenge, secure=True, httponly=True, path="/", samesite="lax"
             )
-            response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+            response.headers.update(API_SECURITY_HEADERS)
             return response
         except (ProviderDenied, ProviderUnavailable, TimeoutError, ValueError) as error:
             return denied(error)
@@ -281,7 +280,7 @@ def destination_router(
             ):
                 raise ProviderDenied()
             state = owner.status(_identifier(request.query_params["attempt"]), challenge(request))
-            return JSONResponse({"state": state}, headers={"Cache-Control": "no-store"})
+            return JSONResponse({"state": state}, headers=API_SECURITY_HEADERS)
         except (ProviderDenied, ProviderUnavailable, TimeoutError, ValueError) as error:
             return denied(error)
 

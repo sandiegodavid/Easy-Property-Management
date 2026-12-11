@@ -68,7 +68,7 @@ test("properties directory lists the seeded demo portfolio", async ({ page }) =>
     filters.getByRole("link", { name: "Available later: 2", exact: true }),
   ).toBeVisible();
   await expect(filters.getByRole("link", { name: "Needs review: 1", exact: true })).toBeVisible();
-  await expect(summary.getByText("Next available date: May 1, 2027")).toBeVisible();
+  await expect(page.getByText("Next opening: May 1, 2027")).toBeVisible();
 
   await expect(page.getByText("14 matching properties", { exact: true })).toBeVisible();
   const headings = await page.locator("ul.context-cards > li > h3").allInnerTexts();

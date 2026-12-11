@@ -26,10 +26,10 @@ Before assigning work, open the provider and choose **Manage official IDs**. Rec
 Full numbers are hidden by default and excluded from directory summaries and general activity. They remain in contextual history, saved unfinished forms, command receipts and backups—even after editing or removing the current entry. Save full numbers only when needed and protect your workspace and backups. Provider profiles and quotes may be saved without an ID, but new assignments and reassignments require one. Existing assignments and their original retry results remain available.
 
 1. Open the issue and **Record provider quote** for each candidate. Enter provider, scope, amount, received/valid dates and applicable proposed start/finish dates/terms.
-2. Compare the retained quotes. A quote is not spending.
+2. Compare the retained quotes. A quote is not spending. Current offers come first, followed by expired offers and then declined or withdrawn offers. Expiry follows the property’s current time zone. Use **Next quotes** to see more than 50 offers.
 3. Choose **Assign provider** and select a provider. Pick one of their quotes or check **Assign without a quote** and explain why you chose them.
 4. If the provider is marked **Avoid**, confirm the exception and give a reason. If you select a previous assignment to replace, confirm that it will end and give a reason.
-5. Withdraw a quote or end an assignment through its explicit action; retain history.
+5. Use the quote or assignment actions to withdraw a quote or end an assignment. If a provider revises an offer, record the replacement against the declined or withdrawn quote to keep both versions in the history.
 
 A provider assignment does not send a booking or prove work is complete. Contact the provider outside the app and record the contact/appointment.
 
@@ -37,7 +37,7 @@ A provider assignment does not send a booking or prove work is complete. Contact
 
 Appointment details and saved confirmations show the saved scheduling zone, normally the property's zone. Home shows browser-local time first and the source-local time alongside it when different, so appointments across properties share one timeline. Recorded and history times remain in your browser's zone.
 
-Schedule an appointment with a start and purpose; the end is optional. **Starts at** and **Ends at** offer calendar/time pickers that also accept typed values. The time zone defaults to the property's zone for a new appointment; existing appointments keep their saved zone. Select another zone from the dropdown if needed; changing it displays the same instant in the new zone. Reschedule explicitly when plans change. **Finish appointment** records the offered completed/cancelled outcome; it does not resolve the issue. When the end is unknown, Home prompts for an outcome after the start instead of assuming a duration.
+Schedule an appointment with a start and purpose; the end is optional. **Starts at** and **Ends at** offer calendar/time pickers that also accept typed values. The time zone defaults to the property's zone for a new appointment; existing appointments keep their saved zone. Select another zone from the dropdown if needed; changing it displays the same instant in the new zone. Reopen a closed issue before rescheduling a visit. You can still record the outcome of an existing visit on a closed issue. **Finish appointment** records the offered completed/cancelled outcome; it does not resolve the issue. When the end is unknown, Home prompts for an outcome after the start instead of assuming a duration.
 
 Use **Create issue follow-up** for a linked Task, then set who/what is awaited and a follow-up instant. Existing deadlines and source urgency remain independent. If a provider does not respond, record the additional conversation and reschedule the follow-up rather than erasing the previous history.
 
@@ -45,7 +45,7 @@ Use **Create issue follow-up** for a linked Task, then set who/what is awaited a
 
 ## Costs and paid expenses
 
-**Record cost context** retains an estimate or work-reported amount; void an erroneous context entry explicitly. Record actual paid spending in Money, then **Link paid expense** to the issue. Review the property and rental-unit match. You can also record and link a payment from the issue. If the payment saves but the link fails, reload in the same tab and choose **Retry linking recorded payment**. If the payment response was interrupted, choose **Check recorded payment** to look up the original payment and finish the link. Use **Link existing expense** to search unlinked payments by payee, paid date and amount. If a linked payment has a replacement, open **Payment details**, choose **Review replacement link**, and confirm the transfer. The old link stays in history. Use **Unlink** to remove an incorrect association while keeping the payment in Money. Quotes, costs and paid expenses must not be counted as three payments.
+**Record cost context** retains an estimate or work-reported amount; void an erroneous context entry explicitly. Record actual paid spending in Money, then **Link paid expense** to the issue. Review the property and rental-unit match. You can also record and link a payment from the issue. If the payment saves but the link fails, reload in the same tab and choose **Retry linking recorded payment**. If the payment response was interrupted, choose **Check recorded payment** to look up the original payment and finish the link. If no payment is found, **Retry original payment** reuses the original request. If linking is rejected, **Close without linking** leaves the payment in Money. Use **Link existing expense** to search unlinked payments by payee, paid date and amount. If a linked payment has a replacement, open **Payment details**, choose **Review replacement link**, and confirm the transfer. The old link stays in history. Use **Unlink** to remove an incorrect association while keeping the payment in Money. Quotes, costs and paid expenses must not be counted as three payments.
 
 ## Resolve, cancel or reopen
 

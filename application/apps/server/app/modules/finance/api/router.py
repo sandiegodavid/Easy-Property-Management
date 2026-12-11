@@ -2,7 +2,7 @@
 
 from datetime import date
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Query, Response, status
 from pydantic import (
@@ -252,9 +252,25 @@ class RentAdjustmentInput(CommandInput):
     notes: str | None = Field(None, max_length=2000)
 
 
-class ApplyCreditInput(CommandInput):
+class CreditPlanInput(Contract):
     appliedOn: date
     allocations: list[AllocationInput] = Field(min_length=1, max_length=100)
+
+
+class ApplyCreditInput(CreditPlanInput, CommandInput):
+    pass
+
+
+class CreditPlanAllocation(Contract):
+    receiptId: UUID
+    expectationId: UUID
+    amountMinor: StrictInt
+    receivedOn: date
+
+
+class CreditPlanResponse(Contract):
+    appliedAmountMinor: StrictInt
+    allocations: list[CreditPlanAllocation]
 
 
 class EnsureScheduleInput(Contract):
@@ -468,6 +484,11 @@ class ReceiptPeriodOutcome(Contract):
     periodStartsOn: date
     periodEndsOn: date
     outstandingAmountMinor: StrictInt = Field(ge=0)
+
+
+class ReceiptDetailResponse(ReceiptResponse):
+    impactRevision: int
+    outstandingAfterReversal: dict[str, int]
 
 
 class ReceiptMutationResponse(ReceiptResponse):
@@ -886,6 +907,27 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         )
 
     @router.post(
+        "/api/leases/{lease_id}/rent-credits/preview",
+        response_model=CreditPlanResponse,
+        operation_id="previewRentCredit",
+    )
+    def preview_rent_credit(lease_id: UUID, data: CreditPlanInput):
+        ready()
+        return invoke(
+            lambda: service.preview_rent_credit(
+                ApplyCreditCommand(
+                    lease_id=str(lease_id),
+                    idempotency_key=str(uuid4()),
+                    applied_on=data.appliedOn.isoformat(),
+                    allocations=tuple(
+                        ReceiptAllocationCommand(str(row.expectationId), row.amountMinor)
+                        for row in data.allocations
+                    ),
+                )
+            )
+        )
+
+    @router.post(
         "/api/leases/{lease_id}/rent-credits/apply",
         response_model=ApplyCreditMutationResponse,
         status_code=status.HTTP_201_CREATED,
@@ -968,7 +1010,7 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
 
     @router.get(
         "/api/rent-receipts/{receipt_id}",
-        response_model=ReceiptResponse,
+        response_model=ReceiptDetailResponse,
         operation_id="getRentReceipt",
     )
     def receipt_detail(receipt_id: UUID):

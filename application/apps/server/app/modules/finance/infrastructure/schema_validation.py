@@ -248,13 +248,6 @@ def validate_finance_data(connection):
                OR item.currency_code != expectation.currency_code OR expectation.is_prorated != 0
                OR expectation.occurrence_starts_on != expectation.period_starts_on
                OR expectation.occurrence_ends_on != expectation.period_ends_on LIMIT 1""",
-        """SELECT 1 FROM prepaid_checks item
-            WHERE item.status = 'scheduled' AND (
-                EXISTS (SELECT 1 FROM rent_expectations expectation WHERE expectation.id = item.expectation_id AND expectation.voided_at IS NOT NULL)
-                OR COALESCE((SELECT SUM(allocation.amount_minor) FROM rent_receipt_allocations allocation
-                    JOIN rent_receipts receipt ON receipt.id = allocation.receipt_id
-                    WHERE allocation.expectation_id = item.expectation_id AND receipt.voided_at IS NULL), 0) != 0
-            ) LIMIT 1""",
         """SELECT 1 FROM prepaid_checks item JOIN rent_receipts receipt ON receipt.id = item.receipt_id
             WHERE (item.status = 'deposited' AND (receipt.voided_at IS NOT NULL OR receipt.payment_method_kind != 'check'))
                OR (item.status IN ('returned', 'replaced') AND item.receipt_id IS NOT NULL AND receipt.voided_at IS NULL) LIMIT 1""",
@@ -370,13 +363,42 @@ def validate_finance_data(connection):
                 WHERE refund.account_id = settlement.account_id AND refund.voided_at IS NULL
             ) > settlement.refund_due_minor LIMIT 1""",
         """SELECT 1 FROM security_deposit_settlements settlement
+            LEFT JOIN audit_events approval
+              ON approval.entity_type = 'security_deposit_settlement'
+              AND approval.entity_id = settlement.id AND approval.action = 'approved'
             WHERE settlement.approved_at IS NOT NULL AND (
                 settlement.receipt_total_minor != COALESCE((
                     SELECT SUM(receipt.amount_minor)
                     FROM security_deposit_settlement_receipts captured
                     JOIN security_deposit_receipts receipt ON receipt.id = captured.receipt_id
                     WHERE captured.settlement_id = settlement.id
+                ), 0) + COALESCE((
+                    SELECT SUM(CASE WHEN transfer.to_account_id = settlement.account_id
+                        THEN transfer.amount_minor ELSE -transfer.amount_minor END)
+                    FROM security_deposit_transfers transfer
+                    WHERE (transfer.to_account_id = settlement.account_id
+                        OR transfer.from_account_id = settlement.account_id)
+                      AND (
+                        CASE WHEN json_type(approval.after_snapshot, '$.capturedTransferIds') = 'array'
+                        THEN transfer.id IN (
+                            SELECT value FROM json_each(approval.after_snapshot, '$.capturedTransferIds')
+                        )
+                        ELSE transfer.created_at <= settlement.approved_at
+                          AND (transfer.voided_at IS NULL OR transfer.voided_at > settlement.approved_at)
+                        END
+                      )
                 ), 0)
+                OR (
+                    json_type(approval.after_snapshot, '$.capturedTransferIds') = 'array'
+                    AND json_array_length(approval.after_snapshot, '$.capturedTransferIds') != (
+                        SELECT COUNT(*) FROM security_deposit_transfers transfer
+                        WHERE (transfer.to_account_id = settlement.account_id
+                            OR transfer.from_account_id = settlement.account_id)
+                          AND transfer.id IN (
+                            SELECT value FROM json_each(approval.after_snapshot, '$.capturedTransferIds')
+                          )
+                    )
+                )
                 OR settlement.credit_total_minor != COALESCE((
                     SELECT SUM(credit.amount_minor) FROM security_deposit_credits credit
                     WHERE credit.settlement_id = settlement.id
@@ -453,15 +475,28 @@ def validate_finance_data(connection):
               AND ((source.source_kind IN ('rent_expectation', 'late_fee_assessment') AND source.outstanding_amount_minor IS NULL)
                 OR (source.source_kind NOT IN ('rent_expectation', 'late_fee_assessment') AND source.outstanding_amount_minor IS NOT NULL))
             LIMIT 1""",
-        """SELECT 1
-            FROM security_deposit_deduction_sources source
-            JOIN security_deposit_deductions deduction ON deduction.id = source.deduction_id
-            JOIN security_deposit_settlements settlement ON settlement.id = deduction.settlement_id
-            WHERE source.source_kind = 'expense'
-              AND settlement.approved_at IS NOT NULL
-            GROUP BY source.source_id
-            HAVING COUNT(DISTINCT settlement.id) > 1
-               AND COUNT(DISTINCT CASE WHEN source.duplicate_use_confirmed = 0 THEN settlement.id END) > 1
+        """WITH RECURSIVE lineage(descendant, ancestor) AS (
+                SELECT id, replaces_settlement_id FROM security_deposit_settlements
+                WHERE replaces_settlement_id IS NOT NULL
+                UNION
+                SELECT lineage.descendant, predecessor.replaces_settlement_id
+                FROM lineage JOIN security_deposit_settlements predecessor ON predecessor.id = lineage.ancestor
+                WHERE predecessor.replaces_settlement_id IS NOT NULL
+            ), unconfirmed AS (
+                SELECT DISTINCT source.source_id AS expense, settlement.id AS settlement_id
+                FROM security_deposit_deduction_sources source
+                JOIN security_deposit_deductions deduction ON deduction.id = source.deduction_id
+                JOIN security_deposit_settlements settlement ON settlement.id = deduction.settlement_id
+                WHERE source.source_kind = 'expense' AND source.duplicate_use_confirmed = 0
+                  AND settlement.approved_at IS NOT NULL
+            )
+            SELECT 1 FROM unconfirmed left_use JOIN unconfirmed right_use
+              ON left_use.expense = right_use.expense AND left_use.settlement_id < right_use.settlement_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM lineage WHERE
+                  (descendant = left_use.settlement_id AND ancestor = right_use.settlement_id)
+                  OR (descendant = right_use.settlement_id AND ancestor = left_use.settlement_id)
+            )
             LIMIT 1""",
     )
     for query in checks:

@@ -251,6 +251,7 @@ def extract_payload_zip(zip_path: Path, destination_root: Path, contents: Archiv
     expected_paths = [item["path"] for item in contents.manifest["files"]]
     try:
         with zipfile.ZipFile(zip_path) as package:
+            remaining = MAX_UNCOMPRESSED_BYTES
             for archive_path in expected_paths:
                 destination_relative = Path(archive_path)
                 if destination_relative.parts[0] != "workspace":
@@ -263,7 +264,6 @@ def extract_payload_zip(zip_path: Path, destination_root: Path, contents: Archiv
                 ):
                     raise ArchiveError("Archive extraction path escapes its destination.")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                remaining = MAX_UNCOMPRESSED_BYTES
                 with package.open(archive_path) as source, target.open("wb") as destination:
                     while chunk := source.read(CHUNK_SIZE):
                         remaining -= len(chunk)

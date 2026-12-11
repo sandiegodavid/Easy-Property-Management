@@ -6,6 +6,15 @@ The executable configurations under `application/` define the project checks. Ru
 
 Use Ruff with `application/pyproject.toml`. From `application/`, run `ruff check` and `ruff format --check` on every changed Python file, using the installed project environment. Fix findings and rerun both commands. Behavioral tests follow the focused-testing guidance in [AGENTS.md](../AGENTS.md).
 
+For business module changes, also run
+`.venv/bin/python scripts/check_module_complexity.py --base HEAD` from
+`application/` before committing. For a committed branch use its merge base
+with the target branch. This runs C901, PLR0912, PLR0913 and PLR0915 independently
+of the module exceptions and prints the current totals. For each file and rule,
+it adds the amounts above Ruff's limits and fails if the sum increases. A new
+file starts at zero. A decrease elsewhere in the same file can offset an increase
+for the same rule, so inspect individual violations during refactoring.
+
 ## React, TypeScript, and JavaScript
 
 The React/Vite application, shared UI package and generated contracts are implemented; remaining browser workflows follow the active UI delivery plan. Use npm, one workspace manifest, and one committed lockfile under `application/`; install dependencies with `npm ci` on a current Node.js LTS release.

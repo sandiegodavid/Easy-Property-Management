@@ -43,7 +43,13 @@ function createKey(prefix: string): string {
 }
 
 export function AdminWorkspace({ session }: { session: AdminSession }) {
-  const [view, setView] = useState<ViewState>({ kind: "list" });
+  const [view, changeView] = useState<ViewState>({ kind: "list" });
+  const currentView = useRef(view);
+  function setView(next: ViewState) {
+    currentView.current = next;
+    changeView(next);
+    resetInspection();
+  }
   const [bootstrap, setBootstrap] = useState<AdminBootstrapResponse | null>(null);
   const [bootstrapError, setBootstrapError] = useState("");
   const [listData, setListData] = useState<AdminListResponse | null>(null);
@@ -83,11 +89,22 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
   const [consentRef, setConsentRef] = useState("");
   const [approvalReason, setApprovalReason] = useState("");
   const [remedyConfirmed, setRemedyConfirmed] = useState(false);
-  const [remedyKey, setRemedyKey] = useState(() =>
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : "00000000-0000-4000-8000-000000000001",
-  );
+  const [repairTarget, setRepairTarget] = useState("");
+  const [remedyKey, setRemedyKey] = useState(() => crypto.randomUUID());
+  function resetInspection() {
+    setIntegrityReport(null);
+    setIntegrityError("");
+    setIntegrityStatus("");
+    setIntegrityBusy(false);
+    selectRepair("");
+  }
+  function selectRepair(key: string) {
+    setRepairTarget(key);
+    setConsentRef("");
+    setApprovalReason("");
+    setRemedyConfirmed(false);
+    setRemedyKey(crypto.randomUUID());
+  }
   const sectionHeading = useRef<HTMLHeadingElement>(null);
 
   const loadBootstrap = useCallback(async () => {
@@ -130,15 +147,21 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
   );
 
   const loadDetail = useCallback(async (operatorId: string) => {
+    const owner = currentView.current;
+    if (owner.kind !== "detail" || owner.operatorId !== operatorId) return;
     setDetailBusy(true);
     setDetailError("");
     try {
       const data = await adminFetch<AdminDetailResponse>(`/api/admin/operators/${operatorId}`);
-      setDetail(data);
+      if (data.operator.operator_id !== operatorId) throw new Error("Unexpected operator");
+      if (owner === currentView.current) setDetail(data);
     } catch (error) {
-      setDetailError(error instanceof Error ? error.message : "Operator details are unavailable.");
+      if (owner === currentView.current)
+        setDetailError(
+          error instanceof Error ? error.message : "Operator details are unavailable.",
+        );
     } finally {
-      setDetailBusy(false);
+      if (owner === currentView.current) setDetailBusy(false);
     }
   }, []);
 
@@ -195,6 +218,11 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
       void adminFetch<AdminDetailResponse>(`/api/admin/operators/${view.operatorId}`).then(
         (data) => {
           if (!active) return;
+          if (data.operator.operator_id !== view.operatorId) {
+            setDetailBusy(false);
+            setDetailError("Unexpected operator");
+            return;
+          }
           setDetail(data);
           setDetailError("");
           setDetailBusy(false);
@@ -298,6 +326,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
           },
         },
       );
+      if (currentView.current !== view) return;
       setDetailStatus(
         outcome.state === "succeeded"
           ? "Source observation refreshed."
@@ -305,9 +334,10 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
       );
       await loadDetail(detail.operator.operator_id);
     } catch (error) {
+      if (currentView.current !== view) return;
       setDetailStatus(error instanceof Error ? error.message : "Source refresh failed.");
     } finally {
-      setDetailBusy(false);
+      if (currentView.current === view) setDetailBusy(false);
     }
   }
 
@@ -328,13 +358,15 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
           },
         },
       );
+      if (currentView.current !== view) return;
       setIssuedInvite(issued);
       setDetailStatus("Invitation issued. Share the one-time link and confirm delivery.");
       await loadDetail(detail.operator.operator_id);
     } catch (error) {
+      if (currentView.current !== view) return;
       setDetailStatus(error instanceof Error ? error.message : "Invitation could not be issued.");
     } finally {
-      setDetailBusy(false);
+      if (currentView.current === view) setDetailBusy(false);
     }
   }
 
@@ -350,15 +382,17 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
           body: { expectedRevision: 1 },
         },
       );
+      if (currentView.current !== view) return;
       setIssuedInvite(null);
       setInviteDelivered(true);
       setDetailStatus("Invitation marked delivered.");
     } catch (error) {
+      if (currentView.current !== view) return;
       setDetailStatus(
         error instanceof Error ? error.message : "Could not confirm invitation delivery.",
       );
     } finally {
-      setDetailBusy(false);
+      if (currentView.current === view) setDetailBusy(false);
     }
   }
 
@@ -388,6 +422,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
           },
         },
       );
+      if (currentView.current !== view) return;
       setRepairOperation(outcome);
       setRepairConfirmChecked(false);
       setRepairKey(createKey("repair-runtime"));
@@ -396,13 +431,14 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
       );
       await loadDetail(op.operator_id);
     } catch (error) {
+      if (currentView.current !== view) return;
       setDetailStatus(
         error instanceof Error
           ? error.message
           : "Runtime repair outcome is uncertain. Check operation status before retrying.",
       );
     } finally {
-      setDetailBusy(false);
+      if (currentView.current === view) setDetailBusy(false);
     }
   }
 
@@ -411,14 +447,16 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
     setDetailStatus("");
     try {
       const outcome = await adminFetch<OperationOutcome>(`/api/admin/operations/${operationId}`);
+      if (currentView.current !== view) return;
       setRepairOperation(outcome);
       setDetailStatus(
         `Operation ${outcome.operation.operation_id} (${outcome.operation.kind}): ${outcome.state}${outcome.error_code ? ` (${outcome.error_code})` : ""}.`,
       );
     } catch (error) {
+      if (currentView.current !== view) return;
       setDetailStatus(error instanceof Error ? error.message : "Could not look up operation.");
     } finally {
-      setDetailBusy(false);
+      if (currentView.current === view) setDetailBusy(false);
     }
   }
 
@@ -570,7 +608,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
   }
 
   if (view.kind === "detail") {
-    const op = detail?.operator;
+    const op = detail?.operator.operator_id === view.operatorId ? detail.operator : undefined;
     const inviteAction = detail?.actions.find((a) => a.action === "admin_reissue_invitation");
     const claimUrl =
       op && issuedInvite?.invitationId && issuedInvite.token && bootstrap
@@ -770,6 +808,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                   className="secondary"
                   disabled={integrityBusy}
                   onClick={() => {
+                    resetInspection();
                     setIntegrityBusy(true);
                     setIntegrityError("");
                     setIntegrityStatus("");
@@ -777,6 +816,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                       `/api/admin/operators/${op.operator_id}/integrity`,
                     )
                       .then((report) => {
+                        if (currentView.current !== view) return;
                         setIntegrityReport(report);
                         setIntegrityStatus(
                           report.status === "ok"
@@ -785,11 +825,14 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                         );
                       })
                       .catch((error: unknown) => {
+                        if (currentView.current !== view) return;
                         setIntegrityError(
                           error instanceof Error ? error.message : "Integrity inspection failed.",
                         );
                       })
-                      .finally(() => setIntegrityBusy(false));
+                      .finally(() => {
+                        if (currentView.current === view) setIntegrityBusy(false);
+                      });
                   }}
                 >
                   Inspect integrity
@@ -799,6 +842,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                   className="secondary"
                   disabled={integrityBusy || !session.csrfToken}
                   onClick={() => {
+                    resetInspection();
                     setIntegrityBusy(true);
                     setIntegrityError("");
                     setIntegrityStatus("");
@@ -810,6 +854,7 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                       },
                     )
                       .then((report) => {
+                        if (currentView.current !== view) return;
                         setIntegrityReport(report);
                         setIntegrityStatus(
                           report.status === "ok"
@@ -818,11 +863,14 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                         );
                       })
                       .catch((error: unknown) => {
+                        if (currentView.current !== view) return;
                         setIntegrityError(
                           error instanceof Error ? error.message : "Integrity re-check failed.",
                         );
                       })
-                      .finally(() => setIntegrityBusy(false));
+                      .finally(() => {
+                        if (currentView.current === view) setIntegrityBusy(false);
+                      });
                   }}
                 >
                   Re-check live
@@ -854,110 +902,140 @@ export function AdminWorkspace({ session }: { session: AdminSession }) {
                         Ref: <code>{mod.supportReference}</code>
                       </p>
                       <p>{mod.safeSummary}</p>
-                      {mod.suggestedActions.map((action: IntegritySuggestedAction) => (
-                        <div key={`${action.actionId}:${action.targetId}`}>
-                          <p>{action.summary}</p>
-                          <label>
-                            Written operator consent reference (H06 D10)
-                            <input
-                              type="text"
-                              value={consentRef}
-                              onChange={(event) => setConsentRef(event.target.value)}
-                              placeholder="e.g. email-consent-2026-12-09"
-                            />
-                          </label>
-                          <label>
-                            Approval reason
-                            <input
-                              type="text"
-                              value={approvalReason}
-                              onChange={(event) => setApprovalReason(event.target.value)}
-                              placeholder="Why this repair is approved"
-                            />
-                          </label>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={remedyConfirmed}
-                              onChange={(event) => setRemedyConfirmed(event.target.checked)}
-                            />{" "}
-                            Confirm deterministic repair ({action.actionId}) on{" "}
-                            <code>{action.targetId}</code> (rev {action.expectedTargetRevision})
-                          </label>
-                          <button
-                            type="button"
-                            disabled={
-                              integrityBusy ||
-                              !integrityReport.backup_ready ||
-                              !remedyConfirmed ||
-                              !consentRef.trim() ||
-                              !approvalReason.trim() ||
-                              !session.csrfToken
-                            }
-                            onClick={() => {
-                              setIntegrityBusy(true);
-                              setIntegrityError("");
-                              setIntegrityStatus("");
-                              void adminFetch<IntegrityRemediationResponse>(
-                                `/api/admin/operators/${op.operator_id}/integrity/remediate`,
-                                {
-                                  method: "POST",
-                                  csrf: session.csrfToken,
-                                  body: {
-                                    actionId: action.actionId,
-                                    targetId: action.targetId,
-                                    expectedTargetRevision: action.expectedTargetRevision,
-                                    expectedFindingDigest: action.findingDigest,
-                                    consentReference: consentRef.trim(),
-                                    approvalReason: approvalReason.trim(),
-                                    idempotencyKey: remedyKey,
-                                  },
-                                },
-                              )
-                                .then((reply) => {
-                                  if (reply.applied) {
-                                    setIntegrityStatus(
-                                      reply.recheck_cleared
-                                        ? "Repair applied and module cleared live."
-                                        : "Repair applied; remaining findings require review.",
-                                    );
-                                    setIntegrityReport((prev) =>
-                                      prev
-                                        ? {
-                                            ...prev,
-                                            status:
-                                              reply.remaining_degraded_modules.length > 0
-                                                ? "degraded"
-                                                : "ok",
-                                            degraded_modules: reply.remaining_degraded_modules,
-                                          }
-                                        : prev,
-                                    );
-                                    setRemedyConfirmed(false);
-                                    if (
-                                      typeof crypto !== "undefined" &&
-                                      typeof crypto.randomUUID === "function"
-                                    ) {
+                      {mod.suggestedActions.map((action: IntegritySuggestedAction) => {
+                        const key = JSON.stringify([
+                          op.operator_id,
+                          mod.module,
+                          action.actionId,
+                          action.targetId,
+                          action.expectedTargetRevision,
+                          action.findingDigest,
+                        ]);
+                        return (
+                          <div key={key}>
+                            <p>{action.summary}</p>
+                            {repairTarget !== key ? (
+                              <button disabled={integrityBusy} onClick={() => selectRepair(key)}>
+                                Review repair
+                              </button>
+                            ) : (
+                              <fieldset disabled={integrityBusy}>
+                                <label>
+                                  Written operator consent reference (H06 D10)
+                                  <input
+                                    type="text"
+                                    value={consentRef}
+                                    onChange={(event) => {
+                                      setConsentRef(event.target.value);
+                                      setRemedyConfirmed(false);
                                       setRemedyKey(crypto.randomUUID());
-                                    }
-                                  } else {
-                                    setIntegrityError(
-                                      reply.message || reply.code || "Repair was not applied.",
-                                    );
+                                    }}
+                                    placeholder="e.g. email-consent-2026-12-09"
+                                  />
+                                </label>
+                                <label>
+                                  Approval reason
+                                  <input
+                                    type="text"
+                                    value={approvalReason}
+                                    onChange={(event) => {
+                                      setApprovalReason(event.target.value);
+                                      setRemedyConfirmed(false);
+                                      setRemedyKey(crypto.randomUUID());
+                                    }}
+                                    placeholder="Why this repair is approved"
+                                  />
+                                </label>
+                                <label>
+                                  <input
+                                    type="checkbox"
+                                    checked={remedyConfirmed}
+                                    onChange={(event) => setRemedyConfirmed(event.target.checked)}
+                                  />{" "}
+                                  Confirm deterministic repair ({action.actionId}) on{" "}
+                                  <code>{action.targetId}</code> (rev{" "}
+                                  {action.expectedTargetRevision})
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    integrityBusy ||
+                                    !integrityReport.backup_ready ||
+                                    !remedyConfirmed ||
+                                    !consentRef.trim() ||
+                                    !approvalReason.trim() ||
+                                    !session.csrfToken
                                   }
-                                })
-                                .catch((error: unknown) => {
-                                  setIntegrityError(
-                                    error instanceof Error ? error.message : "Remediation failed.",
-                                  );
-                                })
-                                .finally(() => setIntegrityBusy(false));
-                            }}
-                          >
-                            Approve & apply repair
-                          </button>
-                        </div>
-                      ))}
+                                  onClick={() => {
+                                    setIntegrityBusy(true);
+                                    setIntegrityError("");
+                                    setIntegrityStatus("");
+                                    void adminFetch<IntegrityRemediationResponse>(
+                                      `/api/admin/operators/${op.operator_id}/integrity/remediate`,
+                                      {
+                                        method: "POST",
+                                        csrf: session.csrfToken,
+                                        body: {
+                                          actionId: action.actionId,
+                                          targetId: action.targetId,
+                                          expectedTargetRevision: action.expectedTargetRevision,
+                                          expectedFindingDigest: action.findingDigest,
+                                          consentReference: consentRef.trim(),
+                                          approvalReason: approvalReason.trim(),
+                                          idempotencyKey: remedyKey,
+                                        },
+                                      },
+                                    )
+                                      .then((reply) => {
+                                        if (currentView.current !== view) return;
+                                        if (reply.applied) {
+                                          setIntegrityStatus(
+                                            reply.recheck_cleared
+                                              ? "Repair applied and module cleared live."
+                                              : "Repair applied; remaining findings require review.",
+                                          );
+                                          setIntegrityReport((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  status:
+                                                    reply.remaining_degraded_modules.length > 0
+                                                      ? "degraded"
+                                                      : "ok",
+                                                  degraded_modules:
+                                                    reply.remaining_degraded_modules,
+                                                }
+                                              : prev,
+                                          );
+                                          selectRepair("");
+                                        } else {
+                                          setIntegrityError(
+                                            reply.message ||
+                                              reply.code ||
+                                              "Repair was not applied.",
+                                          );
+                                        }
+                                      })
+                                      .catch((error: unknown) => {
+                                        if (currentView.current !== view) return;
+                                        setIntegrityError(
+                                          error instanceof Error
+                                            ? error.message
+                                            : "Remediation failed.",
+                                        );
+                                      })
+                                      .finally(() => {
+                                        if (currentView.current === view) setIntegrityBusy(false);
+                                      });
+                                  }}
+                                >
+                                  Approve & apply repair
+                                </button>
+                              </fieldset>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   ))}
                 </div>

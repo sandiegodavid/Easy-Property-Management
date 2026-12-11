@@ -1121,6 +1121,18 @@ class AdminControlRecoveryService:
         finally:
             self._op_lock.release()
 
+    def pending_acceptance(self, actor: AdminRecoveryAuthority) -> dict[str, str] | None:
+        with self.admin_recovery_engine.connect() as conn:
+            self._verify_recovery_actor(conn, actor)
+            row = conn.execute(
+                text(
+                    "SELECT operation_id, phase FROM control_restore_operations WHERE phase IN ('switched','accepted') ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                )
+            ).first()
+            if row and row.phase == "switched":
+                return {"operationId": row.operation_id, "phase": row.phase}
+            return None
+
     def accept_control_restore(
         self, actor: AdminRecoveryAuthority, *, operation_id: str
     ) -> dict[str, object]:

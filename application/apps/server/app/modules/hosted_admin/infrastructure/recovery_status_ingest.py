@@ -33,6 +33,8 @@ from app.platform.sqlite_engine import immediate_transaction
 
 SUMMARY_DOMAIN = b"epm:workspace-protection-summary:v1\0"
 MAX_SUMMARY_TOKEN_CHARS = 8192
+MAX_SUMMARY_TTL_MS = 5 * 60 * 1000
+SUMMARY_CLOCK_SKEW_MS = 30_000
 _TOKEN_PART = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -126,6 +128,18 @@ def verify_protection_summary(
             raise ValueError("Non-canonical summary payload.")
         if not summary.issued_at <= now < summary.expires_at:
             raise ValueError("Summary token outside validity window.")
+        if summary.expires_at - summary.issued_at > MAX_SUMMARY_TTL_MS:
+            raise ValueError("Summary validity window exceeds the limit.")
+        if any(
+            stamp is not None and stamp > now + SUMMARY_CLOCK_SKEW_MS
+            for stamp in (
+                summary.checked_at,
+                summary.verified_at,
+                summary.captured_at,
+                summary.dirty_since,
+            )
+        ):
+            raise ValueError("Summary timestamps exceed the permitted clock skew.")
         public_key = resolve_public_key(summary.operator_id, summary.workspace_id, summary.key_id)
         if not isinstance(public_key, Ed25519PublicKey):
             raise ValueError("Unknown summary signing key.")
@@ -164,7 +178,7 @@ class RecoveryStatusIngestService:
         *,
         now: int,
     ) -> IngestOutcome:
-        observed_at = max(now, summary.checked_at)
+        observed_at = now
         with immediate_transaction(self.admin_engine) as conn:
             op_row = (
                 conn.execute(
@@ -384,7 +398,7 @@ def handle_recovery_status_connection(
             if allowed_uids is not None
             else ({allowed_uid} if allowed_uid is not None else None)
         )
-        if permitted is not None and caller_uid not in permitted:
+        if not permitted or caller_uid not in permitted:
             _write_http_json(conn, 403, "Forbidden", {"code": "peer_uid_denied"}, deadline=deadline)
             return
         parsed = _read_bounded_http_request(conn, deadline=deadline)
@@ -459,6 +473,8 @@ class RecoveryStatusRelayServer:
         allowed_uids: frozenset[int] | set[int] | None = None,
         max_workers: int = 4,
     ):
+        if not (allowed_uids if allowed_uids is not None else allowed_uid is not None):
+            raise ValueError("Recovery status relay requires an authorized peer UID.")
         self._listener = listener
         self._ingest = ingest
         self._allowed_uid = allowed_uid

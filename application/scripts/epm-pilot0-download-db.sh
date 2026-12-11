@@ -201,9 +201,21 @@ conn.close()
   write_env WORKSPACE_SLUG "$WORKSPACE_SLUG"
 }
 
+cleanup_snapshot() {
+  if [[ -n "${LOCAL_PART:-}" ]]; then rm -f -- "$LOCAL_PART"; fi
+  if [[ -n "${REMOTE_DIR:-}" ]]; then
+    vm_ssh "sudo rm -f '$REMOTE_TMP' '$REMOTE_TMP-journal' && rmdir '$REMOTE_DIR'" || warn "Check $REMOTE_DIR"
+  fi
+}
+
 stage_snapshot_on_host() {
   stage "Create Consistent SQLite Snapshot on $GCP_INSTANCE"
-  REMOTE_TMP="/tmp/epm-dl-${WORKSPACE_SLUG}-$(date +%s).sqlite"
+  umask 077
+  REMOTE_DIR="$(vm_ssh 'mktemp -d /tmp/epm-dl.XXXXXXXXXX')"
+  [[ "$REMOTE_DIR" =~ ^/tmp/epm-dl\.[a-zA-Z0-9]{10}$ ]] || die "Invalid download directory"
+  REMOTE_TMP="$REMOTE_DIR/snapshot.sqlite"
+  trap cleanup_snapshot EXIT
+  trap 'exit 1' HUP INT TERM
 
   say "Creating hot-backup snapshot of /srv/epm/data/workspace/$OPERATOR_ID/active/database/property-management.sqlite..."
   say "(Uses sqlite3.Connection.backup() in read-only URI mode so WAL changes are included cleanly.)"
@@ -226,8 +238,7 @@ assert row and row[0] == slug, f"Operator {op_id} / slug {slug} mismatch in admi
 src_path = Path(f"/srv/epm/data/workspace/{op_id}/active/database/property-management.sqlite")
 assert src_path.is_file(), f"Database not found: {src_path}"
 
-if dst_path.exists():
-    dst_path.unlink()
+os.close(os.open(dst_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))
 
 src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
 dst = sqlite3.connect(str(dst_path))
@@ -253,22 +264,23 @@ stage_download_and_cleanup() {
   mkdir -p "$(dirname "$LOCAL_OUTPUT_PATH")"
 
   say "Downloading $REMOTE_TMP -> $LOCAL_OUTPUT_PATH..."
-  vm_scp_from "$REMOTE_TMP" "$LOCAL_OUTPUT_PATH"
-  chmod 0600 "$LOCAL_OUTPUT_PATH"
-
-  say "Removing temporary snapshot $REMOTE_TMP from $GCP_INSTANCE..."
-  vm_ssh "rm -f '$REMOTE_TMP'"
-
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
+  LOCAL_PART="$(mktemp "$LOCAL_OUTPUT_PATH.partial.XXXXXXXXXX")"
+  vm_scp_from "$REMOTE_TMP" "$LOCAL_PART"
+  chmod 0600 "$LOCAL_PART"
+  python3 -c '
 import sqlite3, sys
-c = sqlite3.connect(sys.argv[1])
+from pathlib import Path
+if Path(sys.argv[1]).stat().st_size == 0: raise SystemExit("Empty download")
+c = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+"?mode=ro", uri=True)
 res = c.execute("PRAGMA quick_check").fetchone()
 c.close()
-assert res and res[0] == "ok", f"Local quick_check failed: {res}"
+if not res or res[0] != "ok": raise SystemExit(f"Local quick_check failed: {res}")
+import os
+os.link(sys.argv[1],sys.argv[2])
 print("Local PRAGMA quick_check: ok")
-' "$LOCAL_OUTPUT_PATH"
-  fi
+' "$LOCAL_PART" "$LOCAL_OUTPUT_PATH"
+  cleanup_snapshot
+  trap - EXIT HUP INT TERM
 
   ok "Downloaded and verified: $LOCAL_OUTPUT_PATH"
   warn "Remember to delete $LOCAL_OUTPUT_PATH once troubleshooting/reproduction is complete."

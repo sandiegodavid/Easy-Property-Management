@@ -18,6 +18,9 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
+
+from app.modules.finance.infrastructure.file_link_facts import SQLiteExpenseFileLinkFacts
 from app.modules.files.application.errors import FileError
 from app.modules.files.application.service import FileService
 from app.modules.finance.api.conflicts import FinanceConflictDetail
@@ -271,6 +274,11 @@ class ExpenseCorrectionSummary(Contract):
     replacesExpenseId: UUID | None
 
 
+class ExpenseCorrectionPage(Contract):
+    items: list[ExpenseCorrectionSummary]
+    nextOffset: StrictInt | None
+
+
 class ExpenseResponse(Contract):
     expenseRevision: StrictInt
     id: UUID
@@ -304,6 +312,7 @@ class ExpenseResponse(Contract):
     activeEvidence: list[EvidenceResponse]
     archivedEvidence: list[EvidenceResponse]
     correctionChain: list[ExpenseCorrectionSummary]
+    nextCorrectionOffset: StrictInt | None = None
 
 
 class ExpensePageResponse(Contract):
@@ -561,6 +570,15 @@ def build_router(
         ready()
         return invoke(lambda: service.expense(str(expense_id)))
 
+    @router.get(
+        "/api/expenses/{expense_id}/corrections",
+        response_model=ExpenseCorrectionPage,
+        operation_id="listExpenseCorrections",
+    )
+    def expense_corrections(expense_id: UUID, offset: int = Query(0, ge=0, le=2**63 - 1)):
+        ready()
+        return invoke(lambda: service.expense_corrections(str(expense_id), offset=offset))
+
     @router.post(
         "/api/expenses/{expense_id}/retained-evidence",
         response_model=ExpenseResponse,
@@ -594,6 +612,21 @@ def build_router(
                     for entry in expense["activeEvidence"]
                 )
 
+            def validate_source(connection, candidate):
+                predecessor = SQLiteExpenseFileLinkFacts().active_replacement_predecessor(
+                    connection, candidate.entity_id
+                )
+                if predecessor != original_id or not any(
+                    link.id == str(data.sourceLinkId)
+                    and link.file_id == candidate.file_id
+                    and link.purpose == candidate.purpose
+                    and link.storage_state == "available"
+                    for link in SQLiteFileLinkReader().active_links_for_entities(
+                        connection, "expense", [original_id]
+                    )[original_id]
+                ):
+                    raise FileError("The original evidence or replacement is no longer eligible.")
+
             if not already_linked(replacement):
                 try:
                     files.link_existing_file(
@@ -601,6 +634,7 @@ def build_router(
                         entity_type="expense",
                         entity_id=str(expense_id),
                         purpose=source["purpose"],
+                        validate_source=validate_source,
                     )
                 except FileError as error:
                     if not already_linked(service.expense(str(expense_id))):

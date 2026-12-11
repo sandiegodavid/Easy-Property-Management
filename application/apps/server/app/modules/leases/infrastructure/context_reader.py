@@ -7,6 +7,8 @@ from sqlalchemy import and_, func, or_, select, tuple_
 
 from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseModel,
+    LeaseCommandOperationModel,
+    LeaseRenewalOptionModel,
     LeaseParticipantModel,
     LeaseTerminationCaseModel,
     LeaseTerminationProposalModel,
@@ -79,6 +81,58 @@ class SQLiteLeaseContextReader:
             is not None
         )
 
+    def allows_deposit_carryover(self, connection, prior_id: str, successor_id: str) -> bool:
+        operations = LeaseCommandOperationModel
+        participant = LeaseParticipantModel
+        roles = ("primary_tenant", "co_tenant", "business_signatory")
+        start = (
+            select(LeaseModel.occupancy_starts_on)
+            .where(LeaseModel.id == successor_id)
+            .scalar_subquery()
+        )
+        boundary = (
+            select(func.coalesce(LeaseModel.actual_move_out_on, start))
+            .where(LeaseModel.id == prior_id)
+            .scalar_subquery()
+        )
+        continuing = select(participant.tenant_party_id).where(
+            participant.lease_id == prior_id,
+            participant.participant_role.in_(roles),
+            participant.starts_on < boundary,
+            or_(participant.ends_on.is_(None), participant.ends_on >= boundary),
+        )
+        if not connection.scalar(
+            select(participant.id)
+            .where(
+                participant.lease_id == successor_id,
+                participant.participant_role.in_(roles),
+                participant.tenant_party_id.in_(continuing),
+                participant.starts_on <= start,
+                or_(participant.ends_on.is_(None), participant.ends_on > start),
+            )
+            .limit(1)
+        ):
+            return False
+        return bool(
+            connection.scalar(
+                select(LeaseModel.id)
+                .join(operations, operations.lease_id == LeaseModel.id)
+                .join(
+                    LeaseRenewalOptionModel,
+                    LeaseRenewalOptionModel.id
+                    == func.json_extract(operations.request_json, "$.payload.renewal_option_id"),
+                )
+                .where(
+                    LeaseModel.id == successor_id,
+                    LeaseModel.status.in_(("executed", "ended", "terminated")),
+                    operations.action == "create",
+                    LeaseRenewalOptionModel.lease_id == prior_id,
+                    func.json_extract(operations.request_json, "$.payload.predecessor_lease_id")
+                    == prior_id,
+                )
+            )
+        )
+
     def lease_space_ids(self, connection: Any, lease_ids: Collection[str]) -> dict[str, str]:
         ids = set(lease_ids)
         if not ids:
@@ -94,6 +148,15 @@ class SQLiteLeaseContextReader:
         return connection.execute(
             select(LeaseModel.space_id).where(LeaseModel.id == lease_id)
         ).scalar_one_or_none()
+
+    def schedule_term_ids(self, connection: Any, lease_id: str) -> list[str]:
+        return list(
+            connection.scalars(
+                select(LeaseTermModel.id)
+                .where(LeaseTermModel.lease_id == lease_id)
+                .order_by(LeaseTermModel.effective_on, LeaseTermModel.id)
+            )
+        )
 
     def term_context(
         self, connection: Any, lease_id: str, term_id: str

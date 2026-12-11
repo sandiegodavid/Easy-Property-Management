@@ -420,6 +420,7 @@ class QuoteComparisonItem(QuoteFields):
 class QuoteComparisonResponse(Contract):
     issueId: UUID
     quotes: list[QuoteComparisonItem]
+    nextOffset: int | None
 
 
 class DetailedExpenseLinkResponse(ExpenseLinkResponse):
@@ -678,6 +679,19 @@ def build_router(
         except MaintenanceError as e:
             raise domain_problem(e, status_code=400) from e
 
+    _register_issues(service, router, ready, invoke)
+    _register_directory(service, router, ready, invoke)
+    _register_journal(journal, router, ready, invoke)
+    _register_details(service, router, ready, invoke)
+    _register_lifecycle(service, router, ready, invoke)
+    _register_costs(service, router, ready, invoke)
+    _register_quotes(service, router, ready, invoke)
+    _register_assignments(service, router, ready, invoke)
+    _register_updates(service, runtime, router, ready, invoke)
+    return router
+
+
+def _register_issues(service, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues",
         operation_id="createMaintenanceIssue",
@@ -721,6 +735,8 @@ def build_router(
         ready()
         return invoke(lambda: service.command_receipt(str(operation_id)))
 
+
+def _register_directory(service, router, ready, invoke) -> None:
     @router.get(
         "/maintenance-issues",
         response_model=IssuePageResponse,
@@ -819,6 +835,8 @@ def build_router(
             )
         )
 
+
+def _register_journal(journal, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues/{issue_id}/work-journal",
         operation_id="recordMaintenanceWorkJournalEntry",
@@ -893,6 +911,8 @@ def build_router(
             )
         )
 
+
+def _register_details(service, router, ready, invoke) -> None:
     @router.get(
         "/maintenance-issues/{issue_id}",
         response_model=IssueResponse,
@@ -956,6 +976,8 @@ def build_router(
             )
         )
 
+
+def _register_lifecycle(service, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues/{issue_id}/start",
         response_model=IssueCommandResponse,
@@ -1020,6 +1042,8 @@ def build_router(
             response_model=IssueCommandResponse,
         )
 
+
+def _register_costs(service, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues/{issue_id}/appointments",
         operation_id="createMaintenanceAppointment",
@@ -1091,6 +1115,8 @@ def build_router(
             )
         )
 
+
+def _register_quotes(service, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues/{issue_id}/quotes",
         operation_id="createMaintenanceQuote",
@@ -1124,9 +1150,13 @@ def build_router(
         response_model=QuoteComparisonResponse,
         operation_id="getMaintenanceQuoteComparison",
     )
-    def quote_comparison(issue_id: UUID):
+    def quote_comparison(
+        issue_id: UUID,
+        pageSize: int = Query(50, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=2**63 - 1),
+    ):
         ready()
-        return invoke(lambda: service.quote_comparison(str(issue_id)))
+        return invoke(lambda: service.quote_comparison(str(issue_id), pageSize, offset))
 
     @router.post(
         "/maintenance-quotes/{quote_id}/withdraw",
@@ -1162,6 +1192,8 @@ def build_router(
             )
         )
 
+
+def _register_assignments(service, router, ready, invoke) -> None:
     @router.post(
         "/maintenance-issues/{issue_id}/assignments",
         operation_id="createMaintenanceAssignment",
@@ -1207,6 +1239,8 @@ def build_router(
             )
         )
 
+
+def _register_updates(service, runtime, router, ready, invoke) -> None:
     @router.patch(
         "/maintenance-appointments/{appointment_id}",
         response_model=AppointmentCommandResponse,
@@ -1326,8 +1360,6 @@ def build_router(
                 expected_revision=data.expectedRevision,
             )
         )
-
-    return router
 
 
 def _journal_cursor(value):

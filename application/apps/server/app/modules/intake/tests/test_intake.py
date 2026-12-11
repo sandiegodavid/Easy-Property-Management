@@ -332,6 +332,35 @@ class IntakeTests(TestCase):
         finally:
             event.remove(engine, "before_cursor_execute", capture)
 
+    def test_correction_back_to_duplicate_keeps_candidate(self):
+        from unittest.mock import patch
+
+        self.service.admit(self.command())
+        source = self.service.admit(self.command())
+        for body in ("Other.", "The sink leaks."):
+            args = (source["sourceId"], self.command(body=body).envelope, "Fix body", str(uuid4()))
+            kwargs = {
+                "expected_source_revision": source["sourceRevision"],
+                "expected_evidence_revision_id": source["revision"],
+            }
+            source = self.service.correct(*args, **kwargs)
+        self.assertEqual(len(source["revisions"]), 3)
+        audit = SQLiteAuditRepository(self.database)
+        self.assertEqual(
+            len(audit.history("intake_source_duplicate_candidate", action="created")), 1
+        )
+        with (
+            patch.object(self.recorder, "record_change", side_effect=RuntimeError("blocked")),
+            self.assertRaisesRegex(RuntimeError, "blocked"),
+        ):
+            self.service.correct(*args, **kwargs)
+        self.assertEqual(self.service.correct(*args, **kwargs), source)
+        self.assertEqual(
+            audit.history("intake_source", action="evidence_read")[0].after_snapshot["revision"],
+            source["revision"],
+        )
+        validate_latest_schema(self.database)
+
     def test_correction_replay_returns_its_recorded_revision_after_a_later_correction(self) -> None:
         source = self.service.admit(self.command())
         first_key = str(uuid4())

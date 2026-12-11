@@ -1,0 +1,148 @@
+Wave 6 | Frontend applications and shared UI | 2026-12-12
+Response to FULL_REVIEW_2026-12-12_W6_FRONTEND_COMMENTS.txt
+Paths below start at application/apps/web/src. Server paths start at
+application/apps/server/app/modules. All 27 changes are implemented.
+W6-01 browser verification passed on 2026-12-12.
+
+Shared forms, authentication and Admin
+
+W6-01 P1  shared/recovery-page.tsx:48-78,163,206
+Discard and Check submission compare the displayed revision and status
+with the current record and refresh on mismatch. Neither forces takeover.
+Opening the editor is required for an explicit takeover.
+See ../tests/work.spec.ts:4431 and ../tests-hosted/managed-form.spec.ts:13.
+
+W6-02 P1  app/hosted-recovery.tsx:267-305,412-425
+Server hosted_access/api/operator_recovery.py:261,303
+Clear the grant fragment before asynchronous work. Resume the original
+unexpired preview by opaque challenge reference bound to the authenticated
+session. Replacing the preview clears prior authorization.
+
+W6-03 P2  central/main.tsx:181-187,306
+Retain a resolver only for supported TOTP challenges. Switching sign-in
+methods clears MFA state so email sign-in remains usable.
+
+W6-04 P1  admin/AdminWorkspace.tsx:811,845,906-998
+Clear integrity results when changing context. Bind approval to the
+operator, module, action, target, revision and findings. Rotate request
+keys when editing the proposed repair.
+
+W6-05 P1  admin/AdminWorkspace.tsx:46,150,222,357,615
+Guard asynchronous updates by current view and selected operator.
+Late detail, invitation and operation responses cannot replace newer state.
+
+W6-06 P1  admin/AdminRecovery.tsx:48,73,184
+Server hosted_admin/api/recovery_router.py:99-100 and
+hosted_admin/infrastructure/admin_recovery.py:1124
+Read pending acceptance from durable recovery status on reload. Clear the
+action after acceptance.
+
+W6-07 P2  admin/AdminRecovery.tsx:118,138,293
+Lock the recovery point during confirmation and invalidate stale previews
+when the selection changes or refreshes.
+
+Money, reporting and Home
+
+W6-08 P1  workflows/late-fees.tsx:292,335,400-495
+Acquire the submission lock before awaiting preflight. Preserve the
+original attempt when dispatch has an unknown outcome.
+
+W6-09 P2  workflows/choice-pages.ts:2 and workflows/money-command.tsx:675-720,893
+Read every lease and account page before inferring a single choice.
+Offer retry when a later page fails.
+
+W6-10 P2  workflows/money-command.tsx:477
+Follow both matching collections through their cursors before filtering
+owner payment candidates. The regression includes a match on row 101.
+
+W6-11 P2  workflows/money-reporting.tsx:180,502
+Gate cached totals, rows and pagination on the supported report scope.
+
+W6-12 P2  workflows/money-reporting.tsx:495-500
+Explain how to select a property for outstanding balances and link to
+the owner's Properties tab.
+
+W6-13 P2  workflows/owner-report-context.tsx:319,337,387,409
+Use the applicable rent term, frequency and inclusive last covered day.
+Check all pages and avoid substituting an unrelated term.
+
+W6-14 P2  workflows/rent-receipt-detail.tsx:22 and workflows/money-command.tsx:335
+Server finance/application/service.py:542-566,1376 and finance/api/router.py:489,1015
+Return allocation impacts and ledger revision with receipt detail. Check
+the revision before reversal and reuse shared balance calculations.
+Regenerated contracts. The browser test checks zero per-allocation reads.
+
+W6-15 P2  shared/home-card-items.ts:21,92-145 and shared/home-sections.tsx:301,388
+Bound the rendered window and prefetch near its end. Previous and More
+controls allow navigation without draining every continuation on load.
+
+Leasing, tenants and inspections
+
+W6-16 P2  workflows/leasing.tsx:2559
+Follow lease cursors when checking rental conflicts. Surface incomplete
+reads instead of inferring there are no conflicting leases.
+
+W6-17 P2  workflows/leasing.tsx:863-866
+Handle malformed fragment encoding without aborting the lease page.
+
+W6-18 P2  workflows/identity.tsx:45-80,429
+Show duplicate confirmation for standard and inline tenant creation.
+Changing identity or contact values invalidates the confirmation.
+
+W6-19 P2  workflows/inspections.tsx:770,821,847
+Discard late observation reads when edits changed or the editor unmounted.
+The regression edits notes while a concurrent condition update is loading.
+
+W6-20 P2  workflows/inspections.tsx:450,494,520,1536
+Check pending observation edits across rooms before finalization, including
+direct navigation. Link back to each unresolved edit.
+
+Maintenance, communications, tasks and AI
+
+W6-21 P2  workflows/issue-expense-link.tsx:19,258,280,340,373-401
+Keep the original payment request for same-tab recovery and exact retry.
+Allow closing a rejected link without removing the recorded payment.
+Earlier key-only attempts can look up receipts but cannot rebuild missing
+request bodies. See manual/maintenance.md:48.
+
+W6-22 P2  workflows/issue-expense-link.tsx:151,177,232,533,694
+Load the selected provider independently of paged search results and
+block submission if the selection cannot be reconciled.
+
+W6-23 P2  workflows/communication-fields.tsx:289
+Allow navigation through tenant choices beyond the first 50 records.
+
+W6-24 P2  workflows/appointment-clock.ts:3, workflows/appointment-fields.tsx:199
+and workflows/work-command.tsx:326,920
+Refresh warnings and eligibility at time boundaries and on focus or return.
+
+W6-25 P2  workflows/work.tsx:627
+Preserve follow-up mode and related-record scope across task filter changes.
+
+W6-26 P2  workflows/work.tsx:231
+Stop participant changes from triggering the parent navigation a second time.
+
+W6-27 P2  workflows/ai-recovery.ts:108 and workflows/ai-governance.tsx:143,1245
+Return definitive rejections to editing with input retained. Keep receipt
+reconciliation for requests whose outcomes remain unknown.
+
+Focused validation | 2026-12-12
+
+- Packaged application Playwright, 34 distinct cases passed across runs.
+  The 31-case run passed 30. The inspection case passed on rerun along
+  with both tenant creation paths and the deposit pagination retry case.
+- Component Playwright, 11 passed in central-identity and hosted-recovery.
+- Backend pytest, 18 finance and recovery cases passed plus one managed
+  draft lease and late commit test in hosted_access/tests/test_handoff.py.
+- npm run package:web, lint, format:check and typecheck passed (269 files
+  type checked). Ruff check and format --check passed on eight Python files.
+- npm run test:managed-form passed one two-browser Playwright scenario.
+  application/package.json:26, application/playwright.managed-form.config.ts:1
+  and application/scripts/managed_form_server.py:13 start a disposable TLS
+  server with the managed Operator fixture in application/apps/server/app/
+  modules/hosted_access/tests/test_handoff.py:1435. Two sessions verified
+  explicit takeover, stale discard refusal, stale save rejection, preserved
+  input and subsequent save. This replaces the shared-form scenario in the
+  retired session harness. No live account or deployment was used.
+- Follow-up npm run lint, format:check and typecheck passed, including the
+  generated contract check.

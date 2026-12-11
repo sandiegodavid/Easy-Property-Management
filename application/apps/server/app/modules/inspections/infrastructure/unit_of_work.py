@@ -68,18 +68,19 @@ class SQLiteInspectionUnitOfWork:
                 )
             )
 
+    def transaction(self, connection):
+        return _Transaction(
+            connection,
+            self.recorder,
+            lease_context_reader=self._lease_context_reader,
+            file_link_reader=self._file_link_reader,
+            space_time_zones=self._space_time_zones,
+        )
+
     def write(self, operation: Callable[[Any], Result]) -> Result:
         try:
             with immediate_transaction(self.engine) as connection:
-                return operation(
-                    _Transaction(
-                        connection,
-                        self.recorder,
-                        lease_context_reader=self._lease_context_reader,
-                        file_link_reader=self._file_link_reader,
-                        space_time_zones=self._space_time_zones,
-                    )
-                )
+                return operation(self.transaction(connection))
         except IntegrityError as error:
             from app.modules.inspections.application.service import InspectionConflictError
 
@@ -494,7 +495,7 @@ class _Transaction:
         return bool(
             observation_ids
             and self._file_link_reader
-            and self._file_link_reader.has_active_link_for_any(
+            and self._file_link_reader.retained_link_targets(
                 self.connection, "condition_observation", sorted(observation_ids)
             )
         )
@@ -798,14 +799,21 @@ def _report_views_for_rows(
             ]
         )
     )
+    retained_targets = (
+        file_link_reader.retained_link_targets(
+            session.connection(), "condition_observation", observation_ids
+        )
+        if observation_ids and file_link_reader is not None
+        else set()
+    )
     files_by_observation: dict[str, list[dict[str, Any]]] = (
         file_link_reader.active_observation_files(session.connection(), observation_ids)
         if observation_ids and file_link_reader is not None
         else {obs_id: [] for obs_id in observation_ids}
     )
 
-    from app.modules.maintenance.infrastructure.sqlalchemy_models import MaintenanceIssueModel
-    from app.modules.tasks.infrastructure.sqlalchemy_models import TaskModel
+    from app.modules.maintenance.infrastructure.summary_reader import open_issues_for_observations
+    from app.modules.tasks.infrastructure.summary_reader import open_tasks_for_observations
 
     finalized_ids = {row.id for row in rows if row.status == "finalized"}
     follow_up_ids = [
@@ -814,29 +822,12 @@ def _report_views_for_rows(
         for area in areas_by_report[report_id]
         for entry in observations_by_area[area.id]
     ]
-    open_issues: dict[str, str] = {}
-    open_tasks: dict[str, str] = {}
-    if follow_up_ids:
-        for observation_id, record_id in session.execute(
-            select(MaintenanceIssueModel.inspection_observation_id, MaintenanceIssueModel.id)
-            .where(
-                MaintenanceIssueModel.inspection_observation_id.in_(follow_up_ids),
-                MaintenanceIssueModel.status.in_(("open", "in_progress")),
-            )
-            .order_by(MaintenanceIssueModel.created_at.desc(), MaintenanceIssueModel.id)
-        ):
-            open_issues.setdefault(observation_id, record_id)
-        for observation_id, record_id in session.execute(
-            select(TaskModel.related_entity_id, TaskModel.id)
-            .where(
-                TaskModel.related_entity_type == "condition_observation",
-                TaskModel.related_entity_id.in_(follow_up_ids),
-                TaskModel.status.in_(("open", "in_progress")),
-                TaskModel.deleted_at_utc.is_(None),
-            )
-            .order_by(TaskModel.created_at_utc.desc(), TaskModel.id)
-        ):
-            open_tasks.setdefault(observation_id, record_id)
+    open_issues = (
+        open_issues_for_observations(session.connection(), follow_up_ids) if follow_up_ids else {}
+    )
+    open_tasks = (
+        open_tasks_for_observations(session.connection(), follow_up_ids) if follow_up_ids else {}
+    )
 
     acknowledgments_by_report: dict[str, list[dict[str, Any]]] = {
         report_id: [] for report_id in report_ids
@@ -874,6 +865,7 @@ def _report_views_for_rows(
                         for name in ConditionObservation.__dataclass_fields__
                     }
                 ).to_dict()
+                item["hasRetainedEvidence"] = obs_row.id in retained_targets
                 item["files"] = files_by_observation[obs_row.id]
                 item["openIssueId"] = open_issues.get(obs_row.id)
                 item["openTaskId"] = open_tasks.get(obs_row.id)

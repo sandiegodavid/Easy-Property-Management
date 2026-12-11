@@ -341,6 +341,18 @@ class TenantService:
                 if archive == (profile.archived_at is not None):
                     state = "archived" if archive else "active"
                     raise TenantConflictError(f"Tenant profile is already {state}.")
+                if not archive:
+                    party = tx.party(party_id)
+                    if party is None or party.archived_at is not None:
+                        raise TenantConflictError("Restore the party before restoring this tenant.")
+                    if profile.preferred_contact_method_id and not any(
+                        method.id == profile.preferred_contact_method_id
+                        and method.status == "active"
+                        for method in tx.methods(party_id)
+                    ):
+                        raise TenantConflictError(
+                            "Restore the preferred contact method before restoring this tenant."
+                        )
                 if archive and tx.open_lease_participation(party_id):
                     raise TenantConflictError(
                         "A tenant with current or scheduled lease participation cannot be archived."

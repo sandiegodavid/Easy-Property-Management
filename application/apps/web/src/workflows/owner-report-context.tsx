@@ -1,3 +1,5 @@
+import { leaseLastCoveredOn } from "../shared/lease-dates";
+import { choicePages } from "./choice-pages";
 import { useEffect, useId, useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useQuery } from "@tanstack/react-query";
@@ -320,36 +322,33 @@ export function OwnerReportDetailContext({ report }: { report: Record<string, un
     enabled: !!leaseId && allocations.length === 0,
     retry: false,
     queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/rent-expectations", {
-          signal,
-          params: { query: { leaseId, pageSize: 50 } },
-        }),
+      choicePages(async (cursor) =>
+        readResult(
+          await api.GET("/api/rent-expectations", {
+            signal,
+            params: { query: { cursor, leaseId, pageSize: 50 } },
+          }),
+        ),
       ),
   });
 
   const matchedSpace = property.data?.spaces.find((space) => space.id === spaceId);
   const terms = lease.data?.terms ?? [];
-  const activeTerm =
-    (receivedOn
-      ? terms.find(
-          (term) => term.effectiveOn <= receivedOn && (!term.endsOn || receivedOn <= term.endsOn),
-        )
-      : undefined) ?? terms[terms.length - 1];
+  const activeTerm = receivedOn
+    ? terms.find(
+        (term) => term.effectiveOn <= receivedOn && (!term.endsOn || receivedOn < term.endsOn),
+      )
+    : terms[terms.length - 1];
 
   const expectationItems = expectations.data?.items ?? [];
-  const matchingExpectation =
-    (receivedOn
-      ? expectationItems.find(
-          (exp) =>
-            exp.lifecycleStatus === "active" &&
-            exp.periodStartsOn <= receivedOn &&
-            receivedOn <= exp.periodEndsOn,
-        )
-      : undefined) ??
-    expectationItems.find(
-      (exp) => exp.lifecycleStatus === "active" && exp.settlementStatus !== "paid",
-    );
+  const matchingExpectation = receivedOn
+    ? expectationItems.find(
+        (exp) =>
+          exp.lifecycleStatus === "active" &&
+          exp.periodStartsOn <= receivedOn &&
+          receivedOn <= exp.periodEndsOn,
+      )
+    : undefined;
 
   if (!propertyId && !leaseId) return null;
 
@@ -386,7 +385,7 @@ export function OwnerReportDetailContext({ report }: { report: Record<string, un
                   <Link to={`/leases/${leaseId}`}>
                     {formatDate(lease.data.contractStartsOn)} –{" "}
                     {lease.data.contractEndsOn
-                      ? formatDate(lease.data.contractEndsOn)
+                      ? formatDate(leaseLastCoveredOn(lease.data.contractEndsOn)!)
                       : "Month-to-month"}
                   </Link>{" "}
                   <span className="record-pill">{leaseStatusLabel(lease.data.status)}</span>
@@ -405,7 +404,10 @@ export function OwnerReportDetailContext({ report }: { report: Record<string, un
             <dd>
               {activeTerm ? (
                 <>
-                  <strong>{formatUsd(cents(activeTerm.baseRentMinor))} / month</strong>
+                  <strong>
+                    {formatUsd(cents(activeTerm.baseRentMinor))} /{" "}
+                    {activeTerm.paymentFrequency === "weekly" ? "week" : "month"}
+                  </strong>
                   {" · "}
                 </>
               ) : null}
@@ -437,7 +439,13 @@ export function OwnerReportDetailContext({ report }: { report: Record<string, un
               ) : expectations.isPending ? (
                 "Loading rent schedule…"
               ) : (
-                <Link to={`/money?tab=rent&leaseId=${leaseId}`}>View rent ledger</Link>
+                <>
+                  {" "}
+                  {expectations.error
+                    ? "Schedule unavailable."
+                    : "No rent period matches this date."}{" "}
+                  <Link to={`/money?tab=rent&leaseId=${leaseId}`}>View rent ledger</Link>
+                </>
               )}
               {(allocations.length > 0 || matchingExpectation) && (
                 <>

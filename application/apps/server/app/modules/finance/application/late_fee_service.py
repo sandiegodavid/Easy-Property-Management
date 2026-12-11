@@ -1575,8 +1575,9 @@ class LateFeeService:
             active_rows = [item for item, _, _ in page_rows if item.voided_at is None]
             if active_rows:
                 max_as_of = max(item.as_of_date for item in active_rows)
-                allocs_by_exp = tx.active_rent_allocations_by_date(
+                allocs_by_exp = tx.rent_allocation_history(
                     [item.rent_expectation_id for item in active_rows],
+                    earliest_on=min(item.as_of_date for item in active_rows),
                     through_on=max_as_of,
                 )
             else:
@@ -1613,7 +1614,15 @@ class LateFeeService:
                 location = locations.get(item.rent_expectation_id)
                 snapshot = loads(item.calculation_snapshot_json)
                 drift = self._has_source_drift(
-                    item, snapshot, allocs_by_exp.get(item.rent_expectation_id, ())
+                    item,
+                    snapshot,
+                    [
+                        (on_date, amount)
+                        for on_date, amount, returned_on in allocs_by_exp.get(
+                            item.rent_expectation_id, ()
+                        )
+                        if returned_on is None or returned_on > item.as_of_date
+                    ],
                 )
                 items.append(
                     {
@@ -2084,6 +2093,10 @@ class LateFeeService:
                     raise FinanceConflictError(
                         "Late-fee receipt is already voided.",
                         code="late_fee_receipt_already_voided",
+                    )
+                if tx.settlement_owns_ledger_entry("applied_late_fee_receipt_id", receipt.id):
+                    raise FinanceConflictError(
+                        "Correct the deposit settlement to reverse this late-fee receipt."
                     )
                 voided = replace(
                     receipt,

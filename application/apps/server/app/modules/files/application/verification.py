@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import base64
-import json
+from threading import Lock
+from time import monotonic
+from secrets import token_urlsafe
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -16,27 +17,6 @@ from app.modules.files.application.ports import (
 )
 
 
-def _decode_cursor(value: str | None) -> dict[str, object]:
-    if not value:
-        return {"cursor": None, "seen": [], "orphaned": [], "unverifiable": []}
-    try:
-        raw = base64.urlsafe_b64decode(value.encode() + b"=" * (-len(value) % 4))
-        state = json.loads(raw)
-        if not isinstance(state, dict) or not isinstance(state.get("seen"), list):
-            raise ValueError
-        return state
-    except (ValueError, TypeError, json.JSONDecodeError) as error:
-        raise FileError("Storage reconciliation continuation is invalid.") from error
-
-
-def _encode_cursor(state: dict[str, object]) -> str:
-    return (
-        base64.urlsafe_b64encode(json.dumps(state, sort_keys=True, separators=(",", ":")).encode())
-        .decode()
-        .rstrip("=")
-    )
-
-
 class FileStorageVerificationService:
     def __init__(
         self,
@@ -47,6 +27,26 @@ class FileStorageVerificationService:
         self.unit_of_work = unit_of_work
         self.stores = stores
         self.consequences = consequences
+        # Workspace-scoped and intentionally ephemeral. Restart an expired scan.
+        self._runs = {}
+        self._lock = Lock()
+
+    def _resume(self, token):
+        with self._lock:
+            run = self._runs.pop(token, None)
+        if run is None or run[0] <= monotonic():
+            raise FileError("Storage verification expired or is invalid. Start a new scan.")
+        return run[1]
+
+    def _save(self, state):
+        token = token_urlsafe(32)
+        with self._lock:
+            now = monotonic()
+            self._runs = {key: value for key, value in self._runs.items() if value[0] > now}
+            if len(self._runs) >= 8:
+                self._runs.pop(next(iter(self._runs)))
+            self._runs[token] = (now + 900, state)
+        return token
 
     def verify(
         self, file_id: str | None = None, *, continuation: str | None = None
@@ -54,12 +54,16 @@ class FileStorageVerificationService:
         """Verify retained bytes and process one bounded S3 inventory page."""
         if file_id is not None and continuation is not None:
             raise FileError("A single-file verification cannot be resumed.")
+        state = self._resume(continuation) if continuation is not None else {}
+        started_at = state.get("started_at", datetime.now(UTC).isoformat())
         candidates = self.unit_of_work.files_for_verification()
+        inventory = frozenset(item.id for item in candidates)
+        if state and state["inventory"] != inventory:
+            raise FileError("Files changed. Start a new verification.")
         if file_id is not None:
             candidates = [item for item in candidates if item.id == file_id]
             if not candidates:
                 raise FileError("File record was not found.", "file_not_found")
-        state = _decode_cursor(continuation) if file_id is None else None
         if continuation is None:
             counts = {"available": 0, "missing": 0, "quarantined": 0}
             for item in candidates:
@@ -107,21 +111,10 @@ class FileStorageVerificationService:
                     )
                 counts[item_state] += 1
         else:
-            raw_counts = state.get("counts") if isinstance(state, dict) else None
-            if isinstance(raw_counts, dict) and all(
-                isinstance(raw_counts.get(key), int)
-                for key in ("available", "missing", "quarantined")
-            ):
-                counts = {
-                    "available": raw_counts["available"],
-                    "missing": raw_counts["missing"],
-                    "quarantined": raw_counts["quarantined"],
-                }
-            else:
-                counts = {"available": 0, "missing": 0, "quarantined": 0}
+            counts = state["counts"]
         # A single-file repair verifies only that file.  A full verification is
         # also the explicit storage-inventory pass, including orphan discovery.
-        reconciliation: dict[str, dict[str, int]] = {}
+        reconciliation = state.get("reconciliation", {})
         scan_complete = file_id is None
         next_continuation: str | None = None
         if file_id is None:
@@ -130,8 +123,7 @@ class FileStorageVerificationService:
             by_provider: dict[str, list[object]] = {provider: [] for provider in self.stores}
             for item in candidates:
                 by_provider.setdefault(item.storage_provider, []).append(item)
-            assert state is not None
-            for provider, store in self.stores.items():
+            for provider, store in sorted(self.stores.items()):
                 items = by_provider.get(provider, [])
                 if provider == "local" and continuation is None and hasattr(store, "reconcile"):
                     result = store.reconcile(
@@ -145,33 +137,32 @@ class FileStorageVerificationService:
                         if item.s3_bucket and item.s3_object_key and item.s3_version_id
                     }
                     page = store.reconcile(retained, state.get("cursor") if continuation else None)
-                    seen = {
-                        tuple(value)
-                        for value in state["seen"]
-                        if isinstance(value, list) and len(value) == 3
-                    }
+                    seen = state.get("seen", set())
                     seen.update(page.referenced)
-                    orphaned = list(state["orphaned"]) + [list(value) for value in page.orphaned]
-                    unverifiable = list(state["unverifiable"]) + [
-                        list(value) for value in page.unverifiable
-                    ]
+                    orphaned = state.get("orphaned", 0) + len(page.orphaned)
+                    unverifiable = state.get("unverifiable", 0) + len(page.unverifiable)
                     if page.incomplete:
+                        if not page.continuation:
+                            raise FileError("Storage inventory could not continue.")
                         scan_complete = False
-                        next_continuation = _encode_cursor(
+                        next_continuation = self._save(
                             {
+                                "started_at": started_at,
+                                "inventory": inventory,
                                 "cursor": page.continuation,
-                                "seen": [list(value) for value in sorted(seen)],
+                                "seen": seen,
                                 "orphaned": orphaned,
                                 "unverifiable": unverifiable,
                                 "counts": counts,
+                                "reconciliation": dict(reconciliation),
                             }
                         )
                     missing = retained - seen if not page.incomplete else set()
                     reconciliation[provider] = {
                         "referenced": len(seen),
-                        "orphaned": len(orphaned),
+                        "orphaned": orphaned,
                         "missing": len(missing),
-                        "unverifiable": len(unverifiable),
+                        "unverifiable": unverifiable,
                     }
         reconciliation_problems = any(
             value
@@ -182,11 +173,17 @@ class FileStorageVerificationService:
         content_problems = counts["missing"] > 0 or counts["quarantined"] > 0
         # A completed inventory is not necessarily clean.  In particular a
         # corrupt object can remain present at its recorded locator.
-        complete = scan_complete and not reconciliation_problems and not content_problems
+        complete = (
+            scan_complete
+            and bool(self.stores)
+            and self.stores.keys() == reconciliation.keys()
+            and not reconciliation_problems
+            and not content_problems
+        )
         if complete and file_id is None:
             resolved = getattr(self.unit_of_work, "record_cleanup_resolved", None)
             if resolved is not None:
-                resolved(str(uuid4()))
+                resolved(str(uuid4()), started_at=started_at)
         outstanding = getattr(self.unit_of_work, "outstanding_cleanup_attentions", lambda: [])()
         return {
             "complete": complete,

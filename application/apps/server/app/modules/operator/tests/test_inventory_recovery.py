@@ -446,6 +446,10 @@ def test_return_to_editing_fences_delayed_request_and_is_replayable(ready):
     assert returned["attemptKey"] is None
     assert returned["payload"] == payload
     assert ready.ops.return_recovery(record, **args) == returned
+    with pytest.raises(OperatorConflict, match="closed"):
+        ready.ops.prepare_attempt(
+            record, attempt_key=key, expected_revision=3, idempotency_key=str(uuid4())
+        )
     response = ready.client.post("/api/properties", json={**payload, "idempotencyKey": key})
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "submission_closed"
@@ -458,7 +462,11 @@ def test_return_to_editing_fences_delayed_request_and_is_replayable(ready):
             == 0
         )
     validate_latest_schema(ready.case.workspace.paths.database)
-    ready.ops.discard_recovery(record, expected_revision=3, idempotency_key=str(uuid4()))
+    ready.ops.prepare_attempt(
+        record, attempt_key=str(uuid4()), expected_revision=3, idempotency_key=str(uuid4())
+    )
+    ready.ops.return_recovery(record, expected_revision=4, idempotency_key=str(uuid4()))
+    ready.ops.discard_recovery(record, expected_revision=5, idempotency_key=str(uuid4()))
     assert (
         ready.client.post("/api/properties", json={**payload, "idempotencyKey": key}).status_code
         == 409

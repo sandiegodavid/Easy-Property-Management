@@ -66,7 +66,11 @@ class CoverageSources:
             else:
                 finance_contexts[subject.id] = (lease, location.time_zone, dates[subject.id])
                 finance_areas.add((subject.id, area))
-        finance = self.finance.facts_for_contexts(connection, finance_contexts, finance_areas)
+        finance = (
+            self.finance.facts_for_contexts(connection, finance_contexts, finance_areas)
+            if finance_areas
+            else {}
+        )
         for subject, area in references:
             if (subject.id, area) in finance:
                 results[subject, area] = finance[subject.id, area]

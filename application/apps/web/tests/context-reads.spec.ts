@@ -1505,10 +1505,19 @@ test("Owner archive explains active ownership and the Archived filter finds a fo
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
-  const ownerUrl = `/owners/${ownerId}/overview`;
-  await page.goto(ownerUrl);
-  await page.getByText("Why can’t I archive this owner?", { exact: true }).click();
-  await expect(page.getByRole("link", { name: property.displayName, exact: true })).toBeVisible();
+  const ownerUrl = `/owners/${ownerId}/details`;
+  await page.goto(`/owners/${ownerId}/overview`);
+  await expect(page.getByRole("heading", { name: "Archiving unavailable" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Details", exact: true }).click();
+  await expect(page).toHaveURL(ownerUrl);
+  const archive = page.getByRole("region", { name: "Owner archive status" });
+  await expect(archive.getByRole("heading", { name: "Archiving unavailable" })).toBeVisible();
+  await expect(archive).toContainText(
+    `This owner has current ownership at ${property.displayName}.`,
+  );
+  await expect(
+    archive.getByRole("link", { name: `Review ownership at ${property.displayName}` }),
+  ).toHaveAttribute("href", `/properties/${property.id}/overview`);
   const transfer = await request.put(`/api/properties/${property.id}/ownerships`, {
     data: {
       effectiveOn: today,
@@ -1529,6 +1538,7 @@ test("Owner archive explains active ownership and the Archived filter finds a fo
     "all",
   );
   await page.getByRole("link", { name: ownerName, exact: true }).click();
+  await page.getByRole("link", { name: "Details", exact: true }).click();
   await page.getByRole("link", { name: "Restore owner", exact: true }).click();
   await page.getByRole("button", { name: "Restore owner", exact: true }).click();
   await expect(page.locator(".saved-item, [aria-label='Committed result']")).toBeVisible();

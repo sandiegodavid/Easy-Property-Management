@@ -19,6 +19,7 @@ class ConditionObservationFileLinkValidator:
 
     entity_types = frozenset({"condition_observation"})
     allows_generic_upload = False
+    requires_archive_handler = True
     _purposes = frozenset({"condition_photo", "supporting_document"})
 
     def validate_create(self, connection, link: FileLink) -> None:

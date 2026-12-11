@@ -12,7 +12,7 @@ Report create/correct/edit/checklist/acknowledgment/evidence/finalize/comparison
 
 Report setup snapshots compatible template items alongside explicitly added items. Checklist edits can retain area and observation identities, so a rename or reorder preserves attached evidence. Material draft changes refresh the applicable acknowledgments and preserve the audit trail.
 
-File attachment publication, report association, revision, receipt and audit commit together through a caller-owned File batch. Failed transactions roll back operation-owned content. Receipt lookup never republishes bytes. A draft observation's association may be archived with confirmation and reason; finalized-report evidence remains protected by its owning policy. File association archival has its own link revision.
+File attachment publication, report association, revision, receipt and audit commit together through a caller-owned File batch. Failed transactions roll back operation-owned content. Receipt lookup never republishes bytes. A draft observation's association may be archived with confirmation and reason; finalized-report evidence remains protected by its owning policy. Archiving draft evidence advances both the link and inspection revisions and resets acknowledgment decisions in the same transaction. The report patch records the archived link ID. The checklist uses `hasRetainedEvidence` to prevent removal even after archival. Only active files appear in the evidence list.
 
 ## API and integration
 
@@ -44,7 +44,7 @@ Persistence identities below are read from the current models. Column definition
 
 ## Inspection history and evidence
 
-The current business baseline uses the model-backed definitions above. Future persisted changes follow the [brownfield migration policy](../PROJECT_LIFECYCLE.md).
+The current business baseline uses the model-backed definitions above. Schema changes follow the current greenfield scope in the [project lifecycle guide](../PROJECT_LIFECYCLE.md).
 
 | Table | History and integrity |
 | --- | --- |

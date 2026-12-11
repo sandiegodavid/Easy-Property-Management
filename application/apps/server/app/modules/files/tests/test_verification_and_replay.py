@@ -35,7 +35,7 @@ class _FakeVerificationUoW:
     def replace_storage_verification(self, *_args):
         self.updates += 1
 
-    def record_cleanup_resolved(self, _correlation: str):
+    def record_cleanup_resolved(self, _correlation: str, *, started_at: str):
         self.resolved += 1
 
 
@@ -93,6 +93,75 @@ def test_s3_verification_continuation_does_not_rehash_files_on_subsequent_pages(
     assert uow.updates == 2
     assert store.reconcile_calls == 2
     assert uow.resolved == 1
+
+
+def test_resume_keeps_local_orphans_and_rejects_forged_or_reused_tokens(tmp_path):
+    import pytest
+    from app.modules.files.application.errors import FileError
+
+    uow = _FakeVerificationUoW([])
+    uow.outstanding_cleanup_attentions = lambda: [{"publicationId": "pending"}]
+    verifier = FileStorageVerificationService(
+        uow,
+        {
+            "s3": _CountingS3Store(tmp_path),
+            "local": SimpleNamespace(reconcile=lambda _: {"orphaned": ["x"]}),
+        },
+    )
+    for token in ("", "e30", "invalid"):
+        with pytest.raises(FileError):
+            verifier.verify(continuation=token)
+    token = verifier.verify()["continuation"]
+    assert len(token) < 64
+    result = verifier.verify(continuation=token)
+    assert result["scanComplete"] and not result["complete"]
+    assert result["reconciliation"]["local"]["orphaned"] == 1
+    assert result["cleanupAttention"]["outstanding"] == 1
+    assert uow.resolved == 0
+    with pytest.raises(FileError):
+        verifier.verify(continuation=token)
+
+
+def test_large_inventory_uses_bounded_http_tokens(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.modules.files.api.router import build_router
+
+    class Pages(_CountingS3Store):
+        def reconcile(self, retained, continuation=None):
+            page = int(continuation or 0)
+            return SimpleNamespace(
+                referenced={
+                    ("bucket", str(i) + "a" * 200, "version")
+                    for i in range(page * 1000, (page + 1) * 1000)
+                },
+                orphaned=[],
+                unverifiable=[],
+                incomplete=page < 2,
+                continuation=str(page + 1),
+            )
+
+    uow = _FakeVerificationUoW([])
+    app = FastAPI()
+    app.include_router(
+        build_router(
+            None,
+            SimpleNamespace(ready=True, error=None, can_write=True),
+            FileStorageVerificationService(uow, {"s3": Pages(tmp_path)}),
+        )
+    )
+    with TestClient(app) as client:
+        assert client.post("/api/files/verify?continuation=").status_code == 400
+        params = {}
+        for i in range(3):
+            response = client.post("/api/files/verify", params=params)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["reconciliation"]["s3"]["referenced"] == 1000 * (i + 1)
+            if i < 2:
+                assert len(data["continuation"]) < 64
+                params = {"continuation": data["continuation"]}
+        assert data["complete"] and uow.resolved == 1
 
 
 def test_upload_replay_rollback_failure_does_not_double_rollback_and_records_cleanup_attention(

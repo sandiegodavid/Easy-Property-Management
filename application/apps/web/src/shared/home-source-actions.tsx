@@ -18,12 +18,27 @@ const actions = {
   review_report: "Review report",
   review_concern: reviewConcernLabel,
   review_lease: "Review lease",
+  review_inspection: "Review inspection",
   review_appointment: "View",
   review_coverage: "Review information",
 } satisfies Record<Item["nextAction"]["kind"], string>;
 
 export function homeActionLabel(item: Item) {
   if (item.source.kind === "deposit_account" && item.source.settlementId) return "View settlement";
+  if (item.source.kind === "inspection") {
+    switch (item.source.workAction) {
+      case "start":
+        return "Start inspection";
+      case "continue":
+        return "Continue inspection";
+      case "correct":
+        return "Continue correction";
+      case "review":
+        return "Review comparison";
+      case "await_move_out":
+        return "Review draft";
+    }
+  }
   return actions[item.nextAction.kind];
 }
 
@@ -48,6 +63,12 @@ function homeSourceUrl(source: Source): string | null {
         : `/money?record=deposit&id=${id}`;
     case "lease":
       return `/leases/${id}`;
+    case "inspection":
+      return source.reportId
+        ? `/inspections/${encodeURIComponent(source.reportId)}`
+        : source.leaseId
+          ? `/leases/${encodeURIComponent(source.leaseId)}/inspections#condition-reports`
+          : `/leasing?inspectionWork=yes`;
     case "coverage":
       return `/coverage/${source.subjectKind}/${id}/${source.area}`;
     case "maintenance_appointment":

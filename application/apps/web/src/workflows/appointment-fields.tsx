@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import { useAppointmentClock } from "./appointment-clock";
+import { useId } from "react";
 import { record, scalar, type RequestSchema } from "@epm/contracts/workflows";
 import { TimeZoneSelect, ZonedDateTimeInput } from "../shared/zoned-date-time";
 import { useDefaultTimeZone } from "../shared/form-time-zone";
@@ -195,7 +196,7 @@ export function AppointmentFinishFields({
   disabled: boolean;
   appointment?: Record<string, unknown>;
 }) {
-  const [renderedAt] = useState(() => Date.now());
+  const renderedAt = useAppointmentClock([Date.parse(scalar(appointment?.startsAtUtc))]);
   const futureWarningId = useId();
   const cancelled = value.cancelled === true;
   const confirmed = value.confirmed === true;

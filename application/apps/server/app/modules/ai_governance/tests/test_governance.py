@@ -65,6 +65,7 @@ class _Provider:
 
     def generate(self, request, model, maximum, timeout):
         self.calls += 1
+        self.maximum = maximum
         if self.before_generate is not None:
             self.before_generate()
         return AiProviderResult({"summary": request["message"]})
@@ -397,7 +398,35 @@ class AiGovernanceTests(TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_reduced_completion_limit_is_used_at_dispatch(self):
+        preflight = self.generation._preflight
+        calls = 0
+
+        def reduce_at_dispatch(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                revision = next(
+                    x["revision"]
+                    for x in self.configuration.limits()
+                    if x["actionType"] == "synthetic_action"
+                )
+                self.configuration.put_limit(
+                    "synthetic_action",
+                    {"max_completion_tokens": 1},
+                    idempotency_key=str(uuid4()),
+                    expected_revision=revision,
+                )
+            return preflight(*args)
+
+        with patch.object(self.generation, "_preflight", side_effect=reduce_at_dispatch):
+            self._assert_redacted_replay()
+        self.assertEqual(self.provider.maximum, 1)
+
     def test_run_retains_only_redacted_input_and_replays_same_request(self):
+        self._assert_redacted_replay()
+
+    def _assert_redacted_replay(self):
         key = str(uuid4())
         arguments = dict(
             action_type="synthetic_action",

@@ -10,9 +10,10 @@ from uuid import uuid4
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.finance.application.prepaid_check_service import PrepaidCheckService
-from app.modules.finance.infrastructure.prepaid_check_unit_of_work import (
-    SQLitePrepaidCheckUnitOfWork,
-)
+from app.modules.finance.infrastructure.unit_of_work import SQLiteFinanceUnitOfWork
+from app.modules.leases.infrastructure.context_reader import SQLiteLeaseContextReader
+from app.modules.parties.infrastructure.unit_of_work import SQLitePartyOperations
+from app.modules.portfolio.infrastructure.context_reader import SQLitePortfolioContextReader
 from app.modules.tasks.infrastructure.transaction_operations import SQLiteTaskTransactionOperations
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.modules.workspace.application.service import WorkspaceService
@@ -32,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--finding-digest", required=True, help="Expected 64-hex findingDigest")
     parser.add_argument("--reason", required=True, help="Approval reason for audit log")
     parser.add_argument(
-        "--backup-ref", required=True, help="Verified pre-remediation backup path/ID"
+        "--backup-ref", required=True, help="Verified backup file name or recorded absolute path"
     )
     parser.add_argument("--idempotency-key", default=None, help="Optional UUID idempotency key")
     args = parser.parse_args(argv)
@@ -42,9 +43,15 @@ def main(argv: list[str] | None = None) -> int:
     runtime.start()
     try:
         recorder = AuditRecorder(SQLiteAuditRepository(service.paths.database))
+        portfolio = SQLitePortfolioContextReader()
         prepaid_checks = PrepaidCheckService(
-            SQLitePrepaidCheckUnitOfWork(
-                service.paths.database, recorder, SQLiteTaskTransactionOperations()
+            SQLiteFinanceUnitOfWork(
+                service.paths.database,
+                recorder,
+                SQLiteLeaseContextReader(portfolio),
+                portfolio,
+                SQLitePartyOperations(service.paths.database),
+                SQLiteTaskTransactionOperations(),
             )
         )
         result = execute_remediation(
@@ -59,7 +66,6 @@ def main(argv: list[str] | None = None) -> int:
             ),
             runtime=runtime,
             prepaid_checks=prepaid_checks,
-            recorder=recorder,
         )
         print(json.dumps(result, indent=2))
         return 0

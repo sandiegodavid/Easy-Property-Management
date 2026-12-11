@@ -36,7 +36,9 @@ class StartRateLimiter:
         return "unknown"
 
     def check(self, request: Request) -> None:
-        key = self.network_key(request)
+        self.check_network(self.network_key(request))
+
+    def check_network(self, key: str) -> None:
         now = self.clock()
         cutoff = now - self.window_seconds
         with self._lock:

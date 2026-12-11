@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from types import TracebackType
 from typing import TextIO
@@ -31,9 +32,25 @@ class WorkspaceOperationLock:
     def __enter__(self) -> "WorkspaceOperationLock":
         try:
             self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-            self._handle = self.lock_path.open("a+", encoding="utf-8")
             if os.name == "posix":
-                self.lock_path.chmod(0o600)
+                fd = os.open(
+                    self.lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+                )
+                try:
+                    info = os.fstat(fd)
+                    if (
+                        not stat.S_ISREG(info.st_mode)
+                        or info.st_uid != os.geteuid()
+                        or info.st_nlink != 1
+                    ):
+                        raise OSError("Workspace lock must be an owner-controlled regular file.")
+                    os.fchmod(fd, 0o600)
+                    self._handle = os.fdopen(fd, "r+", encoding="utf-8")
+                except BaseException:
+                    os.close(fd)
+                    raise
+            else:
+                self._handle = self.lock_path.open("a+", encoding="utf-8")
             self._acquire_file_lock()
             self._locked = True
         except BlockingIOError as error:

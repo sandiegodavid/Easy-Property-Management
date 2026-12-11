@@ -7,9 +7,9 @@ transaction; this keeps account aggregates and audit records coherent.
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -54,14 +54,6 @@ _QUEUE_ORDER = {
         )
     )
 }
-
-
-def _deadline_in_window(row, days):
-    if row["deadlineState"] not in {"due", "due_today", "overdue"}:
-        return False
-    due = date.fromisoformat(row["settlementDueOn"])
-    today = date.fromisoformat(row["propertyLocalDate"])
-    return due - today <= timedelta(days=days)
 
 
 def _queue_order(row):
@@ -284,13 +276,40 @@ class DepositService:
                     account_id, effective_revision = self._ensure_account_in_tx(
                         tx, lease_id, lease_term_id, instant, idempotency_key
                     )
+            caller_identity = {
+                "requested_lease_id": lease_id,
+                "requested_lease_term_id": lease_term_id,
+                "requested_revision": expected_revision,
+            }
+            if (
+                prior is not None
+                and "requested_lease_id" not in loads(prior["request_json"])["payload"]
+            ):
+                account = tx.account(account_id)
+                implicit_key = str(uuid5(NAMESPACE_URL, f"epm:deposit-account:{idempotency_key}"))
+                caller_revision = (
+                    0 if tx.commands.command_operation(implicit_key) else effective_revision
+                )
+                if (
+                    account is None
+                    or account["lease_id"] != lease_id
+                    or (lease_term_id is not None and lease_term_id != account["lease_term_id"])
+                    or expected_revision != caller_revision
+                ):
+                    raise FinanceConflictError(
+                        "The retained deposit command has a different lease, term or revision."
+                    )
+                caller_identity = {}
             identity = FinanceCommandIdentity(
                 FinanceScope("deposit_account", account_id),
                 action,
                 account_id,
                 effective_revision,
                 idempotency_key,
-                payload,
+                {
+                    **payload,
+                    **caller_identity,
+                },
             )
             return apply_finance_command(
                 tx.commands,
@@ -324,13 +343,25 @@ class DepositService:
             account_id = prior["scope_id"] if prior is not None else scope_id
             if account_id is None:
                 account_id = self._scope_id(tx, kind, target_id)
+            request_payload = payload
+            if (
+                prior is not None
+                and action in {"return_nsf_receipt", "update_refund_delivery"}
+                and "account_id" in payload
+                and "account_id" not in loads(prior["request_json"])["payload"]
+            ):
+                if payload["account_id"] not in (None, account_id):
+                    raise FinanceNotFoundError("Deposit record was not found in this account.")
+                request_payload = {
+                    key: value for key, value in payload.items() if key != "account_id"
+                }
             identity = FinanceCommandIdentity(
                 FinanceScope("deposit_account", account_id),
                 action,
                 target_id,
                 expected_revision,
                 idempotency_key,
-                payload,
+                request_payload,
             )
             return apply_finance_command(
                 tx.commands,
@@ -437,68 +468,8 @@ class DepositService:
         )
 
         def operation(tx):
-            rows = []
-            accounts = tx.queue_accounts(
-                lease_id=lease_id, property_id=property_id, space_id=space_id
-            )
-            revisions = {}
-            for offset in range(0, len(accounts), 500):
-                revisions.update(
-                    tx.commands.command_revisions(
-                        [
-                            FinanceScope("deposit_account", item["id"])
-                            for item, _, _, _ in accounts[offset : offset + 500]
-                        ]
-                    )
-                )
-            draft_data = tx.queue_draft_evidence(
-                [
-                    settlement["id"]
-                    for _, settlement, _, _ in accounts
-                    if settlement and settlement["status"] == "draft"
-                ]
-            )
-            in_totals, out_totals = tx.transfer_totals([item["id"] for item, _, _, _ in accounts])
-            for item, settlement, replacement, context in accounts:
-                view = self._queue_account_view(
-                    tx,
-                    item,
-                    settlement,
-                    replacement,
-                    context,
-                    instant,
-                    revisions[FinanceScope("deposit_account", item["id"])],
-                    draft_data,
-                    transferred_in=in_totals.get(item["id"], 0),
-                    transferred_out=out_totals.get(item["id"], 0),
-                )
-                if settlement_state is not None and view["settlementStatus"] != settlement_state:
-                    continue
-                if deadline_state is not None and view["deadlineState"] != deadline_state:
-                    continue
-                if (
-                    unresolved_balance is not None
-                    and view["unresolvedBalance"] != unresolved_balance
-                ):
-                    continue
-                if due_within_days is not None and not _deadline_in_window(view, due_within_days):
-                    continue
-                if attention_horizon_days is not None and not (
-                    view["queueStage"] in {"needs_review", "refund_due", "ready_to_complete"}
-                    or view["queueReason"] == "prepare_settlement"
-                    or _deadline_in_window(view, attention_horizon_days)
-                ):
-                    continue
-                rows.append(view)
-            queue_counts = dict.fromkeys(_QUEUE_ORDER, 0)
-            for row in rows:
-                queue_counts[row["queueStage"]] += 1
-            if queue_stage is not None:
-                rows = [row for row in rows if row["queueStage"] == queue_stage]
-            rows.sort(key=_queue_order)
-            fingerprint = sha256(
-                dumps((filters, queue_counts, rows), sort_keys=True, default=str).encode()
-            ).hexdigest()
+            fingerprint = sha256(dumps((filters, tx.queue_marker(instant))).encode()).hexdigest()
+            after = None
             if cursor:
                 version, _, key = cursor.partition("|")
                 if version != fingerprint:
@@ -511,13 +482,55 @@ class DepositService:
                     after = (_QUEUE_ORDER[stage], due, stamp, record_id)
                 except (ValueError, KeyError) as error:
                     raise FinanceError("Cursor is invalid.") from error
-                rows = [row for row in rows if _queue_order(row) > after]
-            page = rows[:page_size]
+            scope = {"lease_id": lease_id, "property_id": property_id, "space_id": space_id}
+            draft_flags = (
+                self._queue_draft_flags(tx, scope) if settlement_state in (None, "draft") else {}
+            )
+            ids, counts = tx.queue_page_ids(
+                filters=scope,
+                instant=instant,
+                draft_flags=draft_flags,
+                ranks=_QUEUE_ORDER,
+                after=after,
+                limit=page_size + 1,
+                queue_stage=queue_stage,
+                settlement_state=settlement_state,
+                deadline_state=deadline_state,
+                unresolved_balance=unresolved_balance,
+                due_within_days=due_within_days,
+                attention_horizon_days=attention_horizon_days,
+            )
+            page_ids = ids[:page_size]
+            revisions = tx.commands.command_revisions(
+                [FinanceScope("deposit_account", account_id) for account_id in page_ids]
+            )
+            incoming, outgoing = tx.transfer_totals(page_ids)
+            views = {
+                item["id"]: self._queue_account_view(
+                    item,
+                    settlement,
+                    replacement,
+                    context,
+                    instant,
+                    revisions[FinanceScope("deposit_account", item["id"])],
+                    draft_flags.get(item["id"]),
+                    transferred_in=incoming.get(item["id"], 0),
+                    transferred_out=outgoing.get(item["id"], 0),
+                )
+                for item, settlement, replacement, context in tx.queue_accounts(
+                    account_ids=page_ids
+                )
+            }
+            page = [views[account_id] for account_id in page_ids]
             next_cursor = None
-            if len(rows) > page_size:
+            if len(ids) > page_size:
                 last = page[-1]
                 next_cursor = "|".join((fingerprint, last["queueStage"], *_queue_order(last)[1:]))
-            return {"items": page, "nextCursor": next_cursor, "queueCounts": queue_counts}
+            return {
+                "items": page,
+                "nextCursor": next_cursor,
+                "queueCounts": {stage: counts.get(stage, 0) for stage in _QUEUE_ORDER},
+            }
 
         return self.unit_of_work.read(operation)
 
@@ -687,6 +700,13 @@ class DepositService:
             if old["voided_at"]:
                 raise FinanceConflictError("Receipt is already voided.")
             if any(
+                row["from_account_id"] == old["account_id"]
+                for row in tx.transfers_for_account(old["account_id"])
+            ):
+                raise FinanceConflictError(
+                    "Correct outgoing deposit transfers before reversing this receipt."
+                )
+            if any(
                 old["id"] in tx.settlement_receipt_ids(row["id"]) and row["status"] != "voided"
                 for row in tx.settlements(old["account_id"])
             ):
@@ -734,6 +754,7 @@ class DepositService:
         confirmed: bool,
         expected_revision: int,
         idempotency_key: str,
+        account_id: str | None = None,
     ):
         from app.modules.finance.domain.expense_models import local_date
 
@@ -747,8 +768,19 @@ class DepositService:
 
         def operation(tx, command_context):
             old = _required(tx.receipt(receipt_id), "Security-deposit receipt was not found.")
+            if account_id is not None and old["account_id"] != account_id:
+                raise FinanceNotFoundError(
+                    "Security-deposit receipt was not found in this account."
+                )
             if old["voided_at"]:
                 raise FinanceConflictError("Receipt is already voided or returned.")
+            if any(
+                row["from_account_id"] == old["account_id"]
+                for row in tx.transfers_for_account(old["account_id"])
+            ):
+                raise FinanceConflictError(
+                    "Correct outgoing deposit transfers before reversing this receipt."
+                )
             if any(
                 old["id"] in tx.settlement_receipt_ids(row["id"]) and row["status"] != "voided"
                 for row in tx.settlements(old["account_id"])
@@ -793,6 +825,7 @@ class DepositService:
             target_id=receipt_id,
             kind="receipt",
             payload={
+                **({"account_id": account_id} if account_id is not None else {}),
                 "returned_on": returned_on,
                 "reason": cleaned_reason,
                 "confirmed": confirmed,
@@ -1667,18 +1700,26 @@ class DepositService:
                 tx.account(old["account_id"]), "Security-deposit account was not found."
             )
             self._validate_settlement_timing(tx, account, old)
-            in_totals, out_totals = tx.transfer_totals([old["account_id"]])
-            transferred_net = in_totals.get(old["account_id"], 0) - out_totals.get(
-                old["account_id"], 0
+            captured_transfers = tx.transfers_for_account(account["id"])
+            transferred_net = sum(
+                row["amount_minor"]
+                if row["to_account_id"] == account["id"]
+                else -row["amount_minor"]
+                for row in captured_transfers
             )
             receipt_total = sum(row["amount_minor"] for row in receipts) + transferred_net
             if receipt_total <= 0 and not zero_dollar_closure_confirmed:
                 raise FinanceConflictError("Zero-dollar closure requires explicit confirmation.")
+            ledger_entries = []
             for deduction in deductions:
                 sources = tx.deduction_sources(deduction["id"])
                 if not sources and not tx.deduction_has_file_evidence(deduction["id"]):
                     raise FinanceConflictError(
                         "Every deduction requires at least one source before approval."
+                    )
+                if sum(bool(source.get("apply_to_ledger")) for source in sources) > 1:
+                    raise FinanceConflictError(
+                        "Only one source per deduction can apply to the ledger."
                     )
                 for source in sources:
                     current = tx.source_context(source["source_kind"], source["source_id"])
@@ -1715,6 +1756,7 @@ class DepositService:
                                 )
                                 refreshed["application_status"] = "applied"
                                 refreshed["applied_rent_adjustment_id"] = adj_id
+                                ledger_entries.append(adj_id)
                             else:
                                 lf_key = str(
                                     uuid5(
@@ -1732,6 +1774,7 @@ class DepositService:
                                 )
                                 refreshed["application_status"] = "applied"
                                 refreshed["applied_late_fee_receipt_id"] = lf_receipt_id
+                                ledger_entries.append(lf_receipt_id)
                         if refreshed != source:
                             tx.replace_source(refreshed)
                             self._audit(
@@ -1759,6 +1802,15 @@ class DepositService:
                                 _source_view(refreshed),
                                 command_context.correlation_id,
                             )
+            self._record_settlement_ledger_change(
+                tx,
+                account["lease_id"],
+                settlement_id,
+                ledger_entries,
+                "approval",
+                command_context,
+                instant,
+            )
             credit_total = sum(row["amount_minor"] for row in credits)
             deduction_total = sum(row["amount_minor"] for row in deductions)
             net_balance = receipt_total + credit_total - deduction_total
@@ -1803,7 +1855,10 @@ class DepositService:
                 settlement_id,
                 "approved",
                 _settlement_view(old),
-                _settlement_view(new),
+                {
+                    **_settlement_view(new),
+                    "capturedTransferIds": sorted(row["id"] for row in captured_transfers),
+                },
                 command_context.correlation_id,
             )
             return self._settlement_view(tx, new)
@@ -1871,7 +1926,20 @@ class DepositService:
                     "An out-of-role refund recipient requires confirmation and reason."
                 )
             total = sum(row["amount_minor"] for row in tx.refunds(account["id"], active_only=True))
-            if total + command.amount_minor > settlement["refund_due_minor"]:
+            incoming, outgoing = tx.transfer_totals([account["id"]])
+            current_funds = (
+                sum(row["amount_minor"] for row in tx.receipts(account["id"], active_only=True))
+                + incoming.get(account["id"], 0)
+                - outgoing.get(account["id"], 0)
+            )
+            current_refund_limit = (
+                current_funds
+                + settlement["credit_total_minor"]
+                - settlement["deduction_total_minor"]
+            )
+            if total + command.amount_minor > min(
+                settlement["refund_due_minor"], current_refund_limit
+            ):
                 raise FinanceConflictError("Refunds cannot exceed the approved refund due.")
             candidates = [
                 r
@@ -2055,6 +2123,34 @@ class DepositService:
             effective=lambda: effective,
         )
 
+    @staticmethod
+    def _record_settlement_ledger_change(
+        tx, lease_id, settlement_id, entries, phase, deposit_context, instant
+    ):
+        if not entries:
+            return
+        scope = FinanceScope("rent_ledger", lease_id)
+        apply_finance_command(
+            tx.commands,
+            FinanceCommandIdentity(
+                scope,
+                "deposit_settlement_ledger_change",
+                settlement_id,
+                tx.commands.command_revision(scope),
+                str(uuid5(NAMESPACE_URL, f"epm:settlement-ledger:{deposit_context.operation_id}")),
+                {
+                    "depositOperationId": deposit_context.operation_id,
+                    "depositCorrelationId": deposit_context.correlation_id,
+                    "phase": phase,
+                    "ledgerEntryIds": entries,
+                },
+            ),
+            lambda _context: FinanceCommandOutcome(
+                {"settlementId": settlement_id, "ledgerEntryIds": entries, "phase": phase}, True
+            ),
+            instant=instant,
+        )
+
     def void_settlement(
         self,
         settlement_id: str,
@@ -2071,6 +2167,7 @@ class DepositService:
             old = _required(tx.settlement(settlement_id), "Settlement was not found.")
             if old["status"] == "voided":
                 raise FinanceConflictError("Settlement is already voided.")
+            ledger_entries = []
             if old["approved_at"] is not None:
                 stamp = _stamp(instant)
                 reverse_reason = f"Security deposit settlement voided: {command.reason}"
@@ -2079,12 +2176,14 @@ class DepositService:
                         if source.get("application_status") != "applied":
                             continue
                         if source.get("applied_rent_adjustment_id"):
+                            ledger_entries.append(source["applied_rent_adjustment_id"])
                             tx.reverse_rent_deduction_credit(
                                 source["applied_rent_adjustment_id"],
                                 stamp=stamp,
                                 reason=reverse_reason,
                             )
                         if source.get("applied_late_fee_receipt_id"):
+                            ledger_entries.append(source["applied_late_fee_receipt_id"])
                             tx.reverse_late_fee_deduction_receipt(
                                 source["applied_late_fee_receipt_id"],
                                 stamp=stamp,
@@ -2101,6 +2200,17 @@ class DepositService:
                             _source_view(reversed_source),
                             command_context.correlation_id,
                         )
+            if ledger_entries:
+                account = _required(tx.account(old["account_id"]), "Deposit account was not found.")
+                self._record_settlement_ledger_change(
+                    tx,
+                    account["lease_id"],
+                    settlement_id,
+                    ledger_entries,
+                    "reversal",
+                    command_context,
+                    instant,
+                )
             new = {
                 **old,
                 "status": "voided",
@@ -2143,6 +2253,7 @@ class DepositService:
         notes: str | None = None,
         confirmed: bool,
         expected_revision: int,
+        from_expected_revision: int | None = None,
         idempotency_key: str,
     ):
         from app.modules.finance.domain.expense_models import local_date
@@ -2164,6 +2275,10 @@ class DepositService:
                 from_account = tx.account_for_lease(from_lease_id)
                 if from_account is None:
                     raise FinanceNotFoundError("Predecessor security deposit was not found.")
+                if from_expected_revision is None:
+                    raise FinanceError(
+                        "Review the predecessor deposit balance before confirming carryover."
+                    )
                 if from_account["id"] == to_account_id:
                     raise FinanceConflictError("Cannot carry over a deposit to the same account.")
                 to_account = _required(
@@ -2173,6 +2288,24 @@ class DepositService:
                     tx.lease_context(to_account["lease_id"], to_account["lease_term_id"]),
                     "Lease context was not found.",
                 )
+                if any(
+                    row["status"] in {"approved", "completed"}
+                    for row in tx.settlements(from_account["id"])
+                ):
+                    raise FinanceConflictError(
+                        "Correct the approved settlement before transferring its deposit funds."
+                    )
+                if not tx.allows_deposit_carryover(from_lease_id, to_lease_id):
+                    raise FinanceConflictError(
+                        "Carryover requires a signed renewal of the original lease with a continuing responsible tenant."
+                    )
+                if any(
+                    row["status"] in {"approved", "completed"}
+                    for row in tx.settlements(to_account_id)
+                ):
+                    raise FinanceConflictError(
+                        "Correct the successor settlement before transferring funds to it."
+                    )
                 in_totals, out_totals = tx.transfer_totals([from_account["id"]])
                 from_received = sum(
                     row["amount_minor"] for row in tx.receipts(from_account["id"], active_only=True)
@@ -2205,8 +2338,11 @@ class DepositService:
                     "void_reason": None,
                     "created_at": _stamp(instant),
                 }
+                from_revision = self._advance_carryover_predecessor(
+                    tx, item, from_expected_revision, command_context, instant
+                )
                 tx.insert("transfer", item)
-                view = _transfer_view(item)
+                view = {**_transfer_view(item), "fromAccountRevision": from_revision}
                 self._audit(
                     tx,
                     "security_deposit_transfer",
@@ -2227,6 +2363,11 @@ class DepositService:
             action="carry_over_deposit",
             payload={
                 "from_lease_id": from_lease_id,
+                **(
+                    {"from_expected_revision": from_expected_revision}
+                    if from_expected_revision is not None
+                    else {}
+                ),
                 "amount_minor": amount_minor,
                 "transferred_on": transferred_on,
                 "notes": cleaned_notes,
@@ -2235,6 +2376,95 @@ class DepositService:
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             instant=instant,
+        )
+
+    @staticmethod
+    def _advance_carryover_predecessor(tx, transfer, expected_revision, context, instant):
+        result = apply_finance_command(
+            tx.commands,
+            FinanceCommandIdentity(
+                FinanceScope("deposit_account", transfer["from_account_id"]),
+                "advance_carryover_predecessor",
+                transfer["id"],
+                expected_revision,
+                str(uuid5(NAMESPACE_URL, f"epm:carryover-predecessor:{context.operation_id}")),
+                {
+                    "transferId": transfer["id"],
+                    "destinationOperationId": context.operation_id,
+                    "destinationAccountId": transfer["to_account_id"],
+                },
+            ),
+            lambda _: FinanceCommandOutcome({"transferId": transfer["id"]}, True),
+            instant=instant,
+        )
+        return result["depositAccountRevision"]
+
+    def void_transfer(
+        self,
+        account_id,
+        transfer_id,
+        command: VoidCommand,
+        *,
+        expected_revision,
+        from_expected_revision,
+        idempotency_key,
+    ):
+        if not command.confirmed:
+            raise FinanceError("Confirm that the recorded carryover should be voided.")
+        instant = self.now()
+
+        def operation(tx, context):
+            old = _required(tx.transfer(transfer_id), "Deposit carryover was not found.")
+            if old["to_account_id"] != account_id:
+                raise FinanceNotFoundError("Deposit carryover was not found in this account.")
+            if old["voided_at"] is not None:
+                raise FinanceConflictError("This deposit carryover is already voided.")
+            if any(
+                settlement["status"] in {"approved", "completed"}
+                for linked_account in (old["from_account_id"], account_id)
+                for settlement in tx.settlements(linked_account)
+            ):
+                raise FinanceConflictError(
+                    "Correct approved settlements on both accounts before voiding carryover."
+                )
+            if tx.refunds(account_id, active_only=True) or any(
+                row["from_account_id"] == account_id for row in tx.transfers_for_account(account_id)
+            ):
+                raise FinanceConflictError(
+                    "Correct successor refunds and outgoing carryovers before voiding this carryover."
+                )
+            from_revision = self._advance_carryover_predecessor(
+                tx, old, from_expected_revision, context, instant
+            )
+            new = {**old, "voided_at": _stamp(instant), "void_reason": command.reason}
+            tx.replace("transfer", new)
+            view = {**_transfer_view(new), "fromAccountRevision": from_revision}
+            self._audit(
+                tx,
+                "security_deposit_transfer",
+                transfer_id,
+                "voided",
+                _transfer_view(old),
+                view,
+                context.correlation_id,
+            )
+            return view
+
+        return self._command_write(
+            operation,
+            action="void_deposit_transfer",
+            target_id=transfer_id,
+            kind="transfer",
+            payload={
+                **asdict(command),
+                "account_id": account_id,
+                "from_expected_revision": from_expected_revision,
+            },
+            expected_revision=expected_revision,
+            idempotency_key=idempotency_key,
+            instant=instant,
+            scope_id=account_id,
+            effective=lambda: True,
         )
 
     def sync_agreed_amount(
@@ -2486,6 +2716,7 @@ class DepositService:
         notes: str | None = None,
         expected_revision: int,
         idempotency_key: str,
+        account_id: str | None = None,
     ):
         from app.modules.finance.domain.expense_models import local_date
 
@@ -2501,6 +2732,8 @@ class DepositService:
         def operation(tx, command_context):
             nonlocal effective
             old = _required(tx.refund(refund_id), "Security-deposit refund was not found.")
+            if account_id is not None and old["account_id"] != account_id:
+                raise FinanceNotFoundError("Security-deposit refund was not found in this account.")
             if old["voided_at"]:
                 raise FinanceConflictError("Cannot update delivery status on a voided refund.")
             new = {
@@ -2533,6 +2766,7 @@ class DepositService:
             target_id=refund_id,
             kind="refund",
             payload={
+                **({"account_id": account_id} if account_id is not None else {}),
                 "delivery_status": delivery_status,
                 "updated_on": cleaned_date,
                 "notes": cleaned_notes,
@@ -2679,16 +2913,58 @@ class DepositService:
         ]
         return view
 
+    def _queue_draft_flags(self, tx, scope):
+        # The counts need current evidence readiness even for drafts off the
+        # page. Build only the classification flags and bound each review batch.
+        flags = {}
+        after_id = None
+        batch_size = 100
+        while True:
+            drafts = tx.queue_accounts(
+                drafts_only=True, after_id=after_id, review_limit=batch_size, **scope
+            )
+            if not drafts:
+                return flags
+            evidence = tx.queue_draft_evidence([settlement["id"] for _, settlement, _, _ in drafts])
+            incoming, outgoing = tx.transfer_totals([account["id"] for account, *_ in drafts])
+            for account, settlement, _, context in drafts:
+                account_id = account["id"]
+                held = max(
+                    0,
+                    account["received"] + incoming.get(account_id, 0) - outgoing.get(account_id, 0),
+                )
+                blockers = self._queue_draft_blockers(
+                    tx, account, settlement, context, evidence, held
+                )
+                if reason := draft_queue_review_reason(blockers):
+                    flags[account_id] = reason
+            if len(drafts) < batch_size:
+                return flags
+            after_id = drafts[-1][0]["id"]
+
+    def _queue_draft_blockers(self, tx, item, settlement, context, draft_data, held):
+        context = _required(context, "Lease context was not found.")
+        deductions, _ = self.deduction_reviews(
+            tx, account=item, settlement=settlement, batch=draft_data
+        )
+        return draft_approval_blockers(
+            context,
+            settlement,
+            deductions,
+            draft_data["credits"].get(settlement["id"], []),
+            held,
+            item["refunded"],
+        )
+
     def _queue_account_view(
         self,
-        tx,
         item,
         settlement,
         replacement,
         context,
         instant,
         revision,
-        draft_data,
+        draft_review_reason,
         *,
         transferred_in: int = 0,
         transferred_out: int = 0,
@@ -2702,19 +2978,6 @@ class DepositService:
         status = settlement["status"] if settlement else None
         approved_refund = settlement["refund_due_minor"] if settlement else None
         remaining = approved_refund - refunded if approved_refund is not None else None
-        blockers = []
-        if status == "draft":
-            deductions, _ = self.deduction_reviews(
-                tx, account=item, settlement=settlement, batch=draft_data
-            )
-            blockers = draft_approval_blockers(
-                context,
-                settlement,
-                deductions,
-                draft_data["credits"].get(settlement["id"], []),
-                held,
-                refunded,
-            )
         stage, reason, amount = deposit_queue_step(
             context,
             settlement,
@@ -2724,7 +2987,7 @@ class DepositService:
             refunded,
             unsettled,
             remaining,
-            blockers,
+            draft_review_reason,
         )
         deadline = settlement or replacement
         due_on = deadline["settlement_due_on"] if deadline else None
@@ -2834,7 +3097,7 @@ class DepositService:
                             "duplicate_use_confirmed": source["duplicateUseConfirmed"],
                         },
                         current,
-                        None if batch is None else batch["expense_users"],
+                        None if batch is None else batch["expense_reuses"],
                     )
                     if problem:
                         code, message = problem
@@ -2989,7 +3252,7 @@ def _reviewed_source_summary(kind, source):
     return source["summary"]
 
 
-def _deduction_source_problem(tx, account, deduction_id, source, current, expense_users=None):
+def _deduction_source_problem(tx, account, deduction_id, source, current, expense_reuses=None):
     if current is None:
         return "source_unavailable", "The linked source is unavailable."
     if any(
@@ -3008,8 +3271,8 @@ def _deduction_source_problem(tx, account, deduction_id, source, current, expens
         and not source["duplicate_use_confirmed"]
         and (
             tx.expense_source_used_elsewhere(source["source_id"], deduction_id)
-            if expense_users is None
-            else bool(expense_users.get(source["source_id"], set()) - {deduction_id})
+            if expense_reuses is None
+            else (source["source_id"], deduction_id) in expense_reuses
         )
     ):
         return "source_ineligible", "This expense is used on another deduction. Review its reuse."
@@ -3105,6 +3368,14 @@ def draft_approval_blockers(context, settlement, deductions, credits, received, 
     return blockers
 
 
+def draft_queue_review_reason(blockers):
+    if any(issue["deductionId"] for issue in blockers):
+        return "review_evidence"
+    if blockers:
+        return "review_draft"
+    return None
+
+
 def deposit_queue_step(
     context,
     settlement,
@@ -3114,18 +3385,13 @@ def deposit_queue_step(
     refunded,
     unsettled,
     remaining,
-    draft_blockers,
+    draft_review_reason,
 ):
     if settlement:
         status = settlement["status"]
         if status == "draft":
-            if draft_blockers:
-                reason = (
-                    "review_evidence"
-                    if any(issue["deductionId"] for issue in draft_blockers)
-                    else "review_draft"
-                )
-                return "needs_review", reason, received
+            if draft_review_reason:
+                return "needs_review", draft_review_reason, received
             return "ready_for_settlement", "continue_settlement", received
         if unsettled:
             return "needs_review", "additional_receipts", unsettled

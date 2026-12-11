@@ -492,446 +492,472 @@ export function MoneyReporting() {
       {outstanding && (!ownerId || propertyId) && !leaseId && (
         <OutstandingBalances propertyId={propertyId} />
       )}
-      {result.isFetching && <p role="status">Loading money reporting…</p>}
-      {result.error && (
-        <div role="alert">
-          <p>
-            {expired
-              ? "The underlying records changed. Reload this view to see current amounts. The amounts have not been replaced with zero."
-              : result.data
-                ? "Refresh failed. The results below are from the earlier read."
-                : `Reporting is unavailable. ${result.error.message}`}
-          </p>
-          <button
-            onClick={() => {
-              const next = new URLSearchParams(params);
-              if (!expired) {
-                void result.refetch();
-                return;
-              }
-              resetPage(next);
-              setParams(next, { state: navigationState, replace: true });
-            }}
-          >
-            {expired ? "Restart reporting with these filters" : "Retry this report"}
-          </button>
-        </div>
+      {outstanding && ownerId && !propertyId && !leaseId && (
+        <p>
+          Outstanding balances require one property.{" "}
+          <Link to={`/owners/${ownerId}/properties`}>Choose an owner property</Link> and open its
+          Money tab.
+        </p>
       )}
-      {metric && (
-        <button
-          type="button"
-          onClick={() => {
-            if (exactReturn) {
-              setParams(drillOrigin.query as string, {
-                state: {
-                  ...record(navigationState),
-                  reportOrigin: undefined,
-                  reportFocus: drillOrigin.focus,
-                },
-              });
-            } else changeReport(report);
-          }}
-        >
-          {snapshot
-            ? `Back to ${report === "deposits" ? "Security deposits" : "Income & expenses"}`
-            : "Return to reporting totals"}
-        </button>
-      )}
-      {properties.data && !metric && !outstanding && (
+      {enabled && (
         <>
-          <p role="status">
-            {properties.data.matchingTotal} matching properties · Property-local dates{" "}
-            {formatDate(fromOn)} through {formatDate(throughOn)}
-          </p>
-          {report !== "deposits" ? (
+          {result.isFetching && <p role="status">Loading money reporting…</p>}
+          {result.error && (
+            <div role="alert">
+              <p>
+                {expired
+                  ? "The underlying records changed. Reload this view to see current amounts. The amounts have not been replaced with zero."
+                  : result.data
+                    ? "Refresh failed. The results below are from the earlier read."
+                    : `Reporting is unavailable. ${result.error.message}`}
+              </p>
+              <button
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  if (!expired) {
+                    void result.refetch();
+                    return;
+                  }
+                  resetPage(next);
+                  setParams(next, { state: navigationState, replace: true });
+                }}
+              >
+                {expired ? "Restart reporting with these filters" : "Retry this report"}
+              </button>
+            </div>
+          )}
+          {metric && (
+            <button
+              type="button"
+              onClick={() => {
+                if (exactReturn) {
+                  setParams(drillOrigin.query as string, {
+                    state: {
+                      ...record(navigationState),
+                      reportOrigin: undefined,
+                      reportFocus: drillOrigin.focus,
+                    },
+                  });
+                } else changeReport(report);
+              }}
+            >
+              {snapshot
+                ? `Back to ${report === "deposits" ? "Security deposits" : "Income & expenses"}`
+                : "Return to reporting totals"}
+            </button>
+          )}
+          {properties.data && !metric && !outstanding && (
             <>
-              {properties.data.summary.operating.available ? (
-                <section aria-label="Income & expenses totals">
-                  <p>
-                    Receipts and expenses use recorded payments and refunds, including corrections.
-                  </p>
-                  <div className="report-summary">
-                    {incomeGroups.map(({ label, total, breakdown }) => (
-                      <section className="report-summary-card" key={total}>
-                        <h4>{label}</h4>
-                        <dl>
-                          <div className="report-summary-primary">
-                            <dt>{metricName(total)}</dt>
+              <p role="status">
+                {properties.data.matchingTotal} matching properties · Property-local dates{" "}
+                {formatDate(fromOn)} through {formatDate(throughOn)}
+              </p>
+              {report !== "deposits" ? (
+                <>
+                  {properties.data.summary.operating.available ? (
+                    <section aria-label="Income & expenses totals">
+                      <p>
+                        Receipts and expenses use recorded payments and refunds, including
+                        corrections.
+                      </p>
+                      <div className="report-summary">
+                        {incomeGroups.map(({ label, total, breakdown }) => (
+                          <section className="report-summary-card" key={total}>
+                            <h4>{label}</h4>
+                            <dl>
+                              <div className="report-summary-primary">
+                                <dt>{metricName(total)}</dt>
+                                <dd>
+                                  <Link
+                                    id={`report-metric-${total}-summary`}
+                                    to={metricTarget(total)}
+                                    state={metricNavigation(total)}
+                                    aria-label={`View ${metricName(total).toLowerCase()} records, ${formatUsd(properties.data.summary.operating[total])}`}
+                                  >
+                                    {formatUsd(properties.data.summary.operating[total])}
+                                  </Link>
+                                </dd>
+                              </div>
+                              {breakdown.map((field) => (
+                                <div className="report-summary-line" key={field}>
+                                  <dt>{metricName(field)}</dt>
+                                  <dd>
+                                    <Link
+                                      id={`report-metric-${field}-summary`}
+                                      to={metricTarget(field)}
+                                      state={metricNavigation(field)}
+                                      aria-label={`View ${metricName(field).toLowerCase()} records, ${formatUsd(properties.data.summary.operating[field])}`}
+                                    >
+                                      {formatUsd(properties.data.summary.operating[field])}
+                                    </Link>
+                                  </dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </section>
+                        ))}
+                      </div>
+                    </section>
+                  ) : (
+                    <p role="alert">Income and expenses are unavailable.</p>
+                  )}
+                  {properties.data.summary.operating.available &&
+                    properties.data.matchingTotal > 0 &&
+                    !properties.data.summary.operating.rentReceiptCount &&
+                    !properties.data.summary.operating.lateFeeReceiptCount &&
+                    !properties.data.summary.operating.expenseCount &&
+                    !properties.data.summary.operating.expenseRefundCount && (
+                      <p>No recorded operating activity in this period.</p>
+                    )}
+                  <h4 id="report-by-property" className="report-section-heading">
+                    By property
+                  </h4>
+                  <div
+                    className="reporting-table-scroll report-property-table"
+                    role="region"
+                    aria-labelledby="report-by-property"
+                  >
+                    <table className="reporting-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Property</th>
+                          {propertyFields.map((field) => (
+                            <th scope="col" key={field}>
+                              {metricName(field)}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {properties.data.items.map((item) => {
+                          const target = new URLSearchParams(params);
+                          target.set("fromOn", fromOn);
+                          target.set("throughOn", throughOn);
+                          target.set("propertyId", item.propertyId);
+                          target.set("sourceRevision", properties.data.summary.sourceRevision);
+                          target.delete("cursor");
+                          return (
+                            <tr key={item.propertyId}>
+                              <th scope="row">
+                                <Link to={`/money?${target}`}>{item.propertyName}</Link>
+                                {item.propertyState === "archived" && <small> · Archived</small>}
+                              </th>
+                              {propertyFields.map((field) => (
+                                <td key={field}>
+                                  {item.operating.available ? (
+                                    <Link
+                                      id={`report-metric-${field}-${item.propertyId}`}
+                                      to={metricTarget(field, item.propertyId)}
+                                      state={metricNavigation(field, item.propertyId)}
+                                      aria-label={`View ${metricName(field).toLowerCase()} records for ${item.propertyName}, ${formatUsd(item.operating[field])}`}
+                                    >
+                                      {formatUsd(item.operating[field])}
+                                    </Link>
+                                  ) : (
+                                    "Unavailable"
+                                  )}
+                                </td>
+                              ))}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <div className="money-reporting-totals">
+                  <section className="record-detail-panel">
+                    <h4>Deposit activity during this period</h4>
+                    {properties.data.summary.depositActivity.available ? (
+                      <dl>
+                        {(
+                          [
+                            "depositReceipts",
+                            "depositRefunds",
+                            "settlementCredits",
+                            "settlementDeductions",
+                          ] as const
+                        ).map((field) => (
+                          <div key={field}>
+                            <dt>{metricName(field)}</dt>
                             <dd>
                               <Link
-                                id={`report-metric-${total}-summary`}
-                                to={metricTarget(total)}
-                                state={metricNavigation(total)}
-                                aria-label={`View ${metricName(total).toLowerCase()} records, ${formatUsd(properties.data.summary.operating[total])}`}
+                                id={`report-metric-${field}-summary`}
+                                to={metricTarget(field)}
+                                state={metricNavigation(field)}
                               >
-                                {formatUsd(properties.data.summary.operating[total])}
+                                {formatUsd(properties.data.summary.depositActivity[field])}
                               </Link>
                             </dd>
                           </div>
-                          {breakdown.map((field) => (
-                            <div className="report-summary-line" key={field}>
-                              <dt>{metricName(field)}</dt>
-                              <dd>
-                                <Link
-                                  id={`report-metric-${field}-summary`}
-                                  to={metricTarget(field)}
-                                  state={metricNavigation(field)}
-                                  aria-label={`View ${metricName(field).toLowerCase()} records, ${formatUsd(properties.data.summary.operating[field])}`}
-                                >
-                                  {formatUsd(properties.data.summary.operating[field])}
-                                </Link>
-                              </dd>
-                            </div>
-                          ))}
-                        </dl>
-                      </section>
-                    ))}
-                  </div>
-                </section>
-              ) : (
-                <p role="alert">Income and expenses are unavailable.</p>
-              )}
-              {properties.data.summary.operating.available &&
-                properties.data.matchingTotal > 0 &&
-                !properties.data.summary.operating.rentReceiptCount &&
-                !properties.data.summary.operating.lateFeeReceiptCount &&
-                !properties.data.summary.operating.expenseCount &&
-                !properties.data.summary.operating.expenseRefundCount && (
-                  <p>No recorded operating activity in this period.</p>
-                )}
-              <h4 id="report-by-property" className="report-section-heading">
-                By property
-              </h4>
-              <div
-                className="reporting-table-scroll report-property-table"
-                role="region"
-                aria-labelledby="report-by-property"
-              >
-                <table className="reporting-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Property</th>
-                      {propertyFields.map((field) => (
-                        <th scope="col" key={field}>
-                          {metricName(field)}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {properties.data.items.map((item) => {
-                      const target = new URLSearchParams(params);
-                      target.set("fromOn", fromOn);
-                      target.set("throughOn", throughOn);
-                      target.set("propertyId", item.propertyId);
-                      target.set("sourceRevision", properties.data.summary.sourceRevision);
-                      target.delete("cursor");
-                      return (
-                        <tr key={item.propertyId}>
-                          <th scope="row">
-                            <Link to={`/money?${target}`}>{item.propertyName}</Link>
-                            {item.propertyState === "archived" && <small> · Archived</small>}
-                          </th>
-                          {propertyFields.map((field) => (
-                            <td key={field}>
-                              {item.operating.available ? (
-                                <Link
-                                  id={`report-metric-${field}-${item.propertyId}`}
-                                  to={metricTarget(field, item.propertyId)}
-                                  state={metricNavigation(field, item.propertyId)}
-                                  aria-label={`View ${metricName(field).toLowerCase()} records for ${item.propertyName}, ${formatUsd(item.operating[field])}`}
-                                >
-                                  {formatUsd(item.operating[field])}
-                                </Link>
-                              ) : (
-                                "Unavailable"
+                        ))}
+                      </dl>
+                    ) : (
+                      <p role="alert">Deposit activity is unavailable.</p>
+                    )}
+                  </section>
+                  <section className="record-detail-panel">
+                    <h4>Current deposit obligations</h4>
+                    <p>All recorded dates · As of {formatHomeTime(properties.data.summary.asOf)}</p>
+                    {properties.data.summary.depositObligations.available ? (
+                      <>
+                        <MoneyFacts
+                          value={properties.data.summary.depositObligations}
+                          fields={[
+                            "positiveObligations",
+                            "negativeReconciliationAmount",
+                            "netRecordedObligation",
+                            "unresolvedAccountCount",
+                          ]}
+                        />
+                        <Link
+                          id="report-metric-recordedDepositObligation-summary"
+                          to={metricTarget("recordedDepositObligation")}
+                          state={metricNavigation("recordedDepositObligation")}
+                        >
+                          View security deposits
+                        </Link>
+                        <ul>
+                          <li>
+                            <Link to={metricTarget("recordedDepositObligation", undefined, "held")}>
+                              View deposits held
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              to={metricTarget(
+                                "recordedDepositObligation",
+                                undefined,
+                                "refund_due",
                               )}
-                            </td>
-                          ))}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            >
+                              View approved refunds awaiting payment
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              to={metricTarget("recordedDepositObligation", undefined, "negative")}
+                            >
+                              View negative balances (
+                              {properties.data.summary.depositObligations.negativeAccountCount})
+                            </Link>
+                          </li>
+                          <li>
+                            <Link
+                              to={metricTarget(
+                                "recordedDepositObligation",
+                                undefined,
+                                "unresolved",
+                              )}
+                            >
+                              View unresolved accounts (
+                              {properties.data.summary.depositObligations.unresolvedAccountCount})
+                            </Link>
+                          </li>
+                        </ul>
+                      </>
+                    ) : (
+                      <p role="alert">Deposit obligations are unavailable.</p>
+                    )}
+                  </section>
+                  {properties.data.items.length > 0 && !propertyId && (
+                    <section aria-label="Deposit obligations by property">
+                      <h4>Deposit obligations by property</h4>
+                      <ul>
+                        {properties.data.items.map((item) => (
+                          <li key={item.propertyId}>
+                            {item.propertyName}
+                            {item.propertyState === "archived" ? " · Archived" : ""}
+                            {" · "}
+                            {item.depositObligations.available ? (
+                              <Link to={metricTarget("recordedDepositObligation", item.propertyId)}>
+                                {formatUsd(item.depositObligations.netRecordedObligation)}
+                              </Link>
+                            ) : (
+                              "Unavailable"
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {sources.data && metric && (
+            <>
+              <p role="status">
+                {sources.data.matchingTotal} source records · Total {formatUsd(sources.data.total)}
+              </p>
+              <div className="money-record-list">
+                {sources.data.items.map((item) => {
+                  const url =
+                    item.sourceKind === "rent_receipt"
+                      ? moneyRecordUrl("receipt", item.sourceId)
+                      : item.sourceKind === "late_fee_receipt"
+                        ? moneyRecordUrl("late_fee_receipt", item.sourceId)
+                        : item.sourceKind === "expense_refund" && item.parentId
+                          ? `${moneyRecordUrl("expense", item.parentId)}#expense-refund-${item.sourceId}`
+                          : item.sourceKind === "expense"
+                            ? moneyRecordUrl("expense", item.sourceId)
+                            : item.sourceKind === "settlement_credit" ||
+                                item.sourceKind === "settlement_deduction"
+                              ? moneyRecordUrl("settlement", item.sourceId)
+                              : item.accountId
+                                ? `${moneyRecordUrl("deposit", item.accountId)}#${item.sourceKind.startsWith("deposit_transfer_") ? "deposit-transfer" : "deposit-payment"}-${item.sourceId}`
+                                : undefined;
+                  return (
+                    <article
+                      className="money-record-card reporting-source-row"
+                      key={`${item.sourceKind}:${item.sourceId}`}
+                    >
+                      <header className="child-record-heading">
+                        <h4>{metricName(item.sourceKind.replaceAll("_", " "))}</h4>
+                        <strong className="reporting-contribution">
+                          {formatUsd(item.contribution)}
+                        </strong>
+                      </header>
+                      <ReadableFacts
+                        value={{
+                          businessOn: item.businessOn,
+                          status: item.lifecycle,
+                          reason: metricName(item.reason),
+                        }}
+                        fields={["businessOn", "status", "reason"]}
+                      />
+                      {item.propertyName && (
+                        <p>
+                          {[...new Set([item.propertyName, item.rentalName].filter(Boolean))].join(
+                            " · ",
+                          )}
+                        </p>
+                      )}
+                      {(item.leaseId || url) && (
+                        <div className="money-record-links">
+                          {item.leaseId && (
+                            <Link to={`/leases/${item.leaseId}`}>View related lease</Link>
+                          )}
+                          {url && (
+                            <Link
+                              to={url}
+                              id={`report-source-${item.sourceKind}-${item.sourceId}`}
+                              data-restore-record-focus
+                            >
+                              View source record
+                            </Link>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
             </>
-          ) : (
-            <div className="money-reporting-totals">
-              <section className="record-detail-panel">
-                <h4>Deposit activity during this period</h4>
-                {properties.data.summary.depositActivity.available ? (
-                  <dl>
-                    {(
-                      [
-                        "depositReceipts",
-                        "depositRefunds",
-                        "settlementCredits",
-                        "settlementDeductions",
-                      ] as const
-                    ).map((field) => (
-                      <div key={field}>
-                        <dt>{metricName(field)}</dt>
-                        <dd>
-                          <Link
-                            id={`report-metric-${field}-summary`}
-                            to={metricTarget(field)}
-                            state={metricNavigation(field)}
-                          >
-                            {formatUsd(properties.data.summary.depositActivity[field])}
-                          </Link>
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                ) : (
-                  <p role="alert">Deposit activity is unavailable.</p>
-                )}
-              </section>
-              <section className="record-detail-panel">
-                <h4>Current deposit obligations</h4>
-                <p>All recorded dates · As of {formatHomeTime(properties.data.summary.asOf)}</p>
-                {properties.data.summary.depositObligations.available ? (
-                  <>
+          )}
+          {accounts.data && metric === "recordedDepositObligation" && (
+            <>
+              <p>
+                {accounts.data.matchingTotal} security deposits ·{" "}
+                {
+                  {
+                    all: "All deposits",
+                    held: "Funds held",
+                    refund_due: "Approved refunds awaiting payment",
+                    negative: "Negative balances",
+                    unresolved: "Unresolved deposits",
+                  }[accountView]
+                }{" "}
+                · Current balances across all recorded dates
+              </p>
+              <MoneyFacts value={accounts.data.totals} fields={Object.keys(accounts.data.totals)} />
+              <div className="money-record-list">
+                {accounts.data.items.map((item) => (
+                  <article
+                    className="child-record-card deposit-obligation-card"
+                    key={item.accountId}
+                  >
+                    <h4>
+                      <Link
+                        to={moneyRecordUrl("deposit", item.accountId)}
+                        id={`report-account-${item.accountId}`}
+                        data-restore-record-focus
+                      >
+                        {item.rentalName || item.propertyName || "Security deposit"}
+                      </Link>
+                    </h4>
+                    {item.propertyName && item.propertyName !== item.rentalName && (
+                      <p>{item.propertyName}</p>
+                    )}
+                    <p className="money-record-date">
+                      Lease {formatDate(item.leaseStartsOn)} –{" "}
+                      {item.leaseEndsOn
+                        ? formatDate(leaseLastCoveredOn(item.leaseEndsOn)!)
+                        : "Month-to-month"}
+                    </p>
+                    {item.approvedRefundRemaining != null &&
+                      item.approvedRefundRemaining !== "0.00" && (
+                        <p>
+                          Approved refund still due: {formatUsd(item.approvedRefundRemaining)}.{" "}
+                          {item.settlementId && (
+                            <Link to={moneyRecordUrl("settlement", item.settlementId)}>
+                              View settlement
+                            </Link>
+                          )}
+                        </p>
+                      )}
+                    {item.requiresReview && (
+                      <p>
+                        {Number(item.unsettledReceiptAmount) > 0 &&
+                        item.settlementStatus !== "draft"
+                          ? "Receipts need settlement review."
+                          : Number(item.recordedDepositObligation) < 0
+                            ? "Recorded activity needs balance reconciliation."
+                            : item.settlementId
+                              ? "Settlement remains open."
+                              : "Deposit held without a settlement."}
+                      </p>
+                    )}
                     <MoneyFacts
-                      value={properties.data.summary.depositObligations}
+                      value={item}
                       fields={[
-                        "positiveObligations",
-                        "negativeReconciliationAmount",
-                        "netRecordedObligation",
-                        "unresolvedAccountCount",
+                        "recordedDepositObligation",
+                        "agreedAmount",
+                        "varianceAmount",
+                        "unsettledReceiptAmount",
                       ]}
                     />
-                    <Link
-                      id="report-metric-recordedDepositObligation-summary"
-                      to={metricTarget("recordedDepositObligation")}
-                      state={metricNavigation("recordedDepositObligation")}
-                    >
-                      View security deposits
-                    </Link>
-                    <ul>
-                      <li>
-                        <Link to={metricTarget("recordedDepositObligation", undefined, "held")}>
-                          View deposits held
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          to={metricTarget("recordedDepositObligation", undefined, "refund_due")}
-                        >
-                          View approved refunds awaiting payment
-                        </Link>
-                      </li>
-                      <li>
-                        <Link to={metricTarget("recordedDepositObligation", undefined, "negative")}>
-                          View negative balances (
-                          {properties.data.summary.depositObligations.negativeAccountCount})
-                        </Link>
-                      </li>
-                      <li>
-                        <Link
-                          to={metricTarget("recordedDepositObligation", undefined, "unresolved")}
-                        >
-                          View unresolved accounts (
-                          {properties.data.summary.depositObligations.unresolvedAccountCount})
-                        </Link>
-                      </li>
-                    </ul>
-                  </>
-                ) : (
-                  <p role="alert">Deposit obligations are unavailable.</p>
-                )}
-              </section>
-              {properties.data.items.length > 0 && !propertyId && (
-                <section aria-label="Deposit obligations by property">
-                  <h4>Deposit obligations by property</h4>
-                  <ul>
-                    {properties.data.items.map((item) => (
-                      <li key={item.propertyId}>
-                        {item.propertyName}
-                        {item.propertyState === "archived" ? " · Archived" : ""}
-                        {" · "}
-                        {item.depositObligations.available ? (
-                          <Link to={metricTarget("recordedDepositObligation", item.propertyId)}>
-                            {formatUsd(item.depositObligations.netRecordedObligation)}
-                          </Link>
-                        ) : (
-                          "Unavailable"
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </div>
+                  </article>
+                ))}
+              </div>
+            </>
+          )}
+          {result.data &&
+            Array.isArray(record(result.data).items) &&
+            (record(result.data).items as unknown[]).length === 0 && (
+              <p>
+                {accounts.data
+                  ? "No security deposits match this scope."
+                  : sources.data
+                    ? "No source records contribute to this metric for the selected filters."
+                    : "No properties match these filters."}
+              </p>
+            )}
+          {!outstanding && result.data && (
+            <MoneyResultsPager
+              cursor={cursor}
+              nextCursor={
+                metric
+                  ? (sources.data?.nextCursor ?? accounts.data?.nextCursor)
+                  : properties.data?.nextCursor
+              }
+              onPage={nextPage}
+            />
           )}
         </>
       )}
-      {sources.data && metric && (
-        <>
-          <p role="status">
-            {sources.data.matchingTotal} source records · Total {formatUsd(sources.data.total)}
-          </p>
-          <div className="money-record-list">
-            {sources.data.items.map((item) => {
-              const url =
-                item.sourceKind === "rent_receipt"
-                  ? moneyRecordUrl("receipt", item.sourceId)
-                  : item.sourceKind === "late_fee_receipt"
-                    ? moneyRecordUrl("late_fee_receipt", item.sourceId)
-                    : item.sourceKind === "expense_refund" && item.parentId
-                      ? `${moneyRecordUrl("expense", item.parentId)}#expense-refund-${item.sourceId}`
-                      : item.sourceKind === "expense"
-                        ? moneyRecordUrl("expense", item.sourceId)
-                        : item.sourceKind === "settlement_credit" ||
-                            item.sourceKind === "settlement_deduction"
-                          ? moneyRecordUrl("settlement", item.sourceId)
-                          : item.accountId
-                            ? `${moneyRecordUrl("deposit", item.accountId)}#deposit-payment-${item.sourceId}`
-                            : undefined;
-              return (
-                <article
-                  className="money-record-card reporting-source-row"
-                  key={`${item.sourceKind}:${item.sourceId}`}
-                >
-                  <header className="child-record-heading">
-                    <h4>{metricName(item.sourceKind.replaceAll("_", " "))}</h4>
-                    <strong className="reporting-contribution">
-                      {formatUsd(item.contribution)}
-                    </strong>
-                  </header>
-                  <ReadableFacts
-                    value={{
-                      businessOn: item.businessOn,
-                      status: item.lifecycle,
-                      reason: metricName(item.reason),
-                    }}
-                    fields={["businessOn", "status", "reason"]}
-                  />
-                  {item.propertyName && (
-                    <p>
-                      {[...new Set([item.propertyName, item.rentalName].filter(Boolean))].join(
-                        " · ",
-                      )}
-                    </p>
-                  )}
-                  {(item.leaseId || url) && (
-                    <div className="money-record-links">
-                      {item.leaseId && (
-                        <Link to={`/leases/${item.leaseId}`}>View related lease</Link>
-                      )}
-                      {url && (
-                        <Link
-                          to={url}
-                          id={`report-source-${item.sourceKind}-${item.sourceId}`}
-                          data-restore-record-focus
-                        >
-                          View source record
-                        </Link>
-                      )}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        </>
-      )}
-      {accounts.data && metric === "recordedDepositObligation" && (
-        <>
-          <p>
-            {accounts.data.matchingTotal} security deposits ·{" "}
-            {
-              {
-                all: "All deposits",
-                held: "Funds held",
-                refund_due: "Approved refunds awaiting payment",
-                negative: "Negative balances",
-                unresolved: "Unresolved deposits",
-              }[accountView]
-            }{" "}
-            · Current balances across all recorded dates
-          </p>
-          <MoneyFacts value={accounts.data.totals} fields={Object.keys(accounts.data.totals)} />
-          <div className="money-record-list">
-            {accounts.data.items.map((item) => (
-              <article className="child-record-card deposit-obligation-card" key={item.accountId}>
-                <h4>
-                  <Link
-                    to={moneyRecordUrl("deposit", item.accountId)}
-                    id={`report-account-${item.accountId}`}
-                    data-restore-record-focus
-                  >
-                    {item.rentalName || item.propertyName || "Security deposit"}
-                  </Link>
-                </h4>
-                {item.propertyName && item.propertyName !== item.rentalName && (
-                  <p>{item.propertyName}</p>
-                )}
-                <p className="money-record-date">
-                  Lease {formatDate(item.leaseStartsOn)} –{" "}
-                  {item.leaseEndsOn
-                    ? formatDate(leaseLastCoveredOn(item.leaseEndsOn)!)
-                    : "Month-to-month"}
-                </p>
-                {item.approvedRefundRemaining != null &&
-                  item.approvedRefundRemaining !== "0.00" && (
-                    <p>
-                      Approved refund still due: {formatUsd(item.approvedRefundRemaining)}.{" "}
-                      {item.settlementId && (
-                        <Link to={moneyRecordUrl("settlement", item.settlementId)}>
-                          View settlement
-                        </Link>
-                      )}
-                    </p>
-                  )}
-                {item.requiresReview && (
-                  <p>
-                    {Number(item.unsettledReceiptAmount) > 0 && item.settlementStatus !== "draft"
-                      ? "Receipts need settlement review."
-                      : Number(item.recordedDepositObligation) < 0
-                        ? "Recorded activity needs balance reconciliation."
-                        : item.settlementId
-                          ? "Settlement remains open."
-                          : "Deposit held without a settlement."}
-                  </p>
-                )}
-                <MoneyFacts
-                  value={item}
-                  fields={[
-                    "recordedDepositObligation",
-                    "agreedAmount",
-                    "varianceAmount",
-                    "unsettledReceiptAmount",
-                  ]}
-                />
-              </article>
-            ))}
-          </div>
-        </>
-      )}
-      {result.data &&
-        Array.isArray(record(result.data).items) &&
-        (record(result.data).items as unknown[]).length === 0 && (
-          <p>
-            {accounts.data
-              ? "No security deposits match this scope."
-              : sources.data
-                ? "No source records contribute to this metric for the selected filters."
-                : "No properties match these filters."}
-          </p>
-        )}
-      {!outstanding && result.data && (
-        <MoneyResultsPager
-          cursor={cursor}
-          nextCursor={
-            metric
-              ? (sources.data?.nextCursor ?? accounts.data?.nextCursor)
-              : properties.data?.nextCursor
-          }
-          onPage={nextPage}
-        />
-      )}
-      {!outstanding && (
+      {enabled && (
         <p className="record-detail-note reporting-disclaimer">
           These totals describe recorded activity, not profit, bank balance or amounts due to
           owners.

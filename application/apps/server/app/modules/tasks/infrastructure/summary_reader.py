@@ -64,3 +64,20 @@ def _membership(scope):
             )
         ),
     )
+
+
+def open_tasks_for_observations(connection, observation_ids):
+    rows = connection.execute(
+        select(TaskModel.related_entity_id, TaskModel.id)
+        .where(
+            TaskModel.related_entity_type == "condition_observation",
+            TaskModel.related_entity_id.in_(observation_ids),
+            TaskModel.status.in_(("open", "in_progress")),
+            TaskModel.deleted_at_utc.is_(None),
+        )
+        .order_by(TaskModel.created_at_utc.desc(), TaskModel.id)
+    )
+    tasks = {}
+    for observation_id, record_id in rows:
+        tasks.setdefault(observation_id, record_id)
+    return tasks

@@ -106,7 +106,7 @@ test("every Home money metric opens matching Finance contributions with its expl
     if (metric.target.metric === "recordedDepositObligation") {
       const data = (await result.json()) as Schema["AccountPageResponse"];
       expect(data.totals.netRecordedObligation).toBe(metric.amount);
-      await expect(page.getByText(/^\d+ deposit accounts ·/)).toBeVisible();
+      await expect(page.getByText(`${data.matchingTotal} security deposits ·`)).toBeVisible();
     } else {
       const data =
         (await result.json()) as Schema["app__modules__finance__api__money_router__SourcePageResponse"];

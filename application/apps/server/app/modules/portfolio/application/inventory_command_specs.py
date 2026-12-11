@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 from app.platform.command_history import (
     CommandSpec,
@@ -99,8 +100,32 @@ INVENTORY_RECEIPT_ADAPTER = ReceiptAdapter.for_aggregate_field(
     snapshot_revision_fn=_inventory_snapshot_revision,
 )
 
+
+class _InventorySpec(CommandSpec):
+    """Bind inline creation events to the exact submitted owner and contact counts."""
+
+    def resolve_event_rules(self, ctx_or_row, request=None, response=None):
+        rules = super().resolve_event_rules(ctx_or_row, request, response)
+        if self.action not in {"create_property", "replace_ownerships"}:
+            return rules
+        payload = (
+            ctx_or_row.request if isinstance(ctx_or_row, VariantContext) else request or {}
+        ).get("payload", {})
+        owners = payload.get("ownerships", [])
+        counts = {
+            "party": sum(owner.get("inline_party") is not None for owner in owners),
+            "party_contact_method": sum(len(owner.get("inline_contacts", [])) for owner in owners),
+        }
+        return tuple(
+            replace(rule, min_count=counts[rule.entity_type], max_count=counts[rule.entity_type])
+            if rule.entity_type in counts
+            else rule
+            for rule in rules
+        )
+
+
 INVENTORY_COMMAND_SPECS: dict[str, CommandSpec] = {
-    action: CommandSpec(
+    action: _InventorySpec(
         action=action,
         is_create=(action == "create_property"),
         noop_policy="never" if action == "create_property" else "allowed",
@@ -109,9 +134,12 @@ INVENTORY_COMMAND_SPECS: dict[str, CommandSpec] = {
         event_rules=_rules(
             pairs,
             optional_pairs=(
-                (("party", "created"),)
-                if action == "create_property"
-                else (("property_ownership", "updated"), ("property_ownership", "ended"))
+                (("party", "created"), ("party_contact_method", "created"))
+                if action in {"create_property", "replace_ownerships"}
+                else ()
+            )
+            + (
+                (("property_ownership", "updated"), ("property_ownership", "ended"))
                 if action == "replace_ownerships"
                 else ()
             ),

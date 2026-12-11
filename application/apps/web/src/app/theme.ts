@@ -1,19 +1,33 @@
-type Appearance = "light" | "dark";
-const appearanceKey = "epm.appearance";
+export type Appearance = "system" | "light" | "dark";
 
-export function preferredAppearance(fallback: Appearance): Appearance {
+// The old key also stored automatic defaults, so it cannot identify an explicit choice.
+export const appearanceKey = "epm.appearance.override";
+export const systemDarkScheme = "(prefers-color-scheme: dark)";
+
+export function preferredAppearance(): Appearance {
   try {
     const stored = localStorage.getItem(appearanceKey);
-    return stored === "light" || stored === "dark" ? stored : fallback;
+    return stored === "light" || stored === "dark" ? stored : "system";
   } catch {
-    return fallback;
+    return "system";
   }
 }
 
 export function applyAppearance(appearance: Appearance) {
-  document.documentElement.dataset.theme = appearance;
+  const theme =
+    appearance === "system"
+      ? window.matchMedia(systemDarkScheme).matches
+        ? "dark"
+        : "light"
+      : appearance;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.style.colorScheme = theme;
+}
+
+export function saveAppearance(appearance: Appearance) {
   try {
-    localStorage.setItem(appearanceKey, appearance);
+    if (appearance === "system") localStorage.removeItem(appearanceKey);
+    else localStorage.setItem(appearanceKey, appearance);
   } catch {
     // Appearance still applies when the browser does not allow persistent storage.
   }

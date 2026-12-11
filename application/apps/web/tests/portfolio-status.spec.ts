@@ -1740,7 +1740,32 @@ test("leasing openings are scoped and ordered while paused rentals remain availa
   await expect(
     summary.getByRole("link", { name: "Available later: 2", exact: true }),
   ).toBeVisible();
-  await summary.getByRole("link", { name: "View upcoming leasing openings" }).click();
+  const header = page.locator(".directory-heading");
+  const title = header.getByRole("heading", { name: "Properties", exact: true });
+  const opening = header.locator(".property-directory-opening");
+  const openingsLink = opening.getByRole("link", { name: "View all openings", exact: true });
+  await expect(opening.getByText(/Next opening:/)).toBeVisible();
+  await expect(opening.locator("strong time")).toHaveAttribute(
+    "datetime",
+    later(property.effectiveLocalDate, 3),
+  );
+  const desktopTitle = (await title.boundingBox())!;
+  const desktopOpening = (await opening.boundingBox())!;
+  const createButton = header.getByRole("button", { name: "Create property", exact: true });
+  const desktopCreate = (await createButton.boundingBox())!;
+  expect(desktopCreate.x).toBeGreaterThan(desktopOpening.x + desktopOpening.width);
+  expect(desktopCreate.x - desktopOpening.x - desktopOpening.width).toBeLessThan(24);
+  expect(desktopCreate.y).toBeLessThan(desktopTitle.y + desktopTitle.height);
+  expect(desktopOpening.x).toBeGreaterThan(desktopTitle.x + desktopTitle.width);
+  expect(desktopOpening.y).toBeLessThan(desktopTitle.y + desktopTitle.height);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileTitle = (await title.boundingBox())!;
+  const mobileOpening = (await opening.boundingBox())!;
+  expect(mobileOpening.y).toBeGreaterThanOrEqual(mobileTitle.y + mobileTitle.height);
+  const mobileCreate = (await createButton.boundingBox())!;
+  expect(mobileCreate.y).toBeGreaterThanOrEqual(mobileOpening.y + mobileOpening.height);
+  await openingsLink.click();
   await expect(page.getByRole("heading", { name: "Upcoming leasing openings" })).toBeVisible();
   await expect(page.getByText("2 matching leasing openings", { exact: false })).toBeVisible();
   const cards = page.locator(".inventory-result-card");

@@ -131,7 +131,9 @@ class SQLiteProviderUnitOfWork(ProviderUnitOfWork):
             elif archive_state == "archived":
                 query = query.where(ProviderCategoryModel.archived_at.is_not(None))
             if search:
-                query = query.where(ProviderCategoryModel.normalized_name.contains(search))
+                query = query.where(
+                    ProviderCategoryModel.normalized_name.contains(search, autoescape=True)
+                )
             return [
                 _category(row)
                 for row in session.execute(
@@ -247,9 +249,9 @@ class SQLiteProviderUnitOfWork(ProviderUnitOfWork):
             parties = self.party_operations.parties(party_ids)
             active_services = _group(session, ProviderServiceModel, party_ids)
             active_areas = _group(session, ProviderServiceAreaModel, party_ids)
-            active_work = _group(session, ProviderWorkHistoryModel, party_ids)
-            active_references = _group(session, ProviderReferenceModel, party_ids)
-            active_reputation_links = _group(session, ProviderReputationLinkModel, party_ids)
+            active_work = _counts(session, ProviderWorkHistoryModel, party_ids)
+            active_references = _counts(session, ProviderReferenceModel, party_ids)
+            active_reputation_links = _counts(session, ProviderReputationLinkModel, party_ids)
             # Effective categories are a current-provider projection.  Keep the
             # assignments themselves for historical detail, but do not let an
             # archived profile retain a current categorization in list results.
@@ -267,10 +269,6 @@ class SQLiteProviderUnitOfWork(ProviderUnitOfWork):
                     continue
                 services = [_service(item) for item in active_services.get(profile.party_id, [])]
                 areas = [_area(item) for item in active_areas.get(profile.party_id, [])]
-                work = [_work(item) for item in active_work.get(profile.party_id, [])]
-                references = [
-                    _reference(item) for item in active_references.get(profile.party_id, [])
-                ]
                 categories = effective_categories.get(profile.party_id, [])
                 results.append(
                     (
@@ -278,11 +276,9 @@ class SQLiteProviderUnitOfWork(ProviderUnitOfWork):
                         profile,
                         services,
                         areas,
-                        len(work),
-                        len(references),
-                        len(
-                            active_reputation_links.get(profile.party_id, []),
-                        ),
+                        active_work.get(party_id, 0),
+                        active_references.get(party_id, 0),
+                        active_reputation_links.get(party_id, 0),
                         categories,
                     )
                 )
@@ -377,7 +373,9 @@ class _Transaction:
         elif archive_state == "archived":
             query = query.where(ProviderCategoryModel.archived_at.is_not(None))
         if search:
-            query = query.where(ProviderCategoryModel.normalized_name.contains(search))
+            query = query.where(
+                ProviderCategoryModel.normalized_name.contains(search, autoescape=True)
+            )
         return [
             _category(row)
             for row in self.connection.execute(
@@ -550,6 +548,16 @@ def _many(connection, model, party_id, mapper):
         .all()
     )
     return [mapper(row) for row in rows]
+
+
+def _counts(session, model, party_ids):
+    return dict(
+        session.execute(
+            select(model.party_id, func.count())
+            .where(model.party_id.in_(party_ids), model.archived_at.is_(None))
+            .group_by(model.party_id)
+        ).all()
+    )
 
 
 def _group(session, model, party_ids):

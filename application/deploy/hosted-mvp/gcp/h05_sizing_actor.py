@@ -217,7 +217,7 @@ def _populate_workload(shape: str, incarnation: Path, target_bytes: int) -> int:
                 )
                 conn.execute(
                     "INSERT INTO file_content_locations VALUES (?, 'local', 'available', ?)",
-                    (f"f-{idx}", rel),
+                    (f"f-{idx}", rel.removeprefix("files/")),
                 )
                 logical_bytes += len(data)
             conn.commit()
@@ -237,7 +237,7 @@ def _populate_workload(shape: str, incarnation: Path, target_bytes: int) -> int:
                 )
                 conn.execute(
                     "INSERT INTO file_content_locations VALUES (?, 'local', 'available', ?)",
-                    (f"f-{idx}", rel),
+                    (f"f-{idx}", rel.removeprefix("files/")),
                 )
                 logical_bytes += len(data)
             conn.commit()
@@ -434,11 +434,19 @@ def run_h05_workload(
                 )
                 conn.commit()
             cmd = _make_capture_command(scope, f"h059-{shape}-cap-{i}")
-            service.execute(svc_actor, cmd)
+            capture = service.execute(svc_actor, cmd)
+            if capture.state.value != "succeeded":
+                raise RuntimeError(f"Capture {i} failed ({capture.error_code})")
             _update_peaks(peaks, trees)
             snap = service.read_protection_status()
-            if snap.last_point_id:
-                last_point_id = snap.last_point_id
+            if (
+                not snap.last_point_id
+                or snap.last_point_id == last_point_id
+                or not snap.last_verified_at
+                or snap.protection_state not in {"healthy", "unchanged"}
+            ):
+                raise RuntimeError(f"Capture {i} did not verify a new point")
+            last_point_id = snap.last_point_id
 
         # Full Preview -> ConfirmRestore creates concurrent incarnation-2 alongside incarnation-1.
         preview = service.preview_restore(op_actor, point_id=last_point_id)

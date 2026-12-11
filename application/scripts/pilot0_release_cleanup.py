@@ -1,7 +1,7 @@
 """Conservative Pilot 0 host release cleanup helper.
 
 Inspects and safely removes unused Docker containers, unused Docker images,
-Docker build cache, temporary build artifacts in /tmp, and unreferenced
+Docker build cache, and unreferenced
 qualification/staging directories under /opt/epm.
 
 Never touches running containers, the active Admin MANIFEST image, the offline
@@ -25,7 +25,6 @@ import subprocess
 from typing import Iterable
 
 OPT_ROOT = Path("/opt/epm")
-TMP_ROOT = Path("/tmp")
 ADMIN_RUN_IDENTITY = Path("/opt/epm/h0312/run_identity.py")
 ADMIN_SQLITE = Path("/srv/epm/data/host/h0312-identity/admin.sqlite")
 
@@ -313,18 +312,6 @@ def classify_opt_dirs(
     ]
 
 
-def list_tmp_build_artifacts(tmp_root: Path = TMP_ROOT) -> list[Path]:
-    """Return only safe EPM build staging entries directly inside /tmp."""
-    if not tmp_root.is_dir():
-        return []
-    artifacts: list[Path] = []
-    for entry in sorted(tmp_root.iterdir(), key=lambda p: p.name):
-        name = entry.name
-        if name in {"epm-contexts.tar.gz", "build"} or name.startswith("epm-"):
-            artifacts.append(entry)
-    return artifacts
-
-
 def read_admin_manifest(path: Path = ADMIN_RUN_IDENTITY) -> str | None:
     if not path.is_file():
         return None
@@ -336,38 +323,39 @@ def read_admin_manifest(path: Path = ADMIN_RUN_IDENTITY) -> str | None:
 
 def read_catalog_digests(db_path: Path = ADMIN_SQLITE) -> tuple[set[str], set[str]]:
     """Return (latest_digests, operator_referenced_digests) from admin.sqlite."""
-    if not db_path.is_file():
-        return set(), set()
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    require(db_path.is_file(), "Missing Admin release catalog")
+    latest: set[str] = set()
+    referenced: set[str] = set()
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        latest: set[str] = set()
-        referenced: set[str] = set()
-        tables = {
-            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        if "qualified_releases" in tables:
-            cols = {
-                row[1] for row in conn.execute("PRAGMA table_info(qualified_releases)").fetchall()
-            }
-            digest_col = "image_digest" if "image_digest" in cols else None
-            if digest_col:
-                order_col = "created_at" if "created_at" in cols else "rowid"
-                row = conn.execute(
-                    f"SELECT {digest_col} FROM qualified_releases ORDER BY {order_col} DESC LIMIT 1"
-                ).fetchone()
-                if row and row[0]:
-                    latest.add(normalize_digest(str(row[0])))
-                if "operators" in tables:
-                    op_cols = {
-                        r[1] for r in conn.execute("PRAGMA table_info(operators)").fetchall()
-                    }
-                    if "release_id" in cols and "current_release_id" in op_cols:
-                        for (digest,) in conn.execute(
-                            f"SELECT DISTINCT qr.{digest_col} FROM qualified_releases qr "
-                            "JOIN operators o ON o.current_release_id = qr.release_id"
-                        ).fetchall():
-                            if digest:
-                                referenced.add(normalize_digest(str(digest)))
+        rows = conn.execute("""
+            WITH pins AS (
+                SELECT component,desired_release_id AS id FROM component_deployments
+                UNION SELECT component,observed_release_id FROM component_deployments
+                WHERE observed_release_id IS NOT NULL
+            )
+            SELECT r.artifact_digest, r.state='qualified' AND r.qualified_at=(
+                SELECT MAX(q.qualified_at) FROM qualified_releases q WHERE q.component=r.component
+                AND q.state='qualified' AND q.artifact_kind='oci_image'
+            ), p.id IS NOT NULL
+            FROM qualified_releases r LEFT JOIN pins p
+              ON p.id=r.release_id AND p.component=r.component
+            WHERE r.artifact_kind='oci_image'
+        """)
+        for digest, current, pinned in rows:
+            require(bool(re.fullmatch("[0-9a-f]{64}", digest)), "Unknown image digest")
+            ids = {normalize_digest(digest)}
+            if digest == "7b0e6791a60ddf3faac7d7633e992fcbcb0fd557021aaf001b2f144a7427864e":
+                ids.add("sha256:280ed69c7d9f9323ab4af1e0dbc1b423101dec53cca9835f17f4634fd99af1b7")
+            if current:
+                latest.update(ids)
+            if pinned:
+                referenced.update(ids)
+        require(bool(latest), "No qualified OCI releases")
+        require(
+            not conn.execute("PRAGMA foreign_key_check(component_deployments)").fetchone(),
+            "Unresolved deployment pins",
+        )
         return latest, referenced
     finally:
         conn.close()
@@ -500,12 +488,10 @@ def host_state(keep_refs: Iterable[str]) -> dict[str, object]:
         if OPT_ROOT.is_dir()
         else []
     )
-    tmp_artifacts = list_tmp_build_artifacts(TMP_ROOT)
     return {
         "containers": containers,
         "images": classified_images,
         "opt_dirs": opt_dirs,
-        "tmp_artifacts": tmp_artifacts,
     }
 
 
@@ -513,7 +499,6 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
     containers: list[ContainerRecord] = state["containers"]  # type: ignore[assignment]
     images: list[ClassifiedImage] = state["images"]  # type: ignore[assignment]
     opt_dirs: list[ClassifiedOptDir] = state["opt_dirs"]  # type: ignore[assignment]
-    tmp_artifacts: list[Path] = state["tmp_artifacts"]  # type: ignore[assignment]
 
     if as_json:
         payload = {
@@ -557,7 +542,6 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
             "removable_opt_dirs": [
                 {"name": d.name, "size": d.size} for d in opt_dirs if not d.protected
             ],
-            "tmp_artifacts": [str(p) for p in tmp_artifacts],
         }
         print(json.dumps(payload, indent=2))
         return
@@ -591,12 +575,6 @@ def print_inspect(state: dict[str, object], *, as_json: bool) -> None:
         print(f"  KEEP      {d.size:>6}  /opt/epm/{d.name}  -- {'; '.join(d.reasons)}")
     for d in rem_opt:
         print(f"  REMOVABLE {d.size:>6}  /opt/epm/{d.name}")
-
-    print(f"\n=== /tmp BUILD STAGING ({len(tmp_artifacts)} item(s)) ===")
-    if not tmp_artifacts:
-        print("  (none)")
-    for p in tmp_artifacts:
-        print(f"  REMOVABLE {p}")
 
 
 def action_remove_containers(names: list[str], *, all_stopped: bool) -> None:
@@ -666,21 +644,6 @@ def action_prune_builder(*, include_all: bool) -> None:
     subprocess.run(cmd, check=True)
 
 
-def action_remove_tmp() -> None:
-    artifacts = list_tmp_build_artifacts(TMP_ROOT)
-    if not artifacts:
-        print("No /tmp EPM build artifacts found.")
-        return
-    for entry in artifacts:
-        require(entry.parent == TMP_ROOT, f"Refusing path outside /tmp: {entry}")
-        if entry.is_symlink() or entry.is_file():
-            entry.unlink()
-        elif entry.is_dir():
-            require(shutil.rmtree.avoids_symlink_attacks, "Safe directory removal unavailable.")
-            shutil.rmtree(entry)
-        print(f"Removed temporary staging: {entry}")
-
-
 def _assert_no_mount_under(target: Path) -> None:
     mountinfo = Path("/proc/self/mountinfo")
     if not mountinfo.is_file():
@@ -739,7 +702,6 @@ def main() -> None:
             "remove-containers",
             "remove-images",
             "prune-builder",
-            "remove-tmp",
             "remove-opt-dirs",
         ),
     )
@@ -764,8 +726,6 @@ def main() -> None:
         action_remove_images(args.image, args.keep, all_removable=args.all_removable)
     elif args.action == "prune-builder":
         action_prune_builder(include_all=args.prune_all)
-    elif args.action == "remove-tmp":
-        action_remove_tmp()
     elif args.action == "remove-opt-dirs":
         action_remove_opt_dirs(args.dir, all_unreferenced=args.all_unreferenced)
 

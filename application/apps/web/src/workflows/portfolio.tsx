@@ -12,7 +12,7 @@ import { useWorkspace } from "../app/workspace-gate";
 import { CommandLinks, CommandLoader, workflowUrl } from "./command";
 import { useSaveCompletion } from "./saved-command";
 import { useEffect, useState } from "react";
-import { PortfolioStatusSummary, statusLabel } from "./portfolio-status";
+import { statusLabel } from "./portfolio-status";
 import { propertyUnitsLabel, rentableUnitLabel } from "../shared/property-labels";
 import { availabilityText, leaseStatusLabel } from "../shared/leasing-status";
 import { formatDate } from "../shared/presentation";
@@ -24,13 +24,6 @@ import { History, readResult } from "./reads";
 const editableAvailability = ["available_now", "available_on", "not_available"];
 
 type Space = components["schemas"]["SpaceStatusResponse"];
-export function PortfolioEntry() {
-  return (
-    <section aria-label="Property setup">
-      <PortfolioStatusSummary />
-    </section>
-  );
-}
 export function PropertyCreateButton() {
   const navigationState = useSourceNavigationState();
   const { scope } = useWorkspace();

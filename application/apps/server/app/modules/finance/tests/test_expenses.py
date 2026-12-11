@@ -206,6 +206,36 @@ class ExpenseWorkflowTests(unittest.TestCase):
             [first["id"], replacement["id"]],
         )
 
+    def test_long_correction_history_is_paged_without_inflating_the_directory(self):
+        chain = []
+        for number in range(13):
+            if chain:
+                expense_command(
+                    self.expenses, "void_expense", chain[-1], VoidCommand(True, "Corrected payment")
+                )
+            item = expense_command(
+                self.expenses,
+                "record_expense",
+                self.command(
+                    amount=f"{number + 1}.00",
+                    replaces_expense_id=chain[-1] if chain else None,
+                ),
+            )
+            chain.append(item["id"])
+
+        detail = self.expenses.expense(chain[-1])
+        self.assertEqual([row["id"] for row in detail["correctionChain"]], chain[:10])
+        with TestClient(create_app(self.config)) as client:
+            next_page = client.get(
+                f"/api/expenses/{chain[-1]}/corrections",
+                params={"offset": detail["nextCorrectionOffset"]},
+            )
+            self.assertEqual(next_page.status_code, 200, next_page.text)
+            self.assertEqual([row["id"] for row in next_page.json()["items"]], chain[10:])
+            self.assertIsNone(next_page.json()["nextOffset"])
+        listing = self.expenses.list_expenses(ExpenseQueryCommand(page_size=1))
+        self.assertLessEqual(len(listing["items"][0]["correctionChain"]), 3)
+
     def test_idempotency_rejects_changed_payload_without_another_audit_event(self):
         command = self.command()
         recorded = expense_command(self.expenses, "record_expense", command)

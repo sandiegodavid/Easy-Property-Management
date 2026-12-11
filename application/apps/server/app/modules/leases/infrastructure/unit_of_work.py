@@ -567,6 +567,9 @@ class _Transaction:
     def property(self, property_id):
         return self.portfolio_operations.property(self.connection, property_id)
 
+    def active_tenant_ids(self, ids):
+        return self.tenant_profiles.active_ids(self.connection, ids)
+
     def tenant_profile_active(self, party_id):
         return self.tenant_profiles.is_active(self.connection, party_id)
 

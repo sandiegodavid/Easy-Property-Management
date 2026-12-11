@@ -1392,7 +1392,7 @@ class MoneySummaryTests(unittest.TestCase):
             runtime = client.app.state.workspace_runtime
             original_revision = reader.summary(self.query).source_revision
             with patch.object(
-                runtime.service, "open", side_effect=WorkspaceError("Validation failed.")
+                runtime.service, "open_tiered", side_effect=WorkspaceError("Validation failed.")
             ):
                 runtime.refresh()
             self.assertFalse(runtime.ready)
@@ -1400,7 +1400,7 @@ class MoneySummaryTests(unittest.TestCase):
 
             # Merely retrying a failed validation must not re-enable reads.
             with patch.object(
-                runtime.service, "open", side_effect=WorkspaceError("Still invalid.")
+                runtime.service, "open_tiered", side_effect=WorkspaceError("Still invalid.")
             ):
                 runtime.refresh()
             self.assert_direct_readers_unavailable(reader)

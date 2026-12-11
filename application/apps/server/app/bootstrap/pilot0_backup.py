@@ -99,10 +99,17 @@ def run_backup(recovery, cfg: OperatorDeployment, *, nightly: bool) -> None:
                 )
                 callback(cutoff, deadline)
 
-        scheduler.run_once(assess_late_fees=assess if nightly else None, force_capture=True)
+        previous = recovery.read_protection_status()
+        ran = scheduler.run_once(assess_late_fees=assess if nightly else None, force_capture=True)
         protection = recovery.read_protection_status()
         if (
-            protection.protection_state not in {"healthy", "unchanged"}
+            not ran
+            or (not nightly and protection.last_point_id == previous.last_point_id)
+            or recovery.active_business_source() != active_source
+            or protection.dirty_since is not None
+            or protection.consecutive_failures
+            or not protection.last_point_id
+            or protection.protection_state not in {"healthy", "unchanged"}
             or protection.last_verified_at is None
             or protection.last_error_code is not None
         ):

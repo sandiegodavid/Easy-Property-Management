@@ -125,6 +125,14 @@ class LeaseSource(SourceIdentity):
     kind: Literal["lease"]
 
 
+class InspectionSource(SourceIdentity):
+    kind: Literal["inspection"]
+    lease_id: UUID | None = None
+    report_id: UUID | None = None
+    work_kind: Literal["pre_move_in", "post_move_out", "comparison"] | None = None
+    work_action: Literal["start", "continue", "correct", "review", "await_move_out"] | None = None
+
+
 class AppointmentSource(SourceIdentity):
     kind: Literal["maintenance_appointment"]
 
@@ -144,6 +152,7 @@ SourceReference = Annotated[
     | ReportSource
     | ConcernSource
     | LeaseSource
+    | InspectionSource
     | AppointmentSource
     | CoverageSource,
     Field(discriminator="kind"),
@@ -163,6 +172,9 @@ ReasonCode = Literal[
     "pending_verification",
     "lease_review",
     "continued_occupancy",
+    "inspection_due",
+    "inspection_draft",
+    "inspection_review",
     "outcome_review",
     "waiting",
     "follow_up_unscheduled",
@@ -234,6 +246,7 @@ class HomeAction(HomeContract):
         "review_report",
         "review_concern",
         "review_lease",
+        "review_inspection",
         "review_appointment",
         "review_coverage",
     ]
@@ -278,6 +291,7 @@ class Provenance(HomeContract):
         "owner_accounting",
         "owner_management",
         "leases",
+        "inspections",
         "operator",
     ]
     source_revision: str = Field(min_length=1, max_length=128)

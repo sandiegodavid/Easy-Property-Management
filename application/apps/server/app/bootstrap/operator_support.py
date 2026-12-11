@@ -72,7 +72,12 @@ def compose_operator(workspace, runtime, recorder, sources, *, allow_writes=True
         )
 
     references = OperatorRecoveryReferences(
-        RecoverySourcePorts(sources.portfolio, sources.parties, sources.contexts),
+        RecoverySourcePorts(
+            sources.portfolio,
+            sources.parties,
+            sources.contexts,
+            lambda: identity().blocked_read_modules,
+        ),
         SQLiteIssueCommandReceiptReader(),
         SQLiteCommunicationReceiptReader(),
         SQLiteTaskCreationReceiptReader(),

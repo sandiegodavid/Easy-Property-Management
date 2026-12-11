@@ -194,10 +194,14 @@ def _validate_data(connection):
         if (
             row["originating_communication_id"]
             and not connection.execute(
-                text("""SELECT 1 FROM communications source
-            WHERE source.id=:id AND source.direction='inbound' AND (
-              source.status='recorded' OR (source.status='superseded' AND source.superseded_by_communication_id IS NOT NULL
-                AND EXISTS(SELECT 1 FROM communications correction WHERE correction.id=source.superseded_by_communication_id AND correction.supersedes_communication_id=source.id AND correction.status='recorded')))
+                text("""WITH RECURSIVE lineage(id,status,successor) AS (
+            SELECT id,status,superseded_by_communication_id FROM communications
+            WHERE id=:id AND direction='inbound'
+            UNION
+            SELECT c.id,c.status,c.superseded_by_communication_id FROM communications c
+            JOIN lineage l ON c.id=l.successor AND c.supersedes_communication_id=l.id
+            WHERE l.status='superseded')
+            SELECT 1 FROM lineage WHERE status='recorded' AND successor IS NULL
         """),
                 {"id": row["originating_communication_id"]},
             ).first()
@@ -228,7 +232,8 @@ def _validate_data(connection):
                 "Owner concern originating communication context is invalid."
             )
         if row["concern_type"] == "vacancy" and (
-            row["observed_occupancy_status"] not in {"occupied", "vacant", "unknown"}
+            # Older receipts preserve NULL for a gap before occupancy history.
+            row["observed_occupancy_status"] not in {"occupied", "vacant", "unknown", None}
             or row["observed_availability_status"]
             not in {"available_now", "available_on", "not_available", "unknown"}
             or (

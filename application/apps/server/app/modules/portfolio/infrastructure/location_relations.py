@@ -12,6 +12,7 @@ class SQLitePortfolioLocationRelations:
             PropertyModel.display_name.label("property_name"),
             PropertyModel.status.label("property_state"),
             PropertyModel.time_zone,
+            PropertyModel.archived_at,
         ).subquery("retained_properties")
 
     def spaces(self):

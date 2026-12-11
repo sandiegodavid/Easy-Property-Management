@@ -8,7 +8,6 @@ import logging
 import os
 from pathlib import Path
 from time import time_ns
-import traceback
 from typing import Annotated, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -57,6 +56,7 @@ from app.modules.hosted_access.infrastructure.shared_identity_entry import (
 )
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
 from app.modules.hosted_access.infrastructure.firebase_tokens import unique_json
+from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
 from app.platform.config import application_root
 from app.platform.hosted_contracts.values import Contract, EmailAddress, Reference
 from app.platform.hosted_schema import validate_schema
@@ -554,6 +554,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--health-port", type=int, default=8081)
     args = parser.parse_args()
+    configure_hosted_logging("operator")
     try:
         inspect("operator")
         configuration = OperatorDeployment.model_validate_json(read_private(args.configuration))
@@ -571,10 +572,14 @@ def main():
                 port=args.health_port,
             ):
                 run_identity_tls(app, configuration.listen_address, args)
-    except Exception:
-        # The exit message stays generic, but the container log must carry the
-        # real failure or every startup defect becomes a bisect exercise.
-        traceback.print_exc()
+    except Exception as error:
+        emit_structured_event(
+            logging.getLogger(__name__),
+            "operator",
+            "startup_failed",
+            severity="ERROR",
+            error_type=type(error).__name__,
+        )
         parser.exit(3, "The protected Operator authentication candidate is unavailable.\n")
 
 

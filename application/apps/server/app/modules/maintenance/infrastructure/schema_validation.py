@@ -203,7 +203,7 @@ def validate_maintenance_data(connection) -> None:
              OR task.related_entity_id != operation.issue_id LIMIT 1""",
         """SELECT 1 FROM maintenance_quotes replacement JOIN maintenance_quotes original ON original.id=replacement.replaces_quote_id
            WHERE replacement.issue_id != original.issue_id OR replacement.provider_party_id != original.provider_party_id
-             OR original.withdrawn_at IS NULL OR replacement.id=replacement.replaces_quote_id LIMIT 1""",
+             OR (original.withdrawn_at IS NULL AND original.declined_at IS NULL) OR replacement.id=replacement.replaces_quote_id LIMIT 1""",
         """SELECT 1 FROM maintenance_assignments assignment LEFT JOIN maintenance_quotes quote ON quote.id=assignment.quote_id
            WHERE assignment.quote_id IS NOT NULL AND (quote.id IS NULL OR quote.issue_id != assignment.issue_id OR quote.provider_party_id != assignment.provider_party_id) LIMIT 1""",
         """SELECT 1 FROM maintenance_assignments replacement JOIN maintenance_assignments original ON original.id=replacement.replaces_assignment_id

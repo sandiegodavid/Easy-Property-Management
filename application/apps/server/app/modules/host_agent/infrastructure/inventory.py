@@ -10,6 +10,7 @@ import sqlite3
 import stat
 from urllib.parse import urlsplit
 
+from pydantic import TypeAdapter
 from sqlalchemy import Connection, MetaData, Table, create_engine, func, select
 from sqlalchemy.pool import NullPool
 
@@ -32,6 +33,7 @@ from app.modules.host_agent.infrastructure.schema_store import HostMetadata
 from app.platform.hosted_contracts.operations import SemanticConflict
 from app.platform.hosted_contracts.semantic import canonical_bytes, semantic_hash
 from app.platform.hosted_schema import validate_schema
+from app.platform.hosted_contracts.values import CanonicalId
 from app.platform.schema_resources import HostedStore
 
 
@@ -189,7 +191,7 @@ class Inventory:
                     raise HostAgentDenied()
                 self._allocate(connection, admitted, now, occupied)
             else:
-                self._current(connection, command, binding)
+                self._current(connection, command, binding, now)
                 self._resource_inputs(admitted, binding)
             receipt = self.table(connection, "host_receipts")
             connection.execute(
@@ -218,7 +220,7 @@ class Inventory:
             .one_or_none()
         )
 
-    def _current(self, connection, command, binding):
+    def _current(self, connection, command, binding, now):
         scope = command.effect.parent.scope
         if (
             binding is None
@@ -247,6 +249,16 @@ class Inventory:
                 or command.payload.expected_ingress_revision != current["revision"]
             ):
                 raise HostAgentDenied()
+            if command.payload.desired_state == "eligible" and (
+                current["auth_route_state"] != "ready"
+                or current["auth_access_epoch"] != command.access_epoch
+                or not current["auth_manifest_sha256"]
+                or not current["auth_operation_id"]
+                or command.payload.source_identity_proof_ref
+                != f"auth-op:{current['auth_operation_id']}"
+                or command.payload.resource_readiness_proof_ref != current["auth_manifest_ref"]
+            ):
+                raise HostAgentUnavailable()
         elif command.access_epoch != current["access_epoch"]:
             raise HostAgentDenied()
         if command.effect.kind == "apply_auth_routes" and (
@@ -281,6 +293,8 @@ class Inventory:
             or current["desired_state"] != "blocked"
             or current["verified_state"] != "blocked"
             or current["verified_revision"] != current["revision"]
+            or current["verified_at"] is None
+            or now - current["verified_at"] < 7 * 86_400_000
         ):
             raise HostAgentDenied()
 
@@ -417,18 +431,25 @@ class Inventory:
                 if command.effect.kind == "apply_ingress_policy"
                 else {}
             )
-            connection.execute(
-                table.update()
-                .where(table.c.operator_id == command.effect.parent.scope.operator_id)
-                .values(
-                    access_epoch=command.access_epoch,
-                    **options,
+            preserve_verified = (
+                command.effect.kind == "apply_ingress_policy"
+                and command.payload.desired_state == "eligible"
+            )
+            if not preserve_verified:
+                options.update(
                     auth_route_state="closed",
                     auth_access_epoch=None,
                     auth_manifest_ref=None,
                     auth_manifest_sha256=None,
                     auth_operation_id=None,
                     auth_verified_at=None,
+                )
+            connection.execute(
+                table.update()
+                .where(table.c.operator_id == command.effect.parent.scope.operator_id)
+                .values(
+                    access_epoch=command.access_epoch,
+                    **options,
                     updated_at=now,
                     revision=table.c.revision + 1,
                 )
@@ -588,6 +609,15 @@ class Inventory:
         """Return verified eligible WorkspaceRouteObservations from ingress_bindings (#28)."""
         from app.modules.host_agent.application.auth_routes import WorkspaceRouteObservation
 
+        def point_id(reference):
+            prefix, _, value = reference.partition(":")
+            if prefix == "manifest":
+                try:
+                    return TypeAdapter(CanonicalId).validate_python(value)
+                except ValueError:
+                    return None
+            return None
+
         with self.transaction(write=False) as connection:
             table = self.table(connection, "ingress_bindings")
             rows = (
@@ -595,6 +625,7 @@ class Inventory:
                     select(table)
                     .where(
                         table.c.desired_state == "eligible",
+                        table.c.auth_access_epoch == table.c.access_epoch,
                         table.c.auth_route_state == "ready",
                         table.c.auth_manifest_sha256.is_not(None),
                         table.c.auth_manifest_ref.is_not(None),
@@ -618,10 +649,11 @@ class Inventory:
                     workspace_manifest_sha256=row["auth_manifest_sha256"],
                     source_identity_proof_ref=f"auth-op:{row['auth_operation_id']}",
                     resource_readiness_proof_ref=row["auth_manifest_ref"],
-                    verified_recovery_point_id=row["auth_operation_id"],
+                    verified_recovery_point_id=point,
                     observed_at=int(row["auth_verified_at"] or row["updated_at"]),
                 )
                 for row in rows
+                if (point := point_id(row["auth_manifest_ref"])) is not None
             )
 
     def network_projection(self):
@@ -877,6 +909,19 @@ class Inventory:
                 .where(table.c.binding_id == command.effect.binding_id)
                 .values(**values)
             )
+
+            if (
+                command.effect.kind == "retire_resources"
+                and observation.resource_state == "retired"
+            ):
+                principals = self.table(connection, "operator_principals")
+                connection.execute(
+                    principals.update()
+                    .where(principals.c.operator_id == command.effect.parent.scope.operator_id)
+                    .values(
+                        retired_at=now, cleanup_verified_at=now, revision=principals.c.revision + 1
+                    )
+                )
 
     def can_inspect(self, connection, command):
         """Old receipts remain readable; obsolete effects cannot be replayed or projected."""

@@ -157,11 +157,18 @@ class _Transaction:
         )
         return CommunicationOperation(**dict(row)) if row else None
 
-    def validate_participant(self, party_id, contact_id):
-        return self.context.participant_snapshot(self.connection, party_id, contact_id)
+    def participant_snapshots(self, items):
+        return self.context.participant_snapshots(
+            self.connection, [(item.party_id, item.party_contact_method_id) for item in items]
+        )
 
-    def validate_link(self, entity_type, entity_id):
-        return self.context.validate_link(self.connection, entity_type, entity_id)
+    def link_zones(self, items):
+        return self.context.link_zones(
+            self.connection, [(item.entity_type, item.entity_id) for item in items]
+        )
+
+    def inherited_tasks(self, item_id, offset, limit):
+        return self.context.inherited_tasks(self.connection, item_id, offset, limit)
 
     def create_follow_up(self, **kwargs):
         return self.context.create_follow_up(self.connection, **kwargs)
@@ -169,8 +176,8 @@ class _Transaction:
     def task_views(self, communication_id):
         return self.context.task_views(self.connection, communication_id)
 
-    def link_context(self, entity_type, entity_id):
-        return self.context.link_context(self.connection, entity_type, entity_id)
+    def link_contexts(self, links):
+        return self.context.link_contexts(self.connection, links)
 
     def list_card_details(self, items):
         ids = {item["id"] for item in items}

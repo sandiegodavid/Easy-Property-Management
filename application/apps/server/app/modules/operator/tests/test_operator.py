@@ -42,6 +42,10 @@ from app.platform.api_errors import register_api_error_handlers
 
 
 class References:
+    def attempt_namespace(self, form_key):
+        assert form_key == "communication.record"
+        return "communication_operations"
+
     def validate(self, connection, value):
         return "available"
 
@@ -367,9 +371,9 @@ def test_workspace_rejects_all_recovery_metadata_divergence(foundation, field, v
             text(f"UPDATE operator_recovery_records SET {field}=:value WHERE id=:id"),
             {"value": value, "id": record["id"]},
         )
-    with pytest.raises(MigrationSchemaError, match="Retained Operator data"):
+    with pytest.raises(MigrationSchemaError, match="Retained Operator recovery data"):
         validate_latest_schema(workspace.paths.database)
-    with pytest.raises(WorkspaceError, match="Retained Operator data"):
+    with pytest.raises(WorkspaceError, match="Retained Operator recovery data"):
         workspace.open()
 
 
@@ -393,7 +397,7 @@ def test_later_operation_cannot_legitimize_rewritten_history(foundation, tamper)
         save(service, record_id=record["id"], expected_revision=3)
     else:
         service.discard_recovery(record["id"], expected_revision=3, idempotency_key=str(uuid4()))
-    with pytest.raises(MigrationSchemaError, match="Retained Operator data"):
+    with pytest.raises(MigrationSchemaError, match="Retained Operator recovery data"):
         validate_latest_schema(workspace.paths.database)
 
 
@@ -469,10 +473,10 @@ def test_restore_rejects_authenticated_archive_with_rewritten_recovery_identity(
             make_header(workspace_id=service.runtime().workspace_id, package_type="backup"),
             passphrase,
         )
-        with pytest.raises(BackupError, match="Retained Operator data"):
+        with pytest.raises(BackupError, match="Retained Operator recovery data"):
             backup.validate_archive(archive, passphrase)
         destination = root / "restored"
-        with pytest.raises(BackupError, match="Retained Operator data"):
+        with pytest.raises(BackupError, match="Retained Operator recovery data"):
             backup.restore(archive, passphrase, destination)
         assert not destination.exists()
 

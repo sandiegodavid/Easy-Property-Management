@@ -28,6 +28,8 @@ async function mockRecovery(page: Page) {
         requestFingerprint: "a".repeat(64),
         revision: 2,
       });
+    } else if (parts[5] === "return") {
+      records.set(id, { ...records.get(id)!, status: "active", revision: 3, attemptKey: null });
     } else if (parts[5] === "reconcile") {
       records.set(id, { ...records.get(id)!, status: "reconciled", revision: 3 });
     } else {
@@ -184,8 +186,13 @@ test("AI draft detail separates governed input and blocks unsupported or stale a
   });
   await page.route(`**/api/ai/drafts/${id}`, async (route) => {
     if (route.request().method() === "PATCH") {
-      edits += 1;
       const body = route.request().postDataJSON() as { draftPayload: Record<string, unknown> };
+      if (body.draftPayload.invalid)
+        return route.fulfill({
+          status: 422,
+          json: { detail: { code: "ai_validation", message: "Invalid draft field." } },
+        });
+      edits += 1;
       draft.draftPayload = body.draftPayload;
       draft.version += 1;
       draft.status = "edited";
@@ -205,6 +212,12 @@ test("AI draft detail separates governed input and blocks unsupported or stale a
   await payload.fill("invalid JSON");
   await expect(approve).toBeDisabled();
   await expect(page.getByRole("button", { name: "Save draft edits" })).toBeDisabled();
+  await payload.fill('{"invalid":true}');
+  const returned = page.waitForResponse((r) => r.url().endsWith("/return"));
+  await page.getByRole("button", { name: "Save draft edits" }).click();
+  expect((await returned).ok()).toBe(true);
+  await expect(payload).toBeEnabled();
+  await expect(payload).toHaveValue('{"invalid":true}');
   await payload.fill('{"summary":"Corrected"}');
   await page.getByRole("button", { name: "Save draft edits" }).click();
   await expect(

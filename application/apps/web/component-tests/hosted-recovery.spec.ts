@@ -131,115 +131,135 @@ test("Operator minimal recovery mode shows unchanged honesty, preview -> step-up
   expect(businessCalls).toBe(0);
 });
 
-test("Operator recovery step-up popup delivers grant across COOP and closes itself", async ({
-  page,
-  context,
-  baseURL,
-}) => {
-  const origin = new URL(baseURL ?? "http://127.0.0.1:18746").origin;
-  const crossOrigin = origin.replace("127.0.0.1", "localhost");
-  const expectedGrant = "step-up-coop-grant-1234567890";
-  let confirmedGrant = "";
+for (const mode of ["popup", "blocked", "direct"]) {
+  test(`Operator recovery step-up via ${mode} preserves the preview`, async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const origin = new URL(baseURL ?? "http://127.0.0.1:18746").origin;
+    const crossOrigin = origin.replace("127.0.0.1", "localhost");
+    const expectedGrant = "step-up-coop-grant-1234567890";
+    let confirmedGrant = "";
 
-  await page.addInitScript(() => {
-    const open = window.open.bind(window);
-    window.open = (...args) => {
-      const child = open(...args);
-      (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup = child;
-      return child;
-    };
-  });
-
-  await context.route("**/api/hosted/recovery/status", (route) =>
-    route.fulfill({ json: BASE_RECOVERY_STATUS }),
-  );
-  await context.route("**/api/hosted/recovery/preview", (route) =>
-    route.fulfill({
-      json: {
-        previewId: PREVIEW_ID,
-        pointId: POINT_ID,
-        workspaceId: ADMIN_WORKSPACE_ID,
-        sourceEpoch: 2,
-        sourceGeneration: 1,
-        currentBusinessRevision: "20260401_0001",
-        selectedCapturedAt: 1_795_377_600_000,
-        selectedVerifiedAt: 1_795_377_660_000,
-        exactRequestHash: "a".repeat(64),
-        expiresAt: 1_795_385_000_000,
-        recoveryMode: true,
-        stepUpChallengeId: "chal-coop-001",
-        stepUpExpiresAt: 1_795_385_000_000,
-      },
-    }),
-  );
-  await context.route("**/api/hosted/recovery/confirm", async (route) => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    confirmedGrant = typeof body.recent_auth_grant === "string" ? body.recent_auth_grant : "";
-    await route.fulfill({
-      json: {
-        operation: { operation_id: OP_ID, kind: "restore_workspace", idempotency_key: "k2" },
-        state: "succeeded",
-        revision: 2,
-        observed_at: 1_795_381_300_000,
-      },
+    await page.addInitScript(() => {
+      const open = window.open.bind(window);
+      window.open = (...args) => {
+        const child = open(...args);
+        (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup = child;
+        return child;
+      };
     });
-  });
-  await context.route(`${origin}/auth/start?*`, (route) => {
-    const url = new URL(route.request().url());
-    expect(url.searchParams.get("recent_challenge")).toBe("chal-coop-001");
-    expect(url.searchParams.get("return_to")).toBe(OPERATOR_FIXTURE);
-    return route.fulfill({
-      contentType: "text/html",
-      body: `<script>window.location.replace(${JSON.stringify(`${crossOrigin}/central-step-up`)})</script>`,
+
+    await context.route("**/api/hosted/recovery/status", (route) =>
+      route.fulfill({ json: BASE_RECOVERY_STATUS }),
+    );
+    await context.route(/\/api\/hosted\/recovery\/(preview|resume)$/, (route) =>
+      route.fulfill({
+        json: {
+          previewId: PREVIEW_ID,
+          pointId: POINT_ID,
+          workspaceId: ADMIN_WORKSPACE_ID,
+          sourceEpoch: 2,
+          sourceGeneration: 1,
+          currentBusinessRevision: "20260401_0001",
+          selectedCapturedAt: 1_795_377_600_000,
+          selectedVerifiedAt: 1_795_377_660_000,
+          exactRequestHash: "a".repeat(64),
+          expiresAt: 1_795_385_000_000,
+          recoveryMode: true,
+          stepUpChallengeId: "chal-coop-001",
+          stepUpExpiresAt: 1_795_385_000_000,
+        },
+      }),
+    );
+    await context.route("**/api/hosted/recovery/confirm", async (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      confirmedGrant = typeof body.recent_auth_grant === "string" ? body.recent_auth_grant : "";
+      await route.fulfill({
+        json: {
+          operation: { operation_id: OP_ID, kind: "restore_workspace", idempotency_key: "k2" },
+          state: "succeeded",
+          revision: 2,
+          observed_at: 1_795_381_300_000,
+        },
+      });
     });
+    await context.route(`${origin}/auth/start?*`, (route) => {
+      const url = new URL(route.request().url());
+      expect(url.searchParams.get("recent_challenge")).toBe("chal-coop-001");
+      expect(url.searchParams.get("return_to")).toBe(OPERATOR_FIXTURE);
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<script>window.location.replace(${JSON.stringify(`${crossOrigin}/central-step-up`)})</script>`,
+      });
+    });
+    await context.route(`${crossOrigin}/central-step-up`, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        headers: { "Cross-Origin-Opener-Policy": "same-origin-allow-popups" },
+        body: `<h1>Confirm your identity</h1><a id="finish-step-up" href="${origin}${OPERATOR_FIXTURE}#recent_auth_grant=${expectedGrant}&challenge_id=chal-coop-001">Finish verification</a>`,
+      }),
+    );
+
+    await page.goto(OPERATOR_FIXTURE);
+    await page.getByRole("button", { name: "Preview restore" }).click();
+    await expect(page.getByRole("heading", { name: "Confirm workspace restore" })).toBeVisible();
+
+    if (mode === "popup") {
+      const popupEvent = context.waitForEvent("page");
+      await page.getByRole("button", { name: "Start fresh verification" }).click();
+      const verification = await popupEvent;
+      await expect(
+        verification.getByRole("heading", { name: "Confirm your identity" }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup?.closed,
+          ),
+        )
+        .toBe(true);
+
+      const closed = verification.waitForEvent("close");
+      await verification.locator("#finish-step-up").click();
+      await closed;
+
+      expect(verification.isClosed()).toBe(true);
+      expect(context.pages()).toHaveLength(1);
+    } else {
+      if (mode === "direct") await page.getByText("Open verification page directly").click();
+      else {
+        await page.evaluate(() => {
+          window.open = () => null;
+        });
+        await page.getByRole("button", { name: "Start fresh verification" }).click();
+      }
+      await page.locator("#finish-step-up").click();
+      await expect(page.getByLabel("Fresh authentication verification token")).toHaveValue(
+        expectedGrant,
+      );
+      expect(new URL(page.url()).hash).toBe("");
+    }
+    await expect(page.getByLabel("Fresh authentication verification token")).toHaveValue(
+      expectedGrant,
+    );
+    if (mode === "popup")
+      await expect(page.getByText(/Fresh authentication verified/)).toBeVisible();
+    const leakedStorage = await page.evaluate(() => ({
+      pending: localStorage.getItem("epm-recent-auth-pending"),
+      serialized: JSON.stringify(localStorage),
+    }));
+    expect(leakedStorage.pending).toBeNull();
+    expect(leakedStorage.serialized).not.toContain(expectedGrant);
+
+    await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Confirm restore" }).click();
+    await expect(page.getByText(/Workspace restore switched/)).toBeVisible();
+    expect(confirmedGrant).toBe(expectedGrant);
   });
-  await context.route(`${crossOrigin}/central-step-up`, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      headers: { "Cross-Origin-Opener-Policy": "same-origin-allow-popups" },
-      body: `<h1>Confirm your identity</h1><a id="finish-step-up" href="${origin}${OPERATOR_FIXTURE}#recent_auth_grant=${expectedGrant}&challenge_id=chal-coop-001">Finish verification</a>`,
-    }),
-  );
-
-  await page.goto(OPERATOR_FIXTURE);
-  await page.getByRole("button", { name: "Preview restore" }).click();
-  await expect(page.getByRole("heading", { name: "Confirm workspace restore" })).toBeVisible();
-
-  const popupEvent = context.waitForEvent("page");
-  await page.getByRole("button", { name: "Start fresh verification" }).click();
-  const verification = await popupEvent;
-  await expect(verification.getByRole("heading", { name: "Confirm your identity" })).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => (window as Window & { __lastStepUpPopup?: Window | null }).__lastStepUpPopup?.closed,
-      ),
-    )
-    .toBe(true);
-
-  const closed = verification.waitForEvent("close");
-  await verification.locator("#finish-step-up").click();
-  await closed;
-
-  expect(verification.isClosed()).toBe(true);
-  expect(context.pages()).toHaveLength(1);
-  await expect(page.getByLabel("Fresh authentication verification token")).toHaveValue(
-    expectedGrant,
-  );
-  await expect(page.getByText(/Fresh authentication verified/)).toBeVisible();
-  const leakedStorage = await page.evaluate(() => ({
-    pending: localStorage.getItem("epm-recent-auth-pending"),
-    serialized: JSON.stringify(localStorage),
-  }));
-  expect(leakedStorage.pending).toBeNull();
-  expect(leakedStorage.serialized).not.toContain(expectedGrant);
-
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: "Confirm restore" }).click();
-  await expect(page.getByText(/Workspace restore switched/)).toBeVisible();
-  expect(confirmedGrant).toBe(expectedGrant);
-});
-
+}
 test("Operator recovery shows degraded overdue state honestly and allows catalog reconstruction when empty", async ({
   page,
 }) => {
@@ -328,12 +348,61 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
     operation: null,
     actions: [],
   };
+  const second = {
+    ...operatorSummary,
+    operator_id: "00000000-0000-4000-8000-000000000718",
+    display_name: "Birch",
+    slug: "birch",
+  };
+  await page.route(`**/api/admin/operators/${second.operator_id}`, (route) =>
+    route.fulfill({
+      json: {
+        operator: second,
+        actions: [],
+        readiness: { state: "ready", data: { state: "ready", checks: [] } },
+      },
+    }),
+  );
+  let finish = () => {};
+  const hold = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route(`**/api/admin/operators/${ADMIN_OPERATOR_ID}/invitations`, async (route) => {
+    await hold;
+    await route.fulfill({ json: { invitationId: "first", token: "private-invite" } });
+  });
+  await page.route(`**/api/admin/operators/${ADMIN_OPERATOR_ID}/integrity*`, (route) =>
+    route.fulfill({
+      json: {
+        status: "degraded",
+        backup_ready: true,
+        degraded_modules: [
+          {
+            module: "finance",
+            label: "Finance",
+            safeSummary: "First operator finding",
+            suggestedActions: ["one", "two"].map((targetId) => ({
+              actionId: "remedy",
+              targetId,
+              findingDigest: "digest",
+              expectedTargetRevision: 1,
+              summary: targetId,
+            })),
+          },
+        ],
+      },
+    }),
+  );
   await page.route("**/api/admin/operators?*", (route) =>
     route.fulfill({
       json: {
         directory: {
           state: "ready",
-          data: { items: [operatorSummary], matching_total: 1, freshness: { state: "known" } },
+          data: {
+            items: [operatorSummary, second],
+            matching_total: 2,
+            freshness: { state: "known" },
+          },
         },
         nextCursor: null,
         actions: [],
@@ -346,7 +415,7 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
         operator: operatorSummary,
         operatorRevision: 2,
         readiness: { state: "ready", data: { state: "ready", checks: [] } },
-        actions: [],
+        actions: [{ action: "admin_reissue_invitation", enabled: true }],
       },
     }),
   );
@@ -370,9 +439,16 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
       },
     }),
   );
+  let switched = false;
+  await page.route("**/api/admin/recovery/accept", (route) => {
+    expect((route.request().postDataJSON() as { operation_id: string }).operation_id).toBe(OP_ID);
+    switched = false;
+    return route.fulfill({ json: { phase: "accepted" } });
+  });
   await page.route("**/api/admin/recovery/status", (route) =>
     route.fulfill({
       json: {
+        pendingAcceptance: switched ? { operationId: OP_ID, phase: "switched" } : null,
         mode: "recovery",
         reason: "admin_db_corrupt",
         activeAdminResourceRef: "admin-incarnation-1",
@@ -416,8 +492,8 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/admin/index.html");
 
-  await expect(page.getByText("Protected — unchanged")).toBeVisible();
-  await page.getByRole("button", { name: "Inspect" }).click();
+  await expect(page.getByText("Protected — unchanged").first()).toBeVisible();
+  await page.getByRole("button", { name: "Inspect" }).first().click();
 
   await expect(page.getByRole("heading", { name: "Runtime repair" })).toBeVisible();
   // Zero customer-workspace restore or plaintext export buttons in Admin detail.
@@ -431,6 +507,23 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
   await page.getByRole("button", { name: "Check operation status" }).click();
   await expect(page.getByText(/repair_runtime\): succeeded/)).toBeVisible();
 
+  await page.getByText("Inspect integrity").click();
+  await page.getByText("Review repair").first().click();
+  await page.getByLabel(/Written operator consent/).fill("consent");
+  await page.getByLabel(/Confirm deterministic/).check();
+  await page.getByText("Review repair").click();
+  await expect(page.getByLabel(/Written operator consent/)).toHaveValue("");
+  await expect(page.getByLabel(/Confirm deterministic/)).not.toBeChecked();
+  const invitation = page.waitForResponse((r) => r.url().endsWith("/invitations"));
+  await page.getByText("Issue / reissue invitation").click();
+  await page.getByText("← Back to operators").click();
+  await page.getByRole("button", { name: "Inspect", exact: true }).last().click();
+  await expect(page.getByRole("heading", { name: "Birch" })).toBeVisible();
+  finish();
+  await invitation;
+  await expect(page.getByText("First operator finding")).toHaveCount(0);
+  await expect(page.getByText(/Invitation issued/)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Birch" })).toBeVisible();
   // Switch to independent Admin Control-Plane Recovery surface.
   await page.getByRole("button", { name: "← Back to operators" }).click();
   await page.getByRole("button", { name: "Control recovery" }).click();
@@ -440,6 +533,12 @@ test("Admin-lite shows protection status, repair runtime confirmation + status l
   await expect(page.getByRole("heading", { name: "Confirm control-plane restore" })).toBeFocused();
   await page.getByLabel(/Bootstrap Google \+ TOTP MFA/).check();
   await page.getByLabel(/restores the Admin control-plane database/).check();
+  switched = true;
   await page.getByRole("button", { name: "Confirm control restore" }).click();
   await expect(page.getByText(/Control-plane restore switched/)).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Control recovery" }).click();
+  await page.getByRole("button", { name: "Accept control restore" }).click();
+  await expect(page.getByText("Control-plane restore accepted.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept control restore" })).toHaveCount(0);
 });

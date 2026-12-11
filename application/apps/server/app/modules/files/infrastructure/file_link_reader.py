@@ -265,22 +265,20 @@ class SQLiteFileLinkReader:
             )
         return result
 
-    def has_active_link_for_any(
+    def retained_link_targets(
         self, connection, entity_type: str, entity_ids: Sequence[str]
-    ) -> bool:
+    ) -> set[str]:
         if not entity_ids:
-            return False
-        return (
-            connection.execute(
-                select(FileLinkModel.id)
+            return set()
+        return set(
+            connection.scalars(
+                select(FileLinkModel.entity_id)
+                .distinct()
                 .where(
                     FileLinkModel.entity_type == entity_type,
                     FileLinkModel.entity_id.in_(entity_ids),
-                    FileLinkModel.archived_at.is_(None),
                 )
-                .limit(1)
-            ).first()
-            is not None
+            )
         )
 
     def recent_archived_links(

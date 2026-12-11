@@ -2,16 +2,24 @@
 
 from collections import defaultdict
 from dataclasses import asdict
+from functools import cache
+from json import dumps
+from zoneinfo import ZoneInfo
 from uuid import uuid4
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, select, text, tuple_, literal
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
+from app.modules.finance.application.deposit_service import deposit_queue_step
+from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
+from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.files.application.errors import FileError
 from app.modules.files.application.ports import FileLink
 from app.modules.files.infrastructure.sqlite_repository import insert_available_file_link
 from app.modules.finance.application.deposit_file_links import DepositFileLinkValidator
 from app.modules.finance.domain.models import FinanceConflictError
+from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.file_link_facts import SQLiteDepositFileLinkFacts
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
@@ -103,6 +111,9 @@ class _Transaction:
         self.inspections = inspections
         self.files = files
 
+    def allows_deposit_carryover(self, prior_id, successor_id):
+        return self.leases.allows_deposit_carryover(self.connection, prior_id, successor_id)
+
     def lease_context(self, lease_id, lease_term_id):
         context = self.leases.term_context(self.connection, lease_id, lease_term_id)
         if context is None:
@@ -189,7 +200,9 @@ class _Transaction:
             ).mappings()
         ]
 
-    def queue_accounts(self, **filters):
+    def _queue_facts(
+        self, *, drafts_only=False, account_ids=None, after_id=None, review_limit=None, **filters
+    ):
         account = SecurityDepositAccountModel.__table__
         settlement = SecurityDepositSettlementModel.__table__
         active = settlement.alias("current_deposit_settlement")
@@ -250,6 +263,18 @@ class _Transaction:
         for field, value in filters.items():
             if value is not None:
                 query = query.where(account.c[field] == value)
+        if drafts_only:
+            query = query.where(active.c.status == "draft")
+        if account_ids is not None:
+            query = query.where(account.c.id.in_(account_ids))
+        if after_id is not None:
+            query = query.where(account.c.id > after_id)
+        if review_limit is not None:
+            query = query.order_by(account.c.id).limit(review_limit)
+        return query, columns
+
+    def queue_accounts(self, **filters):
+        query, columns = self._queue_facts(**filters)
         accounts = self.connection.execute(query).mappings().all()
         contexts = {}
         locations = {}
@@ -283,6 +308,161 @@ class _Transaction:
             )
             for row in accounts
         ]
+
+    def queue_marker(self, instant):
+        properties = SQLitePortfolioLocationRelations().properties()
+        zones = self.connection.scalars(select(properties.c.time_zone).distinct()).all()
+        local_days = sorted(
+            (zone, instant.astimezone(ZoneInfo(zone)).date().isoformat()) for zone in zones if zone
+        )
+        return SQLiteAuditReadMarker().marker(self.connection), local_days
+
+    def queue_page_ids(
+        self,
+        *,
+        filters,
+        instant,
+        draft_flags,
+        ranks,
+        after,
+        limit,
+        queue_stage,
+        settlement_state,
+        deadline_state,
+        unresolved_balance,
+        due_within_days,
+        attention_horizon_days,
+    ):
+        query, _ = self._queue_facts(**filters)
+        facts = query.cte("deposit_queue_facts")
+        locations = SQLiteLeaseLocationRelation(SQLitePortfolioLocationRelations()).locations()
+        net_in, net_out = active_transfer_totals(facts)
+        collected = facts.c.received + net_in
+        held = func.max(0, collected - net_out)
+        remaining = facts.c.settlement_refund_due_minor - facts.c.refunded
+
+        @cache
+        def local_day(zone):
+            return instant.astimezone(ZoneInfo(zone)).date().isoformat()
+
+        def classify(
+            account,
+            status,
+            move_out,
+            settlement,
+            replacement,
+            dispute,
+            variance,
+            held_amount,
+            refunded,
+            unsettled,
+            refund_remaining,
+        ):
+            stage, reason, _ = deposit_queue_step(
+                {"status": status, "actualMoveOutOn": move_out},
+                {"status": settlement, "dispute_status": dispute} if settlement else None,
+                bool(replacement),
+                variance,
+                held_amount,
+                refunded,
+                unsettled,
+                refund_remaining,
+                draft_flags.get(account),
+            )
+            return dumps([ranks[stage], stage, reason])
+
+        dbapi = self.connection.connection.driver_connection
+        dbapi.create_function("deposit_queue_local_day", 1, local_day, deterministic=True)
+        dbapi.create_function("deposit_queue_classify", 11, classify, deterministic=True)
+        due = func.coalesce(facts.c.settlement_settlement_due_on, facts.c.replacement_due)
+        today = func.deposit_queue_local_day(locations.c.time_zone)
+        state = case(
+            (due.is_(None), None),
+            (facts.c.settlement_status == "completed", "complete"),
+            (due < today, "overdue"),
+            (due == today, "due_today"),
+            else_="due",
+        )
+        unresolved = case(
+            (facts.c.settlement_id.is_(None), (held > 0) | (facts.c.refunded != 0)),
+            else_=(facts.c.settlement_status != "completed")
+            | (facts.c.unsettled > 0)
+            | (remaining != 0),
+        )
+        classified = (
+            select(
+                facts.c.id,
+                facts.c.created_at,
+                facts.c.settlement_status,
+                func.coalesce(due, "9999-12-31").label("sort_due"),
+                state.label("deadline_state"),
+                (func.julianday(due) - func.julianday(today)).label("days"),
+                unresolved.label("unresolved"),
+                func.deposit_queue_classify(
+                    facts.c.id,
+                    locations.c.lease_status,
+                    locations.c.actual_move_out_on,
+                    facts.c.settlement_status,
+                    facts.c.replacement_id,
+                    facts.c.settlement_dispute_status,
+                    collected - facts.c.agreed_amount_minor,
+                    held,
+                    facts.c.refunded,
+                    facts.c.unsettled,
+                    remaining,
+                ).label("classification"),
+            )
+            .select_from(facts.join(locations, facts.c.lease_id == locations.c.lease_id))
+            .cte("deposit_queue_classified")
+            .prefix_with("MATERIALIZED")
+        )
+        c = classified.c
+        stage = func.json_extract(c.classification, "$[1]")
+        rank = func.json_extract(c.classification, "$[0]")
+        reason = func.json_extract(c.classification, "$[2]")
+        conditions = []
+        for column, value in (
+            (c.settlement_status, settlement_state),
+            (c.deadline_state, deadline_state),
+            (c.unresolved, unresolved_balance),
+        ):
+            if value is not None:
+                conditions.append(column == value)
+
+        def within(days):
+            return c.deadline_state.in_(("due", "due_today", "overdue")) & (c.days <= days)
+
+        if due_within_days is not None:
+            conditions.append(within(due_within_days))
+        if attention_horizon_days is not None:
+            conditions.append(
+                stage.in_(("needs_review", "refund_due", "ready_to_complete"))
+                | (reason == "prepare_settlement")
+                | within(attention_horizon_days)
+            )
+        counts = dict(
+            self.connection.execute(
+                select(stage, func.count())
+                .select_from(classified)
+                .where(*conditions)
+                .group_by(stage)
+            ).all()
+        )
+
+        if queue_stage is not None:
+            conditions.append(stage == queue_stage)
+        if after is not None:
+            conditions.append(
+                tuple_(rank, c.sort_due, c.created_at, c.id) > tuple_(*map(literal, after))
+            )
+        ids = self.connection.scalars(
+            select(c.id)
+            .select_from(classified)
+            .where(*conditions)
+            .order_by(rank, c.sort_due, c.created_at, c.id)
+            .limit(limit)
+        ).all()
+        return ids, counts
 
     def receipt(self, record_id):
         return _one(self.connection, SecurityDepositReceiptModel, record_id)
@@ -437,34 +617,15 @@ class _Transaction:
                         kind, ids[offset : offset + 500]
                     ).items()
                 )
-        expense_users = defaultdict(set)
-        expense_ids = sorted(ids_by_kind["expense"])
-        for offset in range(0, len(expense_ids), 500):
-            statement = (
-                select(
-                    SecurityDepositDeductionSourceModel.source_id,
-                    SecurityDepositDeductionSourceModel.deduction_id,
-                )
-                .join(
-                    SecurityDepositDeductionModel,
-                    SecurityDepositDeductionModel.id
-                    == SecurityDepositDeductionSourceModel.deduction_id,
-                )
-                .join(
-                    SecurityDepositSettlementModel,
-                    SecurityDepositSettlementModel.id
-                    == SecurityDepositDeductionModel.settlement_id,
-                )
-                .where(
-                    SecurityDepositDeductionSourceModel.source_kind == "expense",
-                    SecurityDepositDeductionSourceModel.source_id.in_(
-                        expense_ids[offset : offset + 500]
-                    ),
-                    SecurityDepositSettlementModel.status != "voided",
-                )
-            )
-            for row in self.connection.execute(statement).mappings():
-                expense_users[row["source_id"]].add(row["deduction_id"])
+        expense_pairs = [
+            (source["source_id"], deduction_id)
+            for deduction_id, rows in sources.items()
+            for source in rows
+            if source["source_kind"] == "expense" and not source["duplicate_use_confirmed"]
+        ]
+        expense_reuses = set()
+        for offset in range(0, len(expense_pairs), 500):
+            expense_reuses.update(self._expense_reuses(expense_pairs[offset : offset + 500]))
         files = {}
         for offset in range(0, len(deduction_ids), 500):
             files.update(
@@ -482,7 +643,7 @@ class _Transaction:
             "credits": credits,
             "sources": sources,
             "contexts": contexts,
-            "expense_users": expense_users,
+            "expense_reuses": expense_reuses,
             "files": files,
         }
 
@@ -720,6 +881,9 @@ class _Transaction:
             .values(voided_at=stamp, void_reason=reason)
         )
 
+    def transfer(self, record_id):
+        return _one(self.connection, SecurityDepositTransferModel, record_id)
+
     def transfers_for_account(self, account_id, *, active_only=True):
         t = SecurityDepositTransferModel.__table__
         filters = [(t.c.from_account_id == account_id) | (t.c.to_account_id == account_id)]
@@ -753,28 +917,44 @@ class _Transaction:
         return in_totals, out_totals
 
     def expense_source_used_elsewhere(self, expense_id, deduction_id):
-        return (
-            self.connection.execute(
-                select(SecurityDepositDeductionSourceModel.id)
-                .join(
-                    SecurityDepositDeductionModel,
-                    SecurityDepositDeductionModel.id
-                    == SecurityDepositDeductionSourceModel.deduction_id,
-                )
-                .join(
-                    SecurityDepositSettlementModel,
-                    SecurityDepositSettlementModel.id
-                    == SecurityDepositDeductionModel.settlement_id,
-                )
-                .where(
-                    SecurityDepositDeductionSourceModel.source_kind == "expense",
-                    SecurityDepositDeductionSourceModel.source_id == expense_id,
-                    SecurityDepositDeductionSourceModel.deduction_id != deduction_id,
-                    SecurityDepositSettlementModel.status != "voided",
-                )
-            ).first()
-            is not None
-        )
+        return bool(self._expense_reuses([(expense_id, deduction_id)]))
+
+    def _expense_reuses(self, pairs):
+        return {
+            (row.expense, row.deduction_id)
+            for row in self.connection.execute(
+                text("""
+                    WITH RECURSIVE candidates(expense, deduction_id) AS (
+                        SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                        FROM json_each(:pairs)
+                    ), ancestors(deduction_id, settlement_id) AS (
+                        SELECT candidate.deduction_id, settlement.replaces_settlement_id
+                        FROM candidates candidate
+                        JOIN security_deposit_deductions deduction ON deduction.id = candidate.deduction_id
+                        JOIN security_deposit_settlements settlement ON settlement.id = deduction.settlement_id
+                        WHERE settlement.replaces_settlement_id IS NOT NULL
+                        UNION
+                        SELECT ancestor.deduction_id, settlement.replaces_settlement_id
+                        FROM ancestors ancestor
+                        JOIN security_deposit_settlements settlement ON settlement.id = ancestor.settlement_id
+                        WHERE settlement.replaces_settlement_id IS NOT NULL
+                    )
+                    SELECT DISTINCT candidate.expense, candidate.deduction_id
+                    FROM candidates candidate
+                    JOIN security_deposit_deduction_sources source ON source.source_id = candidate.expense
+                    JOIN security_deposit_deductions deduction ON deduction.id = source.deduction_id
+                    JOIN security_deposit_settlements settlement ON settlement.id = deduction.settlement_id
+                    WHERE source.source_kind = 'expense' AND deduction.id != candidate.deduction_id
+                      AND (settlement.status != 'voided' OR settlement.approved_at IS NOT NULL)
+                      AND NOT EXISTS (
+                        SELECT 1 FROM ancestors
+                        WHERE ancestors.deduction_id = candidate.deduction_id
+                          AND ancestors.settlement_id = settlement.id
+                      )
+                    """),
+                {"pairs": dumps(pairs)},
+            )
+        }
 
     def deduction_has_file_evidence(self, deduction_id):
         return self.files.has_active_available_link(

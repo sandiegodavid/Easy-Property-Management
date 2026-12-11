@@ -790,6 +790,44 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             str(uuid4()),
             expected_revision=self.issue_revision(issue["id"], kind="issue"),
         )
+        provider = self.provider()
+        day = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+
+        def offer(label, amount, replaces=None):
+            return self.service.create_quote(
+                issue["id"],
+                QuoteCreate(
+                    provider, label, "Backup quote", amount, day, replaces_quote_id=replaces
+                ),
+                str(uuid4()),
+                expected_revision=self.issue_revision(issue["id"]),
+            )["id"]
+
+        first = offer("Original", "1.00")
+        self.service.decline_quote(
+            first,
+            "Not selected",
+            True,
+            expected_revision=self.issue_revision(issue["id"]),
+            idempotency_key=str(uuid4()),
+        )
+        second = offer("Second", "2.00", first)
+        self.service.withdraw_quote(
+            second,
+            "Changed",
+            True,
+            expected_revision=self.issue_revision(issue["id"]),
+            idempotency_key=str(uuid4()),
+        )
+        third = offer("Current", "3.00", second)
+        expected = [third, first, second]
+        self.assertEqual([q["id"] for q in self.service.detail(issue["id"])["quotes"]], expected)
+        for index, key in enumerate(expected):
+            page = self.service.quote_comparison(issue["id"], 1, index)
+            self.assertEqual([q["id"] for q in page["quotes"]], [key])
+            self.assertEqual(page["nextOffset"], index + 1 if index < 2 else None)
+        self.workspace.open(integrity_check=True)
+
         archive = Path(self.temp.name) / "maintenance.epm-backup"
         backups = BackupService(
             self.workspace,
@@ -840,6 +878,32 @@ class MaintenanceWorkflowTests(unittest.TestCase):
             entity_type="maintenance_issue", entity_id=issue["id"]
         )
         self.assertEqual([communication["id"]], [item["id"] for item in listed])
+
+    def test_rescheduling_closed_issue_is_rejected(self):
+        issue = self.issue()["id"]
+        past = datetime.now(UTC) - timedelta(days=1)
+        visit = self.service.create_appointment(
+            issue,
+            AppointmentCreate(past.isoformat(), None, "Inspection"),
+            str(uuid4()),
+            expected_revision=self.issue_revision(issue),
+        )
+        self.service.transition(
+            issue,
+            "resolve",
+            "Fixed",
+            True,
+            expected_revision=self.issue_revision(issue),
+            idempotency_key=str(uuid4()),
+        )
+        with self.assertRaisesRegex(MaintenanceConflictError, "active issue"):
+            self.service.update_appointment(
+                visit["id"],
+                AppointmentCreate((past + timedelta(days=2)).isoformat(), None, "Inspection"),
+                "Later",
+                expected_revision=self.issue_revision(issue),
+                idempotency_key=str(uuid4()),
+            )
 
     def test_future_appointment_blocks_resolution(self) -> None:
         item = self.issue()
@@ -1936,6 +2000,45 @@ class MaintenanceWorkflowTests(unittest.TestCase):
         detail = self.service.detail(issue["id"])
         self.assertEqual("archived", detail["quotes"][0]["currentPartyState"])
 
+    def test_quotes_follow_current_property_zone_across_midnight(self):
+        issue = self.issue()
+        provider = self.provider()
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 10, 2, 5, tzinfo=UTC).astimezone(tz)
+
+        with self.service.unit_of_work.engine.begin() as conn:
+            conn.execute(
+                text("UPDATE properties SET time_zone='America/New_York' WHERE id=:id"),
+                {"id": self.property_id},
+            )
+        with (
+            patch("app.modules.maintenance.application.service.datetime", Clock),
+            patch("app.modules.maintenance.infrastructure.unit_of_work.datetime", Clock),
+        ):
+
+            def offer(label, amount, day):
+                return self.service.create_quote(
+                    issue["id"],
+                    QuoteCreate(provider, label, "Zone check", amount, day, day),
+                    str(uuid4()),
+                    expected_revision=self.issue_revision(issue["id"]),
+                )["id"]
+
+            expired = offer("Yesterday", "1.00", "2026-10-01")
+            valid = offer("Today", "5.00", "2026-10-02")
+            self.assertEqual(self.service.detail(issue["id"])["quotes"][0]["id"], valid)
+            self.assertEqual(self.service.quote_comparison(issue["id"])["quotes"][0]["id"], valid)
+            with self.assertRaisesRegex(MaintenanceConflictError, "active compatible"):
+                self.service.create_assignment(
+                    issue["id"],
+                    AssignmentCreate(provider, expired),
+                    str(uuid4()),
+                    expected_revision=self.issue_revision(issue["id"]),
+                )
+
     def test_quote_comparison_uses_only_its_bounded_projection_and_document_counts(self) -> None:
         issue = self.issue()
         provider = self.provider()
@@ -1963,7 +2066,6 @@ class MaintenanceWorkflowTests(unittest.TestCase):
 
         files = CountOnlyFiles(self.service.unit_of_work.files)
         self.service.unit_of_work.files = files
-        self.service.unit_of_work.portfolio = Unused()
         self.service.unit_of_work.finance = Unused()
         self.service.unit_of_work.tasks = Unused()
         self.service.unit_of_work.communications = Unused()

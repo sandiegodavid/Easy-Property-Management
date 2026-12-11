@@ -1058,22 +1058,15 @@ class LeaseService:
     @staticmethod
     def _signing_checks(tx: LeaseTransaction, lease: Lease):
         participants = tx.participants(lease.id)
-        inactive = sorted(
-            {
-                item.tenant_party_id
-                for item in participants
-                if not tx.tenant_profile_active(item.tenant_party_id)
-            }
-        )
+        ids = {item.tenant_party_id for item in participants}
+        inactive = sorted(ids - tx.active_tenant_ids(ids))
         if inactive:
             yield (
                 "inactive_tenant",
                 "Every participant must have an active tenant profile at execution.",
                 inactive,
             )
-        missing = sorted(
-            tx.tenants_without_official_id({item.tenant_party_id for item in participants})
-        )
+        missing = sorted(tx.tenants_without_official_id(ids))
         if missing:
             yield (
                 "missing_official_id",
@@ -1246,6 +1239,8 @@ class LeaseService:
                                 "This lease already has rent charges, payments or a "
                                 "finalized inspection."
                             )
+                            if "deposit_transfers" in move_out_dependencies:
+                                void = "Void the deposit carryover on the renewal account before voiding this lease."
                             void_sources = void_activity_sources
                 if early_move_out is not None:
                     try:
@@ -2097,18 +2092,7 @@ class LeaseService:
 
         def write(tx: LeaseTransaction) -> tuple[str, dict[str, object] | None]:
             lease = _required_lease(tx, lease_id)
-            if tx.early_move_out_on(lease.id) is not None:
-                raise LeaseConflictError("Early move-out is already recorded for this lease.")
-            if lease.status != "executed":
-                raise LeaseError("Only an executed lease can have its start date corrected.")
-            if tx.has_rent_expectations(lease.id):
-                raise LeaseConflictError(
-                    "Start date cannot be corrected after rent expectations have been generated."
-                )
-            if tx.has_active_financial_activity(lease.id):
-                raise LeaseConflictError(
-                    "Start date cannot be corrected after rent or deposit payments exist."
-                )
+            _require_correctable_start(tx, lease)
             new_occ = (
                 explicit_occ
                 if explicit_occ is not None
@@ -2118,17 +2102,7 @@ class LeaseService:
                     else lease.occupancy_starts_on
                 )
             )
-            if lease.contract_ends_on is not None and new_start >= lease.contract_ends_on:
-                raise LeaseError("Contract start date must precede the contract end date.")
-            if new_occ < new_start or (
-                lease.contract_ends_on is not None and new_occ >= lease.contract_ends_on
-            ):
-                raise LeaseError("Occupancy start must fall within the contract range.")
-            terms = tx.terms(lease.id)
-            if not terms:
-                raise LeaseConflictError("The lease is missing its initial terms.")
-            if len(terms) > 1 and new_start >= terms[1].effective_on:
-                raise LeaseError("Contract start date must precede the next lease term.")
+            terms = _corrected_start_terms(tx, lease, new_start, new_occ)
             old_start = lease.contract_starts_on
             old_occ = lease.occupancy_starts_on
             space = tx.space(lease.space_id)
@@ -2142,81 +2116,15 @@ class LeaseService:
                 return _UnchangedLease(lease.id)
 
             periods = tx.occupancy_periods(lease.space_id)
-            predecessor_id, _ = tx.lease_origin(lease.id)
-            if predecessor_id is not None and any(
-                item.source_kind == "lease"
-                and item.source_id == predecessor_id
-                and item.record_state == "valid"
-                and item.occupancy_status == "occupied"
-                and item.ends_on == old_occ
-                for item in periods
-            ):
-                raise LeaseConflictError(
-                    "Start date cannot be corrected for a continuous renewal after handoff."
-                )
+            _require_independent_start(tx, lease, periods, old_occ)
 
-            for case in tx.termination_cases(lease.id):
-                if case.status not in {"requested", "under_review", "proposed", "accepted"}:
-                    continue
-                if (
-                    new_start > case.requested_termination_on
-                    or new_occ >= case.expected_move_out_on
-                ):
-                    raise LeaseError("Start date must precede the open termination request dates.")
-                for proposal in tx.termination_proposals(case.id):
-                    if proposal.status not in {"open", "accepted"}:
-                        continue
-                    if (
-                        new_start > proposal.proposed_termination_on
-                        or new_occ >= proposal.expected_move_out_on
-                        or (
-                            proposal.rent_responsibility_ends_on is not None
-                            and new_start > proposal.rent_responsibility_ends_on
-                        )
-                    ):
-                        raise LeaseError("Start date must precede the termination proposal dates.")
-
+            _validate_corrected_termination_dates(tx, lease, new_start, new_occ)
             operation: dict[str, object] | None = None
             occ_audits: list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]] = []
             if new_occ != old_occ:
-                owned = next(
-                    (
-                        item
-                        for item in periods
-                        if item.source_kind == "lease"
-                        and item.source_id == lease.id
-                        and item.record_state == "valid"
-                        and item.occupancy_status == "occupied"
-                    ),
-                    None,
+                replacements, authorized = _occupancy_replacements(
+                    periods, lease, new_occ, occ_audits
                 )
-                if owned is None:
-                    raise LeaseConflictError("The lease-owned occupancy period is missing.")
-                if owned.ends_on is not None and new_occ >= owned.ends_on:
-                    raise LeaseError("Occupancy start date must precede the occupancy end date.")
-                predecessor = next(
-                    (
-                        item
-                        for item in periods
-                        if item.id != owned.id
-                        and item.record_state == "valid"
-                        and item.ends_on == owned.starts_on
-                    ),
-                    None,
-                )
-                updated_owned = replace(owned, starts_on=new_occ)
-                replacements: list[SpaceOccupancyPeriod] = [updated_owned]
-                occ_audits.append((owned, updated_owned))
-                authorized: set[str] = set()
-                if predecessor is not None:
-                    if predecessor.source_kind != "manual" or new_occ <= predecessor.starts_on:
-                        raise LeaseConflictError(
-                            "Start date conflicts with an earlier occupancy period on this unit."
-                        )
-                    updated_predecessor = replace(predecessor, ends_on=new_occ)
-                    replacements.append(updated_predecessor)
-                    occ_audits.append((predecessor, updated_predecessor))
-                    authorized.add(predecessor.id)
                 operation = self._apply_lease_timeline(
                     tx,
                     lease,
@@ -2241,42 +2149,7 @@ class LeaseService:
                 occupancy_starts_on=new_occ,
                 updated_at=now,
             )
-            participants = tx.participants(lease.id)
-            resulting_participants: list[LeaseParticipant] = []
-            updated_participants: list[tuple[LeaseParticipant, LeaseParticipant]] = []
-            for participant in participants:
-                participant_start = (
-                    new_start
-                    if participant.starts_on == old_start or participant.starts_on < new_start
-                    else participant.starts_on
-                )
-                _participant_range(updated_lease, participant_start, participant.ends_on)
-                if participant_start != participant.starts_on:
-                    updated_participant = replace(
-                        participant, starts_on=participant_start, updated_at=now
-                    )
-                    updated_participants.append((participant, updated_participant))
-                    resulting_participants.append(updated_participant)
-                else:
-                    resulting_participants.append(participant)
-
-            required_roles = (
-                {"primary_tenant", "co_tenant"}
-                if lease.lease_kind == "residential"
-                else {"business_signatory"}
-            )
-            if not any(
-                item.participant_role in required_roles
-                and _active_on(item.starts_on, item.ends_on, new_occ)
-                for item in resulting_participants
-            ):
-                required_label = (
-                    "tenant" if lease.lease_kind == "residential" else "business signatory"
-                )
-                raise LeaseError(
-                    f"Start date requires at least one active {required_label} on occupancy start."
-                )
-
+            updated_participants = _corrected_participants(tx, lease, updated_lease)
             tx.replace_lease(updated_lease)
             if terms[0].effective_on != new_start:
                 updated_term = replace(terms[0], effective_on=new_start)
@@ -3277,7 +3150,7 @@ class LeaseService:
             or "scheduled_checks" in deps
         ):
             sources.append("rent")
-        if "deposit_receipts" in deps or "deposit_settlements" in deps:
+        if {"deposit_receipts", "deposit_settlements", "deposit_transfers"}.intersection(deps):
             sources.append("deposit")
         if not sources and tx.has_active_financial_activity(lease_id):
             sources.extend(("rent", "deposit"))
@@ -3474,6 +3347,12 @@ class LeaseService:
                         )
                     )
 
+            early_moves = {}
+            if before and identity.action in {"ended", "terminated", "complete_termination_case"}:
+                early_moves[before.id] = tx.early_move_out_on(before.id)
+            accepted_cases = set()
+            if identity.action == "accept_termination_proposal" and case.status == "accepted":
+                accepted_cases.add(case.id)
             changed = mutation(_ObservedLeaseTx())
             effective = not isinstance(changed, _UnchangedLease)
             source_operation = None
@@ -3559,17 +3438,12 @@ class LeaseService:
                 "correlation_id": correlation,
                 "created_at": now,
             }
-            early_moves = (
-                {revised.id: before_dict["earlyMoveOutOn"]}
-                if before_dict is not None and before_dict.get("earlyMoveOutOn")
-                else {}
-            )
             vctx = VariantContext(
                 row=receipt,
                 request=loads(request),
                 response=response,
                 previous=before_dict,
-                extra={"early_moves": early_moves},
+                extra={"early_moves": early_moves, "accepted_cases": accepted_cases},
             )
             scope.verify_before_commit(
                 effective=effective,
@@ -3906,3 +3780,149 @@ def _optional(value: object, label: str, limit: int) -> str | None:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _require_correctable_start(tx, lease):
+    if tx.early_move_out_on(lease.id) is not None:
+        raise LeaseConflictError("Early move-out is already recorded for this lease.")
+    if lease.status != "executed":
+        raise LeaseError("Only an executed lease can have its start date corrected.")
+    if tx.has_rent_expectations(lease.id):
+        raise LeaseConflictError(
+            "Start date cannot be corrected after rent expectations have been generated."
+        )
+    if tx.has_active_financial_activity(lease.id):
+        raise LeaseConflictError(
+            "Start date cannot be corrected after rent or deposit payments exist."
+        )
+
+
+def _validate_corrected_termination_dates(tx, lease, new_start, new_occ):
+    for case in tx.termination_cases(lease.id):
+        if case.status not in {"requested", "under_review", "proposed", "accepted"}:
+            continue
+        if new_start > case.requested_termination_on or new_occ >= case.expected_move_out_on:
+            raise LeaseError("Start date must precede the open termination request dates.")
+        for proposal in tx.termination_proposals(case.id):
+            if proposal.status not in {"open", "accepted"}:
+                continue
+            if (
+                new_start > proposal.proposed_termination_on
+                or new_occ >= proposal.expected_move_out_on
+                or (
+                    proposal.rent_responsibility_ends_on is not None
+                    and new_start > proposal.rent_responsibility_ends_on
+                )
+            ):
+                raise LeaseError("Start date must precede the termination proposal dates.")
+
+
+def _corrected_participants(tx, lease, updated_lease):
+    new_start = updated_lease.contract_starts_on
+    old_start = lease.contract_starts_on
+    now = updated_lease.updated_at
+    new_occ = updated_lease.occupancy_starts_on
+    participants = tx.participants(lease.id)
+    resulting_participants: list[LeaseParticipant] = []
+    updated_participants: list[tuple[LeaseParticipant, LeaseParticipant]] = []
+    for participant in participants:
+        participant_start = (
+            new_start
+            if participant.starts_on == old_start or participant.starts_on < new_start
+            else participant.starts_on
+        )
+        _participant_range(updated_lease, participant_start, participant.ends_on)
+        if participant_start != participant.starts_on:
+            updated_participant = replace(participant, starts_on=participant_start, updated_at=now)
+            updated_participants.append((participant, updated_participant))
+            resulting_participants.append(updated_participant)
+        else:
+            resulting_participants.append(participant)
+
+    required_roles = (
+        {"primary_tenant", "co_tenant"}
+        if lease.lease_kind == "residential"
+        else {"business_signatory"}
+    )
+    if not any(
+        item.participant_role in required_roles
+        and _active_on(item.starts_on, item.ends_on, new_occ)
+        for item in resulting_participants
+    ):
+        required_label = "tenant" if lease.lease_kind == "residential" else "business signatory"
+        raise LeaseError(
+            f"Start date requires at least one active {required_label} on occupancy start."
+        )
+    return updated_participants
+
+
+def _occupancy_replacements(periods, lease, new_occ, occ_audits):
+    owned = next(
+        (
+            item
+            for item in periods
+            if item.source_kind == "lease"
+            and item.source_id == lease.id
+            and item.record_state == "valid"
+            and item.occupancy_status == "occupied"
+        ),
+        None,
+    )
+    if owned is None:
+        raise LeaseConflictError("The lease-owned occupancy period is missing.")
+    if owned.ends_on is not None and new_occ >= owned.ends_on:
+        raise LeaseError("Occupancy start date must precede the occupancy end date.")
+    predecessor = next(
+        (
+            item
+            for item in periods
+            if item.id != owned.id
+            and item.record_state == "valid"
+            and item.ends_on == owned.starts_on
+        ),
+        None,
+    )
+    updated_owned = replace(owned, starts_on=new_occ)
+    replacements: list[SpaceOccupancyPeriod] = [updated_owned]
+    occ_audits.append((owned, updated_owned))
+    authorized: set[str] = set()
+    if predecessor is not None:
+        if predecessor.source_kind != "manual" or new_occ <= predecessor.starts_on:
+            raise LeaseConflictError(
+                "Start date conflicts with an earlier occupancy period on this unit."
+            )
+        updated_predecessor = replace(predecessor, ends_on=new_occ)
+        replacements.append(updated_predecessor)
+        occ_audits.append((predecessor, updated_predecessor))
+        authorized.add(predecessor.id)
+    return replacements, authorized
+
+
+def _corrected_start_terms(tx, lease, new_start, new_occ):
+    if lease.contract_ends_on is not None and new_start >= lease.contract_ends_on:
+        raise LeaseError("Contract start date must precede the contract end date.")
+    if new_occ < new_start or (
+        lease.contract_ends_on is not None and new_occ >= lease.contract_ends_on
+    ):
+        raise LeaseError("Occupancy start must fall within the contract range.")
+    terms = tx.terms(lease.id)
+    if not terms:
+        raise LeaseConflictError("The lease is missing its initial terms.")
+    if len(terms) > 1 and new_start >= terms[1].effective_on:
+        raise LeaseError("Contract start date must precede the next lease term.")
+    return terms
+
+
+def _require_independent_start(tx, lease, periods, old_occ):
+    predecessor_id, _ = tx.lease_origin(lease.id)
+    if predecessor_id is not None and any(
+        item.source_kind == "lease"
+        and item.source_id == predecessor_id
+        and item.record_state == "valid"
+        and item.occupancy_status == "occupied"
+        and item.ends_on == old_occ
+        for item in periods
+    ):
+        raise LeaseConflictError(
+            "Start date cannot be corrected for a continuous renewal after handoff."
+        )

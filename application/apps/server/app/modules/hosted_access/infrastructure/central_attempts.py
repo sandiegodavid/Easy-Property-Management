@@ -42,6 +42,15 @@ class CentralAttempts:
                 raise ProviderDenied()
             if context.expires_at <= now:
                 raise ProviderDenied()
+            connection.execute(
+                text(
+                    "DELETE FROM main.login_attempts AS a WHERE operator_id=:operator "
+                    "AND purpose='operator_login' AND method='google' AND state='pending' "
+                    "AND expires_at<=:now AND NOT EXISTS "
+                    "(SELECT 1 FROM main.identity_commands c WHERE c.attempt_id=a.attempt_id)"
+                ),
+                {"operator": context.operator_id, "now": now},
+            )
             count = connection.scalar(
                 text(
                     "SELECT count(*) FROM main.login_attempts WHERE operator_id=:id "
@@ -50,7 +59,19 @@ class CentralAttempts:
                 {"id": context.operator_id, "now": now},
             )
             if count >= 32:
-                raise ProviderDenied()
+                evicted = connection.execute(
+                    text(
+                        "DELETE FROM main.login_attempts "
+                        "WHERE attempt_id IN (SELECT attempt_id FROM main.login_attempts AS a "
+                        "WHERE operator_id=:operator AND state='pending' AND expires_at>:now "
+                        "AND purpose='operator_login' AND method='google' AND NOT EXISTS "
+                        "(SELECT 1 FROM main.identity_commands c WHERE c.attempt_id=a.attempt_id) "
+                        "ORDER BY created_at, attempt_id LIMIT :count)"
+                    ),
+                    {"operator": context.operator_id, "now": now, "count": count - 31},
+                ).rowcount
+                if evicted != count - 31:
+                    raise ProviderDenied()
             connection.execute(
                 text("""
                 INSERT INTO main.login_attempts (

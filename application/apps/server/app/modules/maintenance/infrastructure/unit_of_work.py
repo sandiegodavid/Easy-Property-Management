@@ -1090,7 +1090,7 @@ class SQLiteMaintenanceTransaction:
                 )
                 values.sort(
                     key=lambda item: (
-                        item["withdrawn_at"] is not None,
+                        item["withdrawn_at"] is not None or item["declined_at"] is not None,
                         item["valid_through"] is not None and item["valid_through"] < today,
                         item["amount_minor"],
                         -date.fromisoformat(item["received_on"]).toordinal(),
@@ -1268,12 +1268,14 @@ class SQLiteMaintenanceTransaction:
             for issue_id, issue in issues.items()
         }
 
-    def comparison_projection(self, issue_id):
+    def comparison_projection(self, issue_id, limit, offset):
         issue = (
             self.connection.execute(
-                select(MaintenanceIssueModel.id, MaintenanceIssueModel.reported_timezone).where(
-                    MaintenanceIssueModel.id == issue_id
-                )
+                select(
+                    MaintenanceIssueModel.id,
+                    MaintenanceIssueModel.property_id,
+                    MaintenanceIssueModel.space_id,
+                ).where(MaintenanceIssueModel.id == issue_id)
             )
             .mappings()
             .first()
@@ -1281,36 +1283,43 @@ class SQLiteMaintenanceTransaction:
         if issue is None:
             return {}
         issue = dict(issue)
-        today = datetime.now(ZoneInfo(issue["reported_timezone"])).date().isoformat()
-        quotes = [
-            dict(row)
-            for row in self.connection.execute(
-                select(MaintenanceQuoteModel).where(MaintenanceQuoteModel.issue_id == issue_id)
-            ).mappings()
-        ]
-        quotes.sort(
-            key=lambda item: (
-                item["withdrawn_at"] is not None,
-                item["valid_through"] is not None and item["valid_through"] < today,
-                item["amount_minor"],
-                -date.fromisoformat(item["received_on"]).toordinal(),
-                item["id"],
+        context = self.issue_context(issue["property_id"], issue["space_id"])
+        today = datetime.now(ZoneInfo(context["property"]["time_zone"])).date().isoformat()
+        q = MaintenanceQuoteModel
+        statement = (
+            select(q)
+            .where(q.issue_id == issue_id)
+            .order_by(
+                or_(q.withdrawn_at.is_not(None), q.declined_at.is_not(None)),
+                and_(q.valid_through.is_not(None), q.valid_through < today),
+                q.amount_minor,
+                q.received_on.desc(),
+                q.id,
             )
+            .limit(limit + 1)
+            .offset(offset)
         )
-        assignments = [
-            dict(row)
-            for row in self.connection.execute(
-                select(
-                    MaintenanceAssignmentModel.quote_id, MaintenanceAssignmentModel.ended_at
-                ).where(MaintenanceAssignmentModel.issue_id == issue_id)
-            ).mappings()
-        ]
+        rows = self.connection.execute(statement).mappings().all()
+        more = len(rows) > limit
+        quotes = [dict(row) for row in rows[:limit]]
         quote_ids = [item["id"] for item in quotes]
+        a = MaintenanceAssignmentModel
+        flags = {
+            key: (current, historical)
+            for key, current, historical in self.connection.execute(
+                select(
+                    a.quote_id, func.max(a.ended_at.is_(None)), func.max(a.ended_at.is_not(None))
+                )
+                .where(a.issue_id == issue_id, a.quote_id.in_(quote_ids))
+                .group_by(a.quote_id)
+            )
+        }
         return {
             issue_id: {
                 "issue": issue,
                 "quotes": quotes,
-                "assignments": assignments,
+                "assignment_flags": flags,
+                "more": more,
                 "quote_document_counts": self.files.active_link_counts_for_entities(
                     self.connection, "maintenance_quote", quote_ids
                 )

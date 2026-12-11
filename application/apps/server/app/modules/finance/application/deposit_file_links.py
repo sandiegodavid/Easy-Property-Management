@@ -46,7 +46,16 @@ class DepositFileLinkValidator:
         self._require_draft_deduction(connection, link)
 
     def validate_retained(self, connection, link: FileLink):
-        self._target(connection, link)
+        deleted_deduction = (
+            link.entity_type == "security_deposit_deduction"
+            and link.archived_at is not None
+            and link.purpose in self._purposes[link.entity_type]
+            and self.operations.deduction_deleted_after_archive(
+                connection, link.entity_id, link.archived_at
+            )
+        )
+        if not deleted_deduction:
+            self._target(connection, link)
         if self.links.active_link_count(connection, link.entity_type, link.entity_id) > 20:
             raise FileError(
                 "A security-deposit record may have at most twenty active evidence links."

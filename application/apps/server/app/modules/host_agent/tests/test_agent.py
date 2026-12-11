@@ -788,11 +788,17 @@ def test_retired_mapping_and_project_identities_are_retained(setup):
         ),
         epoch=2,
     )
-    assert setup.agent.execute(retire).state == "applied"
+    with pytest.raises(HostAgentDenied):
+        setup.agent.execute(retire)
+    now = 10 + 7 * 86_400_000
+    setup.admission.add(retire, admitted_at=now, expires_at=now + 1000)
+    agent = HostAgent(setup.inventory, setup.admission, setup.driver, clock=lambda: now)
+    assert agent.execute(retire).state == "applied"
     assert rows(setup, "resource_bindings")[0]["state"] == "retired"
     assert len(rows(setup, "project_assignments")) == 3
-    assert len(rows(setup, "operator_principals")) == 1
-    assert setup.agent.execute(retire).state == "applied"
+    (principal,) = rows(setup, "operator_principals")
+    assert principal["retired_at"] == principal["cleanup_verified_at"] == now
+    assert agent.execute(retire).state == "applied"
 
 
 def test_limits_apply_only_after_verification_and_pin_original_inputs(setup):

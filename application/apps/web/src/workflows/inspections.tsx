@@ -447,6 +447,14 @@ function ReportRecord({ id }: { id: string }) {
   const participants = useInspectionParticipants(report.data?.leaseId ?? "");
   const readiness = useInspectionReadiness(report.data);
   const [params, setParams] = useSearchParams();
+  const [, refreshEdits] = useState(0);
+  useEffect(() => {
+    function changed() {
+      refreshEdits((n) => n + 1);
+    }
+    window.addEventListener("inspection-edit", changed);
+    return () => window.removeEventListener("inspection-edit", changed);
+  }, []);
   const selectedRoom = params.get("room");
   const selectedObservation = params.get("observation");
   const unfinishedOnly = params.get("unfinished") === "yes";
@@ -483,7 +491,13 @@ function ReportRecord({ id }: { id: string }) {
   const editable = Boolean(
     readiness.data?.draft && !readiness.data.leaseVoided && !readiness.isError,
   );
-  const finalizationAvailable = editable && readiness.data && !inspectionBlocked(readiness.data);
+  const unsaved = editable
+    ? observations.filter((o) =>
+        sessionStorage.getItem(`inspection-observation:${scope.workspaceId}:${o.id}`),
+      )
+    : [];
+  const finalizationAvailable =
+    !unsaved.length && editable && readiness.data && !inspectionBlocked(readiness.data);
   function navigateRoom(areaId: string, observationId?: string) {
     const next = new URLSearchParams(params);
     if (areaId) next.set("room", areaId);
@@ -502,6 +516,28 @@ function ReportRecord({ id }: { id: string }) {
         <span className="record-pill">{reportStatusLabels[item.status]}</span>
       </header>
       <InspectionLeaseBanner leaseId={item.leaseId} />
+      {!!unsaved.length && (
+        <aside role="status">
+          Save or cancel these edits before finalizing:
+          {unsaved.map((o) => (
+            <button
+              key={o.id}
+              onClick={() => {
+                const next = new URLSearchParams(params);
+                next.delete("unfinished");
+                next.set("room", o.conditionAreaId);
+                next.set("observation", o.id);
+                setParams(next, { replace: true });
+                requestAnimationFrame(() =>
+                  document.getElementById("observation-" + o.id)?.focus(),
+                );
+              }}
+            >
+              {o.itemName}
+            </button>
+          ))}
+        </aside>
+      )}
       <ReadableFacts
         value={item}
         fields={[
@@ -729,10 +765,19 @@ function InspectionObservationCard({
   const field = useRef<HTMLSelectElement>(null);
   const state = draft ? { ...draft.base, ...draft.values } : undefined;
 
+  const editGeneration = useRef(0);
+  useEffect(
+    () => () => {
+      editGeneration.current++;
+    },
+    [],
+  );
   function store(next: Draft | null) {
+    editGeneration.current++;
     if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
     else sessionStorage.removeItem(storageKey);
     setDraft(next);
+    window.dispatchEvent(new Event("inspection-edit"));
   }
 
   function showSaved(updated: Report) {
@@ -779,6 +824,7 @@ function InspectionObservationCard({
   }
 
   async function reviewCurrent() {
+    const generation = editGeneration.current;
     setChecking(true);
     try {
       if (draft?.key) {
@@ -800,6 +846,7 @@ function InspectionObservationCard({
           params: { path: { report_id: report.id } },
         }),
       );
+      if (generation !== editGeneration.current) return;
       queryClient.setQueryData(scope.key("inspection-record", report.id), updated);
       if (draft) {
         const item = updated.areas
@@ -1489,6 +1536,22 @@ function InspectionCommand() {
       </>
     );
   const item = source.data;
+  if (
+    definition.formKey === "inspection.report.finalize" &&
+    item.report?.areas.some((a) =>
+      a.observations.some((o) =>
+        sessionStorage.getItem(`inspection-observation:${scope.workspaceId}:${o.id}`),
+      ),
+    )
+  )
+    return (
+      <>
+        <ParentBackLink to={item.returnTo} />
+        <p role="alert">
+          Save or cancel pending observation edits on the report before finalizing.
+        </p>
+      </>
+    );
   if (item.report?.status === "draft" && finalization.data?.leaseVoided) {
     return (
       <>

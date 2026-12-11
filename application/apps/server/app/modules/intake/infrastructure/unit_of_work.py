@@ -206,6 +206,15 @@ class SQLiteIntakeTransaction:
     def insert_operation(self, values: dict[str, object]) -> None:
         self.connection.execute(IntakeSourceOperationModel.__table__.insert().values(**values))
 
+    def candidate_exists(self, left, right):
+        model = IntakeDuplicateCandidateModel
+        return (
+            self.connection.scalar(
+                select(model.id).where(model.source_id == left, model.candidate_source_id == right)
+            )
+            is not None
+        )
+
     def insert_candidate(self, values: dict[str, object]) -> None:
         self.connection.execute(IntakeDuplicateCandidateModel.__table__.insert().values(**values))
 

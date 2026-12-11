@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.modules.hosted_access.api.central_identity import build_central_identity_app
+from app.modules.hosted_access.api.start_rate import StartRateLimiter
 
 pytest_plugins = ("app.modules.hosted_access.tests.central_fixtures",)
 
@@ -122,3 +123,16 @@ def test_disabled_email_link_is_hidden_and_cannot_send_or_complete(central, tmp_
             client.post(path, json={}, headers={"Origin": service.attempts.setup.origins.central})
         ).status_code == 401
     service.provider.send_email_link.assert_not_called()
+
+
+def test_central_start_applies_limit_to_new_attempts(central, central_start, tmp_path, monkeypatch):
+    service, tick, _ = central
+    attempt, challenge = central_start(service, tick)
+    monkeypatch.setattr(service.attempts, "start", lambda *args, **kwargs: (attempt, challenge))
+    client = browser(service, tmp_path, start_limiter=StartRateLimiter(limit=1))
+    headers = {"Accept": "application/json"}
+    assert client.get("/auth/start", params={"flow": attempt}, headers=headers).status_code == 200
+    assert client.get("/auth/start", params={"flow": attempt}, headers=headers).status_code == 503
+    assert (
+        client.get("/auth/start", params={"attempt": attempt}, headers=headers).status_code == 200
+    )

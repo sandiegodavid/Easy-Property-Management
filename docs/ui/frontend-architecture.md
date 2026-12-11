@@ -40,6 +40,8 @@ Shared async regions distinguish loading, successful empty, unavailable, partial
 
 Browser API calls use relative `/api`; Vite's explicit loopback dev origin proxies to local FastAPI. `npm run package:web` stages trusted compiled assets into the Python wheel. Entry HTML is not cached; fingerprint assets are immutable. Restricted SPA serving and CSP keep API/errors/assets distinct. See [local security](../platform/security-and-audit.md).
 
+The Operator loads the common shell and Home code with the entry page. Identity, Providers, Leasing, Inspections, Money, Work, and AI governance load when their routes render. These chunks use the same fingerprinted asset URLs as the entry bundle and ship in the same wheel.
+
 ## Validation entry points
 
 - [Packaged browser tests](../../application/apps/web/tests).

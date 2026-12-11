@@ -407,6 +407,35 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reader.effective_categories_for_providers(connection, oversized)
 
+    def test_literal_category_filters_and_sqlite_display_limit(self):
+        with TestClient(create_app(self.config)) as client:
+            url = "/api/provider-categories"
+            for symbol in ("%", "_"):
+                body = {
+                    "displayName": "Service " + symbol,
+                    "expectedRevision": 0,
+                    "displayOrder": 2**63 - 1,
+                    "idempotencyKey": str(uuid4()),
+                }
+                self.assertEqual(
+                    client.post(url, json={**body, "displayOrder": 2**63}).status_code, 422
+                )
+                created = client.post(url, json=body)
+                self.assertEqual(created.status_code, 201, created.text)
+                rows = client.get(url, params={"search": symbol}).json()
+                self.assertEqual([r["displayName"] for r in rows], [body["displayName"]])
+                self.assertEqual(
+                    client.patch(
+                        url + "/" + rows[0]["id"],
+                        json={
+                            "displayOrder": 2**63,
+                            "expectedRevision": 1,
+                            "idempotencyKey": str(uuid4()),
+                        },
+                    ).status_code,
+                    422,
+                )
+
     def test_category_http_contract_and_provider_page(self) -> None:
         with TestClient(create_app(self.config)) as client:
             catalog = client.get("/api/provider-categories")
@@ -511,6 +540,22 @@ class ProviderTests(unittest.TestCase):
                     ProviderProfileCommand(),
                 )["party"]["id"]
             )
+        with sqlite3.connect(self.workspace.paths.database) as connection:
+            stamp = "2026-10-01T00:00:00+00:00"
+            connection.executemany(
+                "INSERT INTO provider_work_history (id,party_id,performed_on,summary,outcome_notes,created_at,updated_at,archived_at) VALUES (?,?,'2026-09-30','Service',?,?,?,?)",
+                [
+                    (
+                        str(uuid4()),
+                        party_ids[0],
+                        "Notes" * 500,
+                        stamp,
+                        stamp,
+                        stamp if index % 2 else None,
+                    )
+                    for index in range(120)
+                ],
+            )
         statements: list[str] = []
 
         def listener(_connection, _cursor, statement, _parameters, _context, _many):
@@ -538,6 +583,16 @@ class ProviderTests(unittest.TestCase):
         )
         self.assertIn("LIMIT ?", selection)
         self.assertIn("unicode_casefold(p.display_name)", selection)
+        self.assertEqual(first["items"][0]["workHistoryCount"], 60)
+        self.assertEqual(second["items"][0]["workHistoryCount"], 0)
+        for table in ("provider_work_history", "provider_references", "provider_reputation_links"):
+            queries = [sql for sql in statements if f"FROM {table} " in sql and "GROUP BY" in sql]
+            self.assertEqual(len(queries), 3)
+            for query in queries:
+                self.assertIn("count(", query)
+                self.assertIn("archived_at IS NULL", query)
+                self.assertNotIn("notes", query)
+                self.assertNotIn("url", query)
 
     def test_unicode_cursor_and_query_budget_remain_stable_for_page_sizes(self) -> None:
         with sqlite3.connect(self.workspace.paths.database) as connection:

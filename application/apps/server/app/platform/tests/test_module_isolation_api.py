@@ -124,3 +124,56 @@ def test_health_ready_probe_reports_degraded_modules_with_200_when_tier1_healthy
             },
         )
     ]
+
+
+def test_operator_integrity_guards_are_scoped(tmp_path, monkeypatch):
+    config = _create_workspace_config(tmp_path)
+
+    def fail(_connection):
+        raise ValueError("Operator validation failed")
+
+    monkeypatch.setattr("app.platform.product_migrations.validate_operator_recovery_data", fail)
+    monkeypatch.setattr("app.platform.product_migrations.validate_operator_coverage_data", fail)
+    with TestClient(
+        create_app(config), base_url="http://127.0.0.1:8000", headers=_client_headers()
+    ) as client:
+        for path in ("/api/operator/recovery", "/api/operator/recovery-forms"):
+            response = client.get(path)
+            assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+            assert response.json()["detail"]["module"] == "operator_recovery"
+        recovery_write = client.post("/api/operator/recovery/expire")
+        assert recovery_write.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        property_result = client.post(
+            "/api/properties",
+            json={
+                "displayName": "Coverage isolation home",
+                "addressLine1": "101 Example St",
+                "city": "Portland",
+                "region": "OR",
+                "postalCode": "97201",
+                "countryCode": "US",
+                "timeZone": "America/Los_Angeles",
+                "propertyType": "single_family_home",
+                "ownerships": [{"ownerKind": "local_operator"}],
+                "expectedPropertyRevision": 0,
+                "idempotencyKey": str(uuid4()),
+            },
+        )
+        assert property_result.is_success, property_result.text
+        property_id = property_result.json()["id"]
+        coverage = f"/api/operator/coverage/property/{property_id}/maintenance"
+        current = client.get(coverage)
+        assert current.status_code == HTTPStatus.OK
+        assert current.headers["X-EPM-Module-Degraded"] == "operator_coverage"
+        response = client.post(
+            coverage + "/reviews",
+            json={
+                "reason": "Review",
+                "idempotencyKey": str(uuid4()),
+                "expectedEvidenceRevision": current.json()["evidenceRevision"],
+            },
+        )
+        assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert response.json()["detail"]["module"] == "operator_coverage"
+        assert client.get("/api/operator/bootstrap").status_code == HTTPStatus.OK
+        assert client.get("/api/operator/preferences").status_code == HTTPStatus.OK

@@ -43,7 +43,7 @@ The backend and core UI-001 browser workflows are implemented, including Money, 
 | `ai_governance` | Provider-neutral configuration, governed generation/review infrastructure | [AI governance](modules/ai-governance.md) |
 | `operator` | Bounded source compositions, information review, preferences and incomplete forms | [Operator](modules/operator.md) |
 
-Navigation names differ from package boundaries. An Owners view can compose Portfolio, concerns, communication and whole-property money; it does not own those records. Documents and interactions are contextual. Home aggregation, legal/HOA cases, spreadsheet intake and connected-assistant transport are separate planned delivery, rather than existing modules hidden behind the navigation.
+Navigation names differ from package boundaries. An Owners view can compose Portfolio, concerns, communication and whole-property money; it does not own those records. Documents and interactions are contextual. Operator composes Home from source-module reads in `bootstrap/operator_support.py` and registers those reads in `bootstrap/api.py`. Legal/HOA cases, spreadsheet intake and connected-assistant transport are separate planned delivery, rather than existing modules hidden behind the navigation.
 
 ## Module structure and composition
 

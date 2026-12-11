@@ -20,6 +20,7 @@ from app.modules.finance.application.money_models import (
     MoneyUnavailable,
     Scope,
 )
+from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.late_fee_balances import with_late_fee_balance
 from app.modules.finance.infrastructure.rent_balances import adjusted_rent
 from app.modules.finance.infrastructure.sqlalchemy_models import (
@@ -35,6 +36,7 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositRefundModel,
     SecurityDepositSettlementModel,
     SecurityDepositSettlementReceiptModel,
+    SecurityDepositTransferModel,
 )
 from app.modules.leases.application.location_ports import LeaseLocationRelation
 from app.modules.portfolio.application.location_ports import PortfolioLocationRelations
@@ -332,6 +334,29 @@ class SQLiteMoneyReadTransaction:
                 )
                 .where(s.c.status.in_(("approved", "completed")), timestamp.is_not(None))
             )
+        transfer = SecurityDepositTransferModel.__table__
+        for direction, account_column in (
+            ("in", transfer.c.to_account_id),
+            ("out", transfer.c.from_account_id),
+        ):
+            queries.append(
+                projection(
+                    "deposit_transfer_" + direction,
+                    transfer,
+                    transfer.c.transferred_on,
+                    transfer.c.amount_minor,
+                    p,
+                    lease=a.c.lease_id,
+                    space=a.c.space_id,
+                    account=a.c.id,
+                )
+                .select_from(
+                    transfer.join(a, account_column == a.c.id).join(
+                        p, a.c.property_id == p.c.property_id
+                    )
+                )
+                .where(transfer.c.voided_at.is_(None))
+            )
         return union_all(*queries).cte("money_events")
 
     def _period(self, query):
@@ -417,9 +442,13 @@ class SQLiteMoneyReadTransaction:
         credit = func.coalesce(current.c.credit_total_minor, 0)
         deduction = func.coalesce(current.c.deduction_total_minor, 0)
         unsettled = received - func.coalesce(included.c.captured, 0)
-        obligation = received + credit - deduction - refunded
+        inbound, outbound = active_transfer_totals(a)
+        net_transfer = inbound - outbound
+        held = received + net_transfer
+        unsettled += case((current.c.approved_at.is_(None), net_transfer), else_=0)
+        obligation = held + credit - deduction - refunded
         unresolved = case(
-            (current.c.id.is_(None), or_(received != 0, refunded != 0)),
+            (current.c.id.is_(None), or_(held != 0, refunded != 0)),
             (unsettled != 0, literal(True)),
             (current.c.status == "completed", refunded != current.c.refund_due_minor),
             else_=literal(True),
@@ -726,6 +755,8 @@ METRIC_SIGNS = {
         "deposit_refund": -1,
         "settlement_credit": 1,
         "settlement_deduction": -1,
+        "deposit_transfer_in": 1,
+        "deposit_transfer_out": -1,
     },
     Metric.CURRENT_RECEIPTS: {"deposit_receipt": 1},
     Metric.CURRENT_REFUNDS: {"deposit_refund": 1},

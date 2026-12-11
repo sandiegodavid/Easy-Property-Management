@@ -45,7 +45,8 @@ export function RecoveryPage() {
       return result.data;
     },
   });
-  async function changeRecord(id: string, discard = false) {
+  async function changeRecord(record: components["schemas"]["RecoveryMetadata"], discard = false) {
+    const { id } = record;
     setPending(true);
     setError(undefined);
     try {
@@ -55,6 +56,10 @@ export function RecoveryPage() {
       });
       if (!current.data) throw new Error("This recovery record could not be loaded.");
       const saved = current.data;
+      if (saved.revision !== record.revision || saved.status !== record.status) {
+        await records.refetch();
+        throw new Error("This form changed. Review the refreshed list before continuing.");
+      }
       const controller = new RecoveryController(
         scope,
         id,
@@ -69,7 +74,14 @@ export function RecoveryPage() {
         saved,
       );
       try {
-        if (hostedMode()) await controller.claimEditing(true);
+        if (hostedMode()) {
+          try {
+            await controller.claimEditing();
+          } catch (error) {
+            await records.refetch();
+            throw error;
+          }
+        }
         if (discard) await controller.discard();
         else {
           await controller.reconcile();
@@ -150,7 +162,7 @@ export function RecoveryPage() {
                             <button
                               disabled={pending || !scope.canWrite}
                               onClick={() => {
-                                void changeRecord(record.id);
+                                void changeRecord(record);
                               }}
                             >
                               Check submission
@@ -189,7 +201,7 @@ export function RecoveryPage() {
                                     `Discard this ${title.toLowerCase()} form? A pending submission will be checked and safely closed first. Existing official records will not be deleted.`,
                                   )
                                 )
-                                  void changeRecord(record.id, true);
+                                  void changeRecord(record, true);
                               }}
                             >
                               Discard

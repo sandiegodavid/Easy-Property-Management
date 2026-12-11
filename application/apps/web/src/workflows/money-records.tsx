@@ -3,6 +3,7 @@ import {
   DepositReceiptNsfAction,
   RefundDeliveryStatusControl,
   SettlementNoticeAndDisputePanel,
+  DepositCarryovers,
 } from "./deposit-fin013-panels";
 import { DeductionEvidenceStatus, deductionsBlockApproval } from "./deduction-evidence";
 import { useLocation } from "react-router-dom";
@@ -300,7 +301,10 @@ export function MoneyRecord({
       ) : kind === "category" ? (
         <ExpenseCategoryDetail item={item} />
       ) : kind === "deposit" ? (
-        <DepositDetailContext account={item} />
+        <>
+          <DepositDetailContext account={item} />
+          <DepositCarryovers accountId={id} revision={Number(item.depositAccountRevision)} />
+        </>
       ) : (
         <>
           {kind === "report" && <OwnerReportDetailContext report={item} />}

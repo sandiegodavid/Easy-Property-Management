@@ -133,12 +133,15 @@ def build_supervision_agent(
         inputs.network.gateway_uid,
         inputs.network.gateway_port,
     )
+    sources = runtime.registered_sources(inventory)
+    verifier = sources.verify_eligible if sources else None
     gateway = Gateway(
         inventory,
         CaddyAdmin(gateway_settings),
         gateway_settings,
         lambda: registry.contain_all(engine),
-        auth_endpoints=runtime.registered_sources(inventory),
+        auth_endpoints=sources,
+        eligible_proof_verifier=verifier,
     )
     data_root = Path(inputs.layout.data)
     fs_uuid = inputs.metadata.filesystem_identity.removeprefix("gcp-data:")
@@ -173,6 +176,7 @@ def build_supervision_agent(
         inventory,
         _SupervisionOnlyAdmission(),
         effects,
+        eligible_proof_verifier=verifier,
         clock=lambda: time_ns() // 1_000_000,
     )
 

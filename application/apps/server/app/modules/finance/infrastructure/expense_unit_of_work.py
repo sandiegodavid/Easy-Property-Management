@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.modules.audit.application.recorder import AuditRecorder
@@ -25,9 +25,7 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
 )
-from app.modules.maintenance.infrastructure.sqlalchemy_models import (
-    MaintenanceIssueExpenseLinkModel,
-)
+from app.modules.maintenance.infrastructure.summary_reader import active_issue_links_for_expense
 from app.modules.portfolio.application.ports import PortfolioContextReader
 from app.modules.vendors.application.ports import ProviderContextReader
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
@@ -192,10 +190,7 @@ class _Transaction:
                     match = or_(match, ExpenseModel.space_id.is_(None))
                 query = query.where(match)
         if filters.get("without_maintenance_link"):
-            active_link = select(MaintenanceIssueExpenseLinkModel.id).where(
-                MaintenanceIssueExpenseLinkModel.expense_id == ExpenseModel.id,
-                MaintenanceIssueExpenseLinkModel.archived_at.is_(None),
-            )
+            active_link = active_issue_links_for_expense(ExpenseModel.id)
             query = query.where(~active_link.exists())
         if filters.get("paid_from") is not None:
             query = query.where(ExpenseModel.paid_on >= filters["paid_from"])
@@ -263,7 +258,7 @@ class _Transaction:
 
     def duplicate_expenses(self, item):
         query = (
-            select(ExpenseModel.__table__, func.count().over().label("matching_count"))
+            select(ExpenseModel.__table__)
             .where(
                 ExpenseModel.property_id == item.property_id,
                 ExpenseModel.paid_on == item.paid_on,
@@ -272,7 +267,6 @@ class _Transaction:
                 ExpenseModel.voided_at.is_(None),
             )
             .order_by(ExpenseModel.created_at, ExpenseModel.id)
-            .limit(10)
         )
         if item.provider_party_id is not None:
             query = query.where(ExpenseModel.provider_party_id == item.provider_party_id)
@@ -282,13 +276,18 @@ class _Transaction:
                 func.trim(func.unicode_casefold(ExpenseModel.payee_name))
                 == normalized_label(item.payee_name),
             )
-        rows = self.connection.execute(query).mappings().all()
+        statement = query.add_columns(
+            func.group_concat(ExpenseModel.id, ",")
+            .over(order_by=(ExpenseModel.created_at, ExpenseModel.id), rows=(None, None))
+            .label("matching_ids")
+        ).limit(10)
+        rows = self.connection.execute(statement).mappings().all()
         return (
             [
-                Expense(**{key: value for key, value in row.items() if key != "matching_count"})
+                Expense(**{key: val for key, val in row.items() if key != "matching_ids"})
                 for row in rows
             ],
-            rows[0]["matching_count"] if rows else 0,
+            rows[0]["matching_ids"] if rows else "",
         )
 
     def expense_projection(self, expenses, *, include_archived_evidence=False):
@@ -327,12 +326,13 @@ class _Transaction:
         ).mappings():
             item = ExpenseRefund(**dict(row))
             refunds[item.expense_id].append(item)
-        correction_rows = self._connected_correction_rows(expenses)
+        correction_rows = self._correction_neighbors(expenses)
         portfolio_contexts = self.portfolio.contexts_for_property_spaces(
             self.connection, {(item.property_id, item.space_id) for item in expenses}
         )
         provider_profiles = self.providers.profile_contexts(self.connection, provider_ids)
         provider_parties = self.parties.party_map(self.connection, list(provider_profiles))
+        replacements = {item.id: item.replaces_expense_id for item in expenses}
         return {
             "categories": categories,
             "revisions": {
@@ -358,45 +358,63 @@ class _Transaction:
                 )(self.connection, "expense", expense_ids).items()
             },
             "correction_chains": {
-                expense_id: _correction_chain(correction_rows, expense_id, "replaces_expense_id")
+                expense_id: _correction_chain(
+                    [
+                        row
+                        for row in correction_rows
+                        if row.id in {expense_id, replacements[expense_id]}
+                        or row.replaces_expense_id == expense_id
+                    ],
+                    expense_id,
+                    "replaces_expense_id",
+                )
                 for expense_id in expense_ids
             },
         }
 
-    def _connected_correction_rows(self, expenses):
-        """Load only the ancestor/descendant components for this result page."""
-        rows_by_id = {item.id: item for item in expenses}
-        parent_frontier = {
-            item.replaces_expense_id for item in expenses if item.replaces_expense_id is not None
-        }
-        while parent_frontier:
-            next_frontier = set()
-            for ids in _chunks(parent_frontier):
-                for row in self.connection.execute(
-                    ExpenseModel.__table__.select().where(ExpenseModel.id.in_(ids))
-                ).mappings():
-                    item = Expense(**dict(row))
-                    if item.id in rows_by_id:
-                        continue
-                    rows_by_id[item.id] = item
-                    if item.replaces_expense_id is not None:
-                        next_frontier.add(item.replaces_expense_id)
-            parent_frontier = next_frontier - rows_by_id.keys()
+    def _correction_neighbors(self, expenses):
+        table = ExpenseModel.__table__
+        ids = [item.id for item in expenses]
+        predecessors = [item.replaces_expense_id for item in expenses if item.replaces_expense_id]
+        rows = self.connection.execute(
+            table.select()
+            .where(or_(table.c.id.in_(predecessors), table.c.replaces_expense_id.in_(ids)))
+            .order_by(table.c.paid_on, table.c.id)
+        ).mappings()
+        by_id = {item.id: item for item in expenses}
+        by_id.update((row["id"], Expense(**dict(row))) for row in rows)
+        return list(by_id.values())
 
-        child_frontier = set(rows_by_id)
-        while child_frontier:
-            next_frontier = set()
-            for ids in _chunks(child_frontier):
-                for row in self.connection.execute(
-                    ExpenseModel.__table__.select().where(ExpenseModel.replaces_expense_id.in_(ids))
-                ).mappings():
-                    item = Expense(**dict(row))
-                    if item.id in rows_by_id:
-                        continue
-                    rows_by_id[item.id] = item
-                    next_frontier.add(item.id)
-            child_frontier = next_frontier
-        return list(rows_by_id.values())
+    def expense_correction_page(self, expense_id, *, offset=0, limit=11):
+        # Each expense has at most one predecessor and one successor. Bound
+        # hydration after ordering by distance from the selected expense.
+        rows = self.connection.execute(
+            text("""
+                WITH RECURSIVE
+                ancestors(id, predecessor, depth, visited) AS (
+                    SELECT id, replaces_expense_id, 0, ',' || id || ',' FROM expenses WHERE id = :id
+                    UNION ALL
+                    SELECT e.id, e.replaces_expense_id, a.depth - 1, a.visited || e.id || ','
+                    FROM expenses e JOIN ancestors a ON e.id = a.predecessor
+                    WHERE instr(a.visited, ',' || e.id || ',') = 0
+                ),
+                successors(id, depth, visited) AS (
+                    SELECT id, 0, ',' || id || ',' FROM expenses WHERE id = :id
+                    UNION ALL
+                    SELECT e.id, s.depth + 1, s.visited || e.id || ','
+                    FROM expenses e JOIN successors s ON e.replaces_expense_id = s.id
+                    WHERE instr(s.visited, ',' || e.id || ',') = 0
+                ),
+                page AS (
+                    SELECT id, depth FROM ancestors
+                    UNION ALL SELECT id, depth FROM successors WHERE depth > 0
+                    ORDER BY depth LIMIT :limit OFFSET :offset
+                )
+                SELECT e.* FROM page JOIN expenses e ON e.id = page.id ORDER BY page.depth
+                """),
+            {"id": expense_id, "limit": limit, "offset": offset},
+        ).mappings()
+        return [Expense(**dict(row)) for row in rows]
 
     def replacement_expense_exists(self, record_id):
         return (
@@ -537,12 +555,6 @@ def _provider_view(party_id, profile, party) -> dict[str, object]:
         "displayName": party.display_name,
         "archived": profile["archived_at"] is not None,
     }
-
-
-def _chunks(values, size=500):
-    values = list(values)
-    for start in range(0, len(values), size):
-        yield values[start : start + size]
 
 
 def _correction_chain(rows, record_id, replacement_field):

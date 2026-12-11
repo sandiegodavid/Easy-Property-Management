@@ -1,0 +1,101 @@
+Wave 7 remediation | 2026-12-12
+Reviewed baseline 475e5f58. All 25 findings addressed in the working tree.
+References relative to application/ unless explicitly rooted at docs/.
+GCP = deploy/hosted-mvp/gcp, APP = apps/server/app, WEB = apps/web.
+
+Backup and host lifecycle
+
+W7-01 resolved. APP/modules/hosted_recovery/infrastructure/scheduler.py:236,
+APP/modules/workspace/infrastructure/hosted_recovery.py:1136 and
+APP/bootstrap/pilot0_backup.py:102-120 reject failed outcomes and require fresh
+verified protection for forced capture. scripts/epm-pilot0-add-operator.sh:474-540
+blocks invitation on declined capture or inconsistent protection evidence.
+W7-02 resolved. GCP/operator_backup_runner.py:75,416,454 validates target
+identity and makes contention, missing targets and failed explicit requests fatal.
+W7-03 resolved. GCP/operator_backup_runner.py:123,454 isolates store errors by
+workspace, continues peers and returns unsuccessful batch status.
+W7-04 resolved. GCP/operator_backup_runner.py:196-240,264-354 checks prior
+running state and rechecks authorization, holds and supervision before restart.
+W7-05 resolved. GCP/install_services.py:49-60 reserves and validates proxy UID 940.
+W7-06 resolved. GCP/install_services.py:252, GCP/launch_operator.py:208,
+GCP/operator_backup_runner.py:264-354 and scripts/epm-pilot0-rollout.sh:545-592
+mount a dedicated read-only notice directory so atomic updates remain visible.
+W7-07 resolved. GCP/operator_backup_runner.py:241-262,355-402 and
+GCP/launch_operator.py:225 register supervised systemd startup. Docker restart
+policy is no. See docs/hosting/operations/pilot0-release-rollout.md:140.
+W7-08 resolved. GCP/launch_operator.py:230-270 serializes registry updates,
+atomically publishes files and reconciles projections from persistent state.
+
+Rollout, admission and release cleanup
+
+W7-09 resolved. scripts/epm-pilot0-rollout.sh:540-555,705 and
+GCP/operator_backup_runner.py:403-414 check image availability and recovery
+before replacement in either direction. Admin requires clean, retained control
+proof verified within 15 minutes. Verification alone does not create a backup.
+W7-10 resolved. scripts/epm-pilot0-rollout.sh:1028-1029 requires compatibility
+confirmation. Removed retained workspace reset from live rollout.
+W7-11 resolved. scripts/epm-pilot0-transfer-email.sh:219-226,309,330,392
+requires targeted forced capture and Admin verification before restart.
+W7-12 resolved. scripts/epm-pilot0-transfer-email.sh:269-305,361-392 disables
+access first, revokes sessions and reconciles a fixed pending epoch on retry
+before resuming invitation and verified subject binding.
+W7-13 resolved. scripts/pilot0_release_cleanup.py:324-363 protects component
+pins including observed, desired and baseline images. Invalid catalogs stop cleanup.
+W7-14 resolved. scripts/epm-pilot0-rollout.sh:394-415,775 limits deletion to
+this run's staging directory after mount checks. Removed broad temporary file
+cleanup from release cleanup (scripts/pilot0_release_cleanup.py:696).
+W7-15 resolved. scripts/epm-pilot0-download-db.sh:214-290 uses private staging,
+failure cleanup and no-overwrite publication after verification.
+
+Demo, packaging and qualification
+
+W7-16 resolved. demo/seed.py:1331-1397 validates both paths, metadata, config
+and workspace identity before reuse. Older unbound demos require a new path.
+W7-17 resolved. pyproject.toml:9 and scripts/build_wheel.sh:49 require Python
+3.14. scripts/package_web.py:69-93 installs and exercises the packaged CLI.
+W7-18 resolved. scripts/package_web.py:28-68 excludes hosted builds and checks
+the resulting wheel inventory before publication.
+W7-19 resolved. GCP/qualify_h04_handoff.py:161 updates the closed identity
+boundary to implement the current refresh contract.
+W7-20 resolved. GCP/h05_sizing_actor.py:429-455 requires distinct verified
+capture points before restore. Corrected retained file path construction.
+
+Canary, recovery and documentation
+
+W7-21 resolved. WEB/tests-hosted/smoke-checks.ts:13-28 and
+WEB/tests-hosted/operator-smoke.spec.ts:165-244 require healthy or unchanged
+live protection, proof and two freshness checks under 24 hours. This canary
+limit is stricter than the 28-hour watchdog.
+W7-22 resolved. WEB/tests-hosted/smoke-checks.ts:30-36 and
+WEB/tests-hosted/operator-smoke.spec.ts:320-534,691 onward scope cleanup to
+run-owned records, surface failed requests and verify cleanup.
+W7-23 resolved. WEB/tests-hosted/operator-smoke.spec.ts:245,535,691 requires
+seeded controls and checks same-window Home and Finance totals before posting,
+after posting and after voiding, including history filters.
+W7-24 resolved. APP/modules/hosted_recovery/tests/test_h05_operator_restore_and_recovery_mode.py:472
+terminates a subprocess before switching, reopens storage and verifies data,
+maintenance fencing and safe retry without exception cleanup.
+W7-25 resolved. docs/ARCHITECTURE.md:22,46 identifies delivered Home composition
+and points to Operator registration and source reads.
+
+Focused validation
+
+169 pytest cases passed across runner, H04 handoff, H05 sizing, admission,
+rollout, cleanup, recovery, maintenance, two restore cases and demo ownership.
+Includes scripts/tests/test_operator_backup_runner.py:195-403 covering target
+failure, suspension, UID, stale proof, interrupted transfer, registry recovery,
+declined/failed backup and private download failure paths.
+2 Playwright component tests passed (WEB/component-tests/smoke-checks.spec.ts:3,23).
+5 Playwright smoke tests passed against local synthetic data on loopback.
+Ruff lint and format passed for 18 Python files. Shell syntax checks, git diff
+--check, npm lint, format:check and typecheck passed.
+
+Disposable Linux validation used the generated unit and a synthetic health
+container with Docker restart disabled. Verified two atomic notice replacements,
+daemon restart, stop hold, rejection of mismatched workspace and cold guest
+startup after Docker. Removed the VM clone and local smoke container.
+No production deployment, live canary or restart was performed. Actual fleet
+startup with production images and live backup proof remain deployment checks.
+
+Python 3.14.8 offline wheel builds with clean and prepopulated hosted asset
+trees produced identical 767-entry inventories. Both installed CLI checks passed.

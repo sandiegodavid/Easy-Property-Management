@@ -10,6 +10,11 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 from pathlib import Path
+from datetime import UTC, datetime
+from app.modules.tasks.application.mutations import TaskMutationService, TaskMutationCommand
+from app.modules.tasks.application.waiting import WaitingError
+from app.modules.tasks.infrastructure.unit_of_work import SQLiteTaskUnitOfWork
+from app.modules.tasks.application.service import TaskService
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -758,6 +763,144 @@ class CommunicationWorkflowTests(unittest.TestCase):
         )
         self.assertEqual([second["id"]], [item["id"] for item in filtered])
 
+    def test_inherited_tasks_page_without_gaps(self):
+        current = self.service.create(self.command(record=True), str(uuid4()), 0)
+        tasks = TaskService(
+            SQLiteTaskUnitOfWork(self.database, AuditRecorder(SQLiteAuditRepository(self.database)))
+        )
+        ids = {
+            tasks.create(
+                {
+                    "title": str(n),
+                    "relatedEntityType": "communication",
+                    "relatedEntityId": current["id"],
+                }
+            ).id
+            for n in range(51)
+        }
+        tip = self.service.correct(
+            current["id"], self.command(record=True, subject="Updated"), "Update", str(uuid4()), 1
+        )
+        first = self.service.get(tip["id"])
+        self.assertEqual(first["nextEarlierOffset"], 50)
+        second = self.service.get(tip["id"], first["nextEarlierOffset"])
+        self.assertIsNone(second["nextEarlierOffset"])
+        self.assertEqual(len(first["earlierFollowUpTasks"]), 50)
+        self.assertEqual(len(second["earlierFollowUpTasks"]), 1)
+        self.assertEqual(
+            {t["id"] for page in [first, second] for t in page["earlierFollowUpTasks"]}, ids
+        )
+
+    def test_inherited_work_is_bounded_and_preserves_attribution(self):
+        first = self.service.create(
+            self.command(record=True, follow_up=FollowUpInput("Call")), str(uuid4()), 0
+        )
+        original = first["followUpTasks"][0]["id"]
+        current = first
+        for n in range(8):
+            current = self.service.correct(
+                current["id"],
+                self.command(record=True, subject=f"New {n}"),
+                "Update",
+                str(uuid4()),
+                1,
+            )
+
+        def read():
+            statements = []
+            engine = self.service.unit_of_work.engine
+
+            def listener(*args):
+                statements.append(args[2])
+
+            event.listen(engine, "before_cursor_execute", listener)
+            try:
+                result = self.service.get(current["id"])
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+            self.assertLessEqual(len(statements), 7)
+            return result["earlierFollowUpTasks"]
+
+        self.assertEqual(read()[0]["originConversationId"], first["id"])
+
+        def filtered():
+            return self.service.list(status="recorded", linked_task_status="open")[0]
+
+        self.assertEqual(filtered()[0]["followUpCount"], 1)
+        tasks = SQLiteTaskUnitOfWork(
+            self.database, AuditRecorder(SQLiteAuditRepository(self.database))
+        )
+        service = TaskMutationService(tasks, now=lambda: datetime.now(UTC))
+        for change in (
+            {"related_entity_id": current["id"]},
+            {"related_entity_id": None, "related_entity_type": None, "related_label": None},
+        ):
+            with self.assertRaises(WaitingError):
+                service.mutate(
+                    TaskMutationCommand(
+                        original, "edit", 1, str(uuid4()), changes=tuple(change.items())
+                    )
+                )
+        service.mutate(
+            TaskMutationCommand(
+                original, "edit", 1, str(uuid4()), changes=(("title", "Call again"),)
+            )
+        )
+        service.mutate(TaskMutationCommand(original, "complete", 2, str(uuid4()), confirmed=True))
+        self.assertEqual(read(), [])
+        self.assertEqual(filtered(), [])
+        validate_latest_schema(self.database)
+
+    def test_retained_task_link_survives_deletion(self):
+        tasks = SQLiteTaskUnitOfWork(
+            self.database, AuditRecorder(SQLiteAuditRepository(self.database))
+        )
+        task = TaskService(tasks).create({"title": "Temporary"})
+        command = replace(self.command(record=True), links=(LinkInput("task", task.id),))
+        self.service.create(command, str(uuid4()), 0)
+        service = TaskMutationService(tasks, now=lambda: datetime.now(UTC))
+        service.mutate(TaskMutationCommand(task.id, "delete", 1, str(uuid4()), confirmed=True))
+        with self.assertRaises(KeyError):
+            self.service.create(command, str(uuid4()), 0)
+        validate_latest_schema(self.database)
+
+    def test_batched_children_at_limit(self):
+        ids = [str(uuid4()) for _ in range(50)]
+        engine = self.service.unit_of_work.engine
+        with immediate_transaction(engine) as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO parties (id,party_kind,display_name,created_at,updated_at) VALUES (:id,'individual','Caller',:now,:now)"
+                ),
+                [{"id": key, "now": "2026-01-01T00:00:00+00:00"} for key in ids],
+            )
+        command = replace(
+            self.command(record=True),
+            participants=tuple(ParticipantInput(key, "sender") for key in ids),
+            links=tuple(LinkInput("party", key) for key in ids),
+        )
+        for name in ("participants", "links"):
+            with self.assertRaises(CommunicationError):
+                replace(command, **{name: getattr(command, name) * 2})
+        reads = []
+
+        def listener(*args):
+            if args[2].startswith("SELECT") and "FROM parties" in args[2]:
+                reads.append(args[2])
+
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            created = self.service.create(command, str(uuid4()), 0)
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(len(created["links"]), 50)
+        with self.assertRaises(KeyError):
+            self.service.create(
+                replace(command, links=(LinkInput("party", str(uuid4())),)), str(uuid4()), 0
+            )
+        self.assertEqual(len(self.service.list()[0]), 1)
+
     def test_link_summaries_apply_per_entity_limit_in_one_set_based_query(self) -> None:
         first = self.service.create(
             self.command(record=True, subject="First", occurred_at="2026-01-01T12:00:00+00:00"),
@@ -1018,6 +1161,16 @@ class CommunicationWorkflowTests(unittest.TestCase):
         backups = BackupService(
             workspace, recorder, lambda database: AuditRecorder(SQLiteAuditRepository(database))
         )
+        tasks = SQLiteTaskUnitOfWork(workspace.paths.database, recorder)
+        historical = TaskService(tasks).create({"title": "Temporary"})
+        linked = service.create(
+            replace(self.command(record=True), links=(LinkInput("task", historical.id),)),
+            str(uuid4()),
+            0,
+        )
+        TaskMutationService(tasks, now=lambda: datetime.now(UTC)).mutate(
+            TaskMutationCommand(historical.id, "delete", 1, str(uuid4()), confirmed=True)
+        )
         archive = backups.create_backup("a long test backup passphrase")
         destination = root / "restored"
         backups.restore(archive.archive_path, "a long test backup passphrase", destination)
@@ -1033,6 +1186,7 @@ class CommunicationWorkflowTests(unittest.TestCase):
                 ),
             )
         )
+        self.assertEqual(restored.get(linked["id"])["links"][0]["entityId"], historical.id)
         view = restored.get(created["id"])
         self.assertEqual("superseded", view["status"])
         self.assertEqual(PARTY_ID, view["participants"][0]["partyId"])

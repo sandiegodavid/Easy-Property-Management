@@ -247,10 +247,14 @@ def build_router(
     search: OperatorSearchService | None = None,
     coverage: OperatorCoverageService | None = None,
     home: HomeCompositionService | None = None,
+    *,
+    recovery_dependencies=(),
+    coverage_dependencies=(),
 ):
     router = APIRouter(prefix="/api/operator", tags=["operator"])
+    recovery = APIRouter(dependencies=list(recovery_dependencies))
 
-    @router.get(
+    @recovery.get(
         "/recovery-forms",
         response_model=list[RecoveryFormDescriptor],
         operation_id="listOperatorRecoveryForms",
@@ -276,7 +280,9 @@ def build_router(
     if search is not None:
         register_search(router, search, invoke)
     if coverage is not None:
-        register_coverage(router, coverage, invoke)
+        coverage_router = APIRouter(dependencies=list(coverage_dependencies))
+        register_coverage(coverage_router, coverage, invoke)
+        router.include_router(coverage_router)
     if home is not None:
         register_home(router, home)
 
@@ -304,7 +310,8 @@ def build_router(
             )
         )
 
-    register_recovery(router, service)
+    register_recovery(recovery, service)
+    router.include_router(recovery)
     return router
 
 

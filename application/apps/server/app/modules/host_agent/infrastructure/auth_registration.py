@@ -3,11 +3,14 @@
 from dataclasses import dataclass
 from pathlib import Path
 import stat
+from time import time_ns
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from typing import Literal
 
 from pydantic import Field
 
-from app.modules.host_agent.application.auth_routes import AuthRouteManifest
+from app.modules.host_agent.application.auth_routes import AuthRouteManifest, WorkspaceRouteManifest
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.infrastructure.auth_projection import VerifiedAuthEndpoint
 from app.modules.host_agent.infrastructure.network_policy import bridge
@@ -21,7 +24,21 @@ from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import CanonicalId, Contract, Reference, Revision
 
 
+class WorkspacePin(Contract):
+    """Only the protected registration can opt an exact held endpoint into workspace routing."""
+
+    manifest: WorkspaceRouteManifest
+    operator_id: CanonicalId
+    workspace_id: CanonicalId
+    access_epoch: Revision
+    auth_operation_id: CanonicalId
+    key_id: Reference
+    public_key_hex: str = Field(pattern=r"^[0-9a-f]{64}$")
+    summary_path: str = Field(min_length=1, max_length=512)
+
+
 class SourceRegistration(Contract):
+    workspace: WorkspacePin | None = None
     manifest_ref: Reference
     manifest: AuthRouteManifest
     binding_id: CanonicalId
@@ -111,6 +128,73 @@ class RegisteredSources:
             registration.manifest, target.address4, registration.port, registration.tls_name
         )
 
+    def resolve_eligible(self, evidence):
+        row = self.inventory.auth_target(binding_id=evidence.binding_id)
+        if row["desired_state"] != "eligible":
+            raise HostAgentDenied()
+        return self._workspace_endpoint(row, evidence)
+
+    def _workspace_endpoint(self, row, evidence):
+        registration, target = self._running(row, evidence.access_epoch)
+        pin = registration.workspace
+        if (
+            pin is None
+            or row["operator_id"] != pin.operator_id
+            or row["workspace_id"] != pin.workspace_id
+            or row["auth_route_state"] != "ready"
+            or row["auth_access_epoch"] != pin.access_epoch
+            or evidence.access_epoch != pin.access_epoch
+            or row["auth_operation_id"] != pin.auth_operation_id
+            or evidence.source_identity_proof_ref != f"auth-op:{pin.auth_operation_id}"
+            or evidence.resource_generation != registration.resource_generation
+            or row["auth_manifest_sha256"] != semantic_hash(registration.manifest)
+            or evidence.workspace_manifest_sha256 != row["auth_manifest_sha256"]
+            or row["auth_manifest_ref"] != registration.manifest_ref
+            or registration.manifest_ref != f"manifest:{evidence.verified_recovery_point_id}"
+            or evidence.resource_readiness_proof_ref != registration.manifest_ref
+            or pin.manifest.recovery_proof_ref != registration.manifest_ref
+            or not _same_endpoint(registration.manifest, pin.manifest)
+        ):
+            raise HostAgentDenied()
+        _verify_workspace_protection(pin, time_ns() // 1_000_000)
+        # Keep the held manifest pinned in inventory. Only this verified projection
+        # can substitute the independently registered workspace policy.
+        return VerifiedAuthEndpoint(
+            pin.manifest, target.address4, registration.port, registration.tls_name
+        )
+
+    def verify_eligible(self, command):
+        """Check the same protected authority before reservation and before apply."""
+        from app.modules.host_agent.application.auth_routes import WorkspaceRouteObservation
+
+        row = self.inventory.auth_target(binding_id=command.effect.binding_id)
+        scope = command.effect.parent.scope
+        if (
+            row["desired_state"] not in {"held", "eligible"}
+            or row["operator_id"] != scope.operator_id
+            or row["workspace_id"] != scope.workspace_id
+            or row["resource_generation"] != command.effect.resource_generation
+            or row["access_epoch"] != command.access_epoch
+        ):
+            return False
+        try:
+            reference = command.payload.resource_readiness_proof_ref
+            evidence = WorkspaceRouteObservation(
+                binding_id=command.effect.binding_id,
+                resource_generation=command.effect.resource_generation,
+                access_epoch=command.access_epoch,
+                workspace_route_state="ready",
+                workspace_manifest_sha256=row["auth_manifest_sha256"],
+                source_identity_proof_ref=command.payload.source_identity_proof_ref,
+                resource_readiness_proof_ref=reference,
+                verified_recovery_point_id=reference.removeprefix("manifest:"),
+                observed_at=row["auth_verified_at"],
+            )
+            self._workspace_endpoint(row, evidence)
+        except HostAgentDenied, ValueError:
+            return False
+        return True
+
     def resolve_identity_source(self, deployment, scope, epoch):
         if deployment != self.inventory.identity.deployment_id:
             raise HostAgentDenied()
@@ -187,3 +271,41 @@ class RegisteredSources:
             raise HostAgentDenied()
         OperatorNetworks.verify_container(target, actual)
         return registration, target
+
+
+def _verify_workspace_protection(pin, now):
+    from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
+        MAX_SUMMARY_TOKEN_CHARS,
+        RecoverySummaryDenied,
+        verify_protection_summary,
+    )
+
+    def resolve(operator_id, workspace_id, key_id):
+        if (operator_id, workspace_id, key_id) != (pin.operator_id, pin.workspace_id, pin.key_id):
+            return None
+        return Ed25519PublicKey.from_public_bytes(bytes.fromhex(pin.public_key_hex))
+
+    try:
+        token = protected_bytes(Path(pin.summary_path), limit=MAX_SUMMARY_TOKEN_CHARS)
+        summary = verify_protection_summary(
+            token.decode("ascii"), resolve_public_key=resolve, now=now
+        )
+    except (RecoverySummaryDenied, UnicodeError, OSError) as error:
+        raise HostAgentDenied() from error
+    if (
+        summary.source_epoch != pin.access_epoch
+        or summary.protection_state not in {"healthy", "unchanged"}
+        or summary.latest_point_ref != pin.manifest.recovery_proof_ref
+        or summary.verified_at is None
+        or summary.dirty_since is not None
+        or summary.active_operation_ref is not None
+    ):
+        raise HostAgentDenied()
+
+
+def _same_endpoint(held, workspace):
+    return (
+        held.private_endpoint_id == workspace.private_endpoint_id
+        and held.component_id == workspace.component_id
+        and held.artifact_sha256 == workspace.artifact_sha256
+    )

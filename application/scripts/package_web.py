@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import shutil
+import sys
+from zipfile import ZipFile
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -32,7 +34,9 @@ def package() -> None:
         shutil.copytree(
             APPLICATION / "apps/server/app",
             package_root,
-            ignore=shutil.ignore_patterns("__pycache__", "tests", "web_build"),
+            ignore=shutil.ignore_patterns(
+                "__pycache__", "tests", "web_build", "admin_build", "central_build"
+            ),
         )
         for file in files:
             destination = (
@@ -48,7 +52,7 @@ def package() -> None:
                 "--wheel",
                 "--offline",
                 "--out-dir",
-                str(APPLICATION / "dist"),
+                str(source / "wheels"),
             ],
             check=False,
             capture_output=True,
@@ -56,7 +60,37 @@ def package() -> None:
         )
         if result.returncode:
             raise SystemExit(result.stdout + result.stderr)
-        print("Packaged public Vite assets into application/dist.")
+        (wheel,) = (source / "wheels").glob("*.whl")
+        with ZipFile(wheel) as archive:
+            if any(
+                item.startswith(("app/admin_build/", "app/central_build/"))
+                for item in archive.namelist()
+            ):
+                raise RuntimeError("Hosted assets in local wheel")
+        installed = source / "installed"
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--offline",
+                "--no-deps",
+                "--target",
+                str(installed),
+                str(wheel),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [sys.executable, "-m", "app", "--help"],
+            cwd=installed,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        destination = APPLICATION / "dist"
+        destination.mkdir(exist_ok=True)
+        shutil.copyfile(wheel, destination / wheel.name)
+        print("Verified the packaged CLI and public Vite assets in application/dist.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -18,25 +18,8 @@ export function RentReceiptVoidImpact({
   receipt?: Record<string, unknown>;
   bankReturn?: boolean;
 }) {
-  const { scope } = useWorkspace();
   const amounts = Array.isArray(receipt?.allocations) ? receipt.allocations.map(record) : [];
-  const current = useQueries({
-    queries: amounts.map((allocation) => {
-      const id = scalar(allocation.expectationId);
-      return {
-        queryKey: scope.key("receipt-void-impact", id),
-        enabled: Boolean(id),
-        retry: false,
-        queryFn: async ({ signal }: { signal: AbortSignal }) =>
-          readResult(
-            await api.GET("/api/rent-expectations/{expectation_id}", {
-              signal,
-              params: { path: { expectation_id: id } },
-            }),
-          ),
-      };
-    }),
-  });
+  const balances = record(receipt?.outstandingAfterReversal);
   if (!receipt) return null;
   const heading = bankReturn ? "Effect of the bank return" : "Effect of voiding this payment";
   const remainingCredit = Number(receipt.unappliedAmountMinor ?? 0);
@@ -58,8 +41,8 @@ export function RentReceiptVoidImpact({
       )}
       {amounts.length > 0 && (
         <ul className="rent-payment-rows">
-          {amounts.map((allocation, index) => {
-            const period = current[index];
+          {amounts.map((allocation) => {
+            const balance = balances[scalar(allocation.expectationId)];
             return (
               <li key={scalar(allocation.id)} className="record-title-line">
                 <strong>
@@ -70,11 +53,9 @@ export function RentReceiptVoidImpact({
                 </strong>
                 <span>{formatUsd(cents(scalar(allocation.amountMinor)))} removed</span>
                 <span>
-                  {period.data
-                    ? `Still due afterward ${formatUsd(cents(period.data.outstandingAmountMinor + Number(allocation.amountMinor)))}`
-                    : period.isError
-                      ? "Resulting balance unavailable"
-                      : "Checking resulting balance…"}
+                  {typeof balance === "number"
+                    ? `Still due afterward ${formatUsd(cents(balance))}`
+                    : "Resulting balance unavailable"}
                 </span>
               </li>
             );

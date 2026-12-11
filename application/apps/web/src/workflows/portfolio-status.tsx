@@ -35,7 +35,7 @@ export function statusLabel(value: string) {
   );
 }
 
-export function PortfolioStatusSummary() {
+export function usePortfolioStatusSummary() {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
   const location = useLocation();
@@ -52,6 +52,40 @@ export function PortfolioStatusSummary() {
         }),
       ),
   });
+  return { result, propertyId, returnTo: location.pathname + location.search };
+}
+
+type PortfolioSummary = ReturnType<typeof usePortfolioStatusSummary>;
+
+export function PortfolioOpening({ result, propertyId, returnTo }: PortfolioSummary) {
+  if (!result.data || result.error) return null;
+  const date = result.data.nearestAvailableOn;
+  return (
+    <div className="property-directory-opening ui-muted">
+      {date ? (
+        <>
+          <span>
+            Next opening:{" "}
+            <strong>
+              <time dateTime={date}>{formatDate(date)}</time>
+            </strong>
+          </span>
+          <SourceWorkflowLink
+            state={{ returnTo }}
+            to={`/home/inventory?occupancy=opening${propertyId ? `&propertyId=${encodeURIComponent(propertyId)}` : ""}`}
+          >
+            View all openings
+          </SourceWorkflowLink>
+        </>
+      ) : (
+        <span>No upcoming leasing openings</span>
+      )}
+    </div>
+  );
+}
+
+export function PortfolioStatusSummary({ result, propertyId }: PortfolioSummary) {
+  const [params] = useSearchParams();
   return (
     <section aria-label="Portfolio occupancy and availability">
       {result.isPending && <p role="status">Loading inventory status…</p>}
@@ -64,12 +98,6 @@ export function PortfolioStatusSummary() {
             Counts are before other directory filters. As of{" "}
             <time dateTime={result.data.asOf}>{formatHomeTime(result.data.asOf)}</time>.
           </p>
-          <SourceWorkflowLink
-            state={{ returnTo: location.pathname + location.search }}
-            to={`/home/inventory?occupancy=opening${propertyId ? `&propertyId=${encodeURIComponent(propertyId)}` : ""}`}
-          >
-            View upcoming leasing openings
-          </SourceWorkflowLink>
           <nav className="property-status-tabs" aria-label="Property status filters">
             {[
               { label: "Occupied", count: result.data.occupiedCount, query: "occupancy=occupied" },
@@ -123,9 +151,6 @@ export function PortfolioStatusSummary() {
               );
             })}
           </nav>
-          {result.data.nearestAvailableOn && (
-            <p>Next available date: {formatDate(result.data.nearestAvailableOn)}</p>
-          )}
         </>
       )}
     </section>

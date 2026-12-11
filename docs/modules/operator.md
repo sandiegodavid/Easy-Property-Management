@@ -62,6 +62,25 @@ Search groups retain independent continuations and full counts. Restarting a sta
 
 [Home metric/inventory drill-downs](../archive/validation/DASH-001_CONTRACT_EXAMPLES_COMPLETED_2026-10-14.md#slice-16-money-inventory-and-review-drill-downs) retain the counted source scope: money opens Finance contributions with period, archive policy and captured revision; `/home/inventory` pages the active vacant and unknown Spaces through Portfolio's caller-transaction reader. The scheduled view returns the next valid future vacancy per active rental without expanding today's vacancy count. Each row includes effective leasing status at the same capture and links to the exact rental. The `opening` view independently lists active rentals with future effective leasing openings, ordered by property-local opening date and rental ID. Its continuation retains the captured source and selected property. Inventory tokens freeze the preview instant and reject changed sources/runtime. Information review resolution uses current owning context; agenda times show source-local time and zone alongside UTC. No new Home write or durable data is introduced.
 
+### Home work-queue coverage and remaining candidates
+
+The `Needs action`, `Waiting`, and `Upcoming` queues (`SOURCE_REGISTRY` in `home_registry.py`) currently project **9 source kinds**: `task`, `rent`, `late_fee`, `deposit`, `issue`, `report` (owner statements pending verification), `concern`, `lease`, and `inspection` (pre-move-in, post-move-out, and comparison work).
+
+Remaining data that can be added to the queues falls into two groups:
+
+1. **Existing domain data not yet projected to the queues**
+   - **Owner disbursements & payouts (`owner_accounting`):** Verified owner statements awaiting payout/disbursement recording, plus planned `OWNER-005` management-fee collection.
+   - **Vendor quotes & payable expenses (`vendors`, `finance`):** Pending vendor quotes awaiting operator approval and unpaid vendor bills/expenses with due dates.
+   - **Unresolved form/operation recovery (`operator`):** `outcome_unknown` recovery records awaiting reconciliation (currently only in the recovery directory).
+   - **Intake & AI review (`intake`, `ai_governance`):** Unprocessed intake sources, uncertain entity matches, and AI drafts awaiting review (scoped under `DASH-003` / `INGEST-002` / `AI-DRAFT-001`).
+
+2. **Planned / deferred backlog sources**
+   - **Legal & HOA (`LEGAL-001`, `HOA-001`):** Legal notices, court/filing deadlines, and HOA violations or dues.
+   - **Rent notices & notifications (`NOTIFY-001`, `RENT_NOTICES_DESIGN.md`):** Notices awaiting operator approval or failed notice deliveries.
+   - **Tenant online payments (`PAY-001`):** Failed, returned, or disputed online rent/fee payments.
+   - **Showings & leads (`LEAD-002`):** Scheduled property showings and prospective-tenant follow-ups.
+   - **Connected assistant health (`ASST-001`, `ASST-INTAKE-001`, `DASH-003`):** Silent scheduled assistants or failed external pollers when enabled.
+
 ## Implementation map
 
 - [Domain values and invariants](../../application/apps/server/app/modules/operator/domain).
@@ -111,6 +130,6 @@ Use the [shared validation matrix](../platform/persistence.md#validation-matrix)
 
 `POST /api/operator/recovery/{id}/return` checks the owning immutable receipt on the writer transaction. It refuses completed requests and external-effect workflows. Otherwise it records a portable, immutable `command_attempt_fences` entry and an audited `recovery_returned` transition, clears the old attempt from the active form, and preserves its business input. Retrying that transition uses the same operation key. The old request/key remains blocked in its owning receipt-table namespace, including changed-payload retries and delayed requests.
 
-Runtime-owned `epm_closed_*` SQLite triggers enforce this check inside receipt INSERT statements, so earlier business writes roll back atomically without additional SELECT round trips. Owning modules continue validating their own immutability triggers; product validation independently checks the exact runtime guard inventory and closure history in both directions. Closure records, guards and correlated history are included in schema validation and encrypted backup/restore. Future persisted changes follow the [brownfield migration policy](../PROJECT_LIFECYCLE.md).
+Runtime-owned `epm_closed_*` SQLite triggers enforce this check inside receipt INSERT statements, so earlier business writes roll back atomically without additional SELECT round trips. Owning modules continue validating their own immutability triggers; product validation independently checks the exact runtime guard inventory and closure history in both directions. Closure records, guards and correlated history are included in schema validation and encrypted backup/restore. Schema changes follow the current greenfield scope in the [project lifecycle guide](../PROJECT_LIFECYCLE.md).
 
 Preparation invokes registered source preflight checks before persisting an uncertain attempt. Property create/address changes resolve the address time zone at this gate, accepting an explicit validated IANA override. Final domain validation remains authoritative. The shared browser controller returns definitive transactional rejections to editing through the durable closure operation, while network/server failures retain the original immutable attempt for checking or same-key replay.

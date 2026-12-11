@@ -181,8 +181,28 @@ test("standalone and combined payments allocate one receipt across two fees", as
     (response) =>
       response.url().endsWith(`/api/leases/${f.lease.id}/late-fee-receipts`) && response.ok(),
   );
-  await form.getByRole("button", { name: "Save late-fee payment" }).click();
+  let prepared = 0,
+    financial = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/attempt")) prepared++;
+    if (r.method() === "POST" && r.url().endsWith("/late-fee-receipts")) financial++;
+  });
+  await page.route(
+    "**/api/operator/recovery?*",
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await form.evaluate((node) => {
+    const form = node as HTMLFormElement;
+    form.requestSubmit();
+    form.requestSubmit();
+  });
   const receipt = (await (await saved).json()) as Schemas["LateFeeReceiptMutationResponse"];
+  expect(prepared).toBe(1);
+  expect(financial).toBe(1);
   expect(receipt.receivedOn).toBe(f.today);
   expect(receipt.amountMinor).toBe(2250);
   expect(receipt.allocations.map((line) => line.amountMinor)).toEqual([1000, 1250]);

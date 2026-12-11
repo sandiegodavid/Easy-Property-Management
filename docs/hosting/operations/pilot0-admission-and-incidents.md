@@ -383,6 +383,29 @@ bash application/scripts/epm-pilot0-download-db.sh
 - Inspect or run local reproduction against the downloaded `.sqlite` file (do **not** copy customer data into the repository).
 - Delete the local `.sqlite` file once the issue is resolved and record the troubleshooting session in the Pilot 0 worksheet / `admin_audit`.
 
+**Written consent template (send and retain reply in ticket before running):**
+
+```text
+Subject: Request for Temporary Support Access to Troubleshoot Your Workspace (<workspace_slug>)
+
+Hi <Operator Name>,
+
+To investigate and reproduce the issue you reported (<brief description of issue / ticket #>), we need your written permission to temporarily inspect a read-only copy of your workspace database (<workspace_slug>).
+
+Under our Pilot 0 support policy:
+- Purpose & Scope: Used solely to reproduce and diagnose <brief description of issue>.
+- Actor: <Your Name / Support Email> (DC Technology).
+- Duration / Expiry: Temporary troubleshooting window ending no later than <YYYY-MM-DD> (or upon issue resolution, whichever comes first).
+- Handling & Deletion: The temporary copy will be stored only on the support engineer's local workstation during troubleshooting and permanently deleted once investigation is complete. No backup encryption keys are exported.
+
+Please reply to this email confirming:
+"I authorize DC Technology support (<Your Name>) to capture and inspect a temporary read-only copy of my <workspace_slug> workspace database to troubleshoot <brief description of issue> until <YYYY-MM-DD>."
+
+Thank you,
+<Your Name>
+DC Technology (dctech92130@gmail.com)
+```
+
 **Template for customer written consent:**
 
 ```

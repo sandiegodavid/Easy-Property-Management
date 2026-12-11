@@ -45,7 +45,7 @@ Current behavior is documented in the [module and UI guides](docs/README.md#curr
 
 ## Prepare a development checkout
 
-Prerequisites: Python 3.12 or newer, Node.js 22.13 or newer with npm, and `uv` on PATH for wheel packaging. From the repository root:
+Prerequisites: Python 3.14 or newer, Node.js 22.13 or newer with npm, and `uv` on PATH for wheel packaging. From the repository root:
 
 ```bash
 cd application

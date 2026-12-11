@@ -9,6 +9,8 @@ def validate_consumer_result(connection, receipt, response, events):
     scope = receipt["scope_kind"]
     if scope == "expense":
         _expense(receipt, response, events)
+    elif receipt["action"] == "advance_carryover_predecessor":
+        _carryover_predecessor(connection, receipt, response, events)
     elif scope == "deposit_account":
         _deposit(receipt, response, events)
     elif receipt["action"] in {"create_late_fee_policy", "void_late_fee_policy"}:
@@ -27,8 +29,101 @@ def validate_consumer_result(connection, receipt, response, events):
         _late_fee_receipt(receipt, response, events)
     elif receipt["action"] == "apply_provider_payment_outcome":
         _provider_payment_outcome(receipt, response, events)
+    elif receipt["action"] == "deposit_settlement_ledger_change":
+        _deposit_ledger_change(connection, receipt, response, events)
     else:
         _prepaid(connection, receipt, response, events)
+
+
+def _carryover_predecessor(connection, receipt, response, events):
+    payload = loads(receipt["request_json"])["payload"]
+    operation = (
+        connection.execute(
+            text("SELECT * FROM finance_command_operations WHERE id = :id"),
+            {"id": payload["destinationOperationId"]},
+        )
+        .mappings()
+        .first()
+    )
+    if operation is None:
+        raise ValueError("Carryover predecessor change has no destination operation.")
+    result = loads(operation["response_json"])
+    if (
+        events
+        or not receipt["effective"]
+        or operation["action"] not in {"carry_over_deposit", "void_deposit_transfer"}
+        or operation["scope_id"] != payload["destinationAccountId"]
+        or operation["created_at"] != receipt["created_at"]
+        or result["fromAccountId"] != receipt["scope_id"]
+        or result["fromAccountRevision"] != receipt["result_revision"]
+        or result["id"] != payload["transferId"]
+        or response["transferId"] != result["id"]
+        or receipt["target_id"] != result["id"]
+    ):
+        raise ValueError("Carryover predecessor change differs from its destination result.")
+
+
+def _deposit_ledger_change(connection, receipt, response, events):
+    payload = loads(receipt["request_json"])["payload"]
+    phase = payload["phase"]
+    action = {"approval": "approve_settlement", "reversal": "void_settlement"}[phase]
+    entry_ids = payload["ledgerEntryIds"]
+    settlement_id = receipt["target_id"]
+    if (
+        events
+        or not receipt["effective"]
+        or not entry_ids
+        or len(set(entry_ids)) != len(entry_ids)
+        or response["settlementId"] != settlement_id
+        or response["phase"] != phase
+        or response["ledgerEntryIds"] != entry_ids
+    ):
+        raise ValueError("Deposit settlement ledger result is invalid.")
+    ledger_source = connection.execute(
+        text(
+            "SELECT 1 FROM finance_command_operations command "
+            "JOIN security_deposit_settlements settlement ON settlement.id = command.target_id "
+            "JOIN security_deposit_accounts account ON account.id = settlement.account_id "
+            "WHERE command.id = :operation AND command.correlation_id = :correlation "
+            "AND command.scope_kind = 'deposit_account' AND command.scope_id = account.id "
+            "AND command.action = :action AND command.target_id = :settlement "
+            "AND account.lease_id = :lease AND command.effective = 1 "
+            "AND command.created_at = :created"
+        ),
+        {
+            "operation": payload["depositOperationId"],
+            "correlation": payload["depositCorrelationId"],
+            "action": action,
+            "settlement": settlement_id,
+            "lease": receipt["scope_id"],
+            "created": receipt["created_at"],
+        },
+    ).first()
+    if ledger_source is None:
+        raise ValueError("Deposit settlement ledger result has no matching deposit command.")
+
+    source_events = connection.execute(
+        text(
+            "SELECT after_snapshot FROM audit_events "
+            "WHERE correlation_id = :correlation AND entity_type = 'security_deposit_deduction_source' "
+            "AND action = :action"
+        ),
+        {
+            "correlation": payload["depositCorrelationId"],
+            "action": "snapshotted" if phase == "approval" else "reversed",
+        },
+    ).scalars()
+    recorded_ids = {
+        snapshot[field]
+        for value in source_events
+        if (snapshot := loads(value))["applicationStatus"] in {"applied", "reversed"}
+        for field in ("appliedRentAdjustmentId", "appliedLateFeeReceiptId")
+        if snapshot[field] is not None
+    }
+    if set(entry_ids) != recorded_ids:
+        raise ValueError(
+            "Deposit settlement ledger entries differ from the audited source changes."
+        )
 
 
 def _auto_assess_late_fees(receipt, response, events):
@@ -120,7 +215,7 @@ def _deposit(receipt, response, events):
         else "refund"
         if action in {"record_refund", "void_refund", "update_refund_delivery"}
         else "transfer"
-        if action == "carry_over_deposit"
+        if action in {"carry_over_deposit", "void_deposit_transfer"}
         else "deduction_source"
         if action in {"add_deduction_source", "delete_deduction_source"}
         else "deduction"
