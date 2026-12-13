@@ -4,22 +4,22 @@ Not registered with FastAPI or startup. The restricted control client is a separ
 OS principal from public Admin. H04 supplies live admitted-intent verification.
 """
 
-from contextlib import contextmanager
 import ctypes
 import json
 import os
-from pathlib import Path
 import socket
 import stat
 import struct
 import sys
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Literal
 
 from app.modules.host_agent.application.dispatch import (
+    EffectReceipt,
     HostAgentDenied,
     HostAgentUnavailable,
     HostEffect,
-    EffectReceipt,
 )
 from app.platform.hosted_contracts.operations import SemanticConflict
 from app.platform.hosted_contracts.semantic import semantic_hash
@@ -58,23 +58,7 @@ def invoke(path: Path, call: Call, *, expected_agent_uid: int):
             response = json.loads(
                 _read(connection, length, unavailable=True), object_pairs_hook=_unique_object
             )
-        if not isinstance(response, dict) or set(response) != {"result"}:
-            if response == {"error": {"code": "host_agent_denied"}}:
-                raise HostAgentDenied()
-            if response == {"error": {"code": "hosted_operation_conflict"}}:
-                raise SemanticConflict()
-            raise HostAgentUnavailable()
-        result = EffectReceipt.model_validate(response["result"])
-        command = call.command
-        if (
-            result.operation_id != command.effect.child_id()
-            or result.parent_operation_id != command.effect.parent.operation_id
-            or result.binding_id != command.effect.binding_id
-            or result.request_hash != semantic_hash(command)
-            or result.idempotency_key != command.effect.child_key()
-        ):
-            raise HostAgentUnavailable()
-        return result
+        return _validate_effect_response(call, response)
     except SemanticConflict:
         raise
     except (OSError, ValueError, RecursionError) as error:
@@ -185,3 +169,23 @@ def private_listener(path: Path, *, client_gid: int):
             info = path.lstat()
             if (info.st_dev, info.st_ino) == identity:
                 path.unlink()
+
+
+def _validate_effect_response(call, response):
+    if not isinstance(response, dict) or set(response) != {"result"}:
+        if response == {"error": {"code": "host_agent_denied"}}:
+            raise HostAgentDenied()
+        if response == {"error": {"code": "hosted_operation_conflict"}}:
+            raise SemanticConflict()
+        raise HostAgentUnavailable()
+    result = EffectReceipt.model_validate(response["result"])
+    command = call.command
+    if (
+        result.operation_id != command.effect.child_id()
+        or result.parent_operation_id != command.effect.parent.operation_id
+        or result.binding_id != command.effect.binding_id
+        or result.request_hash != semantic_hash(command)
+        or result.idempotency_key != command.effect.child_key()
+    ):
+        raise HostAgentUnavailable()
+    return result

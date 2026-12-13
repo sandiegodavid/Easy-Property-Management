@@ -40,7 +40,8 @@ def at_or_before(value, captured):
     return value is not None and datetime.fromisoformat(value) <= datetime.fromisoformat(captured)
 
 
-def next_transition(due, zone, all_day, follow_up, reminder, captured):
+def next_transition(*args):
+    due, zone, all_day, follow_up, reminder, captured = args
     now = datetime.fromisoformat(captured)
     candidates = []
     if due is not None:

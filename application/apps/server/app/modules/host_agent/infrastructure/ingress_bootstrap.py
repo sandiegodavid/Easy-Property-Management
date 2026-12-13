@@ -1,15 +1,26 @@
 """Refresh host service inputs from owning inventory; never resume Caddy autosave."""
 
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import stat
+from collections.abc import Callable
+from contextlib import contextmanager
+from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TypedDict, Unpack
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.infrastructure.gateway import closed_config
 from app.modules.host_agent.infrastructure.host_services import tunnel_config
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredIngressActions(TypedDict):
+    contain_all: Callable
+
+
+class IngressActions(_RequiredIngressActions, total=False):
+    project_ingress: Callable | None
 
 
 class ProjectionPublisher:
@@ -74,10 +85,9 @@ class IngressBootstrap:
         tunnel_settings,
         gateway_files,
         tunnel_files,
-        *,
-        contain_all,
-        project_ingress=None,
+        **options: Unpack[IngressActions],
     ):
+        validate_keywords(IngressActions, options)
         self.inventory, self.gateway_settings, self.tunnel_settings = (
             inventory,
             gateway_settings,
@@ -86,10 +96,10 @@ class IngressBootstrap:
         self.gateway_files, self.tunnel_files, self.contain_all = (
             gateway_files,
             tunnel_files,
-            contain_all,
+            options["contain_all"],
         )
 
-        self.project_ingress = project_ingress or (
+        self.project_ingress = options.get("project_ingress") or (
             lambda snapshot: (
                 closed_config(snapshot, self.gateway_settings),
                 tunnel_config(snapshot, self.tunnel_settings),

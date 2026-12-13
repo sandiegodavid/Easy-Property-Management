@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from app.modules.intake.application.command_identity import (
     admission_request as _admission_request,
+)
+from app.modules.intake.application.command_identity import (
     correction_request,
 )
-
 from app.modules.intake.application.ports import (
     IntakeAttentionOperations,
     IntakeEvidenceDetailRequest,
@@ -19,6 +21,7 @@ from app.modules.intake.application.ports import (
     IntakeUnitOfWork,
 )
 from app.modules.intake.domain.models import (
+    IDENTITY_STATES,
     AttentionTransition,
     EvidenceEnvelope,
     IntakeAdmissionContext,
@@ -27,7 +30,6 @@ from app.modules.intake.domain.models import (
     IntakeNotFoundError,
     IntakePayloadTooLargeError,
     IntakeRevisionConflictError,
-    IDENTITY_STATES,
     bounded,
     canonical_json,
     failure_code,
@@ -36,6 +38,7 @@ from app.modules.intake.domain.models import (
     utc_now,
     uuid,
 )
+from app.platform.keyword_inputs import validate_keywords
 
 MAX_ATTACHMENT_COUNT = 20
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
@@ -84,6 +87,14 @@ class IntakeAdmissionCommand:
             raise IntakeError("Admission does not accept a predecessor revision.")
 
 
+@dataclass(frozen=True)
+class _Admission:
+    command: IntakeAdmissionCommand
+    context: IntakeAdmissionContext
+    correlation_id: str
+    created_at: str
+
+
 class IntakeService:
     def __init__(
         self,
@@ -96,45 +107,125 @@ class IntakeService:
         self.files = files
         self.attention_operations = attention_operations
 
+    def _superseded_source(self, tx, command, context):
+        previous = None
+        if command.supersedes_source_id is not None:
+            previous = tx.source(command.supersedes_source_id)
+            if (
+                previous is None
+                or previous["technical_status"] != "ready"
+                or previous["superseded_by_source_id"] is not None
+            ):
+                raise IntakeConflictError(
+                    "The source cannot be superseded.", "intake_lifecycle_conflict"
+                )
+            self._validate_superseding_identity(command, context, previous)
+            _check_revision(
+                previous,
+                command.expected_source_revision,
+                command.expected_evidence_revision_id,
+            )
+        return previous
+
+    def _record_admission(self, tx, source, request, request_fingerprint, admission: _Admission):
+        command, context = admission.command, admission.context
+        operation_id = str(uuid4())
+        result = {**self._view(tx, source["id"]), "operationId": operation_id}
+        tx.insert_operation(
+            {
+                "id": operation_id,
+                "operation_type": "supersede" if command.supersedes_source_id else "admit",
+                "idempotency_key": command.idempotency_key,
+                "request_fingerprint": request_fingerprint,
+                "request_payload_json": canonical_json(request),
+                "source_id": source["id"],
+                "result_revision_id": source["current_revision_id"],
+                "result_json": canonical_json(result),
+                "outcome": "succeeded",
+                "error_code": None,
+                "correlation_id": admission.correlation_id,
+                "actor_kind": context.submitter_kind,
+                "actor_reference": context.submitter_reference,
+                "created_at": admission.created_at,
+            }
+        )
+        return result
+
+    def _audit_replay(self, tx, matched, context, correlation_id):
+        audit_kind, audit_reference = _audit_actor(context)
+        tx.record(
+            entity_type="intake_source",
+            entity_id=matched["id"],
+            action="admission_replayed",
+            before=None,
+            after={"sourceId": matched["id"], "revision": matched["current_revision_id"]},
+            reason="intake_admission_replayed",
+            correlation_id=correlation_id,
+            actor_kind=audit_kind,
+            actor_reference=audit_reference,
+        )
+
     def admit(self, command: IntakeAdmissionCommand) -> dict[str, object]:
         return self._admit(command, IntakeAdmissionContext.local_operator())
+
+    def _audit_admission(self, tx, context, source, revision, correlation_id):
+        source_id = source["id"]
+        revision_id = revision["id"]
+        audit_kind, audit_reference = _audit_actor(context)
+        tx.record(
+            entity_type="intake_source",
+            entity_id=source_id,
+            action="admitted",
+            before=None,
+            after=self._safe_source(source),
+            reason="intake_admitted",
+            correlation_id=correlation_id,
+            actor_kind=audit_kind,
+            actor_reference=audit_reference,
+        )
+        if source["supersedes_source_id"] is not None:
+            tx.record(
+                entity_type="intake_source",
+                entity_id=source["supersedes_source_id"],
+                action="superseded",
+                before={"technicalStatus": "ready"},
+                after={"supersededBySourceId": source_id, "technicalStatus": "superseded"},
+                reason="intake_source_superseded",
+                correlation_id=correlation_id,
+                actor_kind=audit_kind,
+                actor_reference=audit_reference,
+            )
+        tx.record(
+            entity_type="intake_evidence_revision",
+            entity_id=revision_id,
+            action="created",
+            before=None,
+            after={
+                "sourceId": source_id,
+                "revisionNumber": 1,
+                "contentFingerprint": revision["content_fingerprint"],
+            },
+            reason="intake_revision_admitted",
+            correlation_id=correlation_id,
+            actor_kind=audit_kind,
+            actor_reference=audit_reference,
+        )
 
     def _admit(
         self, command: IntakeAdmissionCommand, context: IntakeAdmissionContext
     ) -> dict[str, object]:
-        # This is only a bounded preflight.  The immutable manifest below is
-        # built from FILE-001's verified StoredFile values, never this read.
-        attachment_sizes = tuple(item.source.stat().st_size for item in command.attachments)
-        if any(size > MAX_ATTACHMENT_BYTES for size in attachment_sizes):
-            raise IntakePayloadTooLargeError("An attachment exceeds the 50 MiB limit.")
-        if sum(attachment_sizes) > MAX_ATTACHMENT_AGGREGATE_BYTES:
-            raise IntakePayloadTooLargeError("Attachment aggregate exceeds the 100 MiB limit.")
-        preflight_hashes = tuple(_digest(item.source) for item in command.attachments)
-        if len(set(preflight_hashes)) != len(preflight_hashes):
-            raise IntakeError("Duplicate attachment content is not allowed.")
-        provisional = command.envelope.canonical(
-            tuple(
-                {"role": item.role, "contentSha256": digest}
-                for item, digest in zip(command.attachments, preflight_hashes)
-            )
+        preflight_hashes, provisional, provisional_request, request_fingerprint = (
+            _preflight_admission(command, context)
         )
-        provisional_request = _admission_request(command, context, provisional)
-        request_fingerprint = fingerprint(provisional_request)
         source_id = str(uuid4())
         revision_id = str(uuid4())
         correlation_id = str(uuid4())
         now = utc_now()
 
+        admission = _Admission(command, context, correlation_id, now)
+
         def replay(tx):
-            prior = tx.operation(command.idempotency_key)
-            if prior is None:
-                return None
-            if prior["request_fingerprint"] != request_fingerprint:
-                raise IntakeConflictError(
-                    "Idempotency key was reused with different input.",
-                    "intake_idempotency_conflict",
-                )
-            return _operation_result(prior["result_json"])
+            return _replay_admission(tx, command.idempotency_key, request_fingerprint)
 
         # An existing receipt needs no publication. The writer rechecks for a racing replay.
         if command.attachments and (original := self.unit_of_work.read(replay)) is not None:
@@ -144,242 +235,30 @@ class IntakeService:
         def operation(tx):
             if (original := replay(tx)) is not None:
                 return original, None
-            previous = None
-            if command.supersedes_source_id is not None:
-                previous = tx.source(command.supersedes_source_id)
-                if (
-                    previous is None
-                    or previous["technical_status"] != "ready"
-                    or previous["superseded_by_source_id"] is not None
-                ):
-                    raise IntakeConflictError(
-                        "The source cannot be superseded.", "intake_lifecycle_conflict"
-                    )
-                self._validate_superseding_identity(command, context, previous)
-                _check_revision(
-                    previous,
-                    command.expected_source_revision,
-                    command.expected_evidence_revision_id,
-                )
-            exact = None
-            exact_evidence = None
-            if (
-                context.account_scope_hash
-                and context.account_identity_state in {"transport_verified", "operator_confirmed"}
-                and command.envelope.external_source_id
-            ):
-                exact = tx.exact_source(
-                    command.origin_system,
-                    context.account_scope_hash,
-                    command.envelope.source_kind,
-                    command.envelope.external_source_id,
-                )
-                if exact is not None:
-                    exact_evidence = tx.exact_source_for_evidence(
-                        exact["id"],
-                        command.origin_system,
-                        context.account_scope_hash,
-                        command.envelope.source_kind,
-                        command.envelope.external_source_id,
-                        fingerprint(provisional),
-                    )
+            previous = self._superseded_source(tx, command, context)
+            exact, exact_evidence = _trusted_source_matches(tx, command, context, provisional)
             if exact is not None and command.supersedes_source_id is None:
-                existing = tx.revision(exact["current_revision_id"])
-                matched = (
-                    exact
-                    if existing is not None
-                    and existing["content_fingerprint"] == fingerprint(provisional)
-                    else exact_evidence
+                matched = _match_admission(tx, exact, provisional, exact_evidence)
+                result = self._record_admission(
+                    tx, matched, provisional_request, request_fingerprint, admission
                 )
-                if matched is None:
-                    raise IntakeConflictError(
-                        "Trusted external source identity conflicts with retained evidence.",
-                        "intake_exact_identity_conflict",
-                    )
-                operation_id = str(uuid4())
-                result = {**self._view(tx, matched["id"]), "operationId": operation_id}
-                tx.insert_operation(
-                    {
-                        "id": operation_id,
-                        "operation_type": "admit",
-                        "idempotency_key": command.idempotency_key,
-                        "request_fingerprint": request_fingerprint,
-                        "request_payload_json": canonical_json(provisional_request),
-                        "source_id": matched["id"],
-                        "result_revision_id": matched["current_revision_id"],
-                        "result_json": canonical_json(result),
-                        "outcome": "succeeded",
-                        "error_code": None,
-                        "correlation_id": correlation_id,
-                        "actor_kind": context.submitter_kind,
-                        "actor_reference": context.submitter_reference,
-                        "created_at": now,
-                    }
-                )
-                audit_kind, audit_reference = _audit_actor(context)
-                tx.record(
-                    entity_type="intake_source",
-                    entity_id=matched["id"],
-                    action="admission_replayed",
-                    before=None,
-                    after={"sourceId": matched["id"], "revision": matched["current_revision_id"]},
-                    reason="intake_admission_replayed",
-                    correlation_id=correlation_id,
-                    actor_kind=audit_kind,
-                    actor_reference=audit_reference,
-                )
+                self._audit_replay(tx, matched, context, correlation_id)
                 return result, None
             batch = prepared
             if batch is not None:
                 batch.connection = tx.file_connection()
             try:
-                links = []
-                if command.attachments and batch is None:
-                    raise IntakeError("Attachment store is unavailable.")
-                for item in command.attachments:
-                    stored = batch.add(
-                        item.source,
-                        item.original_name,
-                        item.media_type,
-                        entity_type="intake_source",
-                        entity_id=source_id,
-                        purpose=item.role,
-                        correlation_id=correlation_id,
-                        owning_workflow=True,
-                    )
-                    links.append((stored, item.role))
-                attachment_manifest = tuple(
-                    {"role": role, "contentSha256": stored.content_sha256} for stored, role in links
-                )
-                if len({entry["contentSha256"] for entry in attachment_manifest}) != len(
-                    attachment_manifest
-                ):
-                    raise IntakeError("Duplicate attachment content is not allowed.")
-                envelope = command.envelope.canonical(attachment_manifest)
+                links, envelope = _stage_attachments(command, batch, source_id, correlation_id)
                 final_request = _admission_request(command, context, envelope)
                 final_request_fingerprint = fingerprint(final_request)
-                source = {
-                    "id": source_id,
-                    "source_revision": 1,
-                    "source_kind": command.envelope.source_kind,
-                    "channel": command.envelope.channel,
-                    "origin_system": command.origin_system,
-                    "external_source_id": command.envelope.external_source_id,
-                    "conversation_ref": command.envelope.conversation_ref,
-                    "account_scope_hash": context.account_scope_hash,
-                    "account_identity_state": context.account_identity_state,
-                    "account_display_hint": context.account_display_hint,
-                    "submitter_kind": context.submitter_kind,
-                    "submitter_reference": context.submitter_reference,
-                    "occurred_at_utc": command.envelope.occurred_at_utc,
-                    "received_at_utc": now,
-                    "technical_status": "ready",
-                    "attention_status": "unprocessed",
-                    "current_revision_id": revision_id,
-                    "supersedes_source_id": command.supersedes_source_id,
-                    "superseded_by_source_id": None,
-                    "failure_code": None,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                revision = {
-                    "id": revision_id,
-                    "source_id": source_id,
-                    "revision_number": 1,
-                    "envelope_schema_version": 1,
-                    "revision_kind": "submitted",
-                    "envelope_json": canonical_json(envelope),
-                    "content_fingerprint": fingerprint(envelope),
-                    "correction_reason": None,
-                    "actor_kind": context.submitter_kind,
-                    "actor_reference": context.submitter_reference,
-                    "created_at": now,
-                    "supersedes_revision_id": None,
-                    "superseded_by_revision_id": None,
-                }
-                if command.supersedes_source_id is not None:
-                    tx.update_source(
-                        command.supersedes_source_id,
-                        {
-                            "technical_status": "superseded",
-                            "superseded_by_source_id": source_id,
-                            "updated_at": now,
-                            "source_revision": previous["source_revision"] + 1,
-                        },
-                    )
-                tx.insert_source(source)
-                tx.insert_revision(revision)
-                for order, (stored, role) in enumerate(links):
-                    link_id = next(
-                        link["id"] for link in stored.links if link["entityId"] == source_id
-                    )
-                    tx.insert_attachment(
-                        {
-                            "revision_id": revision_id,
-                            "file_link_id": link_id,
-                            "attachment_role": role,
-                            "display_order": order,
-                        }
-                    )
-                operation_id = str(uuid4())
-                result = {**self._view(tx, source_id), "operationId": operation_id}
-                tx.insert_operation(
-                    {
-                        "id": operation_id,
-                        "operation_type": "supersede" if command.supersedes_source_id else "admit",
-                        "idempotency_key": command.idempotency_key,
-                        "request_fingerprint": final_request_fingerprint,
-                        "request_payload_json": canonical_json(final_request),
-                        "source_id": source_id,
-                        "result_revision_id": revision_id,
-                        "result_json": canonical_json(result),
-                        "outcome": "succeeded",
-                        "error_code": None,
-                        "correlation_id": correlation_id,
-                        "actor_kind": context.submitter_kind,
-                        "actor_reference": context.submitter_reference,
-                        "created_at": now,
-                    }
+                source, revision = _admission_records(
+                    command, context, envelope, (source_id, revision_id), now
                 )
-                audit_kind, audit_reference = _audit_actor(context)
-                tx.record(
-                    entity_type="intake_source",
-                    entity_id=source_id,
-                    action="admitted",
-                    before=None,
-                    after=self._safe_source(source),
-                    reason="intake_admitted",
-                    correlation_id=correlation_id,
-                    actor_kind=audit_kind,
-                    actor_reference=audit_reference,
+                _persist_source(tx, previous, source, revision, links)
+                result = self._record_admission(
+                    tx, source, final_request, final_request_fingerprint, admission
                 )
-                if command.supersedes_source_id is not None:
-                    tx.record(
-                        entity_type="intake_source",
-                        entity_id=command.supersedes_source_id,
-                        action="superseded",
-                        before={"technicalStatus": "ready"},
-                        after={"supersededBySourceId": source_id, "technicalStatus": "superseded"},
-                        reason="intake_source_superseded",
-                        correlation_id=correlation_id,
-                        actor_kind=audit_kind,
-                        actor_reference=audit_reference,
-                    )
-                tx.record(
-                    entity_type="intake_evidence_revision",
-                    entity_id=revision_id,
-                    action="created",
-                    before=None,
-                    after={
-                        "sourceId": source_id,
-                        "revisionNumber": 1,
-                        "contentFingerprint": revision["content_fingerprint"],
-                    },
-                    reason="intake_revision_admitted",
-                    correlation_id=correlation_id,
-                    actor_kind=audit_kind,
-                    actor_reference=audit_reference,
-                )
+                self._audit_admission(tx, context, source, revision, correlation_id)
                 self._candidate(tx, source_id, revision["content_fingerprint"], now, correlation_id)
                 return result, batch
             except BaseException as error:
@@ -387,28 +266,13 @@ class IntakeService:
                     batch.rollback(error)
                 raise
 
-        try:
-            if prepared is not None:
-                prepared.reserve(
-                    zip(preflight_hashes, (a.source for a in command.attachments)), correlation_id
-                )
-            result, batch = self.unit_of_work.write(operation)
-            if prepared is not None and batch is None:
-                prepared.rollback()
-        except BaseException as error:
-            batch = prepared
-            if batch is not None:
-                try:
-                    batch.rollback(error)
-                finally:
-                    # The immediate transaction has exited, so this
-                    # independent FILE-001 attention write cannot contend
-                    # with its writer lock, including when cleanup fails.
-                    batch.persist_cleanup_attention()
-            raise
-        if batch is not None:
-            batch.commit()
-        return result
+        return _commit_admission(
+            self.unit_of_work,
+            operation,
+            prepared,
+            zip(preflight_hashes, (a.source for a in command.attachments)),
+            correlation_id,
+        )
 
     def supersede(
         self,
@@ -510,21 +374,19 @@ class IntakeService:
 
         return self.unit_of_work.write(operation)
 
-    def list(
-        self,
-        *,
-        limit: int = 50,
-        cursor: tuple[str, str] | None = None,
-        source_kind: str | None = None,
-        technical_status: str | None = None,
-        attention_status: str | None = None,
-        channel: str | None = None,
-        origin_system: str | None = None,
-        account_identity_state: str | None = None,
-        received_from: str | None = None,
-        received_to: str | None = None,
-        has_duplicate: bool | None = None,
-    ) -> tuple[list[dict[str, object]], str | None]:
+    def list(self, **inputs: Unpack[SourceFilters]) -> tuple[list[dict[str, object]], str | None]:
+        validate_keywords(SourceFilters, inputs)
+        limit = inputs.get("limit", 50)
+        cursor = inputs.get("cursor", None)
+        source_kind = inputs.get("source_kind", None)
+        technical_status = inputs.get("technical_status", None)
+        attention_status = inputs.get("attention_status", None)
+        channel = inputs.get("channel", None)
+        origin_system = inputs.get("origin_system", None)
+        account_identity_state = inputs.get("account_identity_state", None)
+        received_from = inputs.get("received_from", None)
+        received_to = inputs.get("received_to", None)
+        has_duplicate = inputs.get("has_duplicate", None)
         if not isinstance(limit, int) or not 1 <= limit <= 200:
             raise IntakeError("limit must be between 1 and 200.")
         if account_identity_state is not None and account_identity_state not in IDENTITY_STATES:
@@ -554,10 +416,11 @@ class IntakeService:
         envelope: EvidenceEnvelope,
         reason: str,
         idempotency_key: str,
-        *,
-        expected_source_revision: int,
-        expected_evidence_revision_id: str,
+        **inputs: Unpack[CorrectInputs],
     ) -> dict[str, object]:
+        validate_keywords(CorrectInputs, inputs)
+        expected_source_revision = inputs["expected_source_revision"]
+        expected_evidence_revision_id = inputs["expected_evidence_revision_id"]
         uuid(source_id, "sourceId")
         uuid(idempotency_key, "idempotencyKey")
         source_revision(expected_source_revision)
@@ -687,17 +550,14 @@ class IntakeService:
 
         return self.unit_of_work.write(operation)
 
-    def attention(
-        self,
-        source_id: str,
-        *,
-        target: str,
-        reason: str,
-        idempotency_key: str,
-        expected_revision: str,
-        expected_source_revision: int,
-        expected_status: str,
-    ) -> dict[str, object]:
+    def attention(self, source_id: str, **inputs: Unpack[AttentionInputs]) -> dict[str, object]:
+        validate_keywords(AttentionInputs, inputs)
+        target = inputs["target"]
+        reason = inputs["reason"]
+        idempotency_key = inputs["idempotency_key"]
+        expected_revision = inputs["expected_revision"]
+        expected_source_revision = inputs["expected_source_revision"]
+        expected_status = inputs["expected_status"]
         transition = AttentionTransition(
             source_id=source_id,
             target=target,
@@ -930,3 +790,228 @@ def _check_revision(
         or source["current_revision_id"] != expected_evidence_revision_id
     ):
         raise IntakeRevisionConflictError(source)
+
+
+def _preflight_admission(command, context):
+    # This is only a bounded preflight.  The immutable manifest below is
+    # built from FILE-001's verified StoredFile values, never this read.
+    attachment_sizes = tuple(item.source.stat().st_size for item in command.attachments)
+    if any(size > MAX_ATTACHMENT_BYTES for size in attachment_sizes):
+        raise IntakePayloadTooLargeError("An attachment exceeds the 50 MiB limit.")
+    if sum(attachment_sizes) > MAX_ATTACHMENT_AGGREGATE_BYTES:
+        raise IntakePayloadTooLargeError("Attachment aggregate exceeds the 100 MiB limit.")
+    preflight_hashes = tuple(_digest(item.source) for item in command.attachments)
+    if len(set(preflight_hashes)) != len(preflight_hashes):
+        raise IntakeError("Duplicate attachment content is not allowed.")
+    provisional = command.envelope.canonical(
+        tuple(
+            {"role": item.role, "contentSha256": digest}
+            for item, digest in zip(command.attachments, preflight_hashes)
+        )
+    )
+    provisional_request = _admission_request(command, context, provisional)
+    request_fingerprint = fingerprint(provisional_request)
+    return preflight_hashes, provisional, provisional_request, request_fingerprint
+
+
+def _trusted_source_matches(tx, command, context, provisional):
+    exact = None
+    exact_evidence = None
+    if (
+        context.account_scope_hash
+        and context.account_identity_state in {"transport_verified", "operator_confirmed"}
+        and command.envelope.external_source_id
+    ):
+        exact = tx.exact_source(
+            command.origin_system,
+            context.account_scope_hash,
+            command.envelope.source_kind,
+            command.envelope.external_source_id,
+        )
+        if exact is not None:
+            exact_evidence = tx.exact_source_for_evidence(
+                exact["id"],
+                (
+                    command.origin_system,
+                    context.account_scope_hash,
+                    command.envelope.source_kind,
+                    command.envelope.external_source_id,
+                ),
+                fingerprint(provisional),
+            )
+    return exact, exact_evidence
+
+
+def _match_admission(tx, exact, provisional, exact_evidence):
+    existing = tx.revision(exact["current_revision_id"])
+    matched = (
+        exact
+        if existing is not None and existing["content_fingerprint"] == fingerprint(provisional)
+        else exact_evidence
+    )
+    if matched is None:
+        raise IntakeConflictError(
+            "Trusted external source identity conflicts with retained evidence.",
+            "intake_exact_identity_conflict",
+        )
+    return matched
+
+
+def _stage_attachments(command, batch, source_id, correlation_id):
+    links = []
+    if command.attachments and batch is None:
+        raise IntakeError("Attachment store is unavailable.")
+    for item in command.attachments:
+        stored = batch.add(
+            item.source,
+            item.original_name,
+            item.media_type,
+            entity_type="intake_source",
+            entity_id=source_id,
+            purpose=item.role,
+            correlation_id=correlation_id,
+            owning_workflow=True,
+        )
+        links.append((stored, item.role))
+    attachment_manifest = tuple(
+        {"role": role, "contentSha256": stored.content_sha256} for stored, role in links
+    )
+    if len({entry["contentSha256"] for entry in attachment_manifest}) != len(attachment_manifest):
+        raise IntakeError("Duplicate attachment content is not allowed.")
+    envelope = command.envelope.canonical(attachment_manifest)
+    return links, envelope
+
+
+def _admission_records(command, context, envelope, identities, now):
+    source_id, revision_id = identities
+    source = {
+        "id": source_id,
+        "source_revision": 1,
+        "source_kind": command.envelope.source_kind,
+        "channel": command.envelope.channel,
+        "origin_system": command.origin_system,
+        "external_source_id": command.envelope.external_source_id,
+        "conversation_ref": command.envelope.conversation_ref,
+        "account_scope_hash": context.account_scope_hash,
+        "account_identity_state": context.account_identity_state,
+        "account_display_hint": context.account_display_hint,
+        "submitter_kind": context.submitter_kind,
+        "submitter_reference": context.submitter_reference,
+        "occurred_at_utc": command.envelope.occurred_at_utc,
+        "received_at_utc": now,
+        "technical_status": "ready",
+        "attention_status": "unprocessed",
+        "current_revision_id": revision_id,
+        "supersedes_source_id": command.supersedes_source_id,
+        "superseded_by_source_id": None,
+        "failure_code": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    revision = {
+        "id": revision_id,
+        "source_id": source_id,
+        "revision_number": 1,
+        "envelope_schema_version": 1,
+        "revision_kind": "submitted",
+        "envelope_json": canonical_json(envelope),
+        "content_fingerprint": fingerprint(envelope),
+        "correction_reason": None,
+        "actor_kind": context.submitter_kind,
+        "actor_reference": context.submitter_reference,
+        "created_at": now,
+        "supersedes_revision_id": None,
+        "superseded_by_revision_id": None,
+    }
+    return source, revision
+
+
+def _persist_source(tx, previous, source, revision, links):
+    source_id = source["id"]
+    revision_id = revision["id"]
+    now = source["created_at"]
+    if source["supersedes_source_id"] is not None:
+        tx.update_source(
+            source["supersedes_source_id"],
+            {
+                "technical_status": "superseded",
+                "superseded_by_source_id": source_id,
+                "updated_at": now,
+                "source_revision": previous["source_revision"] + 1,
+            },
+        )
+    tx.insert_source(source)
+    tx.insert_revision(revision)
+    for order, (stored, role) in enumerate(links):
+        link_id = next(link["id"] for link in stored.links if link["entityId"] == source_id)
+        tx.insert_attachment(
+            {
+                "revision_id": revision_id,
+                "file_link_id": link_id,
+                "attachment_role": role,
+                "display_order": order,
+            }
+        )
+
+
+def _commit_admission(unit_of_work, operation, prepared, sources, correlation_id):
+    try:
+        if prepared is not None:
+            prepared.reserve(sources, correlation_id)
+        result, batch = unit_of_work.write(operation)
+        if prepared is not None and batch is None:
+            prepared.rollback()
+    except BaseException as error:
+        batch = prepared
+        if batch is not None:
+            try:
+                batch.rollback(error)
+            finally:
+                # The immediate transaction has exited, so this
+                # independent FILE-001 attention write cannot contend
+                # with its writer lock, including when cleanup fails.
+                batch.persist_cleanup_attention()
+        raise
+    if batch is not None:
+        batch.commit()
+    return result
+
+
+class SourceFilters(TypedDict, total=False):
+    limit: int
+    cursor: tuple[str, str] | None
+    source_kind: str | None
+    technical_status: str | None
+    attention_status: str | None
+    channel: str | None
+    origin_system: str | None
+    account_identity_state: str | None
+    received_from: str | None
+    received_to: str | None
+    has_duplicate: bool | None
+
+
+class CorrectInputs(TypedDict):
+    expected_source_revision: int
+    expected_evidence_revision_id: str
+
+
+class AttentionInputs(TypedDict):
+    target: str
+    reason: str
+    idempotency_key: str
+    expected_revision: str
+    expected_source_revision: int
+    expected_status: str
+
+
+def _replay_admission(tx, key, request_fingerprint):
+    prior = tx.operation(key)
+    if prior is None:
+        return None
+    if prior["request_fingerprint"] != request_fingerprint:
+        raise IntakeConflictError(
+            "Idempotency key was reused with different input.",
+            "intake_idempotency_conflict",
+        )
+    return _operation_result(prior["result_json"])

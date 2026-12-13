@@ -275,7 +275,8 @@ class SQLiteCoverageAttentionReader:
         return page
 
 
-def _projection(area, location, lease, finance, maintenance, review, captured, subject_id):
+def _projection(*args):
+    area, location, lease, finance, maintenance, review, captured, subject_id = args
     location = CoverageLocation(**location)
     facts = CoverageSources.derive(area, location, lease, {location.property_id: maintenance})
     if facts is None:

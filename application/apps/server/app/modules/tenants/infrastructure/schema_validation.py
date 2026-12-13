@@ -2,10 +2,9 @@
 
 import warnings
 
+from app.platform.migration_errors import MigrationSchemaError
 from sqlalchemy import inspect
 from sqlalchemy.exc import SAWarning
-
-from app.platform.migration_errors import MigrationSchemaError
 
 
 def validate_tenant_structure(connection) -> None:
@@ -42,47 +41,8 @@ def validate_tenant_structure(connection) -> None:
         "tenant_profiles": {"preferred_contact_method_id", "notes", "archived_at"},
         "party_contact_methods": {"extension", "label", "archived_at"},
     }
-    for table, columns in expected.items():
-        if not inspector.has_table(table):
-            raise MigrationSchemaError("TEN-001 schema is incompatible.")
-        reflected = inspector.get_columns(table)
-        if {item["name"] for item in reflected} != columns:
-            raise MigrationSchemaError("TEN-001 schema is incompatible.")
-        primary = {"party_id"} if table == "tenant_profiles" else {"id"}
-        if {item["name"] for item in reflected if item["primary_key"]} != primary:
-            raise MigrationSchemaError("TEN-001 schema is incompatible.")
-        for item in reflected:
-            if not item["primary_key"] and bool(item["nullable"]) != (
-                item["name"] in nullable[table]
-            ):
-                raise MigrationSchemaError("TEN-001 schema is incompatible.")
-            if item["name"] == "is_primary":
-                if str(item["type"]).upper() != "BOOLEAN":
-                    raise MigrationSchemaError("Contact primary flag is incompatible.")
-            elif item["name"] in {"do_not_contact", "revision"}:
-                if "INT" not in str(item["type"]).upper():
-                    raise MigrationSchemaError("TEN-001 schema is incompatible.")
-            elif (
-                "TEXT" not in str(item["type"]).upper() and "CHAR" not in str(item["type"]).upper()
-            ):
-                raise MigrationSchemaError("TEN-001 schema is incompatible.")
-    expected_indexes = {
-        "tenant_profiles": {"tenant_profiles_active_name": (("archived_at",), False)},
-        "party_contact_methods": {
-            "party_contact_methods_party_status": (("party_id", "status"), False),
-            "party_contact_methods_one_primary": (("party_id", "method_kind"), True),
-        },
-    }
-    for table, required in expected_indexes.items():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", SAWarning)
-            indexes = inspector.get_indexes(table)
-        found = {
-            item["name"]: (tuple(item["column_names"]), bool(item.get("unique")))
-            for item in indexes
-        }
-        if found != required:
-            raise MigrationSchemaError("TEN-001 indexes are incompatible.")
+    _validate_profile_columns(inspector, expected, nullable)
+    _validate_profile_indexes(inspector)
     foreign_keys = {
         table: {
             (
@@ -156,3 +116,52 @@ def validate_tenant_schema(connection) -> None:
 
 def _normalise_sql(value: str) -> str:
     return "".join(value.lower().split()).replace('"', "").replace("`", "")
+
+
+def _validate_profile_type(item):
+    if item["name"] == "is_primary":
+        if str(item["type"]).upper() != "BOOLEAN":
+            raise MigrationSchemaError("Contact primary flag is incompatible.")
+    elif item["name"] in {"do_not_contact", "revision"}:
+        if "INT" not in str(item["type"]).upper():
+            raise MigrationSchemaError("TEN-001 schema is incompatible.")
+    elif "TEXT" not in str(item["type"]).upper() and "CHAR" not in str(item["type"]).upper():
+        raise MigrationSchemaError("TEN-001 schema is incompatible.")
+
+
+def _validate_profile_columns(inspector, expected, nullable):
+    for table, columns in expected.items():
+        if not inspector.has_table(table):
+            raise MigrationSchemaError("TEN-001 schema is incompatible.")
+        reflected = inspector.get_columns(table)
+        if {item["name"] for item in reflected} != columns:
+            raise MigrationSchemaError("TEN-001 schema is incompatible.")
+        primary = {"party_id"} if table == "tenant_profiles" else {"id"}
+        if {item["name"] for item in reflected if item["primary_key"]} != primary:
+            raise MigrationSchemaError("TEN-001 schema is incompatible.")
+        for item in reflected:
+            if not item["primary_key"] and bool(item["nullable"]) != (
+                item["name"] in nullable[table]
+            ):
+                raise MigrationSchemaError("TEN-001 schema is incompatible.")
+            _validate_profile_type(item)
+
+
+def _validate_profile_indexes(inspector):
+    expected_indexes = {
+        "tenant_profiles": {"tenant_profiles_active_name": (("archived_at",), False)},
+        "party_contact_methods": {
+            "party_contact_methods_party_status": (("party_id", "status"), False),
+            "party_contact_methods_one_primary": (("party_id", "method_kind"), True),
+        },
+    }
+    for table, required in expected_indexes.items():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SAWarning)
+            indexes = inspector.get_indexes(table)
+        found = {
+            item["name"]: (tuple(item["column_names"]), bool(item.get("unique")))
+            for item in indexes
+        }
+        if found != required:
+            raise MigrationSchemaError("TEN-001 indexes are incompatible.")

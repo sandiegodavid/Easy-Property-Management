@@ -71,13 +71,7 @@ class Recovery(Contract):
         checks = {gate.name: gate.state for gate in self.gates}
         if set(checks) != required:
             raise ValueError("Recovery gates must remain explicit and independent.")
-        if self.state == "unavailable":
-            if not self.availability_reason:
-                raise ValueError("Unavailable restore needs a safe explanation.")
-        elif self.availability_reason is not None:
-            raise ValueError("Available recovery cannot carry an unavailable reason.")
-        if self.catalog.data is not None and checks["current_identity"] != "passed":
-            raise ValueError("Catalog data requires current operator identity.")
+        self._validate_availability(checks)
         if self.state in {"choose_point", "confirm"}:
             if self.catalog.state != "ready":
                 raise ValueError("Restore selection/confirmation needs a fresh available catalog.")
@@ -93,6 +87,19 @@ class Recovery(Contract):
                 raise ValueError(
                     "Restore confirmation requires strong step-up and an exact point/preview/intent."
                 )
+        self._require_catalog_consistency()
+        return self
+
+    def _validate_availability(self, checks):
+        if self.state == "unavailable":
+            if not self.availability_reason:
+                raise ValueError("Unavailable restore needs a safe explanation.")
+        elif self.availability_reason is not None:
+            raise ValueError("Available recovery cannot carry an unavailable reason.")
+        if self.catalog.data is not None and checks["current_identity"] != "passed":
+            raise ValueError("Catalog data requires current operator identity.")
+
+    def _require_catalog_consistency(self):
         expected = {
             "running": {OperationState.PENDING, OperationState.RUNNING},
             "outcome_unknown": {OperationState.UNKNOWN},
@@ -115,4 +122,3 @@ class Recovery(Contract):
         if self.catalog.data is not None and self.catalog.data.continuation is not None:
             if self.catalog.data.continuation.context.scope != self.scope:
                 raise ValueError("Recovery continuation must remain in the owning workspace.")
-        return self

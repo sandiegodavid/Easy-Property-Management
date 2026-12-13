@@ -942,8 +942,8 @@ class BackupServiceTests(unittest.TestCase):
     def test_backup_validates_the_live_workspace_once(self) -> None:
         with patch.object(
             self.backups.archives,
-            "validate_workspace",
-            wraps=self.backups.archives.validate_workspace,
+            "validate_workspace_tiered",
+            wraps=self.backups.archives.validate_workspace_tiered,
         ) as validate:
             self.backups.create_backup(PASSPHRASE)
 
@@ -1018,7 +1018,9 @@ class BackupServiceTests(unittest.TestCase):
 
 def test_payload_extract_enforces_cumulative_size(tmp_path, monkeypatch):
     import zipfile
+
     import pytest
+
     from app.modules.workspace.infrastructure import encrypted_archive as archive
 
     package = tmp_path / "payload.zip"

@@ -5,6 +5,7 @@ import re
 from contextlib import nullcontext
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from typing import Any, NotRequired, TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -39,21 +40,37 @@ def require_recoverable_source(state, unavailable_message):
         raise OperatorConflict(unavailable_message)
 
 
+class OperatorServiceOptions(TypedDict):
+    runtime: Callable[[], Any]
+    now: NotRequired[Callable[[], datetime]]
+    capabilities: NotRequired[tuple[str, ...] | list[str]]
+    capability_checks: NotRequired[Mapping[str, Callable[[], bool]] | None]
+    recovery_authority: NotRequired[RecoveryEditAuthority | None]
+
+
+class SaveRecoveryOptions(TypedDict):
+    form_key: str
+    schema_version: int
+    payload: Any
+    expected_revision: int
+    idempotency_key: str
+    source_kind: NotRequired[str | None]
+    source_id: NotRequired[str | None]
+    base_source_revision: NotRequired[str | None]
+
+
 class OperatorService:
     def __init__(
         self,
         unit_of_work: OperatorUnitOfWork,
-        *,
-        runtime,
-        now=lambda: datetime.now(UTC),
-        capabilities=(),
-        capability_checks: Mapping[str, Callable[[], bool]] | None = None,
-        recovery_authority: RecoveryEditAuthority | None = None,
+        **options: Unpack[OperatorServiceOptions],
     ):
-        self.unit_of_work, self.runtime, self.now = unit_of_work, runtime, now
-        self.capabilities = tuple(capabilities)
-        self.capability_checks = capability_checks or {}
-        self.recovery_authority = recovery_authority
+        self.unit_of_work = unit_of_work
+        self.runtime = options["runtime"]
+        self.now = options.get("now", lambda: datetime.now(UTC))
+        self.capabilities = tuple(options.get("capabilities", ()))
+        self.capability_checks = options.get("capability_checks") or {}
+        self.recovery_authority = options.get("recovery_authority")
 
     def _write_recovery(self, record_id, operation):
         authority = self.recovery_authority
@@ -197,16 +214,16 @@ class OperatorService:
     def save_recovery(
         self,
         record_id,
-        *,
-        form_key,
-        schema_version,
-        payload,
-        expected_revision,
-        idempotency_key,
-        source_kind=None,
-        source_id=None,
-        base_source_revision=None,
+        **options: Unpack[SaveRecoveryOptions],
     ):
+        form_key = options["form_key"]
+        schema_version = options["schema_version"]
+        payload = options["payload"]
+        expected_revision = options["expected_revision"]
+        idempotency_key = options["idempotency_key"]
+        source_kind = options.get("source_kind")
+        source_id = options.get("source_id")
+        base_source_revision = options.get("base_source_revision")
         self.ready(True)
         identifier(record_id)
         concurrency(expected_revision, idempotency_key)
@@ -657,9 +674,8 @@ def replay_operation(tx, key, request):
     return json.loads(operation["result_json"])
 
 
-def record_operation(
-    tx, key, request, entity_type, entity_id, action, expected, result, before, instant
-):
+def record_operation(tx, key, request, *details):
+    entity_type, entity_id, action, expected, result, before, instant = details
     operation_id, correlation = str(uuid4()), str(uuid4())
     result = {**result, "operationId": operation_id}
     metadata = audit_metadata(result)

@@ -1,11 +1,14 @@
 """Source-owned editing authority for managed Operator recovery."""
 
+import hmac
 from contextlib import contextmanager
 from contextvars import ContextVar
-import hmac
+from dataclasses import dataclass
+from typing import Unpack
 
 from sqlalchemy import text
 
+from app.modules.hosted_access.application.draft_leases import EditRequest
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 from app.modules.hosted_access.application.service import token_hash
 from app.modules.hosted_access.domain.models import HostedAccessError
@@ -17,6 +20,16 @@ from app.modules.hosted_access.infrastructure.draft_leases import (
 )
 from app.modules.hosted_access.infrastructure.source_sessions import check_session_row
 from app.platform.actor_context import current_operator_actor
+from app.platform.keyword_inputs import validate_keywords
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _LeaseClaim:
+    record_id: str
+    actor: object
+    proof: str
+    takeover: bool
+    renew: bool
 
 
 class ManagedDraftLeases:
@@ -24,7 +37,8 @@ class ManagedDraftLeases:
         self.owner, self.lock, self.revision = owner, lock, revision
         self.current_recovery = ContextVar("managed_recovery_edit", default=None)
 
-    def claim(self, record_id, actor, *, token, expected_revision, takeover=False, renew=False):
+    def claim(self, record_id, actor, *, token, expected_revision, **options: Unpack[EditRequest]):
+        validate_keywords(EditRequest, options)
         with self.lock:
             # Recovery revisions live in a different store. Keep only the
             # process gate held across this read and the source lease change.
@@ -33,30 +47,40 @@ class ManagedDraftLeases:
                     "hosted_draft_revision_conflict", "Review the current saved form first.", 409
                 )
             with self.owner.mutation() as connection:
-                return self._claim(connection, record_id, actor, token_hash(token), takeover, renew)
+                return self._claim(
+                    connection,
+                    _LeaseClaim(
+                        record_id=record_id,
+                        actor=actor,
+                        proof=token_hash(token),
+                        takeover=options.get("takeover", False),
+                        renew=options.get("renew", False),
+                    ),
+                )
 
-    def _claim(self, connection, record_id, actor, proof, takeover, renew):
+    def _claim(self, connection, context: _LeaseClaim):
+
         _, meta = self.owner._current(connection, enabled=True)
-        if meta["restore_generation"] != actor.restore_generation:
+        if meta["restore_generation"] != context.actor.restore_generation:
             raise ProviderDenied()
         now = self.owner.clock()
-        session = self._session(connection, actor.session_reference, meta, now)
-        row = self._lease(connection, record_id)
+        session = self._session(connection, context.actor.session_reference, meta, now)
+        row = self._lease(connection, context.record_id)
         live = self._live(row, meta, now)
-        owns = live and self._owns(row, actor, proof)
+        owns = live and self._owns(row, context.actor, context.proof)
         if live and not owns:
             try:
                 self._session(connection, row["session_hash"], meta, now, allow_stale=True)
             except ProviderDenied:
                 live = False
-        if renew:
-            if not owns or takeover:
+        if context.renew:
+            if not owns or context.takeover:
                 raise conflict()
             if now - row["renewed_at"] < RENEW_SECONDS * 1000:
                 return self._times(row)
         elif owns:
             return self._times(row)
-        elif live and not takeover:
+        elif live and not context.takeover:
             raise conflict()
 
         connection.execute(
@@ -76,23 +100,11 @@ class ManagedDraftLeases:
                 "generation": meta["session_generation"],
             },
         )
-        if not live and self._lease(connection, record_id) is None:
-            count = connection.scalar(text("SELECT count(*) FROM draft_leases"))
-            if count >= MAX_LEASES:
-                raise HostedAccessError(
-                    "hosted_draft_lease_limit", "Close or let inactive edit claims expire.", 409
-                )
-        if connection.scalar(
-            text(
-                "SELECT record_id FROM draft_leases WHERE lease_token_hash=:token AND record_id!=:id"
-            ),
-            {"token": proof, "id": record_id},
-        ):
-            raise conflict()
+        self._require_available_lease(connection, live, context.proof, context.record_id)
         values = {
-            "id": record_id,
+            "id": context.record_id,
             "session": session["session_hash"],
-            "token": proof,
+            "token": context.proof,
             "epoch": meta["access_epoch"],
             "restore": meta["restore_generation"],
             "renewed_at": now,
@@ -175,3 +187,18 @@ class ManagedDraftLeases:
     @staticmethod
     def _times(row):
         return {key: row[key] / 1000 for key in ("expires_at", "renewed_at")}
+
+    def _require_available_lease(self, connection, live, proof, record_id):
+        if not live and self._lease(connection, record_id) is None:
+            count = connection.scalar(text("SELECT count(*) FROM draft_leases"))
+            if count >= MAX_LEASES:
+                raise HostedAccessError(
+                    "hosted_draft_lease_limit", "Close or let inactive edit claims expire.", 409
+                )
+        if connection.scalar(
+            text(
+                "SELECT record_id FROM draft_leases WHERE lease_token_hash=:token AND record_id!=:id"
+            ),
+            {"token": proof, "id": record_id},
+        ):
+            raise conflict()

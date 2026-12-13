@@ -1,12 +1,12 @@
 """Portfolio owns Home scope membership, local boundaries and active inventory."""
 
-from datetime import datetime
-from typing import Protocol
-from uuid import UUID
-from sqlalchemy.sql.selectable import FromClause
-from dataclasses import dataclass
-from typing import Literal
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, Protocol, TypedDict, Unpack
+from uuid import UUID
+
+from sqlalchemy.sql.selectable import FromClause
 
 from app.platform.attention_reads import InventoryFacts, PropertyCalendar
 
@@ -90,9 +90,12 @@ class PortfolioAttentionReader(Protocol):
         property_id: UUID | None,
         as_of: datetime,
         occupancy: Literal["vacant", "unknown", "scheduled", "opening"],
-        *,
-        limit: int = 50,
-        after: tuple[str, str] | None = None,
+        **inputs: Unpack[InventoryPaging],
     ) -> InventorySpacePage:
         """Bounded contributing spaces using the exact inventory count predicate."""
         ...
+
+
+class InventoryPaging(TypedDict, total=False):
+    limit: int
+    after: tuple[str, str] | None

@@ -8,7 +8,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple, TypedDict, Unpack
 from uuid import uuid4
 
 from app.modules.files.application.errors import (
@@ -246,6 +246,16 @@ class S3ReconciliationPage:
     incomplete: bool
 
 
+class _IntegrityFields(TypedDict, total=False):
+    expected_hash: str
+    expected_size: int
+
+
+class _ContentIntegrity(NamedTuple):
+    expected_hash: str
+    expected_size: int
+
+
 class S3ContentStore:
     """AWS S3 adapter using an injected boto3-compatible client."""
 
@@ -446,9 +456,11 @@ class S3ContentStore:
         object_key: str,
         version_id: str | None,
         target: Path,
-        expected_hash: str,
-        expected_size: int,
+        *integrity: str | int,
+        **fields: Unpack[_IntegrityFields],
     ) -> None:
+        # The archive callback supplies positional values. Named calls share the same checks.
+        expected_hash, expected_size = _ContentIntegrity(*integrity, **fields)
         if not version_id:
             raise FileError(
                 "S3 content is missing its durable version identity.", "file_content_unavailable"

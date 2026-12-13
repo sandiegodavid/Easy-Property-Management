@@ -1,10 +1,11 @@
 """Protected central-only provider configuration. No environment/local fallback."""
 
-from hashlib import sha256
 import os
-from pathlib import Path
 import stat
-from typing import Literal
+from collections.abc import Callable
+from hashlib import sha256
+from pathlib import Path
+from typing import Literal, TypedDict, Unpack
 
 from pydantic import Field, SecretStr
 
@@ -25,10 +26,20 @@ from app.modules.hosted_access.infrastructure.firebase_tokens import (
     CertificateCache,
     FirebaseTokenVerifier,
 )
-
 from app.platform.hosted_contracts.values import Contract
+from app.platform.keyword_inputs import validate_keywords
 
 MAX_CONFIGURATION = 65536
+
+
+class _RequiredProviderRuntime(TypedDict):
+    component: str
+    bearer: object
+    rate_admission: Callable
+
+
+class ProviderRuntime(_RequiredProviderRuntime, total=False):
+    proxy: object
 
 
 class ProviderConfiguration(Contract):
@@ -95,14 +106,15 @@ def load_provider_configuration(
         raise ProviderUnavailable() from None
 
 
-def build_central_provider(
-    path: Path, setup: IdentitySetup, *, component: str, bearer, rate_admission, proxy=None
-):
+def build_central_provider(path: Path, setup: IdentitySetup, **options: Unpack[ProviderRuntime]):
     """Compose the protected central adapter with deployment-owned credentials and rate store."""
-    configuration = load_provider_configuration(path, setup, component=component)
+    validate_keywords(ProviderRuntime, options)
+    bearer = options["bearer"]
+    rate_admission = options["rate_admission"]
+    configuration = load_provider_configuration(path, setup, component=options["component"])
     if not callable(bearer) or not callable(getattr(rate_admission, "reserve_email", None)):
         raise ProviderUnavailable()
-    http = ProviderHttp(proxy)
+    http = ProviderHttp(options.get("proxy"))
 
     def certificates(url):
         def fetch():

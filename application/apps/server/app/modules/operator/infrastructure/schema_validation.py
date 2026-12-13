@@ -343,39 +343,51 @@ def _validate_operations(connection, preferences, recovery):
         for row in connection.execute(text("SELECT * FROM command_attempt_fences")).mappings()
     }
     for row in operations:
-        for key in ("id", "idempotency_key", "correlation_id"):
-            identifier(row[key])
-        utc(row["created_at"])
-        request, result = portable_json(row["request_json"]), portable_json(row["result_json"])
-        _validate_request_result(row, request, result)
-        if request.get("kind") == "recovery_returned":
-            fence = closures.pop((row["entity_id"], request["attemptKey"]), None)
-            if (
-                fence is None
-                or fence["recovery_id"] != row["entity_id"]
-                or fence["form_key"] != result["formKey"]
-                or fence["request_fingerprint"] != request["requestFingerprint"]
-            ):
-                raise ValueError("Returned input lost its durable command closure.")
-        _validate_operation_result(row, request, result, recovery, preferences)
-        entity = (row["entity_type"], row["entity_id"])
-        # Creation-time ties are ordered by the revision, not random operation UUIDs.
-        revisions.setdefault(entity, []).append(row["expected_revision"])
-        if entity not in latest or latest[entity]["resulting_revision"] < row["resulting_revision"]:
-            latest[entity] = row
-        change = _validate_operation_audit(row, result, audit_by_operation, mutations)
-        if row["entity_type"] == "operator_recovery":
-            recovery_history.setdefault(row["entity_id"], []).append((row, request, result, change))
+        _validate_single_operation(
+            row,
+            (preferences, recovery, closures),
+            (audit_by_operation, mutations),
+            (revisions, latest, recovery_history),
+        )
     if closures:
         raise ValueError("Command closure lost its recovery history.")
     if audit_by_operation:
         raise ValueError("Operator audit lost its receipt.")
-    for entity, values in revisions.items():
+    for values in revisions.values():
         if sorted(values) != list(range(len(values))):
             raise ValueError("Operator revision history is incomplete.")
     for history in recovery_history.values():
         _validate_recovery_history(history)
     _validate_latest_results(preferences, recovery, latest)
+
+
+def _validate_single_operation(row, state_bundle, audit_bundle, trackers):
+    preferences, recovery, closures = state_bundle
+    audit_by_operation, mutations = audit_bundle
+    revisions, latest, recovery_history = trackers
+    for key in ("id", "idempotency_key", "correlation_id"):
+        identifier(row[key])
+    utc(row["created_at"])
+    request, result = portable_json(row["request_json"]), portable_json(row["result_json"])
+    _validate_request_result(row, request, result)
+    if request.get("kind") == "recovery_returned":
+        fence = closures.pop((row["entity_id"], request["attemptKey"]), None)
+        if (
+            fence is None
+            or fence["recovery_id"] != row["entity_id"]
+            or fence["form_key"] != result["formKey"]
+            or fence["request_fingerprint"] != request["requestFingerprint"]
+        ):
+            raise ValueError("Returned input lost its durable command closure.")
+    _validate_operation_result(row, request, result, recovery, preferences)
+    entity = (row["entity_type"], row["entity_id"])
+    # Creation-time ties are ordered by the revision, not random operation UUIDs.
+    revisions.setdefault(entity, []).append(row["expected_revision"])
+    if entity not in latest or latest[entity]["resulting_revision"] < row["resulting_revision"]:
+        latest[entity] = row
+    change = _validate_operation_audit(row, result, audit_by_operation, mutations)
+    if row["entity_type"] == "operator_recovery":
+        recovery_history.setdefault(row["entity_id"], []).append((row, request, result, change))
 
 
 def _validate_recovery_history(history):
@@ -614,46 +626,52 @@ def _validate_history_transition(row, request, state, previous):
     kind = request["kind"]
     if kind == "recovery_save":
         _validate_history_save(state, previous)
-    else:
-        if previous is None:
-            raise ValueError("Recovery transition has no saved predecessor.")
-        permitted = {
-            "recovery_attempt": {"active"},
-            "recovery_returned": {"outcome_unknown"},
-            "recovery_reconciled": {"outcome_unknown"},
-            "recovery_discarded": {"active", "reconciled"},
-            "recovery_expire": {"active", "reconciled"},
-        }
-        if previous["status"] not in permitted[kind]:
-            raise ValueError("Illegal recovery lifecycle transition.")
-        changed = {"revision", "status"}
-        if kind == "recovery_returned":
-            changed.update(("attemptKey", "requestFingerprint", "savedAt", "expiresAt"))
-            if (
-                request["attemptKey"] != previous["attemptKey"]
-                or request["requestFingerprint"] != previous["requestFingerprint"]
-            ):
-                raise ValueError("Closed attempt differs from its saved identity.")
-        elif kind == "recovery_attempt":
-            changed.update(("attemptKey", "requestFingerprint"))
-            identifier(state["attemptKey"])
-            if (
-                utc(row["created_at"]) >= utc(previous["expiresAt"])
-                or len(state["requestFingerprint"]) != SHA256_LENGTH
-                or any(c not in "0123456789abcdef" for c in state["requestFingerprint"])
-            ):
-                raise ValueError("Invalid historical owning attempt.")
-        elif kind == "recovery_reconciled":
-            changed.add("receipt")
-            if (
-                not isinstance(state["receipt"], dict)
-                or state["receipt"].get("attemptKey") != previous["attemptKey"]
-            ):
-                raise ValueError("Reconciliation receipt differs from its owning attempt.")
-        elif kind == "recovery_expire" and utc(row["created_at"]) < utc(previous["expiresAt"]):
-            raise ValueError("Recovery expired before its acknowledged deadline.")
-        if any(state[key] != previous[key] for key in state.keys() - changed):
-            raise ValueError("Recovery transition rewrote preserved evidence.")
+        return
+    if previous is None:
+        raise ValueError("Recovery transition has no saved predecessor.")
+    permitted = {
+        "recovery_attempt": {"active"},
+        "recovery_returned": {"outcome_unknown"},
+        "recovery_reconciled": {"outcome_unknown"},
+        "recovery_discarded": {"active", "reconciled"},
+        "recovery_expire": {"active", "reconciled"},
+    }
+    if previous["status"] not in permitted[kind]:
+        raise ValueError("Illegal recovery lifecycle transition.")
+    changed = _validate_history_transition_kind(row, request, state, previous)
+    if any(state[key] != previous[key] for key in state.keys() - changed):
+        raise ValueError("Recovery transition rewrote preserved evidence.")
+
+
+def _validate_history_transition_kind(row, request, state, previous) -> set[str]:
+    kind = request["kind"]
+    changed = {"revision", "status"}
+    if kind == "recovery_returned":
+        changed.update(("attemptKey", "requestFingerprint", "savedAt", "expiresAt"))
+        if (
+            request["attemptKey"] != previous["attemptKey"]
+            or request["requestFingerprint"] != previous["requestFingerprint"]
+        ):
+            raise ValueError("Closed attempt differs from its saved identity.")
+    elif kind == "recovery_attempt":
+        changed.update(("attemptKey", "requestFingerprint"))
+        identifier(state["attemptKey"])
+        if (
+            utc(row["created_at"]) >= utc(previous["expiresAt"])
+            or len(state["requestFingerprint"]) != SHA256_LENGTH
+            or any(c not in "0123456789abcdef" for c in state["requestFingerprint"])
+        ):
+            raise ValueError("Invalid historical owning attempt.")
+    elif kind == "recovery_reconciled":
+        changed.add("receipt")
+        if (
+            not isinstance(state["receipt"], dict)
+            or state["receipt"].get("attemptKey") != previous["attemptKey"]
+        ):
+            raise ValueError("Reconciliation receipt differs from its owning attempt.")
+    elif kind == "recovery_expire" and utc(row["created_at"]) < utc(previous["expiresAt"]):
+        raise ValueError("Recovery expired before its acknowledged deadline.")
+    return changed
 
 
 def _validate_preference_request(row, request, result):

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-import json
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid5
 
-from app.modules.parties.application.identity_commands import canonical, fingerprint, identifier
+from app.modules.parties.application.identity_commands import fingerprint, identifier
 from app.modules.parties.application.ports import ContactReferenceResolution
 from app.modules.tenants.application.command_specs import (
     TENANT_COMMAND_SPECS,
@@ -85,42 +85,6 @@ def start(tx: TenantProfileTransaction, command: TenantCommand):
 
 def receipt_audit(operation):
     return tenant_receipt_marker(operation)
-
-
-def finish(
-    tx: TenantProfileTransaction,
-    command: TenantCommand,
-    profile: TenantProfile,
-    result: dict,
-    now: str,
-    correlation: str,
-):
-    operation_id = str(uuid4())
-    result = {**result, "revision": profile.revision, "operationId": operation_id}
-    operation = {
-        "id": operation_id,
-        "party_id": profile.party_id,
-        "action": command.action,
-        "idempotency_key": command.idempotency_key,
-        "request_json": canonical(command.request()),
-        "request_fingerprint": fingerprint(command.request()),
-        "expected_revision": command.expected_revision,
-        "resulting_revision": profile.revision,
-        "result_json": canonical(result),
-        "correlation_id": correlation,
-        "created_at": now,
-    }
-    tx.insert_tenant_operation(operation)
-    tx.record_change(
-        entity_type="tenant_command_operation",
-        entity_id=operation_id,
-        action="recorded",
-        before=None,
-        after=receipt_audit(operation),
-        reason="tenant_command_recorded",
-        correlation_id=correlation,
-    )
-    return result
 
 
 def execute_tenant_command(

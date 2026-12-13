@@ -2,27 +2,26 @@
 
 import argparse
 import logging
-import sqlite3
-from subprocess import SubprocessError
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from contextlib import ExitStack
 import os
-from pathlib import Path
 import pwd
 import signal
+import sqlite3
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import ExitStack
+from pathlib import Path
+from subprocess import SubprocessError
 from threading import Event
 
-
-from app.modules.host_agent.application.dispatch import HostAgentUnavailable, HostAgentDenied
+from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAgentUnavailable
+from app.modules.host_agent.infrastructure.auth_projection import auth_config
+from app.modules.host_agent.infrastructure.auth_registration import RegisteredSources, SourceNetwork
 from app.modules.host_agent.infrastructure.docker_engine import DockerEngine
 from app.modules.host_agent.infrastructure.gateway import (
-    GatewaySettings,
     CaddyAdmin,
+    GatewaySettings,
     closed_config,
     workspace_route,
 )
-from app.modules.host_agent.infrastructure.auth_projection import auth_config
-from app.modules.host_agent.infrastructure.auth_registration import RegisteredSources
 from app.modules.host_agent.infrastructure.host_services import tunnel_config
 from app.modules.host_agent.infrastructure.identity_relay import (
     IdentityRelay,
@@ -38,15 +37,14 @@ from app.modules.host_agent.infrastructure.inventory import Inventory
 from app.modules.host_agent.infrastructure.network_firewall import NetworkFirewall
 from app.modules.host_agent.infrastructure.network_policy import bridge
 from app.modules.host_agent.infrastructure.network_prerequisites import HostNetworkPrerequisites
+from app.modules.host_agent.infrastructure.service_config import (
+    IDENTITY_RELAY_DIRECTORY,
+    ServiceInputs,
+)
 from app.modules.host_agent.infrastructure.stop_registry import StopRegistry
 from app.modules.host_agent.infrastructure.tunnel_credentials import (
     protected_bytes,
     validate_tunnel_credential,
-)
-
-from app.modules.host_agent.infrastructure.service_config import (
-    IDENTITY_RELAY_DIRECTORY,
-    ServiceInputs,
 )
 
 
@@ -89,9 +87,7 @@ class ServiceRuntime:
         relay = self.inputs.identity_relay
         return RegisteredSources.load(
             inventory,
-            self.engine,
-            self.firewall,
-            self.inputs.network,
+            SourceNetwork(self.engine, self.firewall, self.inputs.network),
             Path(self.inputs.auth_registration),
             Path(self.inputs.identity_socket_root),
             central_principal=(relay.central_uid, relay.central_gid) if relay else None,
@@ -246,54 +242,21 @@ class ServiceRuntime:
             self._publish_backup_proxy_inventory()
             return
         if action == "verify-shared":
-            inventory = self.inventory()
-            with inventory.exclusive():
-                sources = self.registered_sources(inventory)
-                if (
-                    sources is None
-                    or shared_endpoint(sources, inventory.ingress_projection())[0] is None
-                ):
-                    raise HostAgentUnavailable()
-            return
+            return self._verify_shared_runtime()
         try:
             if action == "contain":
                 self.contain()
                 return
             inventory = self.inventory()
             if action == "network":
-                with inventory.exclusive():
-                    targets = tuple(
-                        bridge(row, self.inputs.network)
-                        for row in inventory.network_projection().records
-                    )
-                    HostNetworkPrerequisites(self.engine, self.inputs.network).verify(targets)
-                    self.firewall.apply(targets)
-                    shared = self.inputs.network.shared_identity
-                    if shared is not None:
-                        target = shared.bridge()
-                        if self.engine.inspect_network(target.name) is None:
-                            self.engine.create_network(target)
-                        else:
-                            target.verify(self.engine.inspect_network(target.name))
-                return
+                return self._prepare_network(inventory)
             gateway = GatewaySettings(
                 Path(self.layout.gateway_runtime) / "admin.sock",
                 self.inputs.network.gateway_uid,
                 self.inputs.network.gateway_port,
             )
             if action == "verify":
-                with inventory.exclusive():
-                    targets = tuple(
-                        bridge(row, self.inputs.network)
-                        for row in inventory.network_projection().records
-                    )
-                    self.firewall.verify(targets)
-                    candidate, _ = self.ingress_projection(
-                        inventory, inventory.ingress_projection(), gateway
-                    )
-                    if CaddyAdmin(gateway).inspect() != candidate:
-                        raise HostAgentUnavailable()
-                return
+                return self._verify_gateway(gateway, inventory)
             if action != "refresh":
                 raise HostAgentDenied()
             gateway_identity = pwd.getpwnam("epm-caddy")
@@ -341,6 +304,46 @@ class ServiceRuntime:
                     "Host ingress requires attention.", [original, failure]
                 ) from None
             raise
+
+    def _verify_shared_runtime(self):
+        inventory = self.inventory()
+        with inventory.exclusive():
+            sources = self.registered_sources(inventory)
+            if (
+                sources is None
+                or shared_endpoint(sources, inventory.ingress_projection())[0] is None
+            ):
+                raise HostAgentUnavailable()
+        return
+
+    def _prepare_network(self, inventory):
+        with inventory.exclusive():
+            targets = tuple(
+                bridge(row, self.inputs.network) for row in inventory.network_projection().records
+            )
+            HostNetworkPrerequisites(self.engine, self.inputs.network).verify(targets)
+            self.firewall.apply(targets)
+            shared = self.inputs.network.shared_identity
+            if shared is not None:
+                target = shared.bridge()
+                if self.engine.inspect_network(target.name) is None:
+                    self.engine.create_network(target)
+                else:
+                    target.verify(self.engine.inspect_network(target.name))
+        return
+
+    def _verify_gateway(self, gateway, inventory):
+        with inventory.exclusive():
+            targets = tuple(
+                bridge(row, self.inputs.network) for row in inventory.network_projection().records
+            )
+            self.firewall.verify(targets)
+            candidate, _ = self.ingress_projection(
+                inventory, inventory.ingress_projection(), gateway
+            )
+            if CaddyAdmin(gateway).inspect() != candidate:
+                raise HostAgentUnavailable()
+        return
 
 
 def load_inputs(path):

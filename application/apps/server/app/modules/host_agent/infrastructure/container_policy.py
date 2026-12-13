@@ -1,16 +1,22 @@
 """Closed container policy: direct host UID, no restart loop, no writable root."""
 
-from hashlib import sha256
 import json
-from typing import Annotated, Literal
+from hashlib import sha256
+from typing import Annotated, Literal, TypedDict, Unpack
 
 from pydantic import Field
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.platform.hosted_contracts.semantic import SemanticRequest
 from app.platform.hosted_contracts.values import RequestHash
+from app.platform.keyword_inputs import validate_keywords
 
 MiB = 1024 * 1024
+
+
+class ContainerServices(TypedDict, total=False):
+    network: object
+    backup_proxy_runtime: object
 
 
 class RuntimeProfile(SemanticRequest):
@@ -90,9 +96,10 @@ def policy_hash(profile):
     return sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def container_spec(
-    command, allocation, targets, profile, *, network=None, backup_proxy_runtime=None
-):
+def container_spec(command, allocation, targets, profile, **options: Unpack[ContainerServices]):
+    validate_keywords(ContainerServices, options)
+    network = options.get("network", None)
+    backup_proxy_runtime = options.get("backup_proxy_runtime", None)
     if allocation.limits is None:
         raise HostAgentDenied()
     bindings = targets.bindings(allocation)

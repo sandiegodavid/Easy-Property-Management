@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from json import dumps, loads
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -19,13 +20,6 @@ from app.modules.parties.application.service import (
     PartyFactory,
     SharedPartyFactory,
     prepare_contact_methods,
-)
-from app.modules.portfolio.application.ports import (
-    AddressTimeZoneResolver,
-    PortfolioConflictError,
-    PortfolioTransaction,
-    PortfolioUnitOfWork,
-    PropertyView,
 )
 from app.modules.portfolio.application.inventory_command_specs import (
     INVENTORY_COMMAND_SPECS,
@@ -38,7 +32,13 @@ from app.modules.portfolio.application.inventory_commands import (
     fingerprint,
     inventory_state,
 )
-from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
+from app.modules.portfolio.application.ports import (
+    AddressTimeZoneResolver,
+    PortfolioConflictError,
+    PortfolioTransaction,
+    PortfolioUnitOfWork,
+    PropertyView,
+)
 from app.modules.portfolio.application.status_read_model import (
     space_status_snapshot,
     space_status_view,
@@ -54,6 +54,8 @@ from app.modules.portfolio.domain.models import (
     ownership_context,
     validate_ownership_shares,
 )
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
+from app.platform.keyword_inputs import validate_keywords
 
 
 class PortfolioError(RuntimeError):
@@ -385,7 +387,12 @@ class PortfolioService:
                     correlation_id=correlation_id,
                 )
                 self._insert_initial_statuses(
-                    transaction, space, space_command, now, correlation_id, effective_on
+                    transaction,
+                    space,
+                    space_command,
+                    now=now,
+                    correlation_id=correlation_id,
+                    effective_on=effective_on,
                 )
             return property
 
@@ -445,16 +452,14 @@ class PortfolioService:
 
         return self.unit_of_work.read(read)
 
-    def list_properties(
-        self,
-        *,
-        status: str | None = None,
-        ownership_context_filter: str | None = None,
-        occupancy_filter: str | None = None,
-        availability_filter: str | None = None,
-        needs_attention: bool | None = None,
-        as_of: datetime | None = None,
-    ) -> list[dict[str, object]]:
+    def list_properties(self, **inputs: Unpack[ListPropertiesInputs]) -> list[dict[str, object]]:
+        validate_keywords(ListPropertiesInputs, inputs)
+        status = inputs.get("status", None)
+        ownership_context_filter = inputs.get("ownership_context_filter", None)
+        occupancy_filter = inputs.get("occupancy_filter", None)
+        availability_filter = inputs.get("availability_filter", None)
+        needs_attention = inputs.get("needs_attention", None)
+        as_of = inputs.get("as_of", None)
         _validate_property_filters(
             status, ownership_context_filter, occupancy_filter, availability_filter
         )
@@ -505,17 +510,15 @@ class PortfolioService:
 
         return self.unit_of_work.read(read)
 
-    def page_properties(
-        self,
-        *,
-        status: str | None = None,
-        ownership_context_filter: str | None = None,
-        occupancy_filter: str | None = None,
-        availability_filter: str | None = None,
-        needs_attention: bool | None = None,
-        page_size: int = 100,
-        cursor: str | None = None,
-    ) -> dict[str, object]:
+    def page_properties(self, **inputs: Unpack[PagePropertiesInputs]) -> dict[str, object]:
+        validate_keywords(PagePropertiesInputs, inputs)
+        status = inputs.get("status", None)
+        ownership_context_filter = inputs.get("ownership_context_filter", None)
+        occupancy_filter = inputs.get("occupancy_filter", None)
+        availability_filter = inputs.get("availability_filter", None)
+        needs_attention = inputs.get("needs_attention", None)
+        page_size = inputs.get("page_size", 100)
+        cursor = inputs.get("cursor", None)
         if type(page_size) is not int or not 1 <= page_size <= 500:
             raise PortfolioError("Page size must be between 1 and 500.")
         _validate_property_filters(
@@ -622,9 +625,9 @@ class PortfolioService:
                 transaction,
                 space,
                 command,
-                now,
-                correlation_id,
-                as_of.astimezone(ZoneInfo(property.time_zone)).date().isoformat(),
+                now=now,
+                correlation_id=correlation_id,
+                effective_on=as_of.astimezone(ZoneInfo(property.time_zone)).date().isoformat(),
             )
             return space
 
@@ -946,11 +949,13 @@ class PortfolioService:
         self,
         transaction: PortfolioTransaction,
         space: Space,
-        expected_revision: int,
-        idempotency_key: str,
-        payload: dict[str, object],
-        as_of: datetime,
+        **inputs: Unpack[PrepareStatusMutationInputs],
     ) -> tuple[str, dict[str, object] | None]:
+        validate_keywords(PrepareStatusMutationInputs, inputs)
+        expected_revision = inputs["expected_revision"]
+        idempotency_key = inputs["idempotency_key"]
+        payload = inputs["payload"]
+        as_of = inputs["as_of"]
         if type(expected_revision) is not int or expected_revision < 0:
             raise PortfolioError("Expected revision must be a non-negative integer.")
         if not isinstance(idempotency_key, str) or not idempotency_key.strip():
@@ -1054,11 +1059,13 @@ class PortfolioService:
     def _status_mutation_finish(
         transaction: PortfolioTransaction,
         space: Space,
-        now: str,
-        idempotency_key: str,
-        fingerprint: str,
-        result: dict[str, object],
+        **inputs: Unpack[StatusMutationFinishInputs],
     ) -> dict[str, object]:
+        validate_keywords(StatusMutationFinishInputs, inputs)
+        now = inputs["now"]
+        idempotency_key = inputs["idempotency_key"]
+        fingerprint = inputs["fingerprint"]
+        result = inputs["result"]
         revised = replace(space, status_revision=space.status_revision + 1, updated_at=now)
         transaction.replace_space(revised)
         result = {
@@ -1090,13 +1097,14 @@ class PortfolioService:
         self,
         transaction: PortfolioTransaction,
         space: Space,
-        as_of: datetime,
-        today: str,
-        idempotency_key: str,
-        fingerprint: str,
-        *,
-        availability: SpaceAvailability | None = None,
+        **inputs: Unpack[FinishManualStatusInputs],
     ) -> dict[str, object]:
+        validate_keywords(FinishManualStatusInputs, inputs)
+        as_of = inputs["as_of"]
+        today = inputs["today"]
+        idempotency_key = inputs["idempotency_key"]
+        fingerprint = inputs["fingerprint"]
+        availability = inputs.get("availability", None)
         result = self._temporal_status(
             self._space_status_view(
                 space,
@@ -1108,7 +1116,12 @@ class PortfolioService:
             today,
         )
         return self._status_mutation_finish(
-            transaction, space, as_of.isoformat(), idempotency_key, fingerprint, result
+            transaction,
+            space,
+            now=as_of.isoformat(),
+            idempotency_key=idempotency_key,
+            fingerprint=fingerprint,
+            result=result,
         )
 
     def archive_property(
@@ -1161,55 +1174,9 @@ class PortfolioService:
             )
             transaction.replace_property(updated)
             if status == "archived":
-                spaces = transaction.spaces(property_id, active_only=True)
-                signed_leases = transaction.signed_leases([space.id for space in spaces])
-                for space in spaces:
-                    self._assert_space_can_archive(
-                        transaction, space, today, signed_leases.get(space.id, [])
-                    )
-                    archived_space = replace(
-                        space,
-                        status="archived",
-                        updated_at=now,
-                        archived_at=now,
-                        archived_by_property_operation_id=correlation_id,
-                    )
-                    transaction.replace_space(archived_space)
-                    transaction.record_change(
-                        entity_type="space",
-                        entity_id=space.id,
-                        action="status_changed",
-                        before=space.to_dict(),
-                        after=archived_space.to_dict(),
-                        reason="property_archived",
-                        correlation_id=correlation_id,
-                    )
+                self._archive_property_spaces(transaction, property_id, today, now, correlation_id)
             if status == "active":
-                for space in transaction.spaces(property_id):
-                    if space.archived_by_property_operation_id is not None:
-                        self._ensure_space_name_available(
-                            transaction,
-                            property_id,
-                            space.normalized_name,
-                            exclude_space_id=space.id,
-                        )
-                        restored_space = replace(
-                            space,
-                            status="active",
-                            updated_at=now,
-                            archived_at=None,
-                            archived_by_property_operation_id=None,
-                        )
-                        transaction.replace_space(restored_space)
-                        transaction.record_change(
-                            entity_type="space",
-                            entity_id=space.id,
-                            action="status_changed",
-                            before=space.to_dict(),
-                            after=restored_space.to_dict(),
-                            reason="property_restored",
-                            correlation_id=correlation_id,
-                        )
+                self._restore_property_spaces(transaction, property_id, now, correlation_id)
             transaction.record_change(
                 entity_type="property",
                 entity_id=updated.id,
@@ -1296,12 +1263,14 @@ class PortfolioService:
         ownerships: tuple[OwnershipInput, ...],
         effective_on: str,
         *,
-        schedule_from: str | None = None,
-        schedule_action: str | None = None,
-        confirmed: bool | None = None,
         expected_revision: int,
         idempotency_key: str,
+        **inputs: Unpack[ReplaceOwnershipsInputs],
     ) -> dict[str, object]:
+        validate_keywords(ReplaceOwnershipsInputs, inputs)
+        schedule_from = inputs.get("schedule_from", None)
+        schedule_action = inputs.get("schedule_action", None)
+        confirmed = inputs.get("confirmed", None)
         _validate_ownerships(ownerships)
         effective = _date(effective_on)
         if schedule_from is not None or schedule_action is not None or confirmed is not None:
@@ -1326,34 +1295,16 @@ class PortfolioService:
                 return self._edit_scheduled_ownership(
                     transaction,
                     property_id,
-                    schedule_from,
-                    effective,
-                    today,
-                    schedule_action,
-                    now,
-                    correlation_id,
+                    scheduled=schedule_from,
+                    effective=effective,
+                    today=today,
+                    action=schedule_action,
+                    now=now,
+                    correlation_id=correlation_id,
                 )
-            future = transaction.future_ownerships(property_id, effective)
-            extending_initial = False
-            if future:
-                all_rows = transaction.all_ownerships(property_id)
-                has_scheduled_future = any(item.starts_on > today for item in future)
-                has_prior_history = any(
-                    item.ends_on is not None and item.ends_on > item.starts_on for item in all_rows
-                )
-                if has_scheduled_future:
-                    raise PortfolioError(
-                        "Ownership changes cannot be scheduled before an existing future change."
-                    )
-                if (
-                    effective > today
-                    or has_prior_history
-                    or transaction.ownerships_at(property_id, effective)
-                ):
-                    raise PortfolioError(
-                        "Ownership effective date cannot precede an active relationship."
-                    )
-                extending_initial = True
+            extending_initial, future = _extending_initial_ownership(
+                transaction, property_id, effective, today
+            )
             resolved_inputs = self._resolve_ownership_inputs(
                 transaction, ownerships, correlation_id, now
             )
@@ -1376,30 +1327,9 @@ class PortfolioService:
                 for item in resolved_inputs
             ):
                 return existing
-            for item in existing:
-                if not extending_initial and effective < item.starts_on:
-                    raise PortfolioError(
-                        "Ownership effective date cannot precede an active relationship."
-                    )
-                ended = replace(
-                    item,
-                    ends_on=item.starts_on if extending_initial else effective,
-                    ended_at=now,
-                )
-                transaction.end_ownership(ended)
-                transaction.record_change(
-                    entity_type="property_ownership",
-                    entity_id=item.id,
-                    action="ended",
-                    before=item.to_dict(),
-                    after=ended.to_dict(),
-                    reason=(
-                        "same_day_ownership_superseded"
-                        if ended.starts_on == ended.ends_on
-                        else "ownership_replaced"
-                    ),
-                    correlation_id=correlation_id,
-                )
+            _end_ownerships(
+                transaction, existing, extending_initial, effective, (now, correlation_id)
+            )
             created = self._new_ownerships(property_id, resolved_inputs, effective, now)
             for item in created:
                 transaction.insert_ownership(item)
@@ -1456,8 +1386,15 @@ class PortfolioService:
         )
 
     def _edit_scheduled_ownership(
-        self, transaction, property_id, scheduled, effective, today, action, now, correlation_id
+        self, transaction, property_id, **inputs: Unpack[EditScheduledOwnershipInputs]
     ) -> list[PropertyOwnership]:
+        validate_keywords(EditScheduledOwnershipInputs, inputs)
+        scheduled = inputs["scheduled"]
+        effective = inputs["effective"]
+        today = inputs["today"]
+        action = inputs["action"]
+        now = inputs["now"]
+        correlation_id = inputs["correlation_id"]
         if scheduled <= today:
             raise PortfolioError("Only future ownership changes can be rescheduled or cancelled.")
         periods = [
@@ -1617,10 +1554,10 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "occupancy_changed", "command": repr(command)},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={"action": "occupancy_changed", "command": repr(command)},
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -1629,36 +1566,7 @@ class PortfolioService:
                 raise PortfolioError("Occupancy changes cannot take effect in the past.")
             if space.status != "active":
                 raise PortfolioError("Occupancy can only change for an active space.")
-            periods = transaction.occupancy_periods(space_id)
-            valid = [item for item in periods if item.record_state == "valid"]
-            if any(
-                item.source_kind != "manual" and item.starts_on >= command.effective_on
-                for item in valid
-            ):
-                raise PortfolioConflictError(
-                    "A source-owned occupancy transition conflicts with this change."
-                )
-            if any(item.starts_on == command.effective_on for item in valid):
-                raise PortfolioError("A transition already exists for this effective date.")
-            if any(item.starts_on > command.effective_on for item in valid):
-                raise PortfolioError(
-                    "Cancel a later scheduled transition before inserting this change."
-                )
-            active = next(
-                (
-                    item
-                    for item in valid
-                    if item.starts_on <= command.effective_on
-                    and (item.ends_on is None or item.ends_on > command.effective_on)
-                ),
-                None,
-            )
-            if active is None:
-                raise PortfolioError("Occupancy timeline has no applicable period.")
-            if active.source_kind != "manual":
-                raise PortfolioConflictError(
-                    "Source-owned occupancy must be changed by its owning module."
-                )
+            active = _manual_occupancy_for_change(transaction, space_id, command)
             ended = replace(active, ends_on=command.effective_on, ended_at=now)
             period = SpaceOccupancyPeriod(
                 str(uuid4()),
@@ -1696,7 +1604,12 @@ class PortfolioService:
                 correlation_id=correlation_id,
             )
             return self._finish_manual_status(
-                transaction, space, as_of, today, idempotency_key, fingerprint
+                transaction,
+                space,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
             )
 
         return self._manual_status_write(space_id, as_of, write)
@@ -1714,10 +1627,10 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "occupancy_cancelled", "periodId": period_id},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={"action": "occupancy_cancelled", "periodId": period_id},
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -1771,7 +1684,12 @@ class PortfolioService:
                 correlation_id=correlation_id,
             )
             return self._finish_manual_status(
-                transaction, space, as_of, today, idempotency_key, fingerprint
+                transaction,
+                space,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
             )
 
         return self._manual_status_write(space_id, as_of, write)
@@ -1795,10 +1713,14 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "occupancy_replaced", "periodId": period_id, "command": repr(command)},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={
+                    "action": "occupancy_replaced",
+                    "periodId": period_id,
+                    "command": repr(command),
+                },
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -1862,7 +1784,12 @@ class PortfolioService:
                 correlation_id=correlation_id,
             )
             return self._finish_manual_status(
-                transaction, space, as_of, today, idempotency_key, fingerprint
+                transaction,
+                space,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
             )
 
         return self._manual_status_write(space_id, as_of, write)
@@ -1886,10 +1813,14 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "occupancy_corrected", "periodId": period_id, "command": repr(command)},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={
+                    "action": "occupancy_corrected",
+                    "periodId": period_id,
+                    "command": repr(command),
+                },
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -1946,7 +1877,12 @@ class PortfolioService:
                 correlation_id=correlation_id,
             )
             return self._finish_manual_status(
-                transaction, space, as_of, today, idempotency_key, fingerprint
+                transaction,
+                space,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
             )
 
         return self._manual_status_write(space_id, as_of, write)
@@ -1970,14 +1906,14 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={
                     "action": "occupancy_rescheduled",
                     "periodId": period_id,
                     "command": repr(command),
                 },
-                as_of,
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -1986,39 +1922,7 @@ class PortfolioService:
             if period is None:
                 raise KeyError
             today = self._local_day(transaction, space, as_of)
-            future = [
-                item for item in periods if item.record_state == "valid" and item.starts_on > today
-            ]
-            if period.source_kind != "manual":
-                raise PortfolioConflictError(
-                    "Source-owned occupancy transitions must be changed by their owning module."
-                )
-            if (
-                period.record_state != "valid"
-                or not future
-                or period.id != max(future, key=lambda item: item.starts_on).id
-            ):
-                raise PortfolioError("Only the latest future manual transition can be rescheduled.")
-            if command.effective_on <= today:
-                raise PortfolioError("A scheduled transition must remain in the future.")
-            previous = next(
-                (
-                    item
-                    for item in periods
-                    if item.record_state == "valid" and item.ends_on == period.starts_on
-                ),
-                None,
-            )
-            if previous is None:
-                raise PortfolioError("Scheduled occupancy has no preceding period.")
-            if command.effective_on <= previous.starts_on:
-                raise PortfolioError(
-                    "A rescheduled transition cannot precede its prior occupancy period."
-                )
-            if period.ends_on is not None and command.effective_on >= period.ends_on:
-                raise PortfolioError(
-                    "A rescheduled transition must remain before its following transition."
-                )
+            previous = _previous_scheduled_period(periods, period, command, today)
             replacement = SpaceOccupancyPeriod(
                 id=str(uuid4()),
                 space_id=space_id,
@@ -2066,7 +1970,12 @@ class PortfolioService:
                 correlation_id=correlation_id,
             )
             return self._finish_manual_status(
-                transaction, space, as_of, today, idempotency_key, fingerprint
+                transaction,
+                space,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
             )
 
         return self._manual_status_write(space_id, as_of, write)
@@ -2089,10 +1998,10 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "availability_changed", "command": repr(command)},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={"action": "availability_changed", "command": repr(command)},
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -2134,10 +2043,10 @@ class PortfolioService:
             return self._finish_manual_status(
                 transaction,
                 space,
-                as_of,
-                today,
-                idempotency_key,
-                fingerprint,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
                 availability=updated,
             )
 
@@ -2161,10 +2070,10 @@ class PortfolioService:
             fingerprint, replay = self._prepare_status_mutation(
                 transaction,
                 space,
-                expected_revision,
-                idempotency_key,
-                {"action": "space_classified", "command": repr(command)},
-                as_of,
+                expected_revision=expected_revision,
+                idempotency_key=idempotency_key,
+                payload={"action": "space_classified", "command": repr(command)},
+                as_of=as_of,
             )
             if replay is not None:
                 return replay
@@ -2191,24 +2100,7 @@ class PortfolioService:
                 None,
             )
             availability = transaction.availability(space_id)
-            if current is None or availability is None:
-                raise PortfolioError("Space status records are missing.")
-            # Validate both requested axes before writing either one so conflict
-            # snapshots describe committed state, never a partial classification.
-            if command.occupancy is not None:
-                if current.source_kind != "manual":
-                    raise PortfolioConflictError(
-                        "Source-owned occupancy must be changed by its owning module."
-                    )
-                if current.occupancy_status != "unknown":
-                    raise PortfolioConflictError("Occupancy is already classified.")
-            if command.availability is not None:
-                if availability.source_kind != "manual":
-                    raise PortfolioConflictError(
-                        "Source-owned availability must be changed by its owning module."
-                    )
-                if availability.availability_status != "unknown":
-                    raise PortfolioConflictError("Availability is already classified.")
+            _validate_classification(current, availability, command)
             updated_availability = availability
             if command.occupancy is not None:
                 if current.starts_on == today:
@@ -2287,10 +2179,10 @@ class PortfolioService:
             return self._finish_manual_status(
                 transaction,
                 space,
-                as_of,
-                today,
-                idempotency_key,
-                fingerprint,
+                as_of=as_of,
+                today=today,
+                idempotency_key=idempotency_key,
+                fingerprint=fingerprint,
                 availability=updated_availability,
             )
 
@@ -2339,34 +2231,9 @@ class PortfolioService:
         def write(tx):
             retained = tx.inventory_operation(idempotency_key=command.idempotency_key)
             if retained is not None:
-                if (
-                    retained["request_fingerprint"] != request_hash
-                    or retained["request_json"] != request
-                ):
-                    raise PortfolioConflictError(
-                        "The key belongs to a different inventory command.",
-                        code="portfolio_inventory_payload_conflict",
-                    )
+                _validate_inventory_replay(retained, request_hash, request)
                 return loads(retained["response_json"])
-            before = None
-            if command.action != "create_property":
-                target_id = command.target_id
-                if command.action in {"patch_space", "archive_space", "restore_space"}:
-                    space = tx.get_space(target_id)
-                    if space is None:
-                        raise PortfolioNotFoundError("Space was not found.")
-                    target_id = space.property_id
-                records = tx.property_views_for_ids([target_id])
-                if not records:
-                    raise PortfolioNotFoundError("Property was not found.")
-                before = inventory_state(records[0])
-                property = records[0][0]
-                if property.property_revision != command.expected_revision:
-                    raise PortfolioConflictError(
-                        "Property inventory changed; review the current state.",
-                        code="portfolio_inventory_revision_conflict",
-                        current_status=self._inventory_view(tx, records[0], as_of),
-                    )
+            before = self._inventory_target(tx, command, as_of)
             spec = INVENTORY_COMMAND_SPECS[command.action]
             scope = SpecAuditScope(
                 spec=spec,
@@ -2546,10 +2413,12 @@ class PortfolioService:
         transaction: PortfolioTransaction,
         space: Space,
         command: SpaceCreateCommand,
-        now: str,
-        correlation_id: str,
-        effective_on: str,
+        **inputs: Unpack[InsertInitialStatusesInputs],
     ) -> None:
+        validate_keywords(InsertInitialStatusesInputs, inputs)
+        now = inputs["now"]
+        correlation_id = inputs["correlation_id"]
+        effective_on = inputs["effective_on"]
         occupancy_command = command.initial_occupancy or OccupancyCommand("unknown", effective_on)
         if occupancy_command.effective_on > effective_on:
             raise PortfolioError("Initial occupancy cannot begin in the future.")
@@ -2838,6 +2707,80 @@ class PortfolioService:
             "spaces": [item.to_dict() for item in spaces or []],
         }
 
+    def _archive_property_spaces(self, transaction, property_id, today, now, correlation_id):
+        spaces = transaction.spaces(property_id, active_only=True)
+        signed_leases = transaction.signed_leases([space.id for space in spaces])
+        for space in spaces:
+            self._assert_space_can_archive(
+                transaction, space, today, signed_leases.get(space.id, [])
+            )
+            archived_space = replace(
+                space,
+                status="archived",
+                updated_at=now,
+                archived_at=now,
+                archived_by_property_operation_id=correlation_id,
+            )
+            transaction.replace_space(archived_space)
+            transaction.record_change(
+                entity_type="space",
+                entity_id=space.id,
+                action="status_changed",
+                before=space.to_dict(),
+                after=archived_space.to_dict(),
+                reason="property_archived",
+                correlation_id=correlation_id,
+            )
+
+    def _restore_property_spaces(self, transaction, property_id, now, correlation_id):
+        for space in transaction.spaces(property_id):
+            if space.archived_by_property_operation_id is not None:
+                self._ensure_space_name_available(
+                    transaction,
+                    property_id,
+                    space.normalized_name,
+                    exclude_space_id=space.id,
+                )
+                restored_space = replace(
+                    space,
+                    status="active",
+                    updated_at=now,
+                    archived_at=None,
+                    archived_by_property_operation_id=None,
+                )
+                transaction.replace_space(restored_space)
+                transaction.record_change(
+                    entity_type="space",
+                    entity_id=space.id,
+                    action="status_changed",
+                    before=space.to_dict(),
+                    after=restored_space.to_dict(),
+                    reason="property_restored",
+                    correlation_id=correlation_id,
+                )
+
+    def _inventory_target(self, tx, command, as_of):
+        before = None
+        if command.action != "create_property":
+            target_id = command.target_id
+            if command.action in {"patch_space", "archive_space", "restore_space"}:
+                space = tx.get_space(target_id)
+                if space is None:
+                    raise PortfolioNotFoundError("Space was not found.")
+                target_id = space.property_id
+            records = tx.property_views_for_ids([target_id])
+            if not records:
+                raise PortfolioNotFoundError("Property was not found.")
+            before = inventory_state(records[0])
+            property = records[0][0]
+            if property.property_revision != command.expected_revision:
+                raise PortfolioConflictError(
+                    "Property inventory changed; review the current state.",
+                    code="portfolio_inventory_revision_conflict",
+                    current_status=self._inventory_view(tx, records[0], as_of),
+                )
+        return before
+
 
 def _validate_property_filters(
     status, ownership_context_filter, occupancy_filter, availability_filter
@@ -2943,12 +2886,7 @@ def _validate_inventory(
     if inventory_layout not in allowed:
         raise PortfolioError("Property type and inventory layout are incompatible.")
     if spaces is None:
-        if inventory_layout == "single_space":
-            spaces = (SpaceCreateCommand("Whole home"),)
-        elif inventory_layout == "whole_office":
-            spaces = (SpaceCreateCommand("Whole office"),)
-        else:
-            raise PortfolioError("An office-suites property requires one or more suites.")
+        spaces = _default_spaces(inventory_layout)
     if (
         not isinstance(spaces, tuple)
         or not spaces
@@ -2990,3 +2928,216 @@ def _property_cursor(value: str) -> tuple[str, str]:
     if not isinstance(name, str) or not isinstance(property_id, str) or not name or not property_id:
         raise PortfolioError("Property cursor is invalid.")
     return name, property_id
+
+
+def _end_ownerships(transaction, existing, extending_initial, effective, audit):
+    now, correlation_id = audit
+    for item in existing:
+        if not extending_initial and effective < item.starts_on:
+            raise PortfolioError("Ownership effective date cannot precede an active relationship.")
+        ended = replace(
+            item,
+            ends_on=item.starts_on if extending_initial else effective,
+            ended_at=now,
+        )
+        transaction.end_ownership(ended)
+        transaction.record_change(
+            entity_type="property_ownership",
+            entity_id=item.id,
+            action="ended",
+            before=item.to_dict(),
+            after=ended.to_dict(),
+            reason=(
+                "same_day_ownership_superseded"
+                if ended.starts_on == ended.ends_on
+                else "ownership_replaced"
+            ),
+            correlation_id=correlation_id,
+        )
+
+
+def _validate_inventory_replay(retained, request_hash, request):
+    if retained["request_fingerprint"] != request_hash or retained["request_json"] != request:
+        raise PortfolioConflictError(
+            "The key belongs to a different inventory command.",
+            code="portfolio_inventory_payload_conflict",
+        )
+
+
+def _extending_initial_ownership(transaction, property_id, effective, today):
+    future = transaction.future_ownerships(property_id, effective)
+    extending_initial = False
+    if future:
+        all_rows = transaction.all_ownerships(property_id)
+        has_scheduled_future = any(item.starts_on > today for item in future)
+        has_prior_history = any(
+            item.ends_on is not None and item.ends_on > item.starts_on for item in all_rows
+        )
+        if has_scheduled_future:
+            raise PortfolioError(
+                "Ownership changes cannot be scheduled before an existing future change."
+            )
+        if (
+            effective > today
+            or has_prior_history
+            or transaction.ownerships_at(property_id, effective)
+        ):
+            raise PortfolioError("Ownership effective date cannot precede an active relationship.")
+        extending_initial = True
+    return extending_initial, future
+
+
+def _manual_occupancy_for_change(transaction, space_id, command):
+    periods = transaction.occupancy_periods(space_id)
+    valid = [item for item in periods if item.record_state == "valid"]
+    if any(
+        item.source_kind != "manual" and item.starts_on >= command.effective_on for item in valid
+    ):
+        raise PortfolioConflictError(
+            "A source-owned occupancy transition conflicts with this change."
+        )
+    if any(item.starts_on == command.effective_on for item in valid):
+        raise PortfolioError("A transition already exists for this effective date.")
+    if any(item.starts_on > command.effective_on for item in valid):
+        raise PortfolioError("Cancel a later scheduled transition before inserting this change.")
+    active = next(
+        (
+            item
+            for item in valid
+            if item.starts_on <= command.effective_on
+            and (item.ends_on is None or item.ends_on > command.effective_on)
+        ),
+        None,
+    )
+    if active is None:
+        raise PortfolioError("Occupancy timeline has no applicable period.")
+    if active.source_kind != "manual":
+        raise PortfolioConflictError("Source-owned occupancy must be changed by its owning module.")
+    return active
+
+
+def _previous_scheduled_period(periods, period, command, today):
+    future = [item for item in periods if item.record_state == "valid" and item.starts_on > today]
+    if period.source_kind != "manual":
+        raise PortfolioConflictError(
+            "Source-owned occupancy transitions must be changed by their owning module."
+        )
+    if (
+        period.record_state != "valid"
+        or not future
+        or period.id != max(future, key=lambda item: item.starts_on).id
+    ):
+        raise PortfolioError("Only the latest future manual transition can be rescheduled.")
+    if command.effective_on <= today:
+        raise PortfolioError("A scheduled transition must remain in the future.")
+    previous = next(
+        (
+            item
+            for item in periods
+            if item.record_state == "valid" and item.ends_on == period.starts_on
+        ),
+        None,
+    )
+    if previous is None:
+        raise PortfolioError("Scheduled occupancy has no preceding period.")
+    if command.effective_on <= previous.starts_on:
+        raise PortfolioError("A rescheduled transition cannot precede its prior occupancy period.")
+    if period.ends_on is not None and command.effective_on >= period.ends_on:
+        raise PortfolioError(
+            "A rescheduled transition must remain before its following transition."
+        )
+    return previous
+
+
+def _validate_classification(current, availability, command):
+    if current is None or availability is None:
+        raise PortfolioError("Space status records are missing.")
+    # Validate both requested axes before writing either one so conflict
+    # snapshots describe committed state, never a partial classification.
+    if command.occupancy is not None:
+        if current.source_kind != "manual":
+            raise PortfolioConflictError(
+                "Source-owned occupancy must be changed by its owning module."
+            )
+        if current.occupancy_status != "unknown":
+            raise PortfolioConflictError("Occupancy is already classified.")
+    if command.availability is not None:
+        if availability.source_kind != "manual":
+            raise PortfolioConflictError(
+                "Source-owned availability must be changed by its owning module."
+            )
+        if availability.availability_status != "unknown":
+            raise PortfolioConflictError("Availability is already classified.")
+
+
+def _default_spaces(inventory_layout):
+    if inventory_layout == "single_space":
+        spaces = (SpaceCreateCommand("Whole home"),)
+    elif inventory_layout == "whole_office":
+        spaces = (SpaceCreateCommand("Whole office"),)
+    else:
+        raise PortfolioError("An office-suites property requires one or more suites.")
+    return spaces
+
+
+class PropertyFilters(TypedDict, total=False):
+    status: str | None
+    ownership_context_filter: str | None
+    occupancy_filter: str | None
+    availability_filter: str | None
+    needs_attention: bool | None
+
+
+class ListPropertiesInputs(PropertyFilters, total=False):
+    as_of: datetime | None
+
+
+class PagePropertiesInputs(PropertyFilters, total=False):
+    page_size: int
+    cursor: str | None
+
+
+class PrepareStatusMutationInputs(TypedDict):
+    expected_revision: int
+    idempotency_key: str
+    payload: dict[str, object]
+    as_of: datetime
+
+
+class StatusMutationFinishInputs(TypedDict):
+    now: str
+    idempotency_key: str
+    fingerprint: str
+    result: dict[str, object]
+
+
+class _RequiredFinishManualStatusInputs(TypedDict):
+    as_of: datetime
+    today: str
+    idempotency_key: str
+    fingerprint: str
+
+
+class FinishManualStatusInputs(_RequiredFinishManualStatusInputs, total=False):
+    availability: SpaceAvailability | None
+
+
+class ReplaceOwnershipsInputs(TypedDict, total=False):
+    schedule_from: str | None
+    schedule_action: str | None
+    confirmed: bool | None
+
+
+class EditScheduledOwnershipInputs(TypedDict):
+    scheduled: str
+    effective: str
+    today: str
+    action: str
+    now: str
+    correlation_id: str
+
+
+class InsertInitialStatusesInputs(TypedDict):
+    now: str
+    correlation_id: str
+    effective_on: str

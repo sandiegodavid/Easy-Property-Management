@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,45 +17,50 @@ from app.modules.finance.domain.models import (
     RecordReceiptCommand,
     RentReceipt,
 )
+from app.platform.keyword_inputs import validate_keywords
 
 DUPLICATE_CANDIDATE_LIMIT = 20
 
 
+class _RequiredReceiptHandoff(TypedDict):
+    now: Callable[[], datetime]
+    correlation_id: str
+    audit_reason: str
+
+
+class ReceiptHandoff(_RequiredReceiptHandoff, total=False):
+    duplicate_conflict: Callable[[list[RentReceipt]], FinanceConflictError] | None
+    payment_batch_id: str | None
+    skip_duplicate_check: bool
+    allow_scheduled_prepaid_check: bool
+
+
+class _RequiredReceiptVoid(TypedDict):
+    now: Callable[[], datetime]
+    reason: str
+    correlation_id: str
+
+
+class ReceiptVoid(_RequiredReceiptVoid, total=False):
+    reversal_kind: str
+    returned_on: str | None
+
+
 def record_receipt_in_transaction(
-    tx,
-    command: RecordReceiptCommand,
-    *,
-    now: Callable[[], datetime],
-    correlation_id: str,
-    audit_reason: str,
-    duplicate_conflict: Callable[[list[RentReceipt]], FinanceConflictError] | None = None,
-    payment_batch_id: str | None = None,
-    skip_duplicate_check: bool = False,
-    allow_scheduled_prepaid_check: bool = False,
+    tx, command: RecordReceiptCommand, **options: Unpack[ReceiptHandoff]
 ) -> RentReceipt:
     """Apply the FIN-001 receipt policy without opening a second transaction."""
+    validate_keywords(ReceiptHandoff, options)
+    now = options["now"]
+    correlation_id = options["correlation_id"]
+    audit_reason = options["audit_reason"]
+    duplicate_conflict = options.get("duplicate_conflict", None)
+    payment_batch_id = options.get("payment_batch_id", None)
+    skip_duplicate_check = options.get("skip_duplicate_check", False)
+    allow_scheduled_prepaid_check = options.get("allow_scheduled_prepaid_check", False)
     if command.received_by_party_id and not tx.party_exists(command.received_by_party_id):
         raise FinanceNotFoundError("Recipient party was not found.")
-    duplicates: list[RentReceipt] = []
-    if not skip_duplicate_check:
-        duplicates = tx.likely_duplicate_receipts(
-            lease_id=command.lease_id,
-            received_on=command.received_on,
-            amount_minor=command.amount_minor,
-            received_by_party_id=command.received_by_party_id,
-            limit=DUPLICATE_CANDIDATE_LIMIT,
-        )
-        if duplicates and not command.duplicate_confirmed:
-            if duplicate_conflict is not None:
-                raise duplicate_conflict(duplicates)
-            raise FinanceConflictError(
-                "A matching active receipt already exists; explicit duplicate confirmation is required."
-            )
-        if not duplicates and command.duplicate_confirmed:
-            raise FinanceConflictError(
-                "Duplicate confirmation is not applicable because no matching receipt exists."
-            )
-
+    duplicates = _receipt_duplicates(command, duplicate_conflict, skip_duplicate_check, tx)
     zone = tx.lease_time_zone(command.lease_id)
     if zone is None:
         raise FinanceConflictError("Receipt lease property is unavailable.")
@@ -62,39 +68,7 @@ def record_receipt_in_transaction(
     if command.received_on > today:
         raise FinanceError("Received date cannot be in the future.")
 
-    scheduled_expectation_ids = (
-        set()
-        if allow_scheduled_prepaid_check or not command.allocations
-        else {
-            check.expectation_id
-            for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
-        }
-    )
-    for allocation in command.allocations:
-        expectation = tx.expectation(allocation.expectation_id)
-        if expectation is None:
-            raise FinanceNotFoundError("Allocated expectation was not found.")
-        if (
-            expectation.lease_id != command.lease_id
-            or expectation.currency_code != "USD"
-            or expectation.voided_at
-        ):
-            raise FinanceConflictError("Allocation target is not eligible.")
-        if (
-            not allow_scheduled_prepaid_check
-            and command.payment_method_kind != "check"
-            and expectation.id in scheduled_expectation_ids
-        ):
-            raise FinanceConflictError(
-                "This rent period has a scheduled prepaid check. "
-                "Deposit, return, or void the prepaid check before recording another rent payment."
-            )
-        credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id, through_on=today)
-        net_expected_minor = max(
-            0, expectation.expected_amount_minor + charges_minor - credits_minor
-        )
-        if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected_minor:
-            raise FinanceConflictError("Allocation exceeds expected rent.")
+    _validate_rent_allocations(allow_scheduled_prepaid_check, command, today, tx)
     if command.replaces_receipt_id:
         replaced = tx.receipt(command.replaces_receipt_id)
         if not replaced:
@@ -178,15 +152,14 @@ def record_receipt_in_transaction(
 
 
 def void_receipt_in_transaction(
-    tx,
-    receipt: RentReceipt,
-    *,
-    now: Callable[[], datetime],
-    reason: str,
-    correlation_id: str,
-    reversal_kind: str = "operator_void",
-    returned_on: str | None = None,
+    tx, receipt: RentReceipt, **options: Unpack[ReceiptVoid]
 ) -> RentReceipt:
+    validate_keywords(ReceiptVoid, options)
+    now = options["now"]
+    reason = options["reason"]
+    correlation_id = options["correlation_id"]
+    reversal_kind = options.get("reversal_kind", "operator_void")
+    returned_on = options.get("returned_on", None)
     if receipt.voided_at is not None:
         raise FinanceConflictError("Receipt is already voided.")
     updated = RentReceipt(
@@ -261,3 +234,62 @@ def validate_prepaid_receipt_match(
                 code="prepaid_check_receipt_mismatch",
             )
     return receipt
+
+
+def _receipt_duplicates(command, duplicate_conflict, skip_duplicate_check, tx):
+    duplicates: list[RentReceipt] = []
+    if not skip_duplicate_check:
+        duplicates = tx.likely_duplicate_receipts(
+            lease_id=command.lease_id,
+            received_on=command.received_on,
+            amount_minor=command.amount_minor,
+            received_by_party_id=command.received_by_party_id,
+            limit=DUPLICATE_CANDIDATE_LIMIT,
+        )
+        if duplicates and not command.duplicate_confirmed:
+            if duplicate_conflict is not None:
+                raise duplicate_conflict(duplicates)
+            raise FinanceConflictError(
+                "A matching active receipt already exists; explicit duplicate confirmation is required."
+            )
+        if not duplicates and command.duplicate_confirmed:
+            raise FinanceConflictError(
+                "Duplicate confirmation is not applicable because no matching receipt exists."
+            )
+    return duplicates
+
+
+def _validate_rent_allocations(allow_scheduled_prepaid_check, command, today, tx):
+    scheduled_expectation_ids = (
+        set()
+        if allow_scheduled_prepaid_check or not command.allocations
+        else {
+            check.expectation_id
+            for check in tx.prepaid_checks(lease_id=command.lease_id, status="scheduled")
+        }
+    )
+    for allocation in command.allocations:
+        expectation = tx.expectation(allocation.expectation_id)
+        if expectation is None:
+            raise FinanceNotFoundError("Allocated expectation was not found.")
+        if (
+            expectation.lease_id != command.lease_id
+            or expectation.currency_code != "USD"
+            or expectation.voided_at
+        ):
+            raise FinanceConflictError("Allocation target is not eligible.")
+        if (
+            not allow_scheduled_prepaid_check
+            and command.payment_method_kind != "check"
+            and expectation.id in scheduled_expectation_ids
+        ):
+            raise FinanceConflictError(
+                "This rent period has a scheduled prepaid check. "
+                "Deposit, return, or void the prepaid check before recording another rent payment."
+            )
+        credits_minor, charges_minor = tx.active_adjustment_totals(expectation.id, through_on=today)
+        net_expected_minor = max(
+            0, expectation.expected_amount_minor + charges_minor - credits_minor
+        )
+        if tx.allocated_amount(expectation.id) + allocation.amount_minor > net_expected_minor:
+            raise FinanceConflictError("Allocation exceeds expected rent.")

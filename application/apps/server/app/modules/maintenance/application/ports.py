@@ -4,9 +4,42 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from typing import Mapping, Protocol, TypeVar
 
 Result = TypeVar("Result")
+
+
+@dataclass(frozen=True)
+class IssueFilter:
+    property_id: str | None = None
+    space_id: str | None = None
+    category: str | None = None
+    priority: str | None = None
+    status: str | None = None
+    statuses: list[str] | None = None
+    reporter_role: str | None = None
+    reporter_party_id: str | None = None
+    reporter_subject_kind: str | None = None
+    provider_party_id: str | None = None
+    has_active_quote: bool | None = None
+    has_current_assignment: bool | None = None
+    reported_from: str | None = None
+    reported_to: str | None = None
+    appointment_from: str | None = None
+    appointment_to: str | None = None
+    has_evidence: bool | None = None
+    has_linked_expense: bool | None = None
+    expense_id: str | None = None
+    has_active_task: bool | None = None
+    search: str | None = None
+
+
+@dataclass(frozen=True)
+class IssuePage:
+    sort_by: str = "priority"
+    cursor: tuple[str, ...] | None = None
+    limit: int = 101
 
 
 class MaintenanceTransaction(Protocol):
@@ -71,8 +104,10 @@ class MaintenanceTransaction(Protocol):
     def tasks_for_issues(self, issue_ids: list[str]) -> dict[str, list[Mapping[str, object]]]: ...
     def create_task(self, command: object, *, correlation_id: str) -> object: ...
     def issues_page(
-        self, **filters: object
-    ) -> tuple[list[Mapping[str, object]], tuple[str, str, str] | None]: ...
+        self,
+        filters: IssueFilter | None = None,
+        page: IssuePage | None = None,
+    ) -> tuple[list[Mapping[str, object]], tuple[str, ...] | None]: ...
     def projection(
         self, issue_ids: list[str], *, include_detail: bool = True
     ) -> dict[str, Mapping[str, object]]: ...

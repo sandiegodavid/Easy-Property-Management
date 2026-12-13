@@ -61,9 +61,7 @@ class OperatorDirectoryService:
                 "property",
                 [row["id"] for row in selected],
                 query,
-                captured,
-                revision,
-                identity.blocked_read_modules,
+                (captured, revision, identity.blocked_read_modules),
             )
             return {
                 "items": [{**_card(row), "coverage": coverage[row["id"]]} for row in selected],
@@ -134,9 +132,7 @@ class OperatorDirectoryService:
                 "owner",
                 [row["id"] for row in page.items],
                 query,
-                captured,
-                revision,
-                identity.blocked_read_modules,
+                (captured, revision, identity.blocked_read_modules),
             )
             return {
                 "items": [
@@ -205,7 +201,8 @@ def _card(row):
     }
 
 
-def _coverage_previews(tx, kind, ids, query, as_of, revision, blocked):
+def _coverage_previews(tx, kind, ids, query, snapshot):
+    as_of, revision, blocked = snapshot
     try:
         pages = (
             None if "finance" in blocked else tx.coverage_previews(kind, ids, query, as_of=as_of)

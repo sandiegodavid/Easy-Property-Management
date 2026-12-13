@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -18,22 +18,12 @@ from pydantic import (
     model_validator,
 )
 
-from app.platform.api_errors import domain_problem, workspace_unavailable
-from app.modules.portfolio.domain.models import ownership_share_basis_points
-
 from app.modules.parties.application.service import (
     ContactMethodCommand,
-    PartyValidationError,
     PartyConflictError,
+    PartyValidationError,
 )
 from app.modules.portfolio.application.ports import PortfolioConflictError
-from app.modules.portfolio.application.status_contracts import (
-    ManualStatusConflictResponse,
-    ManualStatusMutationResponse,
-    ManualStatusOperationReceipt,
-    SpaceResponse,
-    SpaceStatusResponse,
-)
 from app.modules.portfolio.application.service import (
     AvailabilityCommand,
     OccupancyCommand,
@@ -48,7 +38,16 @@ from app.modules.portfolio.application.service import (
     SpaceClassificationCommand,
     SpaceCreateCommand,
 )
+from app.modules.portfolio.application.status_contracts import (
+    ManualStatusConflictResponse,
+    ManualStatusMutationResponse,
+    ManualStatusOperationReceipt,
+    SpaceResponse,
+    SpaceStatusResponse,
+)
+from app.modules.portfolio.domain.models import ownership_share_basis_points
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
 
 
 class ContractModel(BaseModel):
@@ -381,472 +380,11 @@ def build_router(service: PortfolioService, runtime: WorkspaceRuntime) -> APIRou
         if write and not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(operation):
-        try:
-            return operation()
-        except PortfolioNotFoundError as error:
-            raise domain_problem(error, status_code=404, code="portfolio_not_found") from error
-        except PortfolioConflictError as error:
-            detail: object = str(error)
-            if error.current_status is not None:
-                detail = {
-                    "message": str(error),
-                    "currentStatus": (
-                        PropertyResponse
-                        if "ownershipContext" in error.current_status
-                        else SpaceStatusResponse
-                    )
-                    .model_validate(error.current_status)
-                    .model_dump(mode="json"),
-                }
-            if isinstance(detail, dict):
-                raise domain_problem(
-                    error,
-                    status_code=409,
-                    code=error.code,
-                    **{key: value for key, value in detail.items() if key != "message"},
-                ) from error
-            raise domain_problem(error, status_code=409, code=error.code) from error
-        except PropertyDuplicateReview as error:
-            raise domain_problem(
-                error,
-                status_code=400,
-                code="portfolio_duplicate_review",
-                reviewToken=error.token,
-                candidates=[
-                    {"id": item.id, "displayName": item.display_name, "status": item.status}
-                    for item in error.candidates[:10]
-                ],
-            ) from error
-        except PortfolioError as error:
-            raise domain_problem(error, status_code=400, code="portfolio_validation") from error
-        except PartyValidationError as error:
-            raise domain_problem(error, status_code=400, code="portfolio_validation") from error
-        except PartyConflictError as error:
-            raise domain_problem(error, status_code=409, code="portfolio_conflict") from error
-
-    @router.post(
-        "/api/properties",
-        response_model=PropertyMutationResponse,
-        status_code=status.HTTP_201_CREATED,
-        operation_id="createPortfolioProperty",
-        responses=INVENTORY_RESPONSES,
-    )
-    def create_property(data: PropertyCreateRequest):
-        require_ready(write=True)
-
-        return invoke(
-            lambda: service.create_property(
-                _create(data),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-                duplicate_review_token=data.duplicateReviewToken,
-            )
-        )
-
-    @router.get(
-        "/api/properties",
-        response_model=PropertyPageResponse,
-        operation_id="getPortfolioPropertySourcePage",
-    )
-    def list_properties(
-        status: Literal["active", "archived"] | None = None,
-        ownershipContext: Literal["self_owned", "managed_for_owner", "mixed"] | None = None,
-        occupancy: Literal["occupied", "vacant", "unknown"] | None = None,
-        availability: Literal["available_now", "available_on", "not_available", "unknown"]
-        | None = None,
-        needsAttention: bool | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-        cursor: str | None = None,
-    ):
-        require_ready()
-        return invoke(
-            lambda: service.page_properties(
-                status=status,
-                ownership_context_filter=ownershipContext,
-                occupancy_filter=occupancy,
-                availability_filter=availability,
-                needs_attention=needsAttention,
-                page_size=pageSize,
-                cursor=cursor,
-            )
-        )
-
-    @router.get(
-        "/api/properties/{property_id}",
-        response_model=PropertyResponse,
-        operation_id="getPortfolioProperty",
-    )
-    def get_property(
-        property_id: UUID,
-        includeOwnershipTimeline: bool = False,
-        includeArchiveReadiness: bool = False,
-    ):
-        require_ready()
-        return invoke(
-            lambda: service.get_property(
-                str(property_id),
-                include_ownership_timeline=includeOwnershipTimeline,
-                include_archive_readiness=includeArchiveReadiness,
-            )
-        )
-
-    @router.get(
-        "/api/portfolio/status-summary",
-        response_model=PortfolioStatusSummaryResponse,
-        operation_id="getPortfolioStatusSummary",
-    )
-    def get_portfolio_status_summary(property_id: UUID | None = Query(None, alias="propertyId")):
-        require_ready()
-        return invoke(
-            lambda: service.portfolio_status_summary(str(property_id) if property_id else None)
-        )
-
-    @router.patch(
-        "/api/properties/{property_id}",
-        response_model=PropertyMutationResponse,
-        operation_id="patchPortfolioProperty",
-        responses=INVENTORY_RESPONSES,
-    )
-    def patch_property(property_id: UUID, data: PropertyPatchRequest):
-        require_ready(write=True)
-
-        return invoke(
-            lambda: service.patch_property(
-                str(property_id),
-                data.model_dump(
-                    exclude_unset=True, exclude={"expectedPropertyRevision", "idempotencyKey"}
-                ),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/properties/{property_id}/archive",
-        response_model=PropertyMutationResponse,
-        operation_id="archivePortfolioProperty",
-        responses=INVENTORY_RESPONSES,
-    )
-    def archive_property(property_id: UUID, data: InventoryConfirmationRequest):
-        require_ready(write=True)
-
-        return invoke(
-            lambda: service.archive_property(
-                str(property_id),
-                confirmed=data.confirmed,
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/properties/{property_id}/restore",
-        response_model=PropertyMutationResponse,
-        operation_id="restorePortfolioProperty",
-        responses=INVENTORY_RESPONSES,
-    )
-    def restore_property(property_id: UUID, data: InventoryRequest):
-        require_ready(write=True)
-
-        return invoke(
-            lambda: service.restore_property(
-                str(property_id),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.put(
-        "/api/properties/{property_id}/ownerships",
-        response_model=PropertyMutationResponse,
-        operation_id="replacePortfolioOwnerships",
-        responses=INVENTORY_RESPONSES,
-    )
-    def replace_ownerships(property_id: UUID, data: OwnershipReplaceRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.replace_ownerships(
-                str(property_id),
-                _ownerships(data.ownerships),
-                data.effectiveOn.isoformat(),
-                schedule_from=data.scheduledFrom.isoformat() if data.scheduledFrom else None,
-                schedule_action=data.scheduleAction,
-                confirmed=data.confirmed,
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/properties/{property_id}/spaces",
-        response_model=SpaceInventoryMutationResponse,
-        status_code=status.HTTP_201_CREATED,
-        operation_id="addPortfolioSpace",
-        responses=INVENTORY_RESPONSES,
-    )
-    def add_space(property_id: UUID, data: SpaceAddRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.add_space(
-                str(property_id),
-                _space(data),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/spaces/{space_id}/archive",
-        response_model=SpaceInventoryMutationResponse,
-        operation_id="archivePortfolioSpace",
-        responses=INVENTORY_RESPONSES,
-    )
-    def archive_space(space_id: UUID, data: InventoryConfirmationRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.archive_space(
-                str(space_id),
-                confirmed=data.confirmed,
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.patch(
-        "/api/spaces/{space_id}",
-        response_model=SpaceInventoryMutationResponse,
-        operation_id="patchPortfolioSpace",
-        responses=INVENTORY_RESPONSES,
-    )
-    def patch_space(space_id: UUID, data: SpacePatchRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.patch_space(
-                str(space_id),
-                data.model_dump(
-                    exclude_unset=True, exclude={"expectedPropertyRevision", "idempotencyKey"}
-                ),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/spaces/{space_id}/restore",
-        response_model=SpaceInventoryMutationResponse,
-        operation_id="restorePortfolioSpace",
-        responses=INVENTORY_RESPONSES,
-    )
-    def restore_space(space_id: UUID, data: InventoryRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.restore_space(
-                str(space_id),
-                expected_revision=data.expectedPropertyRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.get(
-        "/api/portfolio/inventory-operations/by-key",
-        response_model=InventoryOperationReceipt,
-        operation_id="getPortfolioInventoryOperationByGlobalKey",
-    )
-    def get_inventory_operation_by_global_key(
-        idempotencyKey: str = Query(min_length=1, max_length=200),
-    ):
-        require_ready()
-        return invoke(lambda: service.get_inventory_operation(idempotency_key=idempotencyKey))
-
-    @router.get(
-        "/api/portfolio/inventory-operations/{operation_id}",
-        response_model=InventoryOperationReceipt,
-        operation_id="getPortfolioInventoryOperation",
-    )
-    def get_inventory_operation(operation_id: UUID):
-        require_ready()
-        return invoke(lambda: service.get_inventory_operation(operation_id=str(operation_id)))
-
-    @router.get(
-        "/api/properties/{property_id}/inventory-operations/by-key",
-        response_model=InventoryOperationReceipt,
-        operation_id="getPortfolioInventoryOperationByKey",
-    )
-    def get_inventory_operation_by_key(
-        property_id: UUID, idempotencyKey: str = Query(min_length=1, max_length=200)
-    ):
-        require_ready()
-        return invoke(
-            lambda: service.get_inventory_operation(
-                property_id=str(property_id), idempotency_key=idempotencyKey
-            )
-        )
-
-    @router.get(
-        "/api/spaces/{space_id}/status",
-        response_model=SpaceStatusResponse,
-        operation_id="getPortfolioSpaceStatus",
-    )
-    def get_space_status(space_id: UUID):
-        require_ready()
-        return invoke(lambda: service.get_space_status(str(space_id)))
-
-    @router.get(
-        "/api/portfolio/status-operations/{operation_id}",
-        response_model=ManualStatusOperationReceipt,
-        operation_id="getPortfolioStatusOperation",
-    )
-    def get_status_operation(operation_id: UUID):
-        require_ready()
-        return invoke(lambda: service.get_status_operation(operation_id=str(operation_id)))
-
-    @router.get(
-        "/api/spaces/{space_id}/status-operations/{idempotency_key}",
-        response_model=ManualStatusOperationReceipt,
-        operation_id="getPortfolioStatusOperationByKey",
-    )
-    def get_status_operation_by_key(space_id: UUID, idempotency_key: str):
-        require_ready()
-        return invoke(
-            lambda: service.get_status_operation(
-                space_id=str(space_id), idempotency_key=idempotency_key
-            )
-        )
-
-    @router.put(
-        "/api/spaces/{space_id}/occupancy",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="changePortfolioSpaceOccupancy",
-    )
-    def change_occupancy(space_id: UUID, data: OccupancyMutationRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.change_occupancy(
-                str(space_id),
-                _occupancy(data),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/cancel",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="cancelPortfolioScheduledOccupancy",
-    )
-    def cancel_scheduled_occupancy(space_id: UUID, period_id: UUID, data: StatusMutationRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.cancel_scheduled_occupancy(
-                str(space_id),
-                str(period_id),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.post(
-        "/api/spaces/{space_id}/occupancy/{period_id}/correct",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="correctPortfolioSpaceOccupancy",
-    )
-    def correct_occupancy(space_id: UUID, period_id: UUID, data: OccupancyCorrectionRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.correct_occupancy(
-                str(space_id),
-                str(period_id),
-                OccupancyCorrectionCommand(_occupancy(data.occupancy), data.reason),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.put(
-        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/reschedule",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="reschedulePortfolioScheduledOccupancy",
-    )
-    def reschedule_scheduled_occupancy(
-        space_id: UUID,
-        period_id: UUID,
-        data: OccupancyMutationRequest,
-    ):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.reschedule_scheduled_occupancy(
-                str(space_id),
-                str(period_id),
-                _occupancy(data),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.put(
-        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/replace",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        deprecated=True,
-        operation_id="replacePortfolioScheduledOccupancy",
-    )
-    def replace_scheduled_occupancy(
-        space_id: UUID, period_id: UUID, data: OccupancyMutationRequest
-    ):
-        """Compatibility alias retained for callers of the pre-PORT-003 operation."""
-        require_ready(write=True)
-        return invoke(
-            lambda: service.replace_scheduled_occupancy(
-                str(space_id),
-                str(period_id),
-                _occupancy(data),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.put(
-        "/api/spaces/{space_id}/availability",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="changePortfolioSpaceAvailability",
-    )
-    def change_availability(space_id: UUID, data: AvailabilityMutationRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.change_availability(
-                str(space_id),
-                _availability(data),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
-    @router.put(
-        "/api/spaces/{space_id}/classification",
-        response_model=ManualStatusMutationResponse,
-        responses=MANUAL_STATUS_RESPONSES,
-        operation_id="classifyPortfolioSpace",
-    )
-    def classify_space(space_id: UUID, data: SpaceClassificationRequest):
-        require_ready(write=True)
-        return invoke(
-            lambda: service.classify_space(
-                str(space_id),
-                SpaceClassificationCommand(
-                    None if data.occupancy is None else _occupancy(data.occupancy),
-                    None if data.availability is None else _availability(data.availability),
-                ),
-                expected_revision=data.expectedRevision,
-                idempotency_key=data.idempotencyKey,
-            )
-        )
-
+    _register_properties(router, service, require_ready)
+    _register_spaces(router, service, require_ready)
+    _register_operations(router, service, require_ready)
+    _register_occupancy(router, service, require_ready)
+    _register_availability(router, service, require_ready)
     return router
 
 
@@ -916,3 +454,493 @@ def _availability(data: AvailabilityRequest) -> AvailabilityCommand:
         None if data.availableOn is None else data.availableOn.isoformat(),
         data.note,
     )
+
+
+def _invoke(operation):
+    try:
+        return operation()
+    except PortfolioNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="portfolio_not_found") from error
+    except PortfolioConflictError as error:
+        detail: object = str(error)
+        if error.current_status is not None:
+            detail = {
+                "message": str(error),
+                "currentStatus": (
+                    PropertyResponse
+                    if "ownershipContext" in error.current_status
+                    else SpaceStatusResponse
+                )
+                .model_validate(error.current_status)
+                .model_dump(mode="json"),
+            }
+        if isinstance(detail, dict):
+            raise domain_problem(
+                error,
+                status_code=409,
+                code=error.code,
+                **{key: value for key, value in detail.items() if key != "message"},
+            ) from error
+        raise domain_problem(error, status_code=409, code=error.code) from error
+    except PropertyDuplicateReview as error:
+        raise domain_problem(
+            error,
+            status_code=400,
+            code="portfolio_duplicate_review",
+            reviewToken=error.token,
+            candidates=[
+                {"id": item.id, "displayName": item.display_name, "status": item.status}
+                for item in error.candidates[:10]
+            ],
+        ) from error
+    except PortfolioError as error:
+        raise domain_problem(error, status_code=400, code="portfolio_validation") from error
+    except PartyValidationError as error:
+        raise domain_problem(error, status_code=400, code="portfolio_validation") from error
+    except PartyConflictError as error:
+        raise domain_problem(error, status_code=409, code="portfolio_conflict") from error
+
+
+def _register_properties(router, service, require_ready):
+    @router.post(
+        "/api/properties",
+        response_model=PropertyMutationResponse,
+        status_code=status.HTTP_201_CREATED,
+        operation_id="createPortfolioProperty",
+        responses=INVENTORY_RESPONSES,
+    )
+    def create_property(data: PropertyCreateRequest):
+        require_ready(write=True)
+
+        return _invoke(
+            lambda: service.create_property(
+                _create(data),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+                duplicate_review_token=data.duplicateReviewToken,
+            )
+        )
+
+    @router.get(
+        "/api/properties",
+        response_model=PropertyPageResponse,
+        operation_id="getPortfolioPropertySourcePage",
+    )
+    def list_properties(
+        scope=Depends(_list_properties_scope), options=Depends(_list_properties_options)
+    ):
+        status, ownershipContext, occupancy, availability = scope
+        needsAttention, pageSize, cursor = options
+        require_ready()
+        return _invoke(
+            lambda: service.page_properties(
+                status=status,
+                ownership_context_filter=ownershipContext,
+                occupancy_filter=occupancy,
+                availability_filter=availability,
+                needs_attention=needsAttention,
+                page_size=pageSize,
+                cursor=cursor,
+            )
+        )
+
+    @router.get(
+        "/api/properties/{property_id}",
+        response_model=PropertyResponse,
+        operation_id="getPortfolioProperty",
+    )
+    def get_property(
+        property_id: UUID,
+        includeOwnershipTimeline: bool = False,
+        includeArchiveReadiness: bool = False,
+    ):
+        require_ready()
+        return _invoke(
+            lambda: service.get_property(
+                str(property_id),
+                include_ownership_timeline=includeOwnershipTimeline,
+                include_archive_readiness=includeArchiveReadiness,
+            )
+        )
+
+    @router.get(
+        "/api/portfolio/status-summary",
+        response_model=PortfolioStatusSummaryResponse,
+        operation_id="getPortfolioStatusSummary",
+    )
+    def get_portfolio_status_summary(property_id: UUID | None = Query(None, alias="propertyId")):
+        require_ready()
+        return _invoke(
+            lambda: service.portfolio_status_summary(str(property_id) if property_id else None)
+        )
+
+    @router.patch(
+        "/api/properties/{property_id}",
+        response_model=PropertyMutationResponse,
+        operation_id="patchPortfolioProperty",
+        responses=INVENTORY_RESPONSES,
+    )
+    def patch_property(property_id: UUID, data: PropertyPatchRequest):
+        require_ready(write=True)
+
+        return _invoke(
+            lambda: service.patch_property(
+                str(property_id),
+                data.model_dump(
+                    exclude_unset=True, exclude={"expectedPropertyRevision", "idempotencyKey"}
+                ),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/properties/{property_id}/archive",
+        response_model=PropertyMutationResponse,
+        operation_id="archivePortfolioProperty",
+        responses=INVENTORY_RESPONSES,
+    )
+    def archive_property(property_id: UUID, data: InventoryConfirmationRequest):
+        require_ready(write=True)
+
+        return _invoke(
+            lambda: service.archive_property(
+                str(property_id),
+                confirmed=data.confirmed,
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/properties/{property_id}/restore",
+        response_model=PropertyMutationResponse,
+        operation_id="restorePortfolioProperty",
+        responses=INVENTORY_RESPONSES,
+    )
+    def restore_property(property_id: UUID, data: InventoryRequest):
+        require_ready(write=True)
+
+        return _invoke(
+            lambda: service.restore_property(
+                str(property_id),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.put(
+        "/api/properties/{property_id}/ownerships",
+        response_model=PropertyMutationResponse,
+        operation_id="replacePortfolioOwnerships",
+        responses=INVENTORY_RESPONSES,
+    )
+    def replace_ownerships(property_id: UUID, data: OwnershipReplaceRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.replace_ownerships(
+                str(property_id),
+                _ownerships(data.ownerships),
+                data.effectiveOn.isoformat(),
+                schedule_from=data.scheduledFrom.isoformat() if data.scheduledFrom else None,
+                schedule_action=data.scheduleAction,
+                confirmed=data.confirmed,
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+
+def _register_spaces(router, service, require_ready):
+    @router.post(
+        "/api/properties/{property_id}/spaces",
+        response_model=SpaceInventoryMutationResponse,
+        status_code=status.HTTP_201_CREATED,
+        operation_id="addPortfolioSpace",
+        responses=INVENTORY_RESPONSES,
+    )
+    def add_space(property_id: UUID, data: SpaceAddRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.add_space(
+                str(property_id),
+                _space(data),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/spaces/{space_id}/archive",
+        response_model=SpaceInventoryMutationResponse,
+        operation_id="archivePortfolioSpace",
+        responses=INVENTORY_RESPONSES,
+    )
+    def archive_space(space_id: UUID, data: InventoryConfirmationRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.archive_space(
+                str(space_id),
+                confirmed=data.confirmed,
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.patch(
+        "/api/spaces/{space_id}",
+        response_model=SpaceInventoryMutationResponse,
+        operation_id="patchPortfolioSpace",
+        responses=INVENTORY_RESPONSES,
+    )
+    def patch_space(space_id: UUID, data: SpacePatchRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.patch_space(
+                str(space_id),
+                data.model_dump(
+                    exclude_unset=True, exclude={"expectedPropertyRevision", "idempotencyKey"}
+                ),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/spaces/{space_id}/restore",
+        response_model=SpaceInventoryMutationResponse,
+        operation_id="restorePortfolioSpace",
+        responses=INVENTORY_RESPONSES,
+    )
+    def restore_space(space_id: UUID, data: InventoryRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.restore_space(
+                str(space_id),
+                expected_revision=data.expectedPropertyRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+
+def _register_operations(router, service, require_ready):
+    @router.get(
+        "/api/portfolio/inventory-operations/by-key",
+        response_model=InventoryOperationReceipt,
+        operation_id="getPortfolioInventoryOperationByGlobalKey",
+    )
+    def get_inventory_operation_by_global_key(
+        idempotencyKey: str = Query(min_length=1, max_length=200),
+    ):
+        require_ready()
+        return _invoke(lambda: service.get_inventory_operation(idempotency_key=idempotencyKey))
+
+    @router.get(
+        "/api/portfolio/inventory-operations/{operation_id}",
+        response_model=InventoryOperationReceipt,
+        operation_id="getPortfolioInventoryOperation",
+    )
+    def get_inventory_operation(operation_id: UUID):
+        require_ready()
+        return _invoke(lambda: service.get_inventory_operation(operation_id=str(operation_id)))
+
+    @router.get(
+        "/api/properties/{property_id}/inventory-operations/by-key",
+        response_model=InventoryOperationReceipt,
+        operation_id="getPortfolioInventoryOperationByKey",
+    )
+    def get_inventory_operation_by_key(
+        property_id: UUID, idempotencyKey: str = Query(min_length=1, max_length=200)
+    ):
+        require_ready()
+        return _invoke(
+            lambda: service.get_inventory_operation(
+                property_id=str(property_id), idempotency_key=idempotencyKey
+            )
+        )
+
+    @router.get(
+        "/api/spaces/{space_id}/status",
+        response_model=SpaceStatusResponse,
+        operation_id="getPortfolioSpaceStatus",
+    )
+    def get_space_status(space_id: UUID):
+        require_ready()
+        return _invoke(lambda: service.get_space_status(str(space_id)))
+
+    @router.get(
+        "/api/portfolio/status-operations/{operation_id}",
+        response_model=ManualStatusOperationReceipt,
+        operation_id="getPortfolioStatusOperation",
+    )
+    def get_status_operation(operation_id: UUID):
+        require_ready()
+        return _invoke(lambda: service.get_status_operation(operation_id=str(operation_id)))
+
+    @router.get(
+        "/api/spaces/{space_id}/status-operations/{idempotency_key}",
+        response_model=ManualStatusOperationReceipt,
+        operation_id="getPortfolioStatusOperationByKey",
+    )
+    def get_status_operation_by_key(space_id: UUID, idempotency_key: str):
+        require_ready()
+        return _invoke(
+            lambda: service.get_status_operation(
+                space_id=str(space_id), idempotency_key=idempotency_key
+            )
+        )
+
+
+def _register_occupancy(router, service, require_ready):
+    @router.put(
+        "/api/spaces/{space_id}/occupancy",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="changePortfolioSpaceOccupancy",
+    )
+    def change_occupancy(space_id: UUID, data: OccupancyMutationRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.change_occupancy(
+                str(space_id),
+                _occupancy(data),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/cancel",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="cancelPortfolioScheduledOccupancy",
+    )
+    def cancel_scheduled_occupancy(space_id: UUID, period_id: UUID, data: StatusMutationRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.cancel_scheduled_occupancy(
+                str(space_id),
+                str(period_id),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.post(
+        "/api/spaces/{space_id}/occupancy/{period_id}/correct",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="correctPortfolioSpaceOccupancy",
+    )
+    def correct_occupancy(space_id: UUID, period_id: UUID, data: OccupancyCorrectionRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.correct_occupancy(
+                str(space_id),
+                str(period_id),
+                OccupancyCorrectionCommand(_occupancy(data.occupancy), data.reason),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.put(
+        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/reschedule",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="reschedulePortfolioScheduledOccupancy",
+    )
+    def reschedule_scheduled_occupancy(
+        space_id: UUID,
+        period_id: UUID,
+        data: OccupancyMutationRequest,
+    ):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.reschedule_scheduled_occupancy(
+                str(space_id),
+                str(period_id),
+                _occupancy(data),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.put(
+        "/api/spaces/{space_id}/occupancy/scheduled/{period_id}/replace",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        deprecated=True,
+        operation_id="replacePortfolioScheduledOccupancy",
+    )
+    def replace_scheduled_occupancy(
+        space_id: UUID, period_id: UUID, data: OccupancyMutationRequest
+    ):
+        """Compatibility alias retained for callers of the pre-PORT-003 operation."""
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.replace_scheduled_occupancy(
+                str(space_id),
+                str(period_id),
+                _occupancy(data),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+
+def _register_availability(router, service, require_ready):
+    @router.put(
+        "/api/spaces/{space_id}/availability",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="changePortfolioSpaceAvailability",
+    )
+    def change_availability(space_id: UUID, data: AvailabilityMutationRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.change_availability(
+                str(space_id),
+                _availability(data),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+    @router.put(
+        "/api/spaces/{space_id}/classification",
+        response_model=ManualStatusMutationResponse,
+        responses=MANUAL_STATUS_RESPONSES,
+        operation_id="classifyPortfolioSpace",
+    )
+    def classify_space(space_id: UUID, data: SpaceClassificationRequest):
+        require_ready(write=True)
+        return _invoke(
+            lambda: service.classify_space(
+                str(space_id),
+                SpaceClassificationCommand(
+                    None if data.occupancy is None else _occupancy(data.occupancy),
+                    None if data.availability is None else _availability(data.availability),
+                ),
+                expected_revision=data.expectedRevision,
+                idempotency_key=data.idempotencyKey,
+            )
+        )
+
+
+def _list_properties_scope(
+    status: Literal["active", "archived"] | None = None,
+    ownershipContext: Literal["self_owned", "managed_for_owner", "mixed"] | None = None,
+    occupancy: Literal["occupied", "vacant", "unknown"] | None = None,
+    availability: Literal["available_now", "available_on", "not_available", "unknown"]
+    | None = None,
+):
+    return status, ownershipContext, occupancy, availability
+
+
+def _list_properties_options(
+    needsAttention: bool | None = None,
+    pageSize: int = Query(100, ge=1, le=500),
+    cursor: str | None = None,
+):
+    return needsAttention, pageSize, cursor

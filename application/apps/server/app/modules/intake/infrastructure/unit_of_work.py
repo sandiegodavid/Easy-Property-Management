@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar, Unpack
 
 from sqlalchemy import func, or_, select
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.files.application.ports import FileLinkReader
+from app.modules.intake.application.ports import AuditEntry, ListProjectionsInputs
+from app.modules.intake.infrastructure.source_reader import SQLiteIntakeSourceReader
+from app.modules.intake.infrastructure.source_summary import source_summary
 from app.modules.intake.infrastructure.sqlalchemy_models import (
     IntakeDuplicateCandidateModel,
     IntakeEvidenceRevisionModel,
@@ -17,8 +20,7 @@ from app.modules.intake.infrastructure.sqlalchemy_models import (
     IntakeSourceModel,
     IntakeSourceOperationModel,
 )
-from app.modules.intake.infrastructure.source_reader import SQLiteIntakeSourceReader
-from app.modules.intake.infrastructure.source_summary import source_summary
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 T = TypeVar("T")
@@ -129,12 +131,10 @@ class SQLiteIntakeTransaction:
     def exact_source_for_evidence(
         self,
         current_source_id: str,
-        origin: str,
-        scope: str,
-        kind: str,
-        external_id: str,
+        identity: tuple[str, str, str, str],
         content_fingerprint: str,
     ):
+        origin, scope, kind, external_id = identity
         lineage = (
             select(
                 IntakeSourceModel.id,
@@ -241,19 +241,17 @@ class SQLiteIntakeTransaction:
                 }
             )
 
-    def record(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict | None,
-        after: dict | None,
-        reason: str,
-        correlation_id: str,
-        actor_kind: str = "local_operator",
-        actor_reference: str | None = None,
-    ) -> None:
+    def record(self, **inputs: Unpack[AuditEntry]) -> None:
+        validate_keywords(AuditEntry, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        action = inputs["action"]
+        before = inputs["before"]
+        after = inputs["after"]
+        reason = inputs["reason"]
+        correlation_id = inputs["correlation_id"]
+        actor_kind = inputs.get("actor_kind", "local_operator")
+        actor_reference = inputs.get("actor_reference", None)
         self.recorder.record_change(
             self.connection.connection.driver_connection,
             entity_type=entity_type,
@@ -286,20 +284,20 @@ class SQLiteIntakeTransaction:
         )
 
     def list_projections(
-        self,
-        *,
-        limit: int,
-        cursor: tuple[str, str] | None,
-        source_kind: str | None,
-        technical_status: str | None,
-        attention_status: str | None,
-        channel: str | None = None,
-        origin_system: str | None = None,
-        account_identity_state: str | None = None,
-        received_from: str | None = None,
-        received_to: str | None = None,
-        has_duplicate: bool | None = None,
+        self, **inputs: Unpack[ListProjectionsInputs]
     ) -> tuple[list[dict[str, object]], tuple[str, str] | None]:
+        validate_keywords(ListProjectionsInputs, inputs)
+        limit = inputs["limit"]
+        cursor = inputs["cursor"]
+        source_kind = inputs["source_kind"]
+        technical_status = inputs["technical_status"]
+        attention_status = inputs["attention_status"]
+        channel = inputs.get("channel", None)
+        origin_system = inputs.get("origin_system", None)
+        account_identity_state = inputs.get("account_identity_state", None)
+        received_from = inputs.get("received_from", None)
+        received_to = inputs.get("received_to", None)
+        has_duplicate = inputs.get("has_duplicate", None)
         query = select(IntakeSourceModel)
         for column, value in (
             (IntakeSourceModel.source_kind, source_kind),

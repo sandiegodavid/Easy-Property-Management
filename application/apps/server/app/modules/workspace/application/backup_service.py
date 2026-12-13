@@ -9,7 +9,7 @@ import tempfile
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict, Unpack
 from uuid import uuid4
 
 from app.modules.audit.application.recorder import AuditRecorder
@@ -35,8 +35,18 @@ from app.modules.workspace.infrastructure.encrypted_archive import (
     require_passphrase,
 )
 from app.modules.workspace.infrastructure.sqlite_store import SQLiteWorkspaceStore
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.product_migrations import validate_latest_schema, validate_tiered_schema
 from app.platform.secrets import BackupSecretStore, KeyringBackupSecretStore, SecretStoreError
+
+
+class BackupEvent(TypedDict, total=False):
+    event_id: str | None
+    occurred_at: datetime | None
+
+
+class ArchiveLocation(TypedDict, total=False):
+    archive_staging_directory: Path | None
 
 
 class BackupService:
@@ -49,9 +59,10 @@ class BackupService:
         restored_audit_recorder: Callable[[Path], AuditRecorder],
         secret_store: BackupSecretStore | None = None,
         remote_materializer=None,
-        *,
-        archive_staging_directory: Path | None = None,
+        **options: Unpack[ArchiveLocation],
     ) -> None:
+        validate_keywords(ArchiveLocation, options)
+        archive_staging_directory = options.get("archive_staging_directory", None)
         self.workspace_service = workspace_service
         self.secret_store = secret_store or KeyringBackupSecretStore()
         if archive_staging_directory is not None:
@@ -453,10 +464,10 @@ class BackupService:
         action: str,
         after: dict[str, object],
         correlation_id: str,
-        *,
-        event_id: str | None = None,
-        occurred_at: datetime | None = None,
+        **options: Unpack[BackupEvent],
     ) -> None:
+        validate_keywords(BackupEvent, options)
+        event_id = options.get("event_id", None)
         try:
             with (
                 closing(sqlite3.connect(self.workspace_service.paths.database)) as connection,
@@ -473,7 +484,7 @@ class BackupService:
                     reason="backup_operation",
                     correlation_id=correlation_id,
                     event_id=event_id,
-                    occurred_at=occurred_at,
+                    occurred_at=options.get("occurred_at"),
                 )
         except sqlite3.IntegrityError as error:
             if event_id is not None:

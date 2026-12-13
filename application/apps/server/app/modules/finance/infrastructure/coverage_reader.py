@@ -1,19 +1,28 @@
 """Grouped financial coverage hydration; single and batch reads share policy."""
 
-from sqlalchemy import func, select, literal, union_all, case
+from dataclasses import dataclass
+
+from app.modules.audit.application.read_marker import AuditEntityReadMarker
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     RentExpectationModel,
     SecurityDepositAccountModel,
-    SecurityDepositReceiptModel,
-    SecurityDepositSettlementModel,
-    SecurityDepositDeductionModel,
     SecurityDepositCreditModel,
-    SecurityDepositRefundModel,
+    SecurityDepositDeductionModel,
     SecurityDepositDeductionSourceModel,
+    SecurityDepositReceiptModel,
+    SecurityDepositRefundModel,
+    SecurityDepositSettlementModel,
 )
-from app.modules.audit.application.read_marker import AuditEntityReadMarker
 from app.platform.coverage import CoverageFacts, bounded_subjects, evidence_revision
-from app.platform.sql_coverage import json_fields, register_json_function, fact_json
+from app.platform.sql_coverage import fact_json, json_fields, register_json_function
+from sqlalchemy import case, func, literal, select, union_all
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CoveragePeriod:
+    lease: object
+    zone: str
+    on: object
 
 
 class SQLiteFinanceCoverageReader:
@@ -164,7 +173,10 @@ class SQLiteFinanceCoverageReader:
                 else accounts.get(lease["lease_id"])
             )
             result[(key, area)] = _fact(
-                area, lease, zone, on, row, markers.get(area + ":" + lease["lease_id"], "0")
+                area,
+                _CoveragePeriod(lease=lease, zone=zone, on=on),
+                row,
+                markers.get(area + ":" + lease["lease_id"], "0"),
             )
         return result
 
@@ -181,33 +193,45 @@ def _empty_rent():
     }
 
 
-def _relational_facts(lease, zone, on, rent, account, rent_marker, deposit_marker):
+def _relational_facts(*columns: *tuple[dict | None, str, str, dict | None, dict | None, str, str]):
+    lease, zone, on, rent, account, rent_marker, deposit_marker = columns
     if lease is None or lease["ambiguous"] or lease["term_id"] is None:
         return {}
     return {
-        "rent": fact_json(_fact("rent", lease, zone, on, rent or _empty_rent(), rent_marker)),
-        "deposit": fact_json(_fact("deposit", lease, zone, on, account, deposit_marker)),
+        "rent": fact_json(
+            _fact(
+                "rent",
+                _CoveragePeriod(lease=lease, zone=zone, on=on),
+                rent or _empty_rent(),
+                rent_marker,
+            )
+        ),
+        "deposit": fact_json(
+            _fact(
+                "deposit", _CoveragePeriod(lease=lease, zone=zone, on=on), account, deposit_marker
+            )
+        ),
     }
 
 
-def _fact(area, lease, zone, on, row, marker):
+def _fact(area, coverage_period: _CoveragePeriod, row, marker):
     if area == "rent":
         missing = ("rent_expectations_missing",) if not row["count"] else ()
         changed = row["count"] and (
-            row["currency"] != lease["currency_code"]
-            or row["frequency"] != lease["payment_frequency"]
+            row["currency"] != coverage_period.lease["currency_code"]
+            or row["frequency"] != coverage_period.lease["payment_frequency"]
             or row["max_amount"] is not None
-            and row["max_amount"] != lease["base_rent_minor"]
+            and row["max_amount"] != coverage_period.lease["base_rent_minor"]
             or row["min_amount"] is not None
-            and row["min_amount"] != lease["base_rent_minor"]
-            or row["through_on"] <= on
+            and row["min_amount"] != coverage_period.lease["base_rent_minor"]
+            or row["through_on"] <= coverage_period.on
         )
         needs = ("rent_synchronization_required",) if changed else ()
         reason = None
     else:
         reason = (
             "no_deposit_terms"
-            if lease["agreed_security_deposit_minor"] == 0 and row is None
+            if coverage_period.lease["agreed_security_deposit_minor"] == 0 and row is None
             else None
         )
         missing = ("deposit_account_missing",) if row is None and reason is None else ()
@@ -215,15 +239,30 @@ def _fact(area, lease, zone, on, row, marker):
             ("deposit_terms_changed",)
             if row
             and (
-                row["lease_term_id"] != lease["term_id"]
-                or row["agreed_amount_minor"] != lease["agreed_security_deposit_minor"]
+                row["lease_term_id"] != coverage_period.lease["term_id"]
+                or row["agreed_amount_minor"]
+                != coverage_period.lease["agreed_security_deposit_minor"]
             )
             else ()
         )
     revision = evidence_revision(
-        {"lease": dict(lease), "facts": row, "marker": marker, "needs": needs, "zone": zone}
+        {
+            "lease": dict(coverage_period.lease),
+            "facts": row,
+            "marker": marker,
+            "needs": needs,
+            "zone": coverage_period.zone,
+        }
     )
-    return CoverageFacts(area, revision, zone, missing, needs, reason, lease_id=lease["lease_id"])
+    return CoverageFacts(
+        area,
+        revision,
+        coverage_period.zone,
+        missing,
+        needs,
+        reason,
+        lease_id=coverage_period.lease["lease_id"],
+    )
 
 
 def _deposit_references(lease_ids):

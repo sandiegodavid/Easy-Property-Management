@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any, TypedDict, TypeVar, Unpack
 from zoneinfo import ZoneInfo
-from typing import Any, TypeVar
 
 from sqlalchemy import and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.inspections.application.commands import InspectionCommandReceipt
-from app.modules.inspections.infrastructure.command_models import InspectionCommandOperationModel
 from app.modules.inspections.domain.models import (
     ConditionAcknowledgment,
     ConditionArea,
@@ -24,6 +23,7 @@ from app.modules.inspections.domain.models import (
     ConditionObservation,
     ConditionReport,
 )
+from app.modules.inspections.infrastructure.command_models import InspectionCommandOperationModel
 from app.modules.inspections.infrastructure.sqlalchemy_models import (
     ConditionAcknowledgmentModel,
     ConditionAreaModel,
@@ -33,6 +33,7 @@ from app.modules.inspections.infrastructure.sqlalchemy_models import (
     ConditionObservationModel,
     ConditionReportModel,
 )
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 Result = TypeVar("Result")
@@ -40,15 +41,13 @@ Result = TypeVar("Result")
 
 class SQLiteInspectionUnitOfWork:
     def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        *,
-        space_time_zones=None,
-        lease_context_reader=None,
-        file_link_reader=None,
-        lease_locations=None,
+        self, database, recorder: AuditRecorder, **inputs: Unpack[InspectionReaders]
     ) -> None:
+        validate_keywords(InspectionReaders, inputs)
+        space_time_zones = inputs.get("space_time_zones", None)
+        lease_context_reader = inputs.get("lease_context_reader", None)
+        file_link_reader = inputs.get("file_link_reader", None)
+        lease_locations = inputs.get("lease_locations", None)
         self.engine = create_sqlite_engine(database)
         self.recorder = recorder
         self._space_time_zones = space_time_zones
@@ -210,20 +209,7 @@ class SQLiteInspectionUnitOfWork:
             select(work, rank.label("rank")).order_by(rank, sort_date, work.c.key).limit(limit + 1)
         )
         if cursor:
-            try:
-                priority, on, key = cursor.split("|", 2)
-                from datetime import date
-
-                rank_value = int(priority)
-                if not 0 <= rank_value <= 3 or not key:
-                    raise ValueError("Invalid inspection cursor")
-                day = date.fromisoformat(on).isoformat()
-            except ValueError as error:
-                from app.modules.inspections.application.commands import InspectionError
-
-                raise InspectionError(
-                    "The inspection page expired. Go back to the first page."
-                ) from error
+            rank_value, day, key = _parse_work_cursor(cursor)
             query = query.where(tuple_(rank, sort_date, work.c.key) > (rank_value, day, key))
         with self.engine.connect() as connection:
             connection.connection.driver_connection.create_function(
@@ -829,23 +815,7 @@ def _report_views_for_rows(
         open_tasks_for_observations(session.connection(), follow_up_ids) if follow_up_ids else {}
     )
 
-    acknowledgments_by_report: dict[str, list[dict[str, Any]]] = {
-        report_id: [] for report_id in report_ids
-    }
-    for ack_row in session.execute(
-        select(ConditionAcknowledgmentModel).where(
-            ConditionAcknowledgmentModel.condition_report_id.in_(report_ids)
-        )
-    ).scalars():
-        acknowledgments_by_report[ack_row.condition_report_id].append(
-            ConditionAcknowledgment(
-                **{
-                    name: getattr(ack_row, name)
-                    for name in ConditionAcknowledgment.__dataclass_fields__
-                }
-            ).to_dict()
-        )
-
+    acknowledgments_by_report = _report_acknowledgments(session, report_ids)
     revisions_by_lease: dict[str, int] = {}
     results: list[dict[str, Any]] = []
     for row in rows:
@@ -917,3 +887,46 @@ def _template_view(session: Session, template_id: str, *, revision=None):
         _revision(session, "template", template_id) if revision is None else revision
     )
     return result
+
+
+def _parse_work_cursor(cursor):
+    try:
+        priority, on, key = cursor.split("|", 2)
+        from datetime import date
+
+        rank_value = int(priority)
+        if not 0 <= rank_value <= 3 or not key:
+            raise ValueError("Invalid inspection cursor")
+        day = date.fromisoformat(on).isoformat()
+    except ValueError as error:
+        from app.modules.inspections.application.commands import InspectionError
+
+        raise InspectionError("The inspection page expired. Go back to the first page.") from error
+    return rank_value, day, key
+
+
+def _report_acknowledgments(session, report_ids):
+    acknowledgments_by_report: dict[str, list[dict[str, Any]]] = {
+        report_id: [] for report_id in report_ids
+    }
+    for ack_row in session.execute(
+        select(ConditionAcknowledgmentModel).where(
+            ConditionAcknowledgmentModel.condition_report_id.in_(report_ids)
+        )
+    ).scalars():
+        acknowledgments_by_report[ack_row.condition_report_id].append(
+            ConditionAcknowledgment(
+                **{
+                    name: getattr(ack_row, name)
+                    for name in ConditionAcknowledgment.__dataclass_fields__
+                }
+            ).to_dict()
+        )
+    return acknowledgments_by_report
+
+
+class InspectionReaders(TypedDict, total=False):
+    space_time_zones: Any
+    lease_context_reader: Any
+    file_link_reader: Any
+    lease_locations: Any

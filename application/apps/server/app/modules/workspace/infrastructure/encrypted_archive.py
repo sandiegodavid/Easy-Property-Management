@@ -183,21 +183,7 @@ def inspect_payload_zip(zip_path: Path, header: dict[str, Any]) -> ArchiveConten
     """Verify ZIP safety plus the encrypted payload manifest and file hashes."""
     try:
         with zipfile.ZipFile(zip_path) as package:
-            infos = package.infolist()
-            if len(infos) > MAX_ARCHIVE_ENTRIES:
-                raise ArchiveError("Archive has too many entries.")
-            names = [info.filename for info in infos]
-            if len(names) != len(set(names)):
-                raise ArchiveError("Archive contains duplicate paths.")
-            for info in infos:
-                _validate_zip_info(info)
-            if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED_BYTES + MAX_MANIFEST_BYTES:
-                raise ArchiveError("Archive expands beyond the supported size limit.")
-            if "backup-manifest.json" not in names:
-                raise ArchiveError("Archive is missing backup-manifest.json.")
-            manifest_info = package.getinfo("backup-manifest.json")
-            if manifest_info.file_size > MAX_MANIFEST_BYTES:
-                raise ArchiveError("Backup manifest exceeds the supported size limit.")
+            infos, names, manifest_info = _inspect_package_entries(package)
             manifest = json.loads(package.read(manifest_info))
             declared_files = manifest.get("files")
             if not isinstance(declared_files, list):
@@ -206,23 +192,7 @@ def inspect_payload_zip(zip_path: Path, header: dict[str, Any]) -> ArchiveConten
             expected = {"backup-manifest.json"}
             byte_count = 0
             for item in declared_files:
-                if not isinstance(item, dict) or set(item) != {"path", "sha256", "bytes"}:
-                    raise ArchiveError("Backup manifest contains an invalid file entry.")
-                path = item.get("path")
-                digest = item.get("sha256")
-                byte_size = item.get("bytes")
-                if (
-                    not isinstance(path, str)
-                    or not isinstance(digest, str)
-                    or not _exact_int(byte_size)
-                ):
-                    raise ArchiveError("Backup manifest contains an invalid file entry.")
-                _validate_relative_path(path)
-                if path in expected:
-                    raise ArchiveError("Backup manifest contains duplicate file paths.")
-                expected.add(path)
-                if path not in names:
-                    raise ArchiveError(f"Archive is missing declared file: {path}")
+                path, digest, byte_size = _check_file_entry(expected, item, names)
                 actual_digest, actual_size = _digest_zip_entry(
                     package, path, MAX_UNCOMPRESSED_BYTES - byte_count
                 )
@@ -348,19 +318,7 @@ def _validate_header(header: object) -> None:
         "export",
     }:
         raise ArchiveError("Archive header uses unsupported encryption or package type.")
-    kdf = header.get("kdf")
-    if (
-        not isinstance(kdf, dict)
-        or set(kdf) != {"name", "length", "n", "p", "r", "salt"}
-        or kdf.get("name") != "scrypt"
-    ):
-        raise ArchiveError("Archive header uses an unsupported key derivation method.")
-    if not isinstance(header.get("sourceWorkspaceId"), str) or not isinstance(
-        header.get("nonce"), str
-    ):
-        raise ArchiveError("Archive header is missing required fields.")
-    if not isinstance(header.get("createdAt"), str):
-        raise ArchiveError("Archive header is missing its creation time.")
+    kdf = _validate_kdf(header)
     try:
         created_at = datetime.fromisoformat(header["createdAt"])
     except ValueError as error:
@@ -398,12 +356,7 @@ def _validate_manifest_consistency(manifest: object, header: dict[str, Any]) -> 
         or not manifest["applicationVersion"]
     ):
         raise ArchiveError("Backup manifest is missing producer application metadata.")
-    try:
-        created_at = datetime.fromisoformat(manifest["createdAt"])
-    except (KeyError, TypeError, ValueError) as error:
-        raise ArchiveError("Backup manifest has an invalid creation time.") from error
-    if created_at.tzinfo is None or created_at.utcoffset() is None:
-        raise ArchiveError("Backup manifest creation time must include a timezone offset.")
+    _validate_manifest_date(manifest)
     if (
         not _exact_int(manifest.get("packageFormatVersion"))
         or manifest["packageFormatVersion"] != ARCHIVE_FORMAT_VERSION
@@ -507,3 +460,65 @@ def _secure_directory(directory: Path) -> None:
 def _secure_file(file_path: Path) -> None:
     if os.name == "posix":
         file_path.chmod(0o600)
+
+
+def _inspect_package_entries(package):
+    infos = package.infolist()
+    if len(infos) > MAX_ARCHIVE_ENTRIES:
+        raise ArchiveError("Archive has too many entries.")
+    names = [info.filename for info in infos]
+    if len(names) != len(set(names)):
+        raise ArchiveError("Archive contains duplicate paths.")
+    for info in infos:
+        _validate_zip_info(info)
+    if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED_BYTES + MAX_MANIFEST_BYTES:
+        raise ArchiveError("Archive expands beyond the supported size limit.")
+    if "backup-manifest.json" not in names:
+        raise ArchiveError("Archive is missing backup-manifest.json.")
+    manifest_info = package.getinfo("backup-manifest.json")
+    if manifest_info.file_size > MAX_MANIFEST_BYTES:
+        raise ArchiveError("Backup manifest exceeds the supported size limit.")
+    return infos, names, manifest_info
+
+
+def _check_file_entry(expected, item, names):
+    if not isinstance(item, dict) or set(item) != {"path", "sha256", "bytes"}:
+        raise ArchiveError("Backup manifest contains an invalid file entry.")
+    path = item.get("path")
+    digest = item.get("sha256")
+    byte_size = item.get("bytes")
+    if not isinstance(path, str) or not isinstance(digest, str) or not _exact_int(byte_size):
+        raise ArchiveError("Backup manifest contains an invalid file entry.")
+    _validate_relative_path(path)
+    if path in expected:
+        raise ArchiveError("Backup manifest contains duplicate file paths.")
+    expected.add(path)
+    if path not in names:
+        raise ArchiveError(f"Archive is missing declared file: {path}")
+    return path, digest, byte_size
+
+
+def _validate_kdf(header):
+    kdf = header.get("kdf")
+    if (
+        not isinstance(kdf, dict)
+        or set(kdf) != {"name", "length", "n", "p", "r", "salt"}
+        or kdf.get("name") != "scrypt"
+    ):
+        raise ArchiveError("Archive header uses an unsupported key derivation method.")
+    if not isinstance(header.get("sourceWorkspaceId"), str) or not isinstance(
+        header.get("nonce"), str
+    ):
+        raise ArchiveError("Archive header is missing required fields.")
+    if not isinstance(header.get("createdAt"), str):
+        raise ArchiveError("Archive header is missing its creation time.")
+    return kdf
+
+
+def _validate_manifest_date(manifest):
+    try:
+        created_at = datetime.fromisoformat(manifest["createdAt"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ArchiveError("Backup manifest has an invalid creation time.") from error
+    if created_at.tzinfo is None or created_at.utcoffset() is None:
+        raise ArchiveError("Backup manifest creation time must include a timezone offset.")

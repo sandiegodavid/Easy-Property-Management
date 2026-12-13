@@ -28,7 +28,10 @@ from app.modules.finance.domain.models import (
 )
 from app.modules.finance.infrastructure.command_models import FINANCE_COMMAND_TRIGGERS
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
-from app.modules.finance.infrastructure.command_validation import validate_finance_commands
+from app.modules.finance.infrastructure.command_validation import (
+    _rent_result,
+    validate_finance_commands,
+)
 from app.modules.finance.tests import test_finance as fixtures
 from app.modules.workspace.application.backup_service import BackupService
 from app.modules.workspace.tests.fast_encryption import fast_backup_encryption
@@ -67,6 +70,24 @@ class FinanceCommandTests(unittest.TestCase):
             "cash",
         )
         self.engine = self.finance.unit_of_work.engine
+
+    def test_receipt_proof_checks_period_before_correlated_events(self):
+        result = self.finance.record_receipt(self.command, expected_revision=1)
+        receipt = {
+            "action": "record_receipt",
+            "scope_id": self.lease["id"],
+            "effective": True,
+            "idempotency_key": self.command.idempotency_key,
+        }
+        with self.assertRaisesRegex(ValueError, "audit evidence is incomplete"):
+            _rent_result(receipt, result, [])
+        result["periodOutcomes"][0]["periodStartsOn"] = result["periodOutcomes"][0]["periodEndsOn"]
+        with self.assertRaisesRegex(ValueError, "period outcomes differ"):
+            _rent_result(receipt, result, [])
+
+    def test_unknown_filter_cannot_silently_broaden_receipt_scope(self):
+        with self.assertRaisesRegex(TypeError, "received_by_id"):
+            self.finance.list_receipts(received_by_id=str(uuid4()))
 
     def test_original_receipt_replay_survives_later_void_and_source_changes(self):
         receipt = self.finance.record_receipt(self.command, expected_revision=1)

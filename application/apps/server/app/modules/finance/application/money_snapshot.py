@@ -33,11 +33,4 @@ def summary_on_snapshot(
         raise MoneyViewChanged("Recorded sources changed. Refresh the money view.")
     scope = tx.scope(query)
     tx.validate_integrity()
-    return _summary(
-        query,
-        as_of.astimezone(UTC).isoformat(),
-        revision,
-        scope,
-        tx.period_totals(query),
-        tx.obligation_totals(query),
-    )
+    return _summary(tx, query, as_of.astimezone(UTC).isoformat(), revision, scope)

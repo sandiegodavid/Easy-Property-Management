@@ -7,10 +7,12 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from typing import TypedDict, Unpack
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.modules.communications.application.ports import (
+    CommunicationListQuery,
     CommunicationTransaction,
     CommunicationUnitOfWork,
 )
@@ -20,6 +22,21 @@ from app.modules.communications.domain.models import (
     CommunicationOperation,
     CommunicationParticipant,
 )
+
+
+class CommunicationListOptions(TypedDict, total=False):
+    status: str | None
+    direction: str | None
+    channel: str | None
+    party_id: str | None
+    entity_type: str | None
+    entity_id: str | None
+    limit: int
+    cursor: str | None
+    occurred_on_or_after: str | None
+    occurred_on_or_before: str | None
+    linked_task_status: str | None
+
 
 DIRECTIONS = frozenset({"inbound", "outbound", "internal"})
 CHANNELS = frozenset({"phone", "email", "sms", "in_person", "letter", "other"})
@@ -382,117 +399,25 @@ class CommunicationService:
         fingerprint = _digest(request)
 
         def operation(tx: CommunicationTransaction) -> dict[str, object]:
-            prior = self._idempotent(tx, idempotency_key, fingerprint)
-            if prior:
-                return json.loads(prior.response_json)
-            current = self._require(tx, communication_id)
-            self._revision(current, expected_revision)
-            if current.status != "draft":
-                raise CommunicationConflictError("Only drafts can be edited.", "draft_required")
-            if self._unchanged(tx, current, command):
-                return self._complete(
-                    tx,
-                    "patched",
-                    current.id,
-                    current.id,
-                    idempotency_key,
-                    request,
-                    expected_revision,
-                    str(uuid4()),
-                    None,
-                    "no_op",
-                )
-            updated = replace(
-                current,
-                direction=command.direction or current.direction,
-                channel=command.channel or current.channel,
-                subject=command.subject if command.subject is not None else current.subject,
-                body=command.body if command.body is not None else current.body,
-                occurred_at_utc=_utc(command.occurred_at_utc)
-                if command.occurred_at_utc
-                else current.occurred_at_utc,
-                occurred_timezone=command.occurred_timezone or current.occurred_timezone,
-                updated_at=_now(),
-                revision=current.revision + 1,
+            return self._apply_patch(
+                tx,
+                (communication_id, command),
+                (idempotency_key, expected_revision, request, fingerprint),
             )
-            old_participants = tx.participants(current.id)
-            old_links = tx.links(current.id)
-            participants = (
-                old_participants
-                if command.participants is None
-                else self._validated_children(tx, current.id, command.participants, ())[0]
-            )
-            links = (
-                old_links
-                if command.links is None
-                else self._validated_children(tx, current.id, (), command.links)[1]
-            )
-            correlation_id = str(uuid4())
-            if command.links is None:
-                links, zones = self._refresh_link_snapshots(tx, links, correlation_id)
-            else:
-                zones = [item.property_timezone_snapshot for item in links]
-            if command.occurred_timezone is None and command.links is not None:
-                updated = replace(
-                    updated, occurred_timezone=next((zone for zone in zones if zone), "UTC")
-                )
-            self._validate_timezone(updated.occurred_timezone, zones)
-            tx.replace_communication(updated)
-            tx.record_change(
-                entity_type="communication",
-                entity_id=current.id,
-                action="updated",
-                before=current.to_dict(),
-                after=updated.to_dict(),
-                reason="communication_updated",
-                correlation_id=correlation_id,
-            )
-            if command.participants is not None:
-                tx.delete_participants(current.id)
-                for item in old_participants:
-                    tx.record_change(
-                        entity_type="communication_participant",
-                        entity_id=item.id,
-                        action="deleted",
-                        before=item.to_dict(),
-                        after=None,
-                        reason="communication_participant_replaced",
-                        correlation_id=correlation_id,
-                    )
-                for item in participants:
-                    tx.insert_participant(item)
-                    tx.record_change(
-                        entity_type="communication_participant",
-                        entity_id=item.id,
-                        action="created",
-                        before=None,
-                        after=item.to_dict(),
-                        reason="communication_participant_replaced",
-                        correlation_id=correlation_id,
-                    )
-            if command.links is not None:
-                tx.delete_links(current.id)
-                for item in old_links:
-                    tx.record_change(
-                        entity_type="communication_link",
-                        entity_id=item.id,
-                        action="deleted",
-                        before=item.to_dict(),
-                        after=None,
-                        reason="communication_link_replaced",
-                        correlation_id=correlation_id,
-                    )
-                for item in links:
-                    tx.insert_link(item)
-                    tx.record_change(
-                        entity_type="communication_link",
-                        entity_id=item.id,
-                        action="created",
-                        before=None,
-                        after=item.to_dict(),
-                        reason="communication_link_replaced",
-                        correlation_id=correlation_id,
-                    )
+
+        return self.unit_of_work.write(operation)
+
+    def _apply_patch(self, tx: CommunicationTransaction, target, meta) -> dict[str, object]:
+        communication_id, command = target
+        idempotency_key, expected_revision, request, fingerprint = meta
+        prior = self._idempotent(tx, idempotency_key, fingerprint)
+        if prior:
+            return json.loads(prior.response_json)
+        current = self._require(tx, communication_id)
+        self._revision(current, expected_revision)
+        if current.status != "draft":
+            raise CommunicationConflictError("Only drafts can be edited.", "draft_required")
+        if self._unchanged(tx, current, command):
             return self._complete(
                 tx,
                 "patched",
@@ -501,11 +426,72 @@ class CommunicationService:
                 idempotency_key,
                 request,
                 expected_revision,
-                correlation_id,
+                str(uuid4()),
                 None,
+                "no_op",
             )
-
-        return self.unit_of_work.write(operation)
+        correlation_id = str(uuid4())
+        updated = replace(
+            current,
+            direction=command.direction or current.direction,
+            channel=command.channel or current.channel,
+            subject=command.subject if command.subject is not None else current.subject,
+            body=command.body if command.body is not None else current.body,
+            occurred_at_utc=_utc(command.occurred_at_utc)
+            if command.occurred_at_utc
+            else current.occurred_at_utc,
+            occurred_timezone=command.occurred_timezone or current.occurred_timezone,
+            updated_at=_now(),
+            revision=current.revision + 1,
+        )
+        old_participants = tx.participants(current.id)
+        old_links = tx.links(current.id)
+        participants = (
+            old_participants
+            if command.participants is None
+            else self._validated_children(tx, current.id, command.participants, ())[0]
+        )
+        links = (
+            old_links
+            if command.links is None
+            else self._validated_children(tx, current.id, (), command.links)[1]
+        )
+        if command.links is None:
+            links, zones = self._refresh_link_snapshots(tx, links, correlation_id)
+        else:
+            zones = [item.property_timezone_snapshot for item in links]
+        if command.occurred_timezone is None and command.links is not None:
+            updated = replace(
+                updated, occurred_timezone=next((zone for zone in zones if zone), "UTC")
+            )
+        self._validate_timezone(updated.occurred_timezone, zones)
+        tx.replace_communication(updated)
+        tx.record_change(
+            entity_type="communication",
+            entity_id=current.id,
+            action="updated",
+            before=current.to_dict(),
+            after=updated.to_dict(),
+            reason="communication_updated",
+            correlation_id=correlation_id,
+        )
+        if command.participants is not None:
+            _replace_patched_participants(
+                tx, current.id, old_participants, (participants, correlation_id)
+            )
+        if command.links is not None:
+            _replace_patched_links(tx, current.id, old_links, (links, correlation_id))
+        return self._complete(
+            tx,
+            "patched",
+            current.id,
+            current.id,
+            idempotency_key,
+            request,
+            expected_revision,
+            correlation_id,
+            None,
+        )
 
     def correct(
         self,
@@ -703,53 +689,33 @@ class CommunicationService:
     def _unchanged(
         self, tx: CommunicationTransaction, current: Communication, command: PatchCommand
     ) -> bool:
-        for name in (
-            "subject",
-            "body",
-            "occurred_at_utc",
-            "occurred_timezone",
-            "direction",
-            "channel",
+        if not _scalar_fields_unchanged(current, command):
+            return False
+        if command.participants is not None and not _participants_unchanged(
+            tx.participants(current.id), command.participants
         ):
-            value = getattr(command, name)
-            if value is not None:
-                if name == "occurred_at_utc":
-                    value = _utc(value)
-                if value != getattr(current, name):
-                    return False
-        if command.participants is not None:
-            actual = {
-                (x.party_id, x.party_contact_method_id, x.role) for x in tx.participants(current.id)
-            }
-            supplied = [
-                (x.party_id, x.party_contact_method_id, x.role) for x in command.participants
-            ]
-            if len(supplied) != len(set(supplied)):
-                raise CommunicationError("Duplicate participant.")
-            if actual != set(supplied):
-                return False
-        if command.links is not None:
-            actual = {(x.entity_type, x.entity_id) for x in tx.links(current.id)}
-            supplied = [(x.entity_type, x.entity_id) for x in command.links]
-            if len(supplied) != len(set(supplied)):
-                raise CommunicationError("Duplicate communication link.")
-            if actual != set(supplied):
-                return False
+            return False
+        if command.links is not None and not _links_unchanged(tx.links(current.id), command.links):
+            return False
         return True
 
     def _complete(
         self,
         tx: CommunicationTransaction,
         action: str,
-        target: str | None,
-        result: str,
-        key: str,
-        request: str,
-        expected_revision: int,
-        correlation_id: str,
-        follow_up_task_id: str | None,
-        outcome: str = "applied",
+        *details,
     ) -> dict[str, object]:
+        (
+            target,
+            result,
+            key,
+            request,
+            expected_revision,
+            correlation_id,
+            follow_up_task_id,
+            *rest,
+        ) = details
+        outcome = rest[0] if rest else "applied"
         operation_id = str(uuid4())
         response = {**self._view(tx, result), "operationId": operation_id, "outcome": outcome}
         response_json = _canonical(response)
@@ -774,64 +740,12 @@ class CommunicationService:
         return json.loads(response_json)
 
     def list(
-        self,
-        *,
-        status: str | None = None,
-        direction: str | None = None,
-        channel: str | None = None,
-        party_id: str | None = None,
-        entity_type: str | None = None,
-        entity_id: str | None = None,
-        limit: int = 100,
-        cursor: str | None = None,
-        occurred_on_or_after: str | None = None,
-        occurred_on_or_before: str | None = None,
-        linked_task_status: str | None = None,
+        self, **options: Unpack[CommunicationListOptions]
     ) -> tuple[list[dict[str, object]], str | None]:
-        # The adapter owns bounded filtered queries; validation remains an app rule.
-        if status is not None and status not in {"draft", "recorded", "superseded", "discarded"}:
-            raise CommunicationError("Status is invalid.")
-        if direction is not None and direction not in DIRECTIONS:
-            raise CommunicationError("Direction is invalid.")
-        if channel is not None and channel not in CHANNELS:
-            raise CommunicationError("Channel is invalid.")
-        if party_id is not None:
-            _uuid(party_id, "partyId")
-        if entity_type is not None and entity_type not in LINK_TYPES:
-            raise CommunicationError("Link type is invalid.")
-        if entity_id is not None:
-            _uuid(entity_id, "entityId")
-        if (entity_type is None) != (entity_id is None):
-            raise CommunicationError("entityType and entityId must be provided together.")
-        if not isinstance(limit, int) or not 1 <= limit <= 100:
-            raise CommunicationError("limit must be between 1 and 100.")
-        start = _date(occurred_on_or_after, "occurredOnOrAfter") if occurred_on_or_after else None
-        end = _date(occurred_on_or_before, "occurredOnOrBefore") if occurred_on_or_before else None
-        if start and end and start > end:
-            raise CommunicationError("Occurrence date range is invalid.")
-        if linked_task_status is not None and linked_task_status not in {
-            "open",
-            "in_progress",
-            "completed",
-            "cancelled",
-        }:
-            raise CommunicationError("linkedTaskStatus is invalid.")
-        cursor_values = _cursor(cursor) if cursor else None
+        query, limit = _parse_communication_list_options(options)
 
         def read(tx: CommunicationTransaction):
-            items, scanned_cursor = tx.list_views(
-                status,
-                direction,
-                channel,
-                party_id,
-                entity_type,
-                entity_id,
-                limit + 1,
-                cursor_values,
-                start.isoformat() if start else None,
-                end.isoformat() if end else None,
-                linked_task_status,
-            )
+            items, scanned_cursor = tx.list_views(query)
             tx.list_card_details(items[:limit])
             return items, scanned_cursor
 
@@ -1130,3 +1044,151 @@ def _encode_cursor_values(value: tuple[str, str]) -> str:
     return base64.urlsafe_b64encode(
         json.dumps({"occurredAtUtc": value[0], "id": value[1]}, separators=(",", ":")).encode()
     ).decode()
+
+
+def _replace_patched_participants(tx, communication_id, old_participants, replacement) -> None:
+    participants, correlation_id = replacement
+    tx.delete_participants(communication_id)
+    for item in old_participants:
+        tx.record_change(
+            entity_type="communication_participant",
+            entity_id=item.id,
+            action="deleted",
+            before=item.to_dict(),
+            after=None,
+            reason="communication_participant_replaced",
+            correlation_id=correlation_id,
+        )
+    for item in participants:
+        tx.insert_participant(item)
+        tx.record_change(
+            entity_type="communication_participant",
+            entity_id=item.id,
+            action="created",
+            before=None,
+            after=item.to_dict(),
+            reason="communication_participant_replaced",
+            correlation_id=correlation_id,
+        )
+
+
+def _replace_patched_links(tx, communication_id, old_links, replacement) -> None:
+    links, correlation_id = replacement
+    tx.delete_links(communication_id)
+    for item in old_links:
+        tx.record_change(
+            entity_type="communication_link",
+            entity_id=item.id,
+            action="deleted",
+            before=item.to_dict(),
+            after=None,
+            reason="communication_link_replaced",
+            correlation_id=correlation_id,
+        )
+    for item in links:
+        tx.insert_link(item)
+        tx.record_change(
+            entity_type="communication_link",
+            entity_id=item.id,
+            action="created",
+            before=None,
+            after=item.to_dict(),
+            reason="communication_link_replaced",
+            correlation_id=correlation_id,
+        )
+
+
+def _scalar_fields_unchanged(current: Communication, command: PatchCommand) -> bool:
+    for name in ("subject", "body", "occurred_at_utc", "occurred_timezone", "direction", "channel"):
+        value = getattr(command, name)
+        if value is not None:
+            if name == "occurred_at_utc":
+                value = _utc(value)
+            if value != getattr(current, name):
+                return False
+    return True
+
+
+def _participants_unchanged(existing, requested) -> bool:
+    actual = {(x.party_id, x.party_contact_method_id, x.role) for x in existing}
+    supplied = [(x.party_id, x.party_contact_method_id, x.role) for x in requested]
+    if len(supplied) != len(set(supplied)):
+        raise CommunicationError("Duplicate participant.")
+    return actual == set(supplied)
+
+
+def _links_unchanged(existing, requested) -> bool:
+    actual = {(x.entity_type, x.entity_id) for x in existing}
+    supplied = [(x.entity_type, x.entity_id) for x in requested]
+    if len(supplied) != len(set(supplied)):
+        raise CommunicationError("Duplicate communication link.")
+    return actual == set(supplied)
+
+
+def _parse_communication_list_options(
+    options: CommunicationListOptions,
+) -> tuple[CommunicationListQuery, int]:
+    status = options.get("status")
+    direction = options.get("direction")
+    channel = options.get("channel")
+    party_id = options.get("party_id")
+    entity_type = options.get("entity_type")
+    entity_id = options.get("entity_id")
+    limit = options.get("limit", 100)
+    cursor = options.get("cursor")
+    occurred_on_or_after = options.get("occurred_on_or_after")
+    occurred_on_or_before = options.get("occurred_on_or_before")
+    linked_task_status = options.get("linked_task_status")
+    # The adapter owns bounded filtered queries; validation remains an app rule.
+    _validate_comm_list_enums(status, direction, channel, linked_task_status)
+    _validate_comm_list_targets(party_id, entity_type, entity_id, limit)
+    start = _date(occurred_on_or_after, "occurredOnOrAfter") if occurred_on_or_after else None
+    end = _date(occurred_on_or_before, "occurredOnOrBefore") if occurred_on_or_before else None
+    if start and end and start > end:
+        raise CommunicationError("Occurrence date range is invalid.")
+    cursor_values = _cursor(cursor) if cursor else None
+    return (
+        CommunicationListQuery(
+            status=status,
+            direction=direction,
+            channel=channel,
+            party_id=party_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            limit=limit + 1,
+            cursor=cursor_values,
+            occurred_on_or_after=start.isoformat() if start else None,
+            occurred_on_or_before=end.isoformat() if end else None,
+            task_status=linked_task_status,
+        ),
+        limit,
+    )
+
+
+def _validate_comm_list_enums(status, direction, channel, linked_task_status) -> None:
+    if status is not None and status not in {"draft", "recorded", "superseded", "discarded"}:
+        raise CommunicationError("Status is invalid.")
+    if direction is not None and direction not in DIRECTIONS:
+        raise CommunicationError("Direction is invalid.")
+    if channel is not None and channel not in CHANNELS:
+        raise CommunicationError("Channel is invalid.")
+    if linked_task_status is not None and linked_task_status not in {
+        "open",
+        "in_progress",
+        "completed",
+        "cancelled",
+    }:
+        raise CommunicationError("linkedTaskStatus is invalid.")
+
+
+def _validate_comm_list_targets(party_id, entity_type, entity_id, limit) -> None:
+    if party_id is not None:
+        _uuid(party_id, "partyId")
+    if entity_type is not None and entity_type not in LINK_TYPES:
+        raise CommunicationError("Link type is invalid.")
+    if entity_id is not None:
+        _uuid(entity_id, "entityId")
+    if (entity_type is None) != (entity_id is None):
+        raise CommunicationError("entityType and entityId must be provided together.")
+    if not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise CommunicationError("limit must be between 1 and 100.")

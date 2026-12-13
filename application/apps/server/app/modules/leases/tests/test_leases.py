@@ -2896,7 +2896,8 @@ class LeaseTerminationTests(unittest.TestCase):
             ),
         )
         future_space = self.portfolio.get_property(prop_future.id)["spaces"][0]["id"]
-        future_start = today + timedelta(days=20)
+        # Isolate void readiness from partial-period proration and month length.
+        future_start = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
         future_draft = lease_command(
             self.service,
             "create",
@@ -2904,7 +2905,7 @@ class LeaseTerminationTests(unittest.TestCase):
                 future_space,
                 "residential",
                 future_start,
-                future_start + timedelta(days=365),
+                future_start.replace(year=future_start.year + 1),
                 future_start,
                 TermCommand(200_000, "USD", "monthly", 1, 200_000),
                 (ParticipantCommand(self.tenant_id, "primary_tenant"),),
@@ -2963,6 +2964,7 @@ class LeaseTerminationTests(unittest.TestCase):
                 json={"idempotencyKey": str(uuid4())},
             )
             self.assertEqual(ensure_future.status_code, 200, ensure_future.text)
+            self.assertGreater(ensure_future.json()["createdCount"], 0, ensure_future.text)
             readiness = client.get(f"/api/leases/{future_exec['id']}/action-readiness")
             self.assertEqual(readiness.status_code, 200)
             self.assertIsNotNone(readiness.json()["voidBlocker"])

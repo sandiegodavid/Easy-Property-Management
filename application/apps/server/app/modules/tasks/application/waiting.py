@@ -67,6 +67,11 @@ class WaitingCommand:
     clear_follow_up: bool = False
 
     def __post_init__(self):
+        self._validate_identifiers_and_flags()
+        self._validate_action_fields()
+        self._validate_follow_up_timestamp()
+
+    def _validate_identifiers_and_flags(self):
         try:
             for field in ("task_id", "idempotency_key"):
                 value = getattr(self, field)
@@ -81,17 +86,12 @@ class WaitingCommand:
             raise WaitingError("Confirmation fields must be booleans.")
         if self.action not in {"set", "clear", "reschedule"}:
             raise WaitingError("Unknown waiting action.")
+
+    def _validate_action_fields(self):
         if self.action == "set":
-            if self.kind not in {"person", "organization", "event", "other"}:
-                raise WaitingError("Unknown waiting kind.")
-            if isinstance(self.label, str) and len(self.label.strip()) > 255:
-                raise WaitingPayloadTooLarge("Waiting label exceeds 255 characters.")
-            if not isinstance(self.label, str) or not 1 <= len(self.label.strip()) <= 255:
-                raise WaitingError("Waiting label must contain 1–255 characters.")
-            object.__setattr__(self, "label", self.label.strip())
-            if self.confirmed or self.clear_follow_up:
-                raise WaitingError("Set cannot clear or confirm another action.")
-        elif self.kind is not None or self.label is not None:
+            self._validate_set_fields()
+            return
+        if self.kind is not None or self.label is not None:
             raise WaitingError("This action cannot replace the waiting identity.")
         if self.action == "clear":
             if not self.confirmed or self.follow_up_at or self.timezone or self.clear_follow_up:
@@ -99,6 +99,19 @@ class WaitingCommand:
         elif self.action == "reschedule":
             if self.confirmed or (self.clear_follow_up == (self.follow_up_at is not None)):
                 raise WaitingError("Supply a follow-up date or clearFollowUp=true, not both.")
+
+    def _validate_set_fields(self):
+        if self.kind not in {"person", "organization", "event", "other"}:
+            raise WaitingError("Unknown waiting kind.")
+        if isinstance(self.label, str) and len(self.label.strip()) > 255:
+            raise WaitingPayloadTooLarge("Waiting label exceeds 255 characters.")
+        if not isinstance(self.label, str) or not 1 <= len(self.label.strip()) <= 255:
+            raise WaitingError("Waiting label must contain 1–255 characters.")
+        object.__setattr__(self, "label", self.label.strip())
+        if self.confirmed or self.clear_follow_up:
+            raise WaitingError("Set cannot clear or confirm another action.")
+
+    def _validate_follow_up_timestamp(self):
         if (self.follow_up_at is None) != (self.timezone is None):
             raise WaitingError("Follow-up timestamp and zone must be supplied together.")
         if self.follow_up_at is not None:

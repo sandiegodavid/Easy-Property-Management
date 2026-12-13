@@ -329,6 +329,8 @@ def test_verify_restore_binding_rejects_wrong_caller_and_non_increasing_epoch(li
 
 def test_admin_projection_treats_unchanged_as_protected_and_overdue_as_degraded():
     base_row = {
+        "component_deployment_id": str(uuid4()),
+        "deployment_revision": 1,
         "operator_id": OPERATOR_ID,
         "workspace_id": WORKSPACE_ID,
         "display_name": "Test Op",

@@ -1,11 +1,13 @@
 """Installed Admin identity entry point using protected deployment files."""
 
 import argparse
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
 from time import time_ns
+from typing import TypedDict, Unpack
 
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
@@ -30,8 +32,15 @@ from app.modules.hosted_admin.infrastructure.admin_recovery import (
 from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
 from app.platform.hosted_schema import HostedSchemaError, validate_schema
 from app.platform.hosted_writer_lock import HostedWriterLock
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine
+
+
+class AdminRuntime(TypedDict, total=False):
+    proxy: object
+    source_inspector: Callable | None
+    integrity_relay: object
 
 
 class AdminDeployment(BaseModel):
@@ -229,12 +238,12 @@ def build_admin_runtime(
     setup: IdentitySetup,
     *,
     ui_directory: Path,
-    proxy=None,
     clock=None,
-    source_inspector=None,
-    integrity_relay=None,
+    **options: Unpack[AdminRuntime],
 ) -> AdminRuntimeBundle:
     """Build normal Admin app (with AdminControl + recovery) or D5 recovery-mode fallback."""
+    validate_keywords(AdminRuntime, options)
+    proxy = options.get("proxy", None)
     now_clock = clock or (lambda: time_ns() // 1_000_000)
     try:
         engine, provider = build_resources(deployment, setup, proxy=proxy)
@@ -280,8 +289,8 @@ def build_admin_runtime(
             clock=now_clock,
             issuer=setup.realm.alias,
             application_directory=deployment.application_directory,
-            source_inspector=source_inspector,
-            integrity_relay=integrity_relay,
+            source_inspector=options.get("source_inspector"),
+            integrity_relay=options.get("integrity_relay"),
         )
         web = {
             "firebase": {

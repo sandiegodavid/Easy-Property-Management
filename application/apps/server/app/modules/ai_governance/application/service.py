@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import MappingProxyType
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NotRequired, TypedDict, Unpack
 from uuid import uuid4
 from app.modules.ai_governance.application.commands import (
     AiCommand,
@@ -280,41 +280,83 @@ def _split_model_identity(identity: str) -> tuple[str, str, str]:
     return adapter_id, adapter_version, model_identifier
 
 
+class _GenerationCoordinatorOptions(TypedDict):
+    workspace_id: str
+    actions: AiActionRegistry
+    profiles: RedactionProfileRegistry
+    adapters: AiAdapterRegistry
+    providers: NotRequired[Mapping[str, AiProviderPort] | None]
+    credentials: NotRequired[AiTransportCredentialStore | None]
+    now: NotRequired[Callable[[], datetime] | None]
+
+
+class _AiRunOptions(TypedDict):
+    action_type: str
+    source_entity_type: str
+    source_entity_id: str
+    source_revision: str
+    source_fingerprint: str
+    candidate: Mapping[str, Any]
+    idempotency_key: str
+    supersedes_draft_id: NotRequired[str | None]
+
+
+class _ConfigurationServiceOptions(TypedDict):
+    workspace_id: str
+    actions: AiActionRegistry
+    adapters: AiAdapterRegistry
+    providers: NotRequired[Mapping[str, AiProviderPort] | None]
+    credentials: NotRequired[AiTransportCredentialStore | None]
+    now: NotRequired[Callable[[], datetime] | None]
+
+
 class AiGenerationCoordinator:
     def __init__(
         self,
         unit_of_work: AiGovernanceUnitOfWork,
-        *,
-        workspace_id: str,
-        actions: AiActionRegistry,
-        profiles: RedactionProfileRegistry,
-        adapters: AiAdapterRegistry,
-        providers: Mapping[str, AiProviderPort] | None = None,
-        credentials: AiTransportCredentialStore | None = None,
-        now: Callable[[], datetime] | None = None,
+        **options: Unpack[_GenerationCoordinatorOptions],
     ) -> None:
         self.unit_of_work = unit_of_work
-        self.workspace_id = workspace_id
-        self.actions = actions
-        self.profiles = profiles
-        self.adapters = adapters
-        self.providers = dict(providers or {})
-        self.credentials = credentials
-        self._clock = now or (lambda: datetime.now(UTC))
-        validate_ai_composition(actions, adapters)
+        self.workspace_id = options["workspace_id"]
+        self.actions = options["actions"]
+        self.profiles = options["profiles"]
+        self.adapters = options["adapters"]
+        self.providers = dict(options.get("providers") or {})
+        self.credentials = options.get("credentials")
+        self._clock = options.get("now") or (lambda: datetime.now(UTC))
+        validate_ai_composition(self.actions, self.adapters)
 
-    def run(
-        self,
-        *,
-        action_type: str,
-        source_entity_type: str,
-        source_entity_id: str,
-        source_revision: str,
-        source_fingerprint: str,
-        candidate: Mapping[str, Any],
-        idempotency_key: str,
-        supersedes_draft_id: str | None = None,
-    ) -> dict[str, Any]:
+    def run(self, **options: Unpack[_AiRunOptions]) -> dict[str, Any]:
+        definition, governed, reservation_input = self._prepare_run_reservation(options)
+        # Keyring and adapter work happen before *every* short write phase.
+        # Reservation itself only rechecks SQLite-owned mutable policy.
+        preflight = self._preflight(definition, governed)
+        reservation = self.unit_of_work.write(
+            lambda tx: self._reserve(tx, reservation_input, preflight)
+        )
+        if reservation.get("replay"):
+            return reservation["result"]
+        if reservation["status"] == "blocked":
+            return self._run_view(reservation)
+        return self._dispatch_reserved_run(
+            definition,
+            governed,
+            reservation,
+            {
+                "run_id": reservation_input.run_id,
+                "supersedes_draft_id": reservation_input.supersedes_draft_id,
+            },
+        )
+
+    def _prepare_run_reservation(self, options: _AiRunOptions):
+        action_type = options["action_type"]
+        source_entity_type = options["source_entity_type"]
+        source_entity_id = options["source_entity_id"]
+        source_revision = options["source_revision"]
+        source_fingerprint = options["source_fingerprint"]
+        candidate = options["candidate"]
+        idempotency_key = options["idempotency_key"]
+        supersedes_draft_id = options.get("supersedes_draft_id")
         definition = self.actions.require(action_type)
         validate_uuid(idempotency_key, "idempotencyKey")
         definition.validate_candidate(candidate)
@@ -344,9 +386,6 @@ class AiGenerationCoordinator:
                 "supersedesDraftId": supersedes_draft_id,
             }
         )
-        stamp = _utc_now(self._clock)
-        run_id = str(uuid4())
-        correlation = str(uuid4())
         reservation_input = AiRunReservation(
             definition=definition,
             governed_input_json=governed_json,
@@ -356,21 +395,15 @@ class AiGenerationCoordinator:
             source_fingerprint=source_fingerprint,
             idempotency_key=idempotency_key,
             request_fingerprint=request_fingerprint,
-            run_id=run_id,
-            correlation_id=correlation,
-            created_at=stamp,
+            run_id=str(uuid4()),
+            correlation_id=str(uuid4()),
+            created_at=_utc_now(self._clock),
             supersedes_draft_id=supersedes_draft_id,
         )
-        # Keyring and adapter work happen before *every* short write phase.
-        # Reservation itself only rechecks SQLite-owned mutable policy.
-        preflight = self._preflight(definition, governed)
-        reservation = self.unit_of_work.write(
-            lambda tx: self._reserve(tx, reservation_input, preflight)
-        )
-        if reservation.get("replay"):
-            return reservation["result"]
-        if reservation["status"] == "blocked":
-            return self._run_view(reservation)
+        return definition, governed, reservation_input
+
+    def _dispatch_reserved_run(self, definition, governed, reservation, context):
+        run_id = context["run_id"]
         provider = self.providers.get(reservation["transport_provider"])
         if provider is None:
             return self._fail(
@@ -396,6 +429,18 @@ class AiGenerationCoordinator:
             return self._fail(
                 run_id, "ai_provider_failure", "The AI provider did not complete the request."
             )
+        return self._admit_provider_result(
+            run_id,
+            definition,
+            governed,
+            {
+                "result": result,
+                "supersedes_draft_id": context["supersedes_draft_id"],
+            },
+        )
+
+    def _admit_provider_result(self, run_id, definition, governed, outcome):
+        result = outcome["result"]
         try:
             if not isinstance(result, AiProviderResult):
                 raise ValueError("Provider did not return an AI result envelope.")
@@ -411,13 +456,15 @@ class AiGenerationCoordinator:
                     tx,
                     run_id,
                     definition,
-                    result.payload,
-                    result.confidence,
-                    result.prompt_tokens,
-                    result.completion_tokens,
-                    result.provider_request_id,
-                    admission_preflight,
-                    supersedes_draft_id,
+                    {
+                        "payload": result.payload,
+                        "confidence": result.confidence,
+                        "prompt_tokens": result.prompt_tokens,
+                        "completion_tokens": result.completion_tokens,
+                        "provider_request_id": result.provider_request_id,
+                        "preflight": admission_preflight,
+                        "supersedes_draft_id": outcome["supersedes_draft_id"],
+                    },
                 )
             )
         except Exception:
@@ -604,19 +651,14 @@ class AiGenerationCoordinator:
         )
         return limits["max_completion_tokens"]
 
-    def _succeed(
-        self,
-        tx,
-        run_id,
-        definition,
-        payload,
-        confidence,
-        prompt_tokens,
-        completion_tokens,
-        provider_request_id,
-        preflight,
-        supersedes_draft_id=None,
-    ):
+    def _succeed(self, tx, run_id, definition, outcome):
+        payload = outcome["payload"]
+        confidence = outcome["confidence"]
+        prompt_tokens = outcome["prompt_tokens"]
+        completion_tokens = outcome["completion_tokens"]
+        provider_request_id = outcome["provider_request_id"]
+        preflight = outcome["preflight"]
+        supersedes_draft_id = outcome.get("supersedes_draft_id")
         row = tx.run(run_id)
         if row is None:
             raise AiNotFoundError("AI run was not found.")
@@ -863,6 +905,9 @@ class AiGenerationCoordinator:
             or connection["execution_location"] not in definition.permitted_locations
         ):
             return ("ai_model_not_allowed", "AI model is not permitted for this action.")
+        return self._adapter_policy_error(definition, limits, connection)
+
+    def _adapter_policy_error(self, definition, limits, connection):
         try:
             adapter = self.adapters.require(connection["adapter_id"], connection["adapter_version"])
         except AiValidationError:
@@ -966,22 +1011,16 @@ class AiConfigurationService:
     def __init__(
         self,
         unit_of_work: AiGovernanceUnitOfWork,
-        *,
-        workspace_id: str,
-        actions: AiActionRegistry,
-        adapters: AiAdapterRegistry,
-        providers: Mapping[str, AiProviderPort] | None = None,
-        credentials: AiTransportCredentialStore | None = None,
-        now: Callable[[], datetime] | None = None,
+        **options: Unpack[_ConfigurationServiceOptions],
     ) -> None:
         self.unit_of_work = unit_of_work
-        self.workspace_id = workspace_id
-        self.actions = actions
-        self.adapters = adapters
-        self.providers = dict(providers or {})
-        self.credentials = credentials
-        self._clock = now or (lambda: datetime.now(UTC))
-        validate_ai_composition(actions, adapters)
+        self.workspace_id = options["workspace_id"]
+        self.actions = options["actions"]
+        self.adapters = options["adapters"]
+        self.providers = dict(options.get("providers") or {})
+        self.credentials = options.get("credentials")
+        self._clock = options.get("now") or (lambda: datetime.now(UTC))
+        validate_ai_composition(self.actions, self.adapters)
 
     def _settings_row(self, row):
         return {
@@ -1036,9 +1075,8 @@ class AiConfigurationService:
             "revision": 0 if o is None else o["revision"],
         }
 
-    def _audit(
-        self, tx, entity_type, entity_id, action, before, after, correlation, *, event_id=None
-    ):
+    def _audit(self, tx, *args, event_id=None):
+        entity_type, entity_id, action, before, after, correlation = args
         _record_audit(
             tx,
             entity_type,
@@ -1125,50 +1163,58 @@ class AiConfigurationService:
             else default_connection_id,
         }
         command = AiCommand("settings", "1", expected_revision, idempotency_key, requested)
-
-        def operation(tx):
-            before = tx.settings()
-            require_revision(command, before["revision"], self._settings_row(before))
-            values = {}
-            if kill_switch is not None:
-                values["kill_switch"] = kill_switch
-            if built_in_enabled is not None:
-                values["built_in_enabled"] = built_in_enabled
-            if default_connection_id is not _UNSET:
-                if default_connection_id is not None and (
-                    not isinstance(default_connection_id, str)
-                    or tx.model_connection(default_connection_id) is None
-                ):
-                    raise AiNotFoundError("AI model connection was not found.")
-                values["default_connection_id"] = default_connection_id
-            after = {**before, **values}
-            if after["built_in_enabled"] and after["default_connection_id"] is None:
-                raise AiValidationError(
-                    "Select a configured AI model connection before enabling built-in AI."
-                )
-            changed = after != before
-            if changed:
-                values.update(revision=before["revision"] + 1, updated_at=stamp)
-                after.update(values)
-            result = self._settings_row(after)
-            if changed:
-                tx.update_settings(values)
-            _record_audit(
-                tx,
-                "ai_settings",
-                "1",
-                "updated",
-                before,
-                after,
-                command.correlation_id,
-                "local_operator",
-                event_id=command.operation_id,
-            )
-            return result
-
+        changes = {
+            "kill_switch": kill_switch,
+            "built_in_enabled": built_in_enabled,
+            "default_connection_id": default_connection_id,
+        }
         return self.unit_of_work.write(
-            lambda tx: execute_command(tx, command, lambda: operation(tx), stamp)
+            lambda tx: execute_command(
+                tx,
+                command,
+                lambda: self._apply_settings_update(tx, command, changes, stamp),
+                stamp,
+            )
         )
+
+    def _apply_settings_update(self, tx, command, changes, stamp):
+        before = tx.settings()
+        require_revision(command, before["revision"], self._settings_row(before))
+        values = {}
+        if changes["kill_switch"] is not None:
+            values["kill_switch"] = changes["kill_switch"]
+        if changes["built_in_enabled"] is not None:
+            values["built_in_enabled"] = changes["built_in_enabled"]
+        default_connection_id = changes["default_connection_id"]
+        if default_connection_id is not _UNSET:
+            if default_connection_id is not None and (
+                not isinstance(default_connection_id, str)
+                or tx.model_connection(default_connection_id) is None
+            ):
+                raise AiNotFoundError("AI model connection was not found.")
+            values["default_connection_id"] = default_connection_id
+        after = {**before, **values}
+        if after["built_in_enabled"] and after["default_connection_id"] is None:
+            raise AiValidationError(
+                "Select a configured AI model connection before enabling built-in AI."
+            )
+        changed = after != before
+        if changed:
+            values.update(revision=before["revision"] + 1, updated_at=stamp)
+            after.update(values)
+            tx.update_settings(values)
+        _record_audit(
+            tx,
+            "ai_settings",
+            "1",
+            "updated",
+            before,
+            after,
+            command.correlation_id,
+            "local_operator",
+            event_id=command.operation_id,
+        )
+        return self._settings_row(after)
 
     def connections(self):
         return [self._connection_view(row) for row in self.unit_of_work.connection_rows()]
@@ -1567,12 +1613,22 @@ class AiDraftReviewService:
         payload: Mapping[str, Any],
         operator_note: str | None = None,
     ) -> dict[str, Any]:
-        return self._decide(draft_id, version, "edited", payload, operator_note, idempotency_key)
+        return self._decide(
+            draft_id,
+            version,
+            "edited",
+            {"payload": payload, "note": operator_note, "idempotency_key": idempotency_key},
+        )
 
     def dismiss_draft(
         self, draft_id: str, *, version: int, idempotency_key: str, operator_note: str | None = None
     ) -> dict[str, Any]:
-        return self._decide(draft_id, version, "dismissed", None, operator_note, idempotency_key)
+        return self._decide(
+            draft_id,
+            version,
+            "dismissed",
+            {"payload": None, "note": operator_note, "idempotency_key": idempotency_key},
+        )
 
     def approve_draft(
         self, draft_id: str, *, version: int, idempotency_key: str, operator_note: str | None = None
@@ -1620,7 +1676,10 @@ class AiDraftReviewService:
     def command_result(self, *, operation_id=None, idempotency_key=None):
         return _recover_command(self.unit_of_work, operation_id, idempotency_key)
 
-    def _decide(self, draft_id, version, decision, payload, note, idempotency_key):
+    def _decide(self, draft_id, version, decision, options):
+        payload = options["payload"]
+        note = options["note"]
+        idempotency_key = options["idempotency_key"]
         if type(version) is not int or version < 1:
             raise AiValidationError("Draft version must be a positive integer.")
         if note is not None:
@@ -1629,102 +1688,6 @@ class AiDraftReviewService:
             decision, draft_id, version, idempotency_key, {"payload": payload, "operatorNote": note}
         )
         stamp = _utc_now(self._clock)
-
-        def operation(tx):
-            draft = tx.draft(draft_id)
-            if not draft:
-                raise AiNotFoundError("AI draft was not found.")
-            run = tx.run(draft["run_id"])
-            require_revision(
-                command,
-                draft["version"],
-                self._draft_view(
-                    {
-                        **draft,
-                        "action_type": run["action_type"],
-                        "owning_module": run["owning_module"],
-                        "source_entity_type": run["source_entity_type"],
-                        "source_entity_id": run["source_entity_id"],
-                    }
-                ),
-            )
-            if draft["status"] not in {"proposed", "edited"}:
-                raise AiConflictError("ai_draft_terminal")
-            definition = self.actions.require(run["action_type"])
-            before = dict(draft)
-            if decision == "edited":
-                if not isinstance(payload, Mapping):
-                    raise AiValidationError("Draft payload must be an object.")
-                try:
-                    definition.validate_payload(payload)
-                except ValueError as error:
-                    raise AiValidationError(
-                        "Draft payload does not match the registered schema."
-                    ) from error
-                after = {
-                    **draft,
-                    "draft_payload": canonical_json(
-                        payload, maximum_bytes=definition.max_provider_request_bytes
-                    ),
-                    "status": "edited",
-                    "version": version + 1,
-                    "updated_at": stamp,
-                }
-                after_version = version + 1
-            else:
-                after = {**draft, "status": "dismissed", "terminal_at": stamp, "updated_at": stamp}
-                after_version = version
-            tx.update_draft(
-                draft_id,
-                {
-                    key: value
-                    for key, value in after.items()
-                    if key not in {"id", "run_id", "entity_kind", "created_at"}
-                },
-            )
-            record = {
-                "id": str(uuid4()),
-                "draft_id": draft_id,
-                "decision": decision,
-                "draft_version_before": version,
-                "draft_version_after": after_version,
-                "operator_note": note,
-                "result_entity_type": None,
-                "result_entity_id": None,
-                "correlation_id": run["correlation_id"],
-                "decided_at": stamp,
-            }
-            tx.insert_decision(record)
-            _record_audit(
-                tx,
-                "ai_draft",
-                draft_id,
-                decision,
-                before,
-                after,
-                run["correlation_id"],
-                "local_operator",
-                event_id=command.operation_id,
-            )
-            _record_audit(
-                tx,
-                "ai_review_decision",
-                record["id"],
-                decision,
-                None,
-                record,
-                run["correlation_id"],
-                "local_operator",
-            )
-            return self._draft_view(
-                {
-                    **after,
-                    "action_type": run["action_type"],
-                    "owning_module": run["owning_module"],
-                    "source_entity_type": run["source_entity_type"],
-                    "source_entity_id": run["source_entity_id"],
-                }
-            )
 
         def write(tx):
             prior = replay_command(tx, command)
@@ -1735,9 +1698,128 @@ class AiDraftReviewService:
                 raise AiNotFoundError("AI draft was not found.")
             run = tx.run(draft["run_id"])
             correlated = replace(command, correlation_id=run["correlation_id"])
-            return record_command(tx, correlated, operation(tx), stamp)
+            result = self._apply_draft_decision(
+                tx,
+                {
+                    "draft_id": draft_id,
+                    "version": version,
+                    "decision": decision,
+                    "payload": payload,
+                    "note": note,
+                    "command": command,
+                    "stamp": stamp,
+                },
+            )
+            return record_command(tx, correlated, result, stamp)
 
         return self.unit_of_work.write(write)
+
+    def _apply_draft_decision(self, tx, params):
+        draft_id = params["draft_id"]
+        version = params["version"]
+        decision = params["decision"]
+        command = params["command"]
+        stamp = params["stamp"]
+        draft = tx.draft(draft_id)
+        if not draft:
+            raise AiNotFoundError("AI draft was not found.")
+        run = tx.run(draft["run_id"])
+        require_revision(command, draft["version"], self._draft_view_with_run(draft, run))
+        if draft["status"] not in {"proposed", "edited"}:
+            raise AiConflictError("ai_draft_terminal")
+        definition = self.actions.require(run["action_type"])
+        before = dict(draft)
+        after, after_version = self._build_decision_after(
+            draft,
+            definition,
+            decision,
+            {"payload": params["payload"], "version": version, "stamp": stamp},
+        )
+        tx.update_draft(
+            draft_id,
+            {
+                key: value
+                for key, value in after.items()
+                if key not in {"id", "run_id", "entity_kind", "created_at"}
+            },
+        )
+        record = {
+            "id": str(uuid4()),
+            "draft_id": draft_id,
+            "decision": decision,
+            "draft_version_before": version,
+            "draft_version_after": after_version,
+            "operator_note": params["note"],
+            "result_entity_type": None,
+            "result_entity_id": None,
+            "correlation_id": run["correlation_id"],
+            "decided_at": stamp,
+        }
+        tx.insert_decision(record)
+        _record_audit(
+            tx,
+            "ai_draft",
+            draft_id,
+            decision,
+            before,
+            after,
+            run["correlation_id"],
+            "local_operator",
+            event_id=command.operation_id,
+        )
+        _record_audit(
+            tx,
+            "ai_review_decision",
+            record["id"],
+            decision,
+            None,
+            record,
+            run["correlation_id"],
+            "local_operator",
+        )
+        return self._draft_view_with_run(after, run)
+
+    def _draft_view_with_run(self, draft, run):
+        return self._draft_view(
+            {
+                **draft,
+                "action_type": run["action_type"],
+                "owning_module": run["owning_module"],
+                "source_entity_type": run["source_entity_type"],
+                "source_entity_id": run["source_entity_id"],
+            }
+        )
+
+    @staticmethod
+    def _build_decision_after(draft, definition, decision, context):
+        version = context["version"]
+        stamp = context["stamp"]
+        if decision != "edited":
+            return {
+                **draft,
+                "status": "dismissed",
+                "terminal_at": stamp,
+                "updated_at": stamp,
+            }, version
+        payload = context["payload"]
+        if not isinstance(payload, Mapping):
+            raise AiValidationError("Draft payload must be an object.")
+        try:
+            definition.validate_payload(payload)
+        except ValueError as error:
+            raise AiValidationError(
+                "Draft payload does not match the registered schema."
+            ) from error
+        after = {
+            **draft,
+            "draft_payload": canonical_json(
+                payload, maximum_bytes=definition.max_provider_request_bytes
+            ),
+            "status": "edited",
+            "version": version + 1,
+            "updated_at": stamp,
+        }
+        return after, version + 1
 
 
 def _recover_command(unit_of_work, operation_id, idempotency_key):
@@ -1795,18 +1877,8 @@ def _limit_values(
     }
 
 
-def _record_audit(
-    tx: Any,
-    entity_type: str,
-    entity_id: str,
-    action: str,
-    before: Mapping[str, Any] | None,
-    after: Mapping[str, Any] | None,
-    correlation: str,
-    actor: str,
-    *,
-    event_id: str | None = None,
-) -> None:
+def _record_audit(tx: Any, *args: Any, event_id: str | None = None) -> None:
+    entity_type, entity_id, action, before, after, correlation, actor = args
     tx.record_audit(
         entity_type=entity_type,
         entity_id=entity_id,

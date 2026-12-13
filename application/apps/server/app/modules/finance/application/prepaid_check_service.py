@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -36,6 +37,7 @@ from app.modules.finance.domain.models import (
     RentReceipt,
 )
 from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
+from app.platform.keyword_inputs import validate_keywords
 
 _REMINDER_TITLES = {
     "link_receipt": "Review prepaid check · receipt available to link",
@@ -46,6 +48,59 @@ _REMINDER_TITLES = {
     "rent_amount_changed": "Review prepaid check · rent amount changed",
     "rent_unavailable": "Review prepaid check · rent period unavailable",
 }
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CheckDeposit:
+    item: PrepaidCheck
+    command: PrepaidCheckTransitionCommand
+    deposited_on: str
+    existing_receipt: RentReceipt | None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CheckOperation:
+    target_check_id: str
+    result_check_id: str
+    action: str
+    key: str
+    fingerprint: str
+    correlation: str
+    operation_id: str
+    committed_at: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _DepositEligibility:
+    allocations: object
+    matching_receipt: RentReceipt | None
+    net_adjustment: int
+    payer_active: bool
+    rent_paid: bool
+
+
+class CheckWrite(TypedDict):
+    action: str
+    target_id: str
+    command: object
+    expected_revision: int
+    instant: datetime
+    extra: object
+
+
+class CheckFilters(TypedDict, total=False):
+    lease_id: str | None
+    property_id: str | None
+    space_id: str | None
+    payer_party_id: str | None
+    expectation_id: str | None
+    status: str | None
+    eligibility: str | None
+    include_action_context: bool
+    work_queue: bool
+    newest_first: bool
+    cursor: str | None
+    page_size: int
 
 
 class PrepaidCheckService:
@@ -112,14 +167,16 @@ class PrepaidCheckService:
             tx.replace_prepaid_check(item)
             self._record_operation(
                 tx,
-                item.id,
-                item.id,
-                "create",
-                command.idempotency_key,
-                _fingerprint(command.__dict__),
-                correlation,
-                context.operation_id,
-                context.committed_at,
+                _CheckOperation(
+                    target_check_id=item.id,
+                    result_check_id=item.id,
+                    action="create",
+                    key=command.idempotency_key,
+                    fingerprint=_fingerprint(command.__dict__),
+                    correlation=correlation,
+                    operation_id=context.operation_id,
+                    committed_at=context.committed_at,
+                ),
             )
             tx.record_change(
                 entity_type="prepaid_check",
@@ -142,9 +199,14 @@ class PrepaidCheckService:
             extra={},
         )
 
-    def _command_write(
-        self, operation, *, action, target_id, command, expected_revision, instant, extra
-    ):
+    def _command_write(self, operation, **options: Unpack[CheckWrite]):
+        validate_keywords(CheckWrite, options)
+        action = options["action"]
+        target_id = options["target_id"]
+        command = options["command"]
+        expected_revision = options["expected_revision"]
+        instant = options["instant"]
+        extra = options["extra"]
         validate_command_concurrency(expected_revision, command.idempotency_key)
 
         def write(tx):
@@ -191,38 +253,21 @@ class PrepaidCheckService:
 
         return self.unit_of_work.read(operation)
 
-    def list(
-        self,
-        *,
-        lease_id: str | None = None,
-        property_id: str | None = None,
-        space_id: str | None = None,
-        payer_party_id: str | None = None,
-        expectation_id: str | None = None,
-        status: str | None = None,
-        eligibility: str | None = None,
-        include_action_context: bool = False,
-        work_queue: bool = False,
-        newest_first: bool = False,
-        cursor: str | None = None,
-        page_size: int = 100,
-    ) -> dict[str, object]:
-        if status is not None and status not in {
-            "scheduled",
-            "deposited",
-            "returned",
-            "voided",
-            "replaced",
-        }:
-            raise FinanceError("Prepaid-check status is invalid.")
-        if eligibility is not None and eligibility not in {
-            "not_yet_eligible",
-            "eligible",
-            "not_applicable",
-        }:
-            raise FinanceError("Prepaid-check eligibility is invalid.")
-        if type(page_size) is not int or not 1 <= page_size <= 500:
-            raise FinanceError("Page size must be between 1 and 500.")
+    def list(self, **options: Unpack[CheckFilters]) -> dict[str, object]:
+        validate_keywords(CheckFilters, options)
+        lease_id = options.get("lease_id", None)
+        property_id = options.get("property_id", None)
+        space_id = options.get("space_id", None)
+        payer_party_id = options.get("payer_party_id", None)
+        expectation_id = options.get("expectation_id", None)
+        status = options.get("status", None)
+        eligibility = options.get("eligibility", None)
+        include_action_context = options.get("include_action_context", False)
+        work_queue = options.get("work_queue", False)
+        newest_first = options.get("newest_first", False)
+        cursor = options.get("cursor", None)
+        page_size = options.get("page_size", 100)
+        _validate_check_filters(eligibility, page_size, status)
         scope = (
             lease_id,
             property_id,
@@ -233,20 +278,7 @@ class PrepaidCheckService:
             eligibility,
         )
         cursor_kind = "prepaid-check-work-" + _fingerprint(scope) if work_queue else "prepaid-check"
-        cursor_key = None
-        if cursor is not None:
-            try:
-                rank = 0
-                if work_queue:
-                    rank_text, _, cursor = cursor.partition("|")
-                    if rank_text not in {"0", "1", "2"}:
-                        raise ValueError(
-                            "The cursor is invalid for this queue. Start at the first page."
-                        )
-                    rank = int(rank_text)
-                cursor_key = (rank, *decode_date_cursor(cursor, cursor_kind, newest_first))
-            except ValueError as error:
-                raise FinanceError(str(error)) from error
+        cursor_key = _check_cursor(cursor_kind, newest_first, work_queue, cursor)
 
         def operation(tx):
             instant = self.now()
@@ -305,25 +337,7 @@ class PrepaidCheckService:
             self._ensure_unused_operation_key(tx, command.idempotency_key)
             if item.status != "scheduled":
                 raise self._conflict("Only scheduled prepaid checks may be deposited.")
-            zone = tx.lease_time_zone(item.lease_id)
-            if zone is None or self._eligibility(item, zone, instant) != "eligible":
-                raise self._conflict("Prepaid check is not eligible for deposit.")
-            if not tx.participant_active(
-                item.lease_id, item.payer_party_id, self._today(zone, instant).isoformat()
-            ):
-                raise self._conflict(
-                    "Prepaid-check payer must still be an active lease participant.",
-                    "prepaid_check_inactive_payer",
-                )
-            expectation = tx.expectation(item.expectation_id)
-            if (
-                expectation is None
-                or expectation.voided_at is not None
-                or expectation.is_partial_period
-            ):
-                raise self._conflict("Prepaid-check expectation is no longer eligible.")
-            # A supplied compatible receipt necessarily has one allocation.  Validate it
-            # before asking whether the expectation is otherwise open.
+            zone, expectation = self._require_deposit_period(instant, item, tx)
             existing_receipt = (
                 compatible_prepaid_receipt(tx, receipt_id=command.existing_receipt_id, check=item)
                 if command.existing_receipt_id is not None
@@ -354,7 +368,15 @@ class PrepaidCheckService:
                 )
             correlation = context.correlation_id
             receipt, _created_receipt = self._select_or_create_receipt(
-                tx, item, command, deposited_on, existing_receipt, correlation, instant
+                tx,
+                _CheckDeposit(
+                    item=item,
+                    command=command,
+                    deposited_on=deposited_on,
+                    existing_receipt=existing_receipt,
+                ),
+                correlation,
+                instant,
             )
             updated = replace(
                 item,
@@ -371,14 +393,16 @@ class PrepaidCheckService:
             )
             self._record_operation(
                 tx,
-                updated.id,
-                updated.id,
-                "deposit",
-                command.idempotency_key,
-                fingerprint,
-                correlation,
-                context.operation_id,
-                context.committed_at,
+                _CheckOperation(
+                    target_check_id=updated.id,
+                    result_check_id=updated.id,
+                    action="deposit",
+                    key=command.idempotency_key,
+                    fingerprint=fingerprint,
+                    correlation=correlation,
+                    operation_id=context.operation_id,
+                    committed_at=context.committed_at,
+                ),
             )
             tx.record_change(
                 entity_type="prepaid_check",
@@ -400,6 +424,28 @@ class PrepaidCheckService:
             instant=instant,
             extra={},
         )
+
+    def _require_deposit_period(self, instant, item, tx):
+        zone = tx.lease_time_zone(item.lease_id)
+        if zone is None or self._eligibility(item, zone, instant) != "eligible":
+            raise self._conflict("Prepaid check is not eligible for deposit.")
+        if not tx.participant_active(
+            item.lease_id, item.payer_party_id, self._today(zone, instant).isoformat()
+        ):
+            raise self._conflict(
+                "Prepaid-check payer must still be an active lease participant.",
+                "prepaid_check_inactive_payer",
+            )
+        expectation = tx.expectation(item.expectation_id)
+        if (
+            expectation is None
+            or expectation.voided_at is not None
+            or expectation.is_partial_period
+        ):
+            raise self._conflict("Prepaid-check expectation is no longer eligible.")
+        # A supplied compatible receipt necessarily has one allocation.  Validate it
+        # before asking whether the expectation is otherwise open.
+        return zone, expectation
 
     def return_check(
         self, check_id: str, command: PrepaidCheckTransitionCommand, *, expected_revision: int
@@ -444,14 +490,16 @@ class PrepaidCheckService:
             tx.replace_prepaid_check(updated)
             self._record_operation(
                 tx,
-                updated.id,
-                updated.id,
-                "return",
-                command.idempotency_key,
-                fingerprint,
-                correlation,
-                context.operation_id,
-                context.committed_at,
+                _CheckOperation(
+                    target_check_id=updated.id,
+                    result_check_id=updated.id,
+                    action="return",
+                    key=command.idempotency_key,
+                    fingerprint=fingerprint,
+                    correlation=correlation,
+                    operation_id=context.operation_id,
+                    committed_at=context.committed_at,
+                ),
             )
             tx.record_change(
                 entity_type="prepaid_check",
@@ -510,14 +558,16 @@ class PrepaidCheckService:
             )
             self._record_operation(
                 tx,
-                updated.id,
-                updated.id,
-                "void",
-                command.idempotency_key,
-                fingerprint,
-                correlation,
-                context.operation_id,
-                context.committed_at,
+                _CheckOperation(
+                    target_check_id=updated.id,
+                    result_check_id=updated.id,
+                    action="void",
+                    key=command.idempotency_key,
+                    fingerprint=fingerprint,
+                    correlation=correlation,
+                    operation_id=context.operation_id,
+                    committed_at=context.committed_at,
+                ),
             )
             tx.record_change(
                 entity_type="prepaid_check",
@@ -639,14 +689,16 @@ class PrepaidCheckService:
             tx.replace_prepaid_check(previous_updated)
             self._record_operation(
                 tx,
-                previous.id,
-                replacement.id,
-                "replace",
-                command.idempotency_key,
-                fingerprint,
-                correlation,
-                context.operation_id,
-                context.committed_at,
+                _CheckOperation(
+                    target_check_id=previous.id,
+                    result_check_id=replacement.id,
+                    action="replace",
+                    key=command.idempotency_key,
+                    fingerprint=fingerprint,
+                    correlation=correlation,
+                    operation_id=context.operation_id,
+                    committed_at=context.committed_at,
+                ),
             )
             tx.record_change(
                 entity_type="prepaid_check",
@@ -679,26 +731,23 @@ class PrepaidCheckService:
         )
 
     def _select_or_create_receipt(
-        self,
-        tx,
-        item: PrepaidCheck,
-        command: PrepaidCheckTransitionCommand,
-        deposited_on: str,
-        existing_receipt: RentReceipt | None,
-        correlation_id: str,
-        instant: datetime,
+        self, tx, check_deposit: _CheckDeposit, correlation_id: str, instant: datetime
     ) -> tuple[RentReceipt, bool]:
-        if existing_receipt is not None:
-            return existing_receipt, False
+        if check_deposit.existing_receipt is not None:
+            return check_deposit.existing_receipt, False
         internal = RecordReceiptCommand(
-            lease_id=item.lease_id,
-            idempotency_key=command.idempotency_key,
-            received_on=deposited_on,
-            amount_minor=item.amount_minor,
+            lease_id=check_deposit.item.lease_id,
+            idempotency_key=check_deposit.command.idempotency_key,
+            received_on=check_deposit.deposited_on,
+            amount_minor=check_deposit.item.amount_minor,
             currency_code="USD",
-            allocations=(ReceiptAllocationCommand(item.expectation_id, item.amount_minor),),
+            allocations=(
+                ReceiptAllocationCommand(
+                    check_deposit.item.expectation_id, check_deposit.item.amount_minor
+                ),
+            ),
             payment_method_kind="check",
-            masked_reference=item.masked_reference,
+            masked_reference=check_deposit.item.masked_reference,
         )
         receipt = record_receipt_in_transaction(
             tx,
@@ -777,28 +826,17 @@ class PrepaidCheckService:
                 "prepaid_check_idempotency_conflict",
             )
 
-    def _record_operation(
-        self,
-        tx,
-        target_check_id: str,
-        result_check_id: str,
-        action: str,
-        key: str,
-        fingerprint: str,
-        correlation: str,
-        operation_id: str,
-        committed_at: str,
-    ) -> None:
+    def _record_operation(self, tx, check_operation: _CheckOperation) -> None:
         tx.insert_prepaid_check_operation(
             {
-                "id": operation_id,
-                "target_prepaid_check_id": target_check_id,
-                "result_prepaid_check_id": result_check_id,
-                "action": action,
-                "idempotency_key": key,
-                "request_fingerprint": fingerprint,
-                "correlation_id": correlation,
-                "created_at": committed_at,
+                "id": check_operation.operation_id,
+                "target_prepaid_check_id": check_operation.target_check_id,
+                "result_prepaid_check_id": check_operation.result_check_id,
+                "action": check_operation.action,
+                "idempotency_key": check_operation.key,
+                "request_fingerprint": check_operation.fingerprint,
+                "correlation_id": check_operation.correlation,
+                "created_at": check_operation.committed_at,
             }
         )
 
@@ -925,19 +963,18 @@ class PrepaidCheckService:
                 starts_on <= local_date and (ends_on is None or local_date < ends_on)
                 for starts_on, ends_on in periods.get((item.lease_id, item.payer_party_id), [])
             )
-            if action["receiptToReview"]:
-                action["nextDepositAction"] = "receipt_mismatch"
-            elif allocations and not matching_receipt:
-                action["nextDepositAction"] = "rent_paid" if rent_paid else "rent_partially_paid"
-            elif net_adjustment and not matching_receipt:
-                action["nextDepositAction"] = "rent_amount_changed"
-            elif not payer_active:
-                action["nextDepositAction"] = "payer_inactive"
-            elif item.check_dated_on > local_date:
-                action["nextDepositAction"] = "upcoming"
-            else:
-                action["nextDepositAction"] = "link_receipt" if matching_receipt else "deposit"
-                action["canDeposit"] = True
+            _set_deposit_action(
+                action,
+                _DepositEligibility(
+                    allocations=allocations,
+                    matching_receipt=matching_receipt,
+                    net_adjustment=net_adjustment,
+                    payer_active=payer_active,
+                    rent_paid=rent_paid,
+                ),
+                item,
+                local_date,
+            )
         return actions
 
     def _view(
@@ -1011,3 +1048,60 @@ def _fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
+
+
+def _validate_check_filters(eligibility, page_size, status):
+    if status is not None and status not in {
+        "scheduled",
+        "deposited",
+        "returned",
+        "voided",
+        "replaced",
+    }:
+        raise FinanceError("Prepaid-check status is invalid.")
+    if eligibility is not None and eligibility not in {
+        "not_yet_eligible",
+        "eligible",
+        "not_applicable",
+    }:
+        raise FinanceError("Prepaid-check eligibility is invalid.")
+    if type(page_size) is not int or not 1 <= page_size <= 500:
+        raise FinanceError("Page size must be between 1 and 500.")
+
+
+def _check_cursor(cursor_kind, newest_first, work_queue, cursor):
+    cursor_key = None
+    if cursor is not None:
+        try:
+            rank = 0
+            if work_queue:
+                rank_text, _, cursor = cursor.partition("|")
+                if rank_text not in {"0", "1", "2"}:
+                    raise ValueError(
+                        "The cursor is invalid for this queue. Start at the first page."
+                    )
+                rank = int(rank_text)
+            cursor_key = (rank, *decode_date_cursor(cursor, cursor_kind, newest_first))
+        except ValueError as error:
+            raise FinanceError(str(error)) from error
+    return cursor_key
+
+
+def _set_deposit_action(action, deposit_eligibility: _DepositEligibility, item, local_date):
+    if action["receiptToReview"]:
+        action["nextDepositAction"] = "receipt_mismatch"
+    elif deposit_eligibility.allocations and not deposit_eligibility.matching_receipt:
+        action["nextDepositAction"] = (
+            "rent_paid" if deposit_eligibility.rent_paid else "rent_partially_paid"
+        )
+    elif deposit_eligibility.net_adjustment and not deposit_eligibility.matching_receipt:
+        action["nextDepositAction"] = "rent_amount_changed"
+    elif not deposit_eligibility.payer_active:
+        action["nextDepositAction"] = "payer_inactive"
+    elif item.check_dated_on > local_date:
+        action["nextDepositAction"] = "upcoming"
+    else:
+        action["nextDepositAction"] = (
+            "link_receipt" if deposit_eligibility.matching_receipt else "deposit"
+        )
+        action["canDeposit"] = True

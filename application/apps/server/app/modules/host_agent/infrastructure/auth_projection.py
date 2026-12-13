@@ -1,28 +1,36 @@
 """Build an auth-only candidate from protected inventory and resolved endpoint evidence."""
 
-from dataclasses import dataclass
-from ipaddress import ip_address, ip_network
 import json
 import re
+from dataclasses import dataclass
+from ipaddress import ip_address, ip_network
+from typing import TypedDict, Unpack
 
 from app.modules.host_agent.application.auth_routes import (
+    WORKSPACE_FORBIDDEN_PREFIXES,
     AuthRouteManifest,
     AuthRouteObservation,
     SharedIdentityManifest,
-    WORKSPACE_FORBIDDEN_PREFIXES,
     WorkspaceRouteManifest,
     WorkspaceRouteObservation,
 )
 from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAgentUnavailable
-from app.modules.host_agent.infrastructure.gateway import closed_config
 from app.modules.host_agent.infrastructure.endpoint_policy import hostname
+from app.modules.host_agent.infrastructure.gateway import closed_config
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_security_headers import CADDY_SECURITY_RESPONSE_HEADERS
-
+from app.platform.keyword_inputs import validate_keywords
 
 PRIVATE_BRIDGE_RANGES = tuple(
     ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")
 )
+
+
+class AuthenticationRoutes(TypedDict, total=False):
+    held: tuple
+    eligible: tuple
+    shared: object
+    login_origin: str | None
 
 
 @dataclass(frozen=True)
@@ -254,8 +262,9 @@ def _workspace_eligible_routes(origin, endpoint):
     return [deny_route, proxy_route]
 
 
-def auth_config(projection, settings, *, held=(), eligible=(), shared=None, login_origin=None):
+def auth_config(projection, settings, **options: Unpack[AuthenticationRoutes]):
     """Generate a candidate. Callers qualify and inspect it before publication."""
+    validate_keywords(AuthenticationRoutes, options)
     records = {row.binding_id: row for row in projection.records}
     eligible_ids = {row.binding_id for row in projection.records if row.desired_state == "eligible"}
     non_eligible_records = tuple(
@@ -264,7 +273,7 @@ def auth_config(projection, settings, *, held=(), eligible=(), shared=None, logi
     routes = []
     seen = set()
     seen_eligible = set()
-    for observation, endpoint in eligible:
+    for observation, endpoint in options.get("eligible", ()):
         if not isinstance(observation, WorkspaceRouteObservation):
             raise HostAgentDenied()
         row = records.get(observation.binding_id)
@@ -297,7 +306,7 @@ def auth_config(projection, settings, *, held=(), eligible=(), shared=None, logi
     )
     config = closed_config(closed_projection, settings)
 
-    for observation, endpoint in held:
+    for observation, endpoint in options.get("held", ()):
         if not isinstance(observation, AuthRouteObservation):
             raise HostAgentDenied()
         row = records.get(observation.binding_id)
@@ -318,6 +327,12 @@ def auth_config(projection, settings, *, held=(), eligible=(), shared=None, logi
         routes.extend(
             _route(row.public_origin, method, path, endpoint) for method, path in manifest.routes
         )
+    _append_shared_routes(options.get("login_origin"), projection, routes, options.get("shared"))
+    config["apps"]["http"]["servers"]["gateway"]["routes"][:0] = routes
+    return config
+
+
+def _append_shared_routes(login_origin, projection, routes, shared):
     if shared is not None:
         manifest = shared.manifest
         if (
@@ -343,5 +358,3 @@ def auth_config(projection, settings, *, held=(), eligible=(), shared=None, logi
             ),
         ):
             routes.extend(_route(origin, method, path, shared) for method, path in allowed)
-    config["apps"]["http"]["servers"]["gateway"]["routes"][:0] = routes
-    return config

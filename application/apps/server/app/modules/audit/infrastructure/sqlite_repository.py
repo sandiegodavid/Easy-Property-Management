@@ -7,9 +7,17 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from app.modules.audit.domain.models import AuditEvent
+from app.platform.keyword_inputs import validate_keywords
+
+
+class HistoryFilters(TypedDict, total=False):
+    occurred_after: datetime | None
+    occurred_before: datetime | None
+    limit: int
+    offset: int
 
 
 class SQLiteAuditRepository:
@@ -40,11 +48,13 @@ class SQLiteAuditRepository:
         correlation_id: str | None = None,
         action: str | None = None,
         actor_kind: str | None = None,
-        occurred_after: datetime | None = None,
-        occurred_before: datetime | None = None,
-        limit: int = 100,
-        offset: int = 0,
+        **options: Unpack[HistoryFilters],
     ) -> list[AuditEvent]:
+        validate_keywords(HistoryFilters, options)
+        occurred_after = options.get("occurred_after", None)
+        occurred_before = options.get("occurred_before", None)
+        limit = options.get("limit", 100)
+        offset = options.get("offset", 0)
         limit = min(max(limit, 1), 500)
         offset = max(offset, 0)
         clauses: list[str] = []

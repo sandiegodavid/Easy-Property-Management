@@ -1,12 +1,12 @@
 """Bounded, credential-free probes of the exact shared identity hosts and files."""
 
-from hashlib import sha256
-from http.client import HTTPConnection
-from ipaddress import IPv4Address
 import json
 import socket
 import ssl
 import sys
+from hashlib import sha256
+from http.client import HTTPConnection
+from ipaddress import IPv4Address
 
 from app.modules.host_agent.infrastructure.shared_identity_registration import SharedRegistration
 
@@ -24,38 +24,42 @@ class CandidateConnection(HTTPConnection):
             self.sock = self.context.wrap_socket(transport, server_hostname=self.tls_name)
 
 
-def read(address, registration, origin, path, media_types, *, expected=200):
-    connection = CandidateConnection(address, registration)
-    try:
-        connection.request(
-            "GET",
-            path,
-            headers={
-                "Host": origin.removeprefix("https://"),
-                "X-Forwarded-Proto": "https",
-            },
-        )
-        response = connection.getresponse()
-        if response.status != expected:
-            raise ValueError("Unexpected endpoint status.")
-        if expected != 200:
-            return b""
-        if (
-            response.headers.get_content_type() not in media_types
-            or "no-store" not in response.headers.get("Cache-Control", "")
-        ):
-            raise ValueError("Unexpected endpoint response.")
-        body = response.read(MAX_BODY + 1)
-        if not body or len(body) > MAX_BODY:
-            raise ValueError("Invalid endpoint body size.")
-        return body
-    finally:
-        connection.close()
+def _candidate_reader(address, registration):
+    def read(origin, path, media_types: set[str], *, expected: int = 200):
+        connection = CandidateConnection(address, registration)
+        try:
+            connection.request(
+                "GET",
+                path,
+                headers={
+                    "Host": origin.removeprefix("https://"),
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            response = connection.getresponse()
+            if response.status != expected:
+                raise ValueError("Unexpected endpoint status.")
+            if expected != 200:
+                return b""
+            if (
+                response.headers.get_content_type() not in media_types
+                or "no-store" not in response.headers.get("Cache-Control", "")
+            ):
+                raise ValueError("Unexpected endpoint response.")
+            body = response.read(MAX_BODY + 1)
+            if not body or len(body) > MAX_BODY:
+                raise ValueError("Invalid endpoint body size.")
+            return body
+        finally:
+            connection.close()
+
+    return read
 
 
 def verify(address, registration):
+    read = _candidate_reader(address, registration)
     manifest = registration.manifest
-    index = read(address, registration, manifest.admin_origin, "/", {"text/html"})
+    index = read(manifest.admin_origin, "/", {"text/html"})
     if sha256(index).hexdigest() != registration.admin_index_sha256:
         raise ValueError("Admin index pin mismatch.")
     for origin, assets in (
@@ -68,14 +72,12 @@ def verify(address, registration):
                 if asset.path.endswith(".css")
                 else {"text/javascript", "application/javascript"}
             )
-            body = read(address, registration, origin, asset.path, media)
+            body = read(origin, asset.path, media)
             if sha256(body).hexdigest() != asset.sha256:
                 raise ValueError("Identity asset pin mismatch.")
-    read(address, registration, manifest.central_origin, "/api/admin/session", set(), expected=404)
+    read(manifest.central_origin, "/api/admin/session", set(), expected=404)
     config = json.loads(
         read(
-            address,
-            registration,
             manifest.central_origin,
             "/__/firebase/init.json",
             {"application/json"},
@@ -86,7 +88,7 @@ def verify(address, registration):
         or config.get("projectId") != registration.firebase_project
     ):
         raise ValueError("Firebase helper origin mismatch.")
-    read(address, registration, manifest.central_origin, "/__/auth/handler", {"text/html"})
+    read(manifest.central_origin, "/__/auth/handler", {"text/html"})
 
 
 def main():

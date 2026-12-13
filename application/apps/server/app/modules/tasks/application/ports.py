@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Mapping, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Mapping, NotRequired, Protocol, TypedDict, TypeVar, Unpack
 
 if TYPE_CHECKING:
     from app.modules.tasks.application.creation import TaskCreationOperation
@@ -54,6 +54,43 @@ class TaskSummary:
     due_reminders: list[DueReminderSummary]
 
 
+class CancelTaskOptions(TypedDict):
+    committed_at: str
+    reason: str
+    correlation_id: str
+    record_change: Callable[..., None]
+
+
+class TaskAuditInputs(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str
+
+
+class TaskPageOptions(TypedDict):
+    statuses: tuple[str, ...]
+    priorities: tuple[str, ...] | None
+    related_entity_type: str | None
+    related_entity_id: str | None
+    limit: int
+    cursor: tuple[int, str | None, str, str] | None
+    history: NotRequired[bool]
+
+
+class ReminderQueueOptions(TypedDict):
+    now: str
+    limit: int
+    after: NotRequired[str | None]
+    task_id: NotRequired[str | None]
+    anchor: NotRequired[str | None]
+    view: NotRequired[str]
+    scope: NotRequired[tuple[str, str] | None]
+
+
 class TaskTransactionOperations(Protocol):
     """Task persistence used inside another module's existing transaction."""
 
@@ -66,11 +103,7 @@ class TaskTransactionOperations(Protocol):
         self,
         connection: Any,
         task_id: str,
-        *,
-        committed_at: str,
-        reason: str,
-        correlation_id: str,
-        record_change: Callable[..., None],
+        **options: Unpack[CancelTaskOptions],
     ) -> None: ...
     def create_task(
         self,
@@ -125,17 +158,7 @@ class TaskTransaction(Protocol):
     def insert_reminder(self, reminder: TaskReminder) -> None: ...
     def get_reminder(self, task_id: str, reminder_id: str) -> TaskReminder | None: ...
     def replace_reminder(self, reminder: TaskReminder) -> None: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **change: Unpack[TaskAuditInputs]) -> None: ...
 
 
 class TaskUnitOfWork(Protocol):
@@ -154,30 +177,12 @@ class TaskUnitOfWork(Protocol):
     def creation_operation(self, key: str) -> TaskCreationOperation | None: ...
     def mutation_operation(self, key: str) -> TaskMutationOperation | None: ...
     def list(self, status: str | None = None) -> list[Task]: ...
-    def page(
-        self,
-        *,
-        statuses: tuple[str, ...],
-        priorities: tuple[str, ...] | None,
-        related_entity_type: str | None,
-        related_entity_id: str | None,
-        limit: int,
-        cursor: tuple[int, str | None, str, str] | None,
-        history: bool = False,
-    ) -> list[Task]: ...
+    def page(self, **options: Unpack[TaskPageOptions]) -> list[Task]: ...
     def reminders(
         self, task_id: str | None = None, *, limit: int | None = None
     ) -> list[TaskReminder]: ...
     def reminder_queue(
-        self,
-        *,
-        now: str,
-        limit: int,
-        after: str | None = None,
-        task_id: str | None = None,
-        anchor: str | None = None,
-        view: str = "all",
-        scope: tuple[str, str] | None = None,
+        self, **options: Unpack[ReminderQueueOptions]
     ) -> dict[str, object] | None: ...
     def summary(self, *, now: datetime, limit: int) -> TaskSummary: ...
 

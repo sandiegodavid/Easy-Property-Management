@@ -6,9 +6,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
-from sqlalchemy.exc import OperationalError
-
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.audit.infrastructure.sqlite_repository import SQLiteAuditRepository
 from app.modules.inspections.application.commands import InspectionConflictError
@@ -20,6 +17,8 @@ from app.modules.inspections.application.service import (
 from app.modules.inspections.infrastructure.unit_of_work import SQLiteInspectionUnitOfWork
 from app.modules.workspace.application.service import WorkspaceService
 from app.platform.config import LocalConfig
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 
 def test_inspection_uow_maps_only_locked_operational_error_to_conflict(tmp_path: Path):
@@ -74,3 +73,19 @@ def test_template_views_uses_constant_query_budget(tmp_path: Path):
     assert len(views) == 5
     # 1 query for templates + revisions, 1 batched IN (...) query for all template items.
     assert len(statements) == 2
+
+
+def test_invalid_report_fields_fail_before_starting_a_transaction():
+    service = InspectionService(None)
+    identity = {"expected_revision": 0, "idempotency_key": str(uuid4())}
+    with pytest.raises(TypeError, match="report_kind"):
+        service.create("lease", **identity)
+    with pytest.raises(TypeError, match="unexpected_field"):
+        service.create(
+            "lease",
+            **identity,
+            report_kind="pre_move_in",
+            walkthrough_on="2026-12-13",
+            conducted_by="Operator",
+            unexpected_field=True,
+        )

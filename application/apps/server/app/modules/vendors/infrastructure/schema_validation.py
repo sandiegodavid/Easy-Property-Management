@@ -151,6 +151,13 @@ def validate_vendor_structure(connection) -> None:
             {"id"},
         ),
     }
+    _validate_vendor_columns(inspector, expected)
+    _validate_vendor_foreign_keys(inspector)
+    _validate_vendor_indexes(connection, inspector)
+    _validate_vendor_checks(inspector, expected)
+
+
+def _validate_vendor_columns(inspector, expected) -> None:
     for table, (names, nullable, primary) in expected.items():
         if not inspector.has_table(table):
             raise MigrationSchemaError("Provider schema is missing.")
@@ -171,6 +178,9 @@ def validate_vendor_structure(connection) -> None:
                 "TEXT" not in str(item["type"]).upper() and "CHAR" not in str(item["type"]).upper()
             ):
                 raise MigrationSchemaError("Provider types are incompatible.")
+
+
+def _validate_vendor_foreign_keys(inspector) -> None:
     required_fks = {
         "provider_profiles": {(("party_id",), "parties", ("id",))},
         "provider_categories": set(),
@@ -198,6 +208,9 @@ def validate_vendor_structure(connection) -> None:
         }
         if found != expected_fks:
             raise MigrationSchemaError("Provider foreign keys are incompatible.")
+
+
+def _validate_vendor_indexes(connection, inspector) -> None:
     required_indexes = {
         "provider_profiles": {
             "provider_profiles_selection": (("archived_at", "selection_status"), False)
@@ -281,6 +294,9 @@ def validate_vendor_structure(connection) -> None:
         for name in partial_names
     ):
         raise MigrationSchemaError("Provider partial-index predicates are incompatible.")
+
+
+def _validate_vendor_checks(inspector, expected) -> None:
     checks = {
         table: {
             _normalise(item.get("sqltext") or "") for item in inspector.get_check_constraints(table)
@@ -355,6 +371,29 @@ def validate_vendor_data(connection) -> None:
         .all()
     )
     seeds = {item.id: item for item in PROVIDER_CATEGORY_SEEDS}
+    _validate_category_rows(categories, seeds)
+    assignments = (
+        connection.exec_driver_sql(
+            "SELECT id, provider_party_id, category_id, created_at, updated_at, archived_at, archive_reason, "
+            "create_idempotency_key, create_request_fingerprint FROM provider_category_assignments"
+        )
+        .mappings()
+        .all()
+    )
+    _validate_assignment_rows(assignments)
+    category_fingerprints = {
+        ("provider_category", row["id"]): row["create_request_fingerprint"] for row in categories
+    }
+    _validate_audits(
+        connection,
+        categories,
+        assignments,
+        seeds,
+        category_fingerprints,
+    )
+
+
+def _validate_category_rows(categories, seeds) -> None:
     if set(seeds) - {row["id"] for row in categories}:
         raise MigrationSchemaError("Provider category seeds are missing.")
     active_names: set[str] = set()
@@ -386,14 +425,9 @@ def validate_vendor_data(connection) -> None:
             or row["create_request_fingerprint"] != seed.create_request_fingerprint
         ):
             raise MigrationSchemaError("Provider category seed identity is invalid.")
-    assignments = (
-        connection.exec_driver_sql(
-            "SELECT id, provider_party_id, category_id, created_at, updated_at, archived_at, archive_reason, "
-            "create_idempotency_key, create_request_fingerprint FROM provider_category_assignments"
-        )
-        .mappings()
-        .all()
-    )
+
+
+def _validate_assignment_rows(assignments) -> None:
     pairs: set[tuple[str, str]] = set()
     for row in assignments:
         for field in ("id", "provider_party_id", "category_id", "create_idempotency_key"):
@@ -414,16 +448,6 @@ def validate_vendor_data(connection) -> None:
             raise MigrationSchemaError("Provider assignment lifecycle is invalid.")
         else:
             pairs.add((row["provider_party_id"], row["category_id"]))
-    category_fingerprints = {
-        ("provider_category", row["id"]): row["create_request_fingerprint"] for row in categories
-    }
-    _validate_audits(
-        connection,
-        categories,
-        assignments,
-        seeds,
-        category_fingerprints,
-    )
 
 
 def _uuid(value: str) -> None:

@@ -4,17 +4,24 @@ from datetime import datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint, inspect, text
-
 from app.modules.finance.domain.models import (
     PAYMENT_METHOD_KINDS,
     FinanceError,
     validate_masked_reference,
 )
+from app.modules.finance.infrastructure.category_command_validation import (
+    validate_category_commands,
+    validate_category_triggers,
+)
+from app.modules.finance.infrastructure.command_models import (
+    FinanceCommandOperationModel,
+    FinanceCommandRevisionModel,
+)
+from app.modules.finance.infrastructure.command_validation import validate_finance_commands
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     LATE_FEE_TRIGGERS,
-    ExpenseCategoryModel,
     ExpenseCategoryCommandOperationModel,
+    ExpenseCategoryModel,
     ExpenseModel,
     ExpenseRefundModel,
     LateFeeAssessmentModel,
@@ -25,9 +32,9 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeWaiverModel,
     PrepaidCheckModel,
     PrepaidCheckOperationModel,
+    RentCoverageExtensionModel,
     RentExpectationAdjustmentModel,
     RentExpectationModel,
-    RentCoverageExtensionModel,
     RentExpectationTimelinessReviewModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
@@ -41,16 +48,8 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositSettlementReceiptModel,
     SecurityDepositTransferModel,
 )
-from app.modules.finance.infrastructure.command_models import (
-    FinanceCommandOperationModel,
-    FinanceCommandRevisionModel,
-)
-from app.modules.finance.infrastructure.command_validation import validate_finance_commands
-from app.modules.finance.infrastructure.category_command_validation import (
-    validate_category_commands,
-    validate_category_triggers,
-)
 from app.platform.migration_errors import MigrationSchemaError
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint, inspect, text
 
 MODELS = (
     FinanceCommandRevisionModel,
@@ -91,30 +90,7 @@ def validate_finance_schema(connection):
         table = model.__table__
         if not inspector.has_table(table.name):
             raise MigrationSchemaError("Finance schema is missing.")
-        actual_columns = {item["name"]: item for item in inspector.get_columns(table.name)}
-        if set(actual_columns) != {column.name for column in table.columns}:
-            raise MigrationSchemaError("Finance columns are incompatible.")
-        for expected in table.columns:
-            actual = actual_columns[expected.name]
-            if (
-                bool(actual["primary_key"]) != expected.primary_key
-                or bool(actual["nullable"]) != expected.nullable
-            ):
-                raise MigrationSchemaError(
-                    "Finance column nullability or primary keys are incompatible."
-                )
-            expected_type = str(expected.type).upper()
-            actual_type = str(actual["type"]).upper()
-            if model in (ExpenseCategoryModel, ExpenseCategoryCommandOperationModel):
-                default = str(expected.server_default.arg) if expected.server_default else None
-                if actual["default"] != default or actual_type != expected_type:
-                    raise MigrationSchemaError(
-                        "Finance category column definitions are incompatible."
-                    )
-            if ("INT" in expected_type and "INT" not in actual_type) or (
-                "INT" not in expected_type and not ("TEXT" in actual_type or "CHAR" in actual_type)
-            ):
-                raise MigrationSchemaError("Finance column types are incompatible.")
+        _validate_columns(inspector, model, table)
         expected_fks = {
             (
                 tuple(element.parent.name for element in item.elements),
@@ -204,44 +180,8 @@ def validate_finance_data(connection):
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
         raise MigrationSchemaError("Workspace contains broken foreign-key references.")
     _validate_rent_coverage_extensions(connection)
-    for receipt in connection.execute(
-        text(
-            "SELECT payment_method_kind, payment_method_label, masked_reference, other_payment_method_note FROM rent_receipts"
-        )
-    ).mappings():
-        try:
-            if receipt["payment_method_kind"] not in PAYMENT_METHOD_KINDS:
-                raise FinanceError("Payment method kind is invalid.")
-            validate_masked_reference(receipt["masked_reference"])
-            if receipt["payment_method_kind"] == "other":
-                note = receipt["other_payment_method_note"]
-                if not isinstance(note, str) or not 1 <= len(note.strip()) <= 200:
-                    raise FinanceError("Other payment method note is invalid.")
-            elif receipt["other_payment_method_note"] is not None:
-                raise FinanceError("Other payment method note is invalid.")
-        except FinanceError as error:
-            raise MigrationSchemaError("FIN-006 receipt-method data is incompatible.") from error
-    for check in connection.execute(
-        text(
-            "SELECT idempotency_key, correlation_id, request_fingerprint FROM prepaid_check_operations"
-        )
-    ).mappings():
-        try:
-            UUID(check["idempotency_key"])
-            UUID(check["correlation_id"])
-            if (
-                not isinstance(check["request_fingerprint"], str)
-                or len(check["request_fingerprint"]) != 64
-                or any(value not in "0123456789abcdef" for value in check["request_fingerprint"])
-            ):
-                raise ValueError("request fingerprint is not canonical SHA-256")
-        except (TypeError, ValueError, AttributeError) as error:
-            raise MigrationSchemaError("FIN-007 operation identifiers are incompatible.") from error
-    for check in connection.execute(text("SELECT masked_reference FROM prepaid_checks")).mappings():
-        try:
-            validate_masked_reference(check["masked_reference"])
-        except FinanceError as error:
-            raise MigrationSchemaError("FIN-007 prepaid-check data is incompatible.") from error
+    _validate_receipt_links(connection)
+    _validate_check_links(connection)
     checks = (
         """SELECT 1 FROM prepaid_checks item JOIN rent_expectations expectation ON expectation.id = item.expectation_id
             WHERE item.lease_id != expectation.lease_id OR item.amount_minor != expectation.expected_amount_minor
@@ -637,3 +577,72 @@ def _normalise(value: str) -> str:
 
 def _where(value) -> str | None:
     return None if value is None else _normalise(str(value))
+
+
+def _validate_columns(inspector, model, table):
+    actual_columns = {item["name"]: item for item in inspector.get_columns(table.name)}
+    if set(actual_columns) != {column.name for column in table.columns}:
+        raise MigrationSchemaError("Finance columns are incompatible.")
+    for expected in table.columns:
+        actual = actual_columns[expected.name]
+        if (
+            bool(actual["primary_key"]) != expected.primary_key
+            or bool(actual["nullable"]) != expected.nullable
+        ):
+            raise MigrationSchemaError(
+                "Finance column nullability or primary keys are incompatible."
+            )
+        expected_type = str(expected.type).upper()
+        actual_type = str(actual["type"]).upper()
+        if model in (ExpenseCategoryModel, ExpenseCategoryCommandOperationModel):
+            default = str(expected.server_default.arg) if expected.server_default else None
+            if actual["default"] != default or actual_type != expected_type:
+                raise MigrationSchemaError("Finance category column definitions are incompatible.")
+        if ("INT" in expected_type and "INT" not in actual_type) or (
+            "INT" not in expected_type and not ("TEXT" in actual_type or "CHAR" in actual_type)
+        ):
+            raise MigrationSchemaError("Finance column types are incompatible.")
+
+
+def _validate_receipt_links(connection):
+    for receipt in connection.execute(
+        text(
+            "SELECT payment_method_kind, payment_method_label, masked_reference, other_payment_method_note FROM rent_receipts"
+        )
+    ).mappings():
+        try:
+            if receipt["payment_method_kind"] not in PAYMENT_METHOD_KINDS:
+                raise FinanceError("Payment method kind is invalid.")
+            validate_masked_reference(receipt["masked_reference"])
+            if receipt["payment_method_kind"] == "other":
+                note = receipt["other_payment_method_note"]
+                if not isinstance(note, str) or not 1 <= len(note.strip()) <= 200:
+                    raise FinanceError("Other payment method note is invalid.")
+            elif receipt["other_payment_method_note"] is not None:
+                raise FinanceError("Other payment method note is invalid.")
+        except FinanceError as error:
+            raise MigrationSchemaError("FIN-006 receipt-method data is incompatible.") from error
+
+
+def _validate_check_links(connection):
+    for check in connection.execute(
+        text(
+            "SELECT idempotency_key, correlation_id, request_fingerprint FROM prepaid_check_operations"
+        )
+    ).mappings():
+        try:
+            UUID(check["idempotency_key"])
+            UUID(check["correlation_id"])
+            if (
+                not isinstance(check["request_fingerprint"], str)
+                or len(check["request_fingerprint"]) != 64
+                or any(value not in "0123456789abcdef" for value in check["request_fingerprint"])
+            ):
+                raise ValueError("request fingerprint is not canonical SHA-256")
+        except (TypeError, ValueError, AttributeError) as error:
+            raise MigrationSchemaError("FIN-007 operation identifiers are incompatible.") from error
+    for check in connection.execute(text("SELECT masked_reference FROM prepaid_checks")).mappings():
+        try:
+            validate_masked_reference(check["masked_reference"])
+        except FinanceError as error:
+            raise MigrationSchemaError("FIN-007 prepaid-check data is incompatible.") from error

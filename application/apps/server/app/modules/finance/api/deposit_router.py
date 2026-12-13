@@ -4,13 +4,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
-
 from app.modules.finance.api.conflicts import FinanceConflictDetail
-
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
 from app.modules.finance.application.deposit_service import (
     DepositService,
     PossibleDuplicateDepositReceiptError,
@@ -31,6 +25,9 @@ from app.modules.finance.domain.models import (
     VoidCommand,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, Query, status
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class Contract(BaseModel):
@@ -702,39 +699,41 @@ def _register_accounts(service, router, ready, invoke) -> None:
         return invoke(lambda: service.refund_history(str(account_id)))
 
 
+class AccountFilters(BaseModel):
+    leaseId: UUID | None = None
+    propertyId: UUID | None = None
+    spaceId: UUID | None = None
+    settlementStatus: Literal["draft", "approved", "completed"] | None = None
+    deadlineState: Literal["due", "due_today", "overdue", "complete"] | None = None
+    unresolvedBalance: bool | None = None
+    queueStage: DepositQueueStage | None = None
+    dueWithinDays: int | None = Query(None, ge=0, le=90)
+    attentionHorizonDays: int | None = Query(None, ge=0, le=90)
+    cursor: str | None = None
+    pageSize: int = Query(100, ge=1, le=500)
+
+
 def _register_lookup(service, router, ready, invoke) -> None:
     @router.get(
         "/api/security-deposits",
         response_model=DepositPageResponse,
         operation_id="listSecurityDeposits",
     )
-    def accounts(
-        leaseId: UUID | None = None,
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        settlementStatus: Literal["draft", "approved", "completed"] | None = None,
-        deadlineState: Literal["due", "due_today", "overdue", "complete"] | None = None,
-        unresolvedBalance: bool | None = None,
-        queueStage: DepositQueueStage | None = None,
-        dueWithinDays: int | None = Query(None, ge=0, le=90),
-        attentionHorizonDays: int | None = Query(None, ge=0, le=90),
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-    ):
+    def accounts(filters: AccountFilters = Query()):
         ready()
         return invoke(
             lambda: service.list_accounts(
-                lease_id=str(leaseId) if leaseId else None,
-                property_id=str(propertyId) if propertyId else None,
-                space_id=str(spaceId) if spaceId else None,
-                settlement_state=settlementStatus,
-                deadline_state=deadlineState,
-                unresolved_balance=unresolvedBalance,
-                queue_stage=queueStage,
-                due_within_days=dueWithinDays,
-                attention_horizon_days=attentionHorizonDays,
-                cursor=cursor,
-                page_size=pageSize,
+                lease_id=str(filters.leaseId) if filters.leaseId else None,
+                property_id=str(filters.propertyId) if filters.propertyId else None,
+                space_id=str(filters.spaceId) if filters.spaceId else None,
+                settlement_state=filters.settlementStatus,
+                deadline_state=filters.deadlineState,
+                unresolved_balance=filters.unresolvedBalance,
+                queue_stage=filters.queueStage,
+                due_within_days=filters.dueWithinDays,
+                attention_horizon_days=filters.attentionHorizonDays,
+                cursor=filters.cursor,
+                page_size=filters.pageSize,
             )
         )
 

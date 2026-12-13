@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from json import dumps, loads
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -54,6 +55,10 @@ class TaskCreateCommand:
     related_label: str | None
 
     def __post_init__(self) -> None:
+        self._validate_core_fields()
+        self._validate_due_and_relation()
+
+    def _validate_core_fields(self) -> None:
         if not isinstance(self.title, str) or not (title := self.title.strip()) or len(title) > 240:
             raise TaskError("Task title must contain 1 to 240 characters.")
         if title != self.title:
@@ -64,6 +69,8 @@ class TaskCreateCommand:
             raise TaskError("Invalid task status or priority.")
         if not isinstance(self.is_all_day, bool):
             raise TaskError("isAllDay must be a boolean.")
+
+    def _validate_due_and_relation(self) -> None:
         has_due_at = self.due_at_utc not in (None, "")
         if not has_due_at and (self.due_timezone is not None or self.is_all_day):
             raise TaskError("dueTimezone and isAllDay require dueAtUtc.")
@@ -212,19 +219,16 @@ class TaskService:
             raise TaskError("Invalid task status.")
         return self.unit_of_work.list(status)
 
-    def page(
-        self,
-        *,
-        status: str | None = None,
-        due: str | None = None,
-        priority: str | None = None,
-        include_voided: bool = False,
-        related_entity_type: str | None = None,
-        related_entity_id: str | None = None,
-        page_size: int = 100,
-        cursor: str | None = None,
-        as_of: datetime | None = None,
-    ) -> tuple[list[Task], str | None]:
+    def page(self, **options: Unpack[TaskListOptions]) -> tuple[list[Task], str | None]:
+        status = options.get("status")
+        due = options.get("due")
+        priority = options.get("priority")
+        include_voided = options.get("include_voided", False)
+        related_entity_type = options.get("related_entity_type")
+        related_entity_id = options.get("related_entity_id")
+        page_size = options.get("page_size", 100)
+        cursor = options.get("cursor")
+        as_of = options.get("as_of")
         statuses = _query_values(status, TASK_STATUSES, "status")
         priorities = _query_values(priority, TASK_PRIORITIES, "priority")
         if type(include_voided) is not bool:
@@ -510,6 +514,18 @@ def _query_values(value: str | None, allowed: set[str], label: str) -> tuple[str
     return values
 
 
+class TaskListOptions(TypedDict, total=False):
+    status: str | None
+    due: str | None
+    priority: str | None
+    include_voided: bool
+    related_entity_type: str | None
+    related_entity_id: str | None
+    page_size: int
+    cursor: str | None
+    as_of: datetime | None
+
+
 def _due_filter(value: str | None, now: datetime):
     if value is None:
         return lambda task: True
@@ -517,22 +533,29 @@ def _due_filter(value: str | None, now: datetime):
         raise TaskError("due must be a supported period or ISO date range.")
     value = value.strip()
     if value in {"overdue", "today", "next7days", "nodate"}:
+        return _named_due_filter(value, now)
+    return _range_due_filter(value)
 
-        def named(task: Task) -> bool:
-            if value == "nodate":
-                return task.due_at_utc is None
-            return (
-                due_bucket(
-                    status=task.status,
-                    due_at_utc=task.due_at_utc,
-                    due_timezone=task.due_timezone,
-                    is_all_day=task.is_all_day,
-                    now=now,
-                )
-                == value
+
+def _named_due_filter(value: str, now: datetime):
+    def named(task: Task) -> bool:
+        if value == "nodate":
+            return task.due_at_utc is None
+        return (
+            due_bucket(
+                status=task.status,
+                due_at_utc=task.due_at_utc,
+                due_timezone=task.due_timezone,
+                is_all_day=task.is_all_day,
+                now=now,
             )
+            == value
+        )
 
-        return named
+    return named
+
+
+def _range_due_filter(value: str):
     parts = tuple(part.strip() for part in value.split(","))
     if len(parts) != 2 or not all(parts):
         raise TaskError("due date range must be YYYY-MM-DD,YYYY-MM-DD.")

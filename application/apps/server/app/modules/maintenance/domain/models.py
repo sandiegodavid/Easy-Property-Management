@@ -132,6 +132,10 @@ class ReporterAttribution:
     historical_selection_reason: str | None = None
 
     def __post_init__(self):
+        self._validate_identity()
+        self._validate_historical_selection()
+
+    def _validate_identity(self):
         if self.role not in REPORTER_ROLES or self.subject_kind not in REPORTER_SUBJECT_KINDS:
             raise MaintenanceError("Reporter role or subject kind is invalid.")
         if self.subject_kind == "party":
@@ -142,6 +146,8 @@ class ReporterAttribution:
             raise MaintenanceError("Manager and staff reporters must be the local operator.")
         if self.role == "tenant" and self.subject_kind != "party":
             raise MaintenanceError("Tenant reporters must be parties.")
+
+    def _validate_historical_selection(self):
         confirmed, reason = self.historical_selection_confirmed, self.historical_selection_reason
         if self.subject_kind != "party" and (confirmed is not None or reason is not None):
             raise MaintenanceError("Historical reporter selection applies only to party reporters.")

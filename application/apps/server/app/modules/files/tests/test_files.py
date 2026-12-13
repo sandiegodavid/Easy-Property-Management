@@ -183,6 +183,16 @@ class FileStoreTests(unittest.TestCase):
         )
         self.assertEqual(item.storage_provider, "s3")
         self.assertNotIn("storageLocator", item.to_dict())
+        target = self.source.with_name("materialized.jpg")
+        s3.materialize(
+            item.s3_bucket,
+            item.s3_object_key,
+            item.s3_version_id,
+            target,
+            expected_hash=item.content_sha256,
+            expected_size=item.size_bytes,
+        )
+        self.assertEqual(target.read_bytes(), self.source.read_bytes())
         downloaded = files.content_path(item)
         try:
             self.assertEqual(downloaded.read_bytes(), b"receipt bytes")

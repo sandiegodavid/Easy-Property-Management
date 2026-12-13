@@ -5,11 +5,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
-from pydantic import ValidationError
-from starlette.concurrency import run_in_threadpool
-
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
@@ -29,6 +24,10 @@ from app.platform.hosted_contracts.values import (
     IdempotencyKey,
     RequestHash,
 )
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 BodyReader = Callable[[Request], Awaitable[dict[str, Any]]]
 RecoveryAuthenticator = Callable[[Request, bool, RequestHash | None], AdminRecoveryAuthority]
@@ -80,50 +79,7 @@ def build_admin_recovery_router(
     """Expose /api/admin/recovery/* independent of main admin.sqlite."""
     router = APIRouter()
 
-    @router.get("/api/admin/recovery/status")
-    async def recovery_status(request: Request) -> JSONResponse:
-        try:
-            actor = await run_in_threadpool(authenticate_recovery, request, False, None)
-            mode = await run_in_threadpool(recovery.detect_admin_mode)
-            page = await run_in_threadpool(
-                recovery.observe,
-                actor,
-                ObservationQuery(
-                    deployment_id=recovery.deployment_id,
-                    scope=DeploymentScope(),
-                    limit=50,
-                ),
-            )
-            return JSONResponse(
-                {
-                    "pendingAcceptance": await run_in_threadpool(
-                        recovery.pending_acceptance, actor
-                    ),
-                    "mode": mode.mode,
-                    "reason": mode.reason,
-                    "activeAdminResourceRef": mode.active_admin_resource_ref,
-                    "catalog": page.model_dump(mode="json"),
-                }
-            )
-        except Exception as error:
-            return _error_response(error)
-
-    @router.get("/api/admin/recovery/points")
-    async def list_points(request: Request) -> JSONResponse:
-        try:
-            actor = await run_in_threadpool(authenticate_recovery, request, False, None)
-            page = await run_in_threadpool(
-                recovery.observe,
-                actor,
-                ObservationQuery(
-                    deployment_id=recovery.deployment_id,
-                    scope=DeploymentScope(),
-                    limit=50,
-                ),
-            )
-            return JSONResponse(page.model_dump(mode="json"))
-        except Exception as error:
-            return _error_response(error)
+    _register_reads(authenticate_recovery, recovery, router)
 
     @router.post("/api/admin/recovery/preview")
     async def preview_restore(request: Request) -> JSONResponse:
@@ -198,3 +154,50 @@ def build_admin_recovery_router(
             return _error_response(error)
 
     return router
+
+
+def _register_reads(authenticate_recovery, recovery, router):
+    @router.get("/api/admin/recovery/status")
+    async def recovery_status(request: Request) -> JSONResponse:
+        try:
+            actor = await run_in_threadpool(authenticate_recovery, request, False, None)
+            mode = await run_in_threadpool(recovery.detect_admin_mode)
+            page = await run_in_threadpool(
+                recovery.observe,
+                actor,
+                ObservationQuery(
+                    deployment_id=recovery.deployment_id,
+                    scope=DeploymentScope(),
+                    limit=50,
+                ),
+            )
+            return JSONResponse(
+                {
+                    "pendingAcceptance": await run_in_threadpool(
+                        recovery.pending_acceptance, actor
+                    ),
+                    "mode": mode.mode,
+                    "reason": mode.reason,
+                    "activeAdminResourceRef": mode.active_admin_resource_ref,
+                    "catalog": page.model_dump(mode="json"),
+                }
+            )
+        except Exception as error:
+            return _error_response(error)
+
+    @router.get("/api/admin/recovery/points")
+    async def list_points(request: Request) -> JSONResponse:
+        try:
+            actor = await run_in_threadpool(authenticate_recovery, request, False, None)
+            page = await run_in_threadpool(
+                recovery.observe,
+                actor,
+                ObservationQuery(
+                    deployment_id=recovery.deployment_id,
+                    scope=DeploymentScope(),
+                    limit=50,
+                ),
+            )
+            return JSONResponse(page.model_dump(mode="json"))
+        except Exception as error:
+            return _error_response(error)

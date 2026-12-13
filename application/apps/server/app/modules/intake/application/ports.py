@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Collection, Literal, Mapping, Protocol, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Collection,
+    Literal,
+    Mapping,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    Unpack,
+)
 
 from app.modules.intake.domain.models import (
     AttentionTransition,
@@ -88,12 +99,7 @@ class IntakeAttachmentBatch(Protocol):
         source: Path,
         original_name: str,
         media_type: str | None,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        correlation_id: str,
-        owning_workflow: bool = False,
+        **inputs: Unpack[AttachmentInputs],
     ) -> Any: ...
     def commit(self) -> None: ...
     def rollback(self, original_failure: BaseException | None = None) -> None: ...
@@ -126,10 +132,7 @@ class IntakeTransaction(Protocol):
     def exact_source_for_evidence(
         self,
         current_source_id: str,
-        origin: str,
-        scope: str,
-        kind: str,
-        external_id: str,
+        identity: tuple[str, str, str, str],
         content_fingerprint: str,
     ) -> dict[str, object] | None: ...
     def duplicate_source(self, content_fingerprint: str, source_id: str) -> str | None: ...
@@ -153,21 +156,9 @@ class IntakeTransaction(Protocol):
         self, source_id: str, revision_id: str, *, max_history: int, max_attachments: int
     ) -> Mapping[str, object] | None: ...
     def list_projections(
-        self, **filters: Any
+        self, **filters: Unpack[ListProjectionsInputs]
     ) -> tuple[list[dict[str, object]], tuple[str, str] | None]: ...
-    def record(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict | None,
-        after: dict | None,
-        reason: str,
-        correlation_id: str,
-        actor_kind: str = "local_operator",
-        actor_reference: str | None = None,
-    ) -> None: ...
+    def record(self, **inputs: Unpack[AuditEntry]) -> None: ...
 
 
 class IntakeAdmissionPort(Protocol):
@@ -181,3 +172,46 @@ class IntakeAdmissionPort(Protocol):
 class IntakeUnitOfWork(Protocol):
     def write(self, operation: Callable[[IntakeTransaction], T]) -> T: ...
     def read(self, operation: Callable[[IntakeTransaction], T]) -> T: ...
+
+
+class _RequiredAttachmentInputs(TypedDict):
+    entity_type: str
+    entity_id: str
+    purpose: str
+    correlation_id: str
+
+
+class AttachmentInputs(_RequiredAttachmentInputs, total=False):
+    owning_workflow: bool
+
+
+class _RequiredAuditEntry(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict | None
+    after: dict | None
+    reason: str
+    correlation_id: str
+
+
+class AuditEntry(_RequiredAuditEntry, total=False):
+    actor_kind: str
+    actor_reference: str | None
+
+
+class _RequiredListProjectionsInputs(TypedDict):
+    limit: int
+    cursor: tuple[str, str] | None
+    source_kind: str | None
+    technical_status: str | None
+    attention_status: str | None
+
+
+class ListProjectionsInputs(_RequiredListProjectionsInputs, total=False):
+    channel: str | None
+    origin_system: str | None
+    account_identity_state: str | None
+    received_from: str | None
+    received_to: str | None
+    has_duplicate: bool | None

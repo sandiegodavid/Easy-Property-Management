@@ -11,15 +11,10 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import dataclass
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import signal
 import socket
 import sqlite3
@@ -27,7 +22,12 @@ import stat
 import struct
 import threading
 import time
-from typing import Literal
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, TypedDict, Unpack
 
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
@@ -46,11 +46,19 @@ from app.modules.hosted_recovery.domain.models import (
     validate_relative_object_key,
 )
 from app.platform.hosted_schema import validate_schema
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
 
 MAX_HEADER_BYTES = 16 * 1024
 MAX_BODY_BYTES = 2 * 1024 * 1024
 PROXY_PROTOCOL_VERSION = 1
+
+
+class PeerAuthority(TypedDict):
+    application_directory: Path
+    admin_uid: int
+    operator_key_refs: set[str] | frozenset[str]
+    control_key_refs: set[str] | frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -96,21 +104,19 @@ class InventoryPeerResolver:
     """Resolve kernel peer UID -> CallerPrincipal from read-only host_inventory.sqlite."""
 
     def __init__(
-        self,
-        inventory_path: Path,
-        *,
-        application_directory: Path,
-        expected_deployment_id: str,
-        admin_uid: int,
-        operator_key_refs: set[str] | frozenset[str],
-        control_key_refs: set[str] | frozenset[str],
+        self, inventory_path: Path, *, expected_deployment_id: str, **options: Unpack[PeerAuthority]
     ):
+        validate_keywords(PeerAuthority, options)
         self.inventory_path = inventory_path
-        self.application_directory = application_directory
+        self.application_directory = options["application_directory"]
         self.expected_deployment_id = expected_deployment_id
-        self.admin_uid = admin_uid
-        self.operator_key_refs = frozenset(validate_kms_key_ref(ref) for ref in operator_key_refs)
-        self.control_key_refs = frozenset(validate_kms_key_ref(ref) for ref in control_key_refs)
+        self.admin_uid = options["admin_uid"]
+        self.operator_key_refs = frozenset(
+            validate_kms_key_ref(ref) for ref in options["operator_key_refs"]
+        )
+        self.control_key_refs = frozenset(
+            validate_kms_key_ref(ref) for ref in options["control_key_refs"]
+        )
         if not self.operator_key_refs or not self.control_key_refs:
             raise ValueError("operator_key_refs and control_key_refs must be non-empty.")
 
@@ -241,19 +247,9 @@ class BackupProxyHandler:
             meta = self.object_store.put_object(full_key, body, sha256_hex=sha256_hex)
             return {"ok": True, "meta": meta.model_dump(mode="json")}, b""
         if op == "head_object":
-            if body:
-                raise BackupProxyDenied("head_object does not accept a body.")
-            full_key = self._full_key(principal, header.get("key"))
-            meta = self.object_store.head_object(full_key)
-            return {"ok": True, "meta": meta.model_dump(mode="json")}, b""
+            return self._head_scoped_object(body, header, principal)
         if op == "get_object":
-            if body:
-                raise BackupProxyDenied("get_object does not accept a body.")
-            full_key = self._full_key(principal, header.get("key"))
-            data, meta = self.object_store.get_object(full_key, max_bytes=MAX_BODY_BYTES)
-            if len(data) > MAX_BODY_BYTES:
-                raise BackupProxyUnavailable("Object exceeds maximum proxy frame size.")
-            return {"ok": True, "meta": meta.model_dump(mode="json")}, data
+            return self._read_scoped_object(body, header, principal)
         if op == "delete_object":
             if body:
                 raise BackupProxyDenied("delete_object does not accept a body.")
@@ -262,51 +258,69 @@ class BackupProxyHandler:
             self.object_store.delete_object(full_key)
             return {"ok": True, "deleted": True}, b""
         if op == "list_objects":
-            if body:
-                raise BackupProxyDenied("list_objects does not accept a body.")
-            raw_sub = header.get("subprefix", "")
-            if not isinstance(raw_sub, str):
-                raise BackupProxyDenied("subprefix must be a string.")
-            subprefix = _validate_list_subprefix(raw_sub)
-            raw_max = header.get("max_keys", 1000)
-            if (
-                not isinstance(raw_max, int)
-                or isinstance(raw_max, bool)
-                or not 1 <= raw_max <= 1000
-            ):
-                raise BackupProxyDenied("max_keys must be an integer between 1 and 1000.")
-            raw_token = header.get("continuation_token")
-            if raw_token is not None and not isinstance(raw_token, str):
-                raise BackupProxyDenied("continuation_token must be a string or null.")
-            full_prefix = principal.namespace_prefix + subprefix
-            full_keys, next_token = self.object_store.list_objects_page(
-                full_prefix, max_keys=raw_max, continuation_token=raw_token
-            )
-            relative_keys: list[str] = []
-            for key in full_keys:
-                if not key.startswith(principal.namespace_prefix):
-                    raise BackupProxyDenied("Storage backend returned key outside caller prefix.")
-                relative_keys.append(key[len(principal.namespace_prefix) :])
-            keys_body = json.dumps({"keys": relative_keys}, separators=(",", ":")).encode("utf-8")
-            if len(keys_body) > MAX_BODY_BYTES:
-                raise BackupProxyUnavailable("Object listing exceeds maximum proxy frame size.")
-            return {"ok": True, "next_token": next_token}, keys_body
+            return self._list_scoped_objects(body, header, principal)
         if op in {"kms_wrap", "kms_unwrap"}:
-            key_ref = self._require_allowed_key_ref(principal, header.get("key_ref"))
-            raw_aad = header.get("aad_b64")
-            if not isinstance(raw_aad, str):
-                raise BackupProxyDenied("aad_b64 must be a base64 string.")
-            try:
-                caller_aad = base64.b64decode(raw_aad.encode("ascii"), validate=True)
-            except ValueError as error:
-                raise BackupProxyDenied("Invalid aad_b64 encoding.") from error
-            scoped_aad = _proxy_kms_aad(principal, caller_aad)
-            if op == "kms_wrap":
-                wrapped = self.kms.wrap_dek(key_ref, body, aad=scoped_aad)
-                return {"ok": True}, wrapped
-            unwrapped = self.kms.unwrap_dek(key_ref, body, aad=scoped_aad)
-            return {"ok": True}, unwrapped
+            return self._process_key_operation(body, header, op, principal)
         raise BackupProxyDenied("Unknown backup proxy operation.")
+
+    def _head_scoped_object(self, body, header, principal):
+        if body:
+            raise BackupProxyDenied("head_object does not accept a body.")
+        full_key = self._full_key(principal, header.get("key"))
+        meta = self.object_store.head_object(full_key)
+        return {"ok": True, "meta": meta.model_dump(mode="json")}, b""
+
+    def _read_scoped_object(self, body, header, principal):
+        if body:
+            raise BackupProxyDenied("get_object does not accept a body.")
+        full_key = self._full_key(principal, header.get("key"))
+        data, meta = self.object_store.get_object(full_key, max_bytes=MAX_BODY_BYTES)
+        if len(data) > MAX_BODY_BYTES:
+            raise BackupProxyUnavailable("Object exceeds maximum proxy frame size.")
+        return {"ok": True, "meta": meta.model_dump(mode="json")}, data
+
+    def _list_scoped_objects(self, body, header, principal):
+        if body:
+            raise BackupProxyDenied("list_objects does not accept a body.")
+        raw_sub = header.get("subprefix", "")
+        if not isinstance(raw_sub, str):
+            raise BackupProxyDenied("subprefix must be a string.")
+        subprefix = _validate_list_subprefix(raw_sub)
+        raw_max = header.get("max_keys", 1000)
+        if not isinstance(raw_max, int) or isinstance(raw_max, bool) or not 1 <= raw_max <= 1000:
+            raise BackupProxyDenied("max_keys must be an integer between 1 and 1000.")
+        raw_token = header.get("continuation_token")
+        if raw_token is not None and not isinstance(raw_token, str):
+            raise BackupProxyDenied("continuation_token must be a string or null.")
+        full_prefix = principal.namespace_prefix + subprefix
+        full_keys, next_token = self.object_store.list_objects_page(
+            full_prefix, max_keys=raw_max, continuation_token=raw_token
+        )
+        relative_keys: list[str] = []
+        for key in full_keys:
+            if not key.startswith(principal.namespace_prefix):
+                raise BackupProxyDenied("Storage backend returned key outside caller prefix.")
+            relative_keys.append(key[len(principal.namespace_prefix) :])
+        keys_body = json.dumps({"keys": relative_keys}, separators=(",", ":")).encode("utf-8")
+        if len(keys_body) > MAX_BODY_BYTES:
+            raise BackupProxyUnavailable("Object listing exceeds maximum proxy frame size.")
+        return {"ok": True, "next_token": next_token}, keys_body
+
+    def _process_key_operation(self, body, header, op, principal):
+        key_ref = self._require_allowed_key_ref(principal, header.get("key_ref"))
+        raw_aad = header.get("aad_b64")
+        if not isinstance(raw_aad, str):
+            raise BackupProxyDenied("aad_b64 must be a base64 string.")
+        try:
+            caller_aad = base64.b64decode(raw_aad.encode("ascii"), validate=True)
+        except ValueError as error:
+            raise BackupProxyDenied("Invalid aad_b64 encoding.") from error
+        scoped_aad = _proxy_kms_aad(principal, caller_aad)
+        if op == "kms_wrap":
+            wrapped = self.kms.wrap_dek(key_ref, body, aad=scoped_aad)
+            return {"ok": True}, wrapped
+        unwrapped = self.kms.unwrap_dek(key_ref, body, aad=scoped_aad)
+        return {"ok": True}, unwrapped
 
 
 def _recv_exact(connection: socket.socket, length: int, *, deadline: float | None = None) -> bytes:
@@ -726,23 +740,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_cli_settings(args: argparse.Namespace) -> dict[str, object]:
-    cfg: dict[str, object] = {}
-    config_path = args.config
-    if config_path is None:
-        cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
-        if cred_dir:
-            candidate = Path(cred_dir) / "backup-proxy.json"
-            if candidate.is_file():
-                config_path = candidate
-    if config_path is not None:
-        raw = config_path.read_bytes()
-        if len(raw) > MAX_CREDENTIALS_BYTES:
-            raise BackupProxyDenied("Backup proxy config file is too large.")
-        loaded = json.loads(raw.decode("utf-8"))
-        if not isinstance(loaded, dict):
-            raise BackupProxyDenied("Backup proxy config must be a JSON object.")
-        cfg.update(loaded)
-
+    cfg = _read_proxy_settings(args)
     socket_path = Path(cfg.get("socket", args.socket))
     inventory_raw = cfg.get("inventory") or args.inventory
     deployment_id = cfg.get("deployment_id") or args.deployment_id
@@ -833,6 +831,26 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             server.stop()
     return 0
+
+
+def _read_proxy_settings(args):
+    cfg: dict[str, object] = {}
+    config_path = args.config
+    if config_path is None:
+        cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if cred_dir:
+            candidate = Path(cred_dir) / "backup-proxy.json"
+            if candidate.is_file():
+                config_path = candidate
+    if config_path is not None:
+        raw = config_path.read_bytes()
+        if len(raw) > MAX_CREDENTIALS_BYTES:
+            raise BackupProxyDenied("Backup proxy config file is too large.")
+        loaded = json.loads(raw.decode("utf-8"))
+        if not isinstance(loaded, dict):
+            raise BackupProxyDenied("Backup proxy config must be a JSON object.")
+        cfg.update(loaded)
+    return cfg
 
 
 if __name__ == "__main__":

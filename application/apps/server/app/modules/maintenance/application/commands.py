@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict, Unpack
 from uuid import uuid4
 
 from app.modules.maintenance.domain.models import (
@@ -75,19 +75,28 @@ def command_fingerprint(
     ).hexdigest()
 
 
+class CommandInputs(TypedDict):
+    action: str
+    target_kind: TargetKind
+    target_id: str | None
+    payload: Mapping[str, object]
+    idempotency_key: str
+    expected_revision: int
+    transaction: NotRequired[MaintenanceTransaction | None]
+
+
 def execute_command(
     unit_of_work: MaintenanceUnitOfWork,
     operation: Callable[[MaintenanceTransaction], Mapping[str, object]],
-    *,
-    action: str,
-    target_kind: TargetKind,
-    target_id: str | None,
-    payload: Mapping[str, object],
-    idempotency_key: str,
-    expected_revision: int,
-    transaction: MaintenanceTransaction | None = None,
+    **inputs: Unpack[CommandInputs],
 ) -> dict[str, object]:
-    key = uuid(idempotency_key, "idempotencyKey")
+    action = inputs["action"]
+    target_kind = inputs["target_kind"]
+    target_id = inputs["target_id"]
+    payload = inputs["payload"]
+    expected_revision = inputs["expected_revision"]
+    transaction = inputs.get("transaction")
+    key = uuid(inputs["idempotency_key"], "idempotencyKey")
     if type(expected_revision) is not int or expected_revision < 0:
         raise MaintenanceError("expectedRevision must be a nonnegative integer.")
     if target_id is not None:
@@ -101,88 +110,133 @@ def execute_command(
     )
 
     def apply(tx: MaintenanceTransaction):
-        prior = tx.command_receipt_by_key(key)
-        # This lookup precedes target lookup, revision checks and all live policy.
-        if prior is not None:
-            if prior["request_payload"] != request:
-                current = tx.issue(prior["issue_id"])
-                raise MaintenanceConflictError(
-                    "Idempotency key payload changed.",
-                    "idempotency_conflict",
-                    current_revision=current["revision"] if current else None,
-                )
-            return json.loads(prior["response_payload"])
-        issue_id = None
-        current_revision = 0
-        if target_id is not None:
-            getter = getattr(tx, target_kind)
-            target = getter(target_id)
-            if target is None:
-                raise MaintenanceNotFoundError("Maintenance command target was not found.")
-            issue_id = target_id if target_kind == "issue" else target["issue_id"]
-            issue = tx.issue(issue_id)
-            if issue is None:
-                raise MaintenanceNotFoundError("Issue was not found.")
-            current_revision = issue["revision"]
-        if current_revision != expected_revision:
-            raise MaintenanceConflictError(
-                "Issue revision changed.", "stale_revision", current_revision=current_revision
-            )
-        operation_id = str(uuid4())
-        with tx.command_scope(operation_id):
-            try:
-                result = dict(operation(tx))
-            except MaintenanceConflictError as error:
-                error.current_revision = current_revision
-                raise
-            effective = tx.command_has_changes()
-            if issue_id is None:
-                issue_id = result["id"]
-                revision = 1
-            else:
-                revision = current_revision + int(effective)
-                if effective:
-                    tx.advance_issue_revision(issue_id, current_revision)
-            result.update(revision=revision, operationId=operation_id)
-            response = canonical_payload(result)
-            tx.record_change(
-                entity_type="maintenance_issue",
-                entity_id=issue_id,
-                action="command_recorded",
-                before=None,
-                after={
-                    "operationId": operation_id,
-                    "commandAction": action,
-                    "expectedRevision": expected_revision,
-                    "revision": revision,
-                    "effective": effective,
-                    "requestFingerprint": sha256(request.encode()).hexdigest(),
-                    "responseFingerprint": sha256(response.encode()).hexdigest(),
-                },
-                reason="maintenance_command",
-                correlation_id=operation_id,
-            )
-            tx.insert_command_receipt(
-                {
-                    "id": operation_id,
-                    "idempotency_key": key,
-                    "issue_id": issue_id,
-                    "action": action,
-                    "target_kind": target_kind,
-                    "target_id": target_id,
-                    "expected_revision": expected_revision,
-                    "revision": revision,
-                    "effective": int(effective),
-                    "request_payload": request,
-                    "request_fingerprint": sha256(request.encode()).hexdigest(),
-                    "response_payload": response,
-                    "response_fingerprint": sha256(response.encode()).hexdigest(),
-                    "created_at": datetime.now(UTC).isoformat(),
-                }
-            )
-            return json.loads(response)
+        replayed = _replay_command(tx, key, request)
+        if replayed is not None:
+            return replayed
+        issue_id, current_revision = _resolve_command_target(
+            tx, target_kind, target_id, expected_revision
+        )
+        return _commit_command(
+            tx,
+            operation,
+            {
+                "action": action,
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "expected_revision": expected_revision,
+                "key": key,
+                "request": request,
+                "issue_id": issue_id,
+                "current_revision": current_revision,
+            },
+        )
 
     return apply(transaction) if transaction is not None else unit_of_work.write(apply)
+
+
+def _replay_command(tx: MaintenanceTransaction, key: str, request: str) -> dict[str, object] | None:
+    prior = tx.command_receipt_by_key(key)
+    # This lookup precedes target lookup, revision checks and all live policy.
+    if prior is None:
+        return None
+    if prior["request_payload"] != request:
+        current = tx.issue(prior["issue_id"])
+        raise MaintenanceConflictError(
+            "Idempotency key payload changed.",
+            "idempotency_conflict",
+            current_revision=current["revision"] if current else None,
+        )
+    return json.loads(prior["response_payload"])
+
+
+def _resolve_command_target(
+    tx: MaintenanceTransaction,
+    target_kind: TargetKind,
+    target_id: str | None,
+    expected_revision: int,
+) -> tuple[str | None, int]:
+    issue_id = None
+    current_revision = 0
+    if target_id is not None:
+        getter = getattr(tx, target_kind)
+        target = getter(target_id)
+        if target is None:
+            raise MaintenanceNotFoundError("Maintenance command target was not found.")
+        issue_id = target_id if target_kind == "issue" else target["issue_id"]
+        issue = tx.issue(issue_id)
+        if issue is None:
+            raise MaintenanceNotFoundError("Issue was not found.")
+        current_revision = issue["revision"]
+    if current_revision != expected_revision:
+        raise MaintenanceConflictError(
+            "Issue revision changed.", "stale_revision", current_revision=current_revision
+        )
+    return issue_id, current_revision
+
+
+def _commit_command(
+    tx: MaintenanceTransaction,
+    operation: Callable[[MaintenanceTransaction], Mapping[str, object]],
+    context: Mapping[str, object],
+) -> dict[str, object]:
+    operation_id = str(uuid4())
+    current_revision = int(context["current_revision"])
+    issue_id = context["issue_id"]
+    request = str(context["request"])
+    with tx.command_scope(operation_id):
+        try:
+            result = dict(operation(tx))
+        except MaintenanceConflictError as error:
+            error.current_revision = current_revision
+            raise
+        effective = tx.command_has_changes()
+        if issue_id is None:
+            issue_id = result["id"]
+            revision = 1
+        else:
+            revision = current_revision + int(effective)
+            if effective:
+                tx.advance_issue_revision(issue_id, current_revision)
+        result.update(revision=revision, operationId=operation_id)
+        response = canonical_payload(result)
+        request_fp = sha256(request.encode()).hexdigest()
+        response_fp = sha256(response.encode()).hexdigest()
+        tx.record_change(
+            entity_type="maintenance_issue",
+            entity_id=issue_id,
+            action="command_recorded",
+            before=None,
+            after={
+                "operationId": operation_id,
+                "commandAction": context["action"],
+                "expectedRevision": context["expected_revision"],
+                "revision": revision,
+                "effective": effective,
+                "requestFingerprint": request_fp,
+                "responseFingerprint": response_fp,
+            },
+            reason="maintenance_command",
+            correlation_id=operation_id,
+        )
+        tx.insert_command_receipt(
+            {
+                "id": operation_id,
+                "idempotency_key": context["key"],
+                "issue_id": issue_id,
+                "action": context["action"],
+                "target_kind": context["target_kind"],
+                "target_id": context["target_id"],
+                "expected_revision": context["expected_revision"],
+                "revision": revision,
+                "effective": int(effective),
+                "request_payload": request,
+                "request_fingerprint": request_fp,
+                "response_payload": response,
+                "response_fingerprint": response_fp,
+                "created_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        return json.loads(response)
 
 
 def receipt_view(receipt: Mapping[str, object]) -> dict[str, object]:

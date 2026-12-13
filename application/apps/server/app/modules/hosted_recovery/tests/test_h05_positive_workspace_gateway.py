@@ -3,28 +3,25 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
-from pydantic import ValidationError
 import pytest
-from sqlalchemy import text
-
 from app.modules.host_agent.application.auth_routes import (
     ADMIN_H05_ROUTES,
+    WORKSPACE_FORBIDDEN_PREFIXES,
     ApplyAuthRoutes,
     SharedIdentityManifest,
-    WORKSPACE_FORBIDDEN_PREFIXES,
     WorkspaceRouteManifest,
     WorkspaceRouteObservation,
 )
 from app.modules.host_agent.application.contracts import StartContainer
 from app.modules.host_agent.application.dispatch import (
     EffectObservation,
-    HostEffect,
     HostAgentDenied,
     HostAgentUnavailable,
+    HostEffect,
     IngressPolicy,
 )
 from app.modules.host_agent.application.ingress import (
@@ -32,18 +29,20 @@ from app.modules.host_agent.application.ingress import (
     IngressRecord,
 )
 from app.modules.host_agent.application.service import HostAgent
+from app.modules.host_agent.infrastructure import service_runtime
 from app.modules.host_agent.infrastructure.auth_projection import (
     VerifiedAuthEndpoint,
     auth_config,
 )
 from app.modules.host_agent.infrastructure.gateway import Gateway, GatewaySettings
-from app.modules.host_agent.infrastructure import service_runtime
 from app.modules.host_agent.tests.test_agent import (
     BINDING,
     follow,
     prepare,
     ready,
     rows,
+)
+from app.modules.host_agent.tests.test_agent import (
     setup as setup,
 )
 from app.modules.hosted_access.infrastructure.operator_entry import _live_business_readiness
@@ -52,6 +51,8 @@ from app.modules.hosted_recovery.tests.test_h05_backup_runner_and_alerting impor
     _setup_workspace_fixture,
 )
 from app.platform.hosted_contracts.semantic import semantic_hash
+from pydantic import ValidationError
+from sqlalchemy import text
 
 APP_DIR = Path(__file__).resolve().parents[6]
 DEPLOYMENT = "01960000-0000-7000-8000-000000000700"
@@ -517,7 +518,7 @@ def test_live_business_readiness_enforces_all_three_h05_conditions(tmp_path):
 def test_registered_workspace_requires_bound_fresh_protection(monkeypatch, tmp_path):
     from time import time_ns
     from unittest.mock import Mock
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
     from app.modules.host_agent.application.auth_routes import AuthRouteManifest
     from app.modules.host_agent.infrastructure import auth_registration as native
     from app.modules.host_agent.infrastructure.gateway import workspace_route
@@ -525,6 +526,7 @@ def test_registered_workspace_requires_bound_fresh_protection(monkeypatch, tmp_p
         WorkspaceProtectionSummary,
         sign_protection_summary,
     )
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     now = time_ns() // 1_000_000
     signer = Ed25519PrivateKey.generate()
@@ -568,7 +570,10 @@ def test_registered_workspace_requires_bound_fresh_protection(monkeypatch, tmp_p
     )
     inventory.auth_target.return_value = row
     sources = native.RegisteredSources(
-        inventory, Mock(), Mock(), Mock(), native.AuthRegistration(sources=(entry,)), tmp_path
+        inventory,
+        native.SourceNetwork(Mock(), Mock(), Mock()),
+        native.AuthRegistration(sources=(entry,)),
+        tmp_path,
     )
     monkeypatch.setattr(
         sources, "_running", lambda *_: (entry, SimpleNamespace(address4="10.20.0.10"))

@@ -1,7 +1,7 @@
 """Explicit Admin invitation issuance and central claim receipts."""
 
-from hmac import compare_digest
 import json
+from hmac import compare_digest
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -10,9 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.hosted_access.application.central_login import (
+    ClaimSourceReceipt,
     UnavailableClaimReadiness,
     UnavailableSourceClaim,
-    ClaimSourceReceipt,
 )
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
@@ -136,27 +136,7 @@ class CentralInvitations:
             ).one()
             prior_key = attempt_id + ":" + managed_id + ":" + invitation_id
             prior_hash = digest(prior_key + ":" + token_hash)
-            owned = (
-                connection.execute(
-                    text(
-                        "SELECT cookie_hash, revoked_at, provider_valid_until, revocation_valid_until "
-                        "FROM main.managed_identity_sessions WHERE managed_session_id=:id"
-                    ),
-                    {"id": managed_id},
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if (
-                owned is None
-                or owned["revoked_at"] is not None
-                or self.clock()
-                >= min(owned["provider_valid_until"], owned["revocation_valid_until"])
-                or not compare_digest(
-                    owned["cookie_hash"], digest(central_cookie.get_secret_value())
-                )
-            ):
-                raise ProviderDenied()
+            self._require_invitation_owner(central_cookie, connection, managed_id)
             original = (
                 connection.execute(
                     text(
@@ -169,13 +149,7 @@ class CentralInvitations:
                 .one_or_none()
             )
             if original:
-                if original["request_hash"] != prior_hash:
-                    raise ProviderDenied()
-                if original["state"] == "succeeded":
-                    return json.loads(original["result_json"])
-                retained = dict(original)
-                connection.rollback()
-                return self._reconcile(retained)
+                return self._replay_claim(connection, original, prior_hash)
         ready = self.readiness.ready(attempt["operator_id"], operator.access_epoch)
         try:
             with immediate_transaction(self.engine) as connection:
@@ -192,24 +166,9 @@ class CentralInvitations:
                 # A matching original receipt is inspected before current readiness or invite state.
                 key = attempt_id + ":" + managed_id + ":" + invitation_id
                 request_hash = digest(key + ":" + token_hash)
-                prior = (
-                    connection.execute(
-                        text(
-                            "SELECT * FROM main.identity_commands WHERE kind='claim' AND idempotency_key=:key"
-                        ),
-                        {"key": key},
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if prior:
-                    if prior["request_hash"] != request_hash:
-                        raise ProviderDenied()
-                    return (
-                        json.loads(prior["result_json"])
-                        if prior["state"] == "succeeded"
-                        else {"state": "claim_needs_checking"}
-                    )
+                prior_result = _prior_claim(connection, key, request_hash)
+                if prior_result is not None:
+                    return prior_result
                 managed = (
                     connection.execute(
                         text(
@@ -412,3 +371,54 @@ class CentralInvitations:
                 "facts": json.dumps(facts),
             },
         )
+
+    def _require_invitation_owner(self, central_cookie, connection, managed_id):
+        owned = (
+            connection.execute(
+                text(
+                    "SELECT cookie_hash, revoked_at, provider_valid_until, revocation_valid_until "
+                    "FROM main.managed_identity_sessions WHERE managed_session_id=:id"
+                ),
+                {"id": managed_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            owned is None
+            or owned["revoked_at"] is not None
+            or self.clock() >= min(owned["provider_valid_until"], owned["revocation_valid_until"])
+            or not compare_digest(owned["cookie_hash"], digest(central_cookie.get_secret_value()))
+        ):
+            raise ProviderDenied()
+
+    def _replay_claim(self, connection, original, prior_hash):
+        if original["request_hash"] != prior_hash:
+            raise ProviderDenied()
+        if original["state"] == "succeeded":
+            return json.loads(original["result_json"])
+        retained = dict(original)
+        connection.rollback()
+        return self._reconcile(retained)
+
+
+def _prior_claim(connection, key, request_hash):
+    prior = (
+        connection.execute(
+            text(
+                "SELECT * FROM main.identity_commands WHERE kind='claim' AND idempotency_key=:key"
+            ),
+            {"key": key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if prior:
+        if prior["request_hash"] != request_hash:
+            raise ProviderDenied()
+        return (
+            json.loads(prior["result_json"])
+            if prior["state"] == "succeeded"
+            else {"state": "claim_needs_checking"}
+        )
+    return None

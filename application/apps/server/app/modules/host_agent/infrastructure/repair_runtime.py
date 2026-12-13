@@ -8,15 +8,16 @@ revokes all prior sessions and boots the replacement runtime in minimal recovery
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import nullcontext
-from dataclasses import dataclass
 import json
 import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 from sqlalchemy import Engine, text
 
@@ -29,8 +30,21 @@ from app.modules.workspace.infrastructure.hosted_recovery import (
     probe_live_workspace_state,
 )
 from app.platform.hosted_schema import HostedSchemaError, validate_schema
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+
+
+class _RequiredRepairDependencies(TypedDict):
+    admin_engine: Engine
+    paths_for: Callable[[RepairRuntimeIntent], RepairPaths]
+    stop_container: StopContainerHook
+    replace_container: ReplaceContainerHook
+    application_directory: Path
+
+
+class RepairDependencies(_RequiredRepairDependencies, total=False):
+    inventory: object
 
 
 @dataclass(frozen=True)
@@ -83,24 +97,15 @@ class CleanRuntimeRepairError(RuntimeError):
 class CleanRuntimeRepairer:
     """Executes admitted Admin repair_runtime operations safely without touching customer data."""
 
-    def __init__(
-        self,
-        *,
-        admin_engine: Engine,
-        paths_for: Callable[[RepairRuntimeIntent], RepairPaths],
-        stop_container: StopContainerHook,
-        replace_container: ReplaceContainerHook,
-        application_directory: Path,
-        clock: Callable[[], int],
-        inventory=None,
-    ):
-        self.admin_engine = admin_engine
-        self.paths_for = paths_for
-        self.stop_container = stop_container
-        self.replace_container = replace_container
-        self.application_directory = application_directory
+    def __init__(self, *, clock: Callable[[], int], **options: Unpack[RepairDependencies]):
+        validate_keywords(RepairDependencies, options)
+        self.admin_engine = options["admin_engine"]
+        self.paths_for = options["paths_for"]
+        self.stop_container = options["stop_container"]
+        self.replace_container = options["replace_container"]
+        self.application_directory = options["application_directory"]
         self.clock = clock
-        self.inventory = inventory
+        self.inventory = options.get("inventory")
 
     def load_intent(self, operation_id: str) -> RepairRuntimeIntent:
         with self.admin_engine.connect() as conn:

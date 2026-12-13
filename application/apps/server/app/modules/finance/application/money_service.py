@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -29,6 +30,12 @@ from app.modules.finance.application.money_models import (
     money,
 )
 from app.modules.finance.application.money_ports import MoneySummaryUnitOfWork
+
+
+@dataclass(frozen=True, slots=True)
+class _Continuation:
+    after: object
+    encode: Callable
 
 
 class MoneySummaryService:
@@ -86,7 +93,11 @@ class MoneySummaryService:
                 )
 
             return operation(
-                tx, as_of, revision, scope, cursor["last"] if cursor else None, next_cursor
+                tx,
+                as_of,
+                revision,
+                scope,
+                _Continuation(cursor["last"] if cursor else None, next_cursor),
             )
 
         return self.unit_of_work.read(read)
@@ -99,16 +110,13 @@ class MoneySummaryService:
         return self._read(
             query,
             "summary",
-            lambda tx, as_of, revision, scope, *_: _summary(
-                query, as_of, revision, scope, tx.period_totals(query), tx.obligation_totals(query)
-            ),
+            lambda tx, as_of, revision, scope, *_: _summary(tx, query, as_of, revision, scope),
         )
 
     def properties(self, query: MoneyQuery) -> PropertyMoneyPage:
-        def read(tx, as_of, revision, scope, after, cursor):
-            summary = _summary(
-                query, as_of, revision, scope, tx.period_totals(query), tx.obligation_totals(query)
-            )
+        def read(tx, as_of, revision, scope, page: _Continuation):
+            after, cursor = page.after, page.encode
+            summary = _summary(tx, query, as_of, revision, scope)
             rows = tx.property_page(query, tuple(after) if after else None)
             selected = rows[: query.page_size]
             items = []
@@ -142,7 +150,8 @@ class MoneySummaryService:
         except (ValueError, TypeError) as error:
             raise MoneyError("The money metric is invalid.") from error
 
-        def read(tx, as_of, revision, scope, after, cursor):
+        def read(tx, as_of, revision, scope, page: _Continuation):
+            after, cursor = page.after, page.encode
             total, rows = tx.source_page(query, metric, tuple(after) if after else None)
             selected = rows[: query.page_size]
             items = tuple(_contribution(row, metric) for row in selected)
@@ -171,7 +180,8 @@ class MoneySummaryService:
         return self._read(query, "sources:" + metric.value, read)
 
     def deposit_accounts(self, query: MoneyQuery, view="all") -> DepositAccountPage:
-        def read(tx, as_of, revision, scope, after, cursor):
+        def read(tx, as_of, revision, scope, page: _Continuation):
+            after, cursor = page.after, page.encode
             totals = tx.obligation_totals(query, view)
             rows = tx.account_page(query, after, view)
             selected = rows[: query.page_size]
@@ -275,7 +285,8 @@ def _obligations(row):
     )
 
 
-def _summary(query, as_of, revision, scope, totals, obligations):
+def _summary(tx, query, as_of, revision, scope):
+    totals, obligations = tx.period_totals(query), tx.obligation_totals(query)
     operating, activity, balances = _operating(totals), _activity(totals), _obligations(obligations)
     values = {
         Metric.RENT: operating.rent_received,
@@ -414,38 +425,46 @@ def _decode_cursor(value, kind):
             raise ValueError()
         if payload["kind"] != kind:
             raise MoneyViewChanged("This continuation belongs to another money view.")
-        if not isinstance(payload["identity"], list) or len(payload["identity"]) != 2:
-            raise ValueError()
-        for identity in payload["identity"]:
-            if str(UUID(identity)) != identity:
-                raise ValueError()
-        for name in ("revision", "fingerprint"):
-            if (
-                not isinstance(payload[name], str)
-                or len(payload[name]) != 64
-                or any(c not in "0123456789abcdef" for c in payload[name])
-            ):
-                raise ValueError()
-        last = payload["last"]
-        if kind == "accounts" or kind.startswith("accounts:"):
-            if str(UUID(last)) != last:
-                raise ValueError()
-        else:
-            expected = 3 if kind.startswith("sources:") else 2
-            if (
-                not isinstance(last, list)
-                or len(last) != expected
-                or any(not isinstance(v, str) or len(v) > 1000 for v in last)
-            ):
-                raise ValueError()
-            if str(UUID(last[-1])) != last[-1]:
-                raise ValueError()
-            if expected == 3 and (
-                date.fromisoformat(last[0]).isoformat() != last[0] or last[1] not in PERIOD_KINDS
-            ):
-                raise ValueError()
+        _validate_cursor_identity(payload)
+        _validate_cursor_position(kind, payload)
         return payload
     except MoneyError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError, UnicodeError) as error:
         raise MoneyError("The money cursor is malformed.") from error
+
+
+def _validate_cursor_identity(payload):
+    if not isinstance(payload["identity"], list) or len(payload["identity"]) != 2:
+        raise ValueError()
+    for identity in payload["identity"]:
+        if str(UUID(identity)) != identity:
+            raise ValueError()
+    for name in ("revision", "fingerprint"):
+        if (
+            not isinstance(payload[name], str)
+            or len(payload[name]) != 64
+            or any(c not in "0123456789abcdef" for c in payload[name])
+        ):
+            raise ValueError()
+
+
+def _validate_cursor_position(kind, payload):
+    last = payload["last"]
+    if kind == "accounts" or kind.startswith("accounts:"):
+        if str(UUID(last)) != last:
+            raise ValueError()
+    else:
+        expected = 3 if kind.startswith("sources:") else 2
+        if (
+            not isinstance(last, list)
+            or len(last) != expected
+            or any(not isinstance(v, str) or len(v) > 1000 for v in last)
+        ):
+            raise ValueError()
+        if str(UUID(last[-1])) != last[-1]:
+            raise ValueError()
+        if expected == 3 and (
+            date.fromisoformat(last[0]).isoformat() != last[0] or last[1] not in PERIOD_KINDS
+        ):
+            raise ValueError()

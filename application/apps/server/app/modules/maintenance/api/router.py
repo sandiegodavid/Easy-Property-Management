@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.platform.api_errors import (
@@ -736,6 +736,140 @@ def _register_issues(service, router, ready, invoke) -> None:
         return invoke(lambda: service.command_receipt(str(operation_id)))
 
 
+def _issue_location_filters(
+    propertyId: UUID | None = None,
+    spaceId: UUID | None = None,
+    category: Literal[
+        "plumbing",
+        "electrical",
+        "heating_cooling",
+        "appliance",
+        "structural",
+        "safety_security",
+        "pest",
+        "exterior_grounds",
+        "cleaning",
+        "other",
+    ]
+    | None = None,
+    priority: Literal["low", "normal", "high", "urgent"] | None = None,
+) -> dict[str, object]:
+    return {
+        "property_id": str(propertyId) if propertyId else None,
+        "space_id": str(spaceId) if spaceId else None,
+        "category": category,
+        "priority": priority,
+    }
+
+
+def _issue_status_filters(
+    status: Literal["open", "in_progress", "resolved", "cancelled"] | None = None,
+    statuses: Annotated[
+        list[Literal["open", "in_progress", "resolved", "cancelled"]] | None,
+        Query(min_length=1, max_length=4),
+    ] = None,
+    reporterRole: Literal["owner", "tenant", "manager", "staff"] | None = None,
+    reporterPartyId: UUID | None = None,
+) -> dict[str, object]:
+    return {
+        "status": status,
+        "statuses": statuses,
+        "reporter_role": reporterRole,
+        "reporter_party_id": str(reporterPartyId) if reporterPartyId else None,
+    }
+
+
+def _issue_actor_filters(
+    reporterSubjectKind: Literal["party", "local_operator"] | None = None,
+    providerPartyId: UUID | None = None,
+    hasActiveQuote: bool | None = None,
+    hasCurrentAssignment: bool | None = None,
+) -> dict[str, object]:
+    return {
+        "reporter_subject_kind": reporterSubjectKind,
+        "provider_party_id": str(providerPartyId) if providerPartyId else None,
+        "has_active_quote": hasActiveQuote,
+        "has_current_assignment": hasCurrentAssignment,
+    }
+
+
+def _issue_window_filters(
+    reportedFrom: AwareDatetime | None = None,
+    reportedTo: AwareDatetime | None = None,
+    appointmentFrom: AwareDatetime | None = None,
+    appointmentTo: AwareDatetime | None = None,
+) -> dict[str, object]:
+    return {
+        "reported_from": reportedFrom.astimezone(UTC).isoformat() if reportedFrom else None,
+        "reported_to": reportedTo.astimezone(UTC).isoformat() if reportedTo else None,
+        "appointment_from": (
+            appointmentFrom.astimezone(UTC).isoformat() if appointmentFrom else None
+        ),
+        "appointment_to": appointmentTo.astimezone(UTC).isoformat() if appointmentTo else None,
+    }
+
+
+def _issue_relation_filters(
+    hasEvidence: bool | None = None,
+    hasLinkedExpense: bool | None = None,
+    expenseId: UUID | None = None,
+    hasActiveTask: bool | None = None,
+) -> dict[str, object]:
+    return {
+        "has_evidence": hasEvidence,
+        "has_linked_expense": hasLinkedExpense,
+        "expense_id": str(expenseId) if expenseId else None,
+        "has_active_task": hasActiveTask,
+    }
+
+
+def _issue_page_filters(
+    search: str | None = Query(None, max_length=200),
+    sortBy: Literal[
+        "priority", "reported_newest", "reported_oldest", "updated_newest"
+    ] = "priority",
+    cursor: str | None = None,
+    pageSize: int = Query(100, ge=1, le=500),
+) -> dict[str, object]:
+    return {"search": search, "sort_by": sortBy, "cursor": cursor, "page_size": pageSize}
+
+
+def _issue_primary_filters(
+    location=Depends(_issue_location_filters),
+    status_filters=Depends(_issue_status_filters),
+    actors=Depends(_issue_actor_filters),
+) -> dict[str, object]:
+    return {**location, **status_filters, **actors}
+
+
+def _issue_secondary_filters(
+    windows=Depends(_issue_window_filters),
+    relations=Depends(_issue_relation_filters),
+    paging=Depends(_issue_page_filters),
+) -> dict[str, object]:
+    return {**windows, **relations, **paging}
+
+
+def _parse_issue_cursor(cursor: str | None, sort_by: str):
+    if not cursor:
+        return None
+    try:
+        head, mid, item_id = cursor.split("|", 2)
+        if sort_by == "priority":
+            if head not in {"urgent", "high", "normal", "low"}:
+                raise ValueError
+            if datetime.fromisoformat(mid).tzinfo is None:
+                raise ValueError
+            return (head, mid, str(UUID(item_id)))
+        if head != sort_by:
+            raise ValueError
+        if datetime.fromisoformat(mid).tzinfo is None:
+            raise ValueError
+        return (mid, str(UUID(item_id)))
+    except (ValueError, AttributeError) as error:
+        raise api_problem(422, "maintenance_validation", "cursor is invalid.") from error
+
+
 def _register_directory(service, router, ready, invoke) -> None:
     @router.get(
         "/maintenance-issues",
@@ -743,97 +877,13 @@ def _register_directory(service, router, ready, invoke) -> None:
         operation_id="listMaintenanceIssues",
     )
     def list_issues(
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        category: Literal[
-            "plumbing",
-            "electrical",
-            "heating_cooling",
-            "appliance",
-            "structural",
-            "safety_security",
-            "pest",
-            "exterior_grounds",
-            "cleaning",
-            "other",
-        ]
-        | None = None,
-        priority: Literal["low", "normal", "high", "urgent"] | None = None,
-        status: Literal["open", "in_progress", "resolved", "cancelled"] | None = None,
-        statuses: Annotated[
-            list[Literal["open", "in_progress", "resolved", "cancelled"]] | None,
-            Query(min_length=1, max_length=4),
-        ] = None,
-        reporterRole: Literal["owner", "tenant", "manager", "staff"] | None = None,
-        reporterPartyId: UUID | None = None,
-        reporterSubjectKind: Literal["party", "local_operator"] | None = None,
-        providerPartyId: UUID | None = None,
-        hasActiveQuote: bool | None = None,
-        hasCurrentAssignment: bool | None = None,
-        reportedFrom: AwareDatetime | None = None,
-        reportedTo: AwareDatetime | None = None,
-        appointmentFrom: AwareDatetime | None = None,
-        appointmentTo: AwareDatetime | None = None,
-        hasEvidence: bool | None = None,
-        hasLinkedExpense: bool | None = None,
-        expenseId: UUID | None = None,
-        hasActiveTask: bool | None = None,
-        search: str | None = Query(None, max_length=200),
-        sortBy: Literal[
-            "priority", "reported_newest", "reported_oldest", "updated_newest"
-        ] = "priority",
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
+        primary=Depends(_issue_primary_filters),
+        secondary=Depends(_issue_secondary_filters),
     ):
         ready()
-        parsed = None
-        if cursor:
-            try:
-                head, mid, item_id = cursor.split("|", 2)
-                if sortBy == "priority":
-                    if head not in {"urgent", "high", "normal", "low"}:
-                        raise ValueError
-                    if datetime.fromisoformat(mid).tzinfo is None:
-                        raise ValueError
-                    parsed = (head, mid, str(UUID(item_id)))
-                else:
-                    if head != sortBy:
-                        raise ValueError
-                    if datetime.fromisoformat(mid).tzinfo is None:
-                        raise ValueError
-                    parsed = (mid, str(UUID(item_id)))
-            except (ValueError, AttributeError) as error:
-                raise api_problem(422, "maintenance_validation", "cursor is invalid.") from error
-        return invoke(
-            lambda: service.list_issues(
-                property_id=str(propertyId) if propertyId else None,
-                space_id=str(spaceId) if spaceId else None,
-                category=category,
-                priority=priority,
-                status=status,
-                statuses=statuses,
-                reporter_role=reporterRole,
-                reporter_party_id=str(reporterPartyId) if reporterPartyId else None,
-                reporter_subject_kind=reporterSubjectKind,
-                provider_party_id=str(providerPartyId) if providerPartyId else None,
-                has_active_quote=hasActiveQuote,
-                has_current_assignment=hasCurrentAssignment,
-                reported_from=reportedFrom.astimezone(UTC).isoformat() if reportedFrom else None,
-                reported_to=reportedTo.astimezone(UTC).isoformat() if reportedTo else None,
-                appointment_from=(
-                    appointmentFrom.astimezone(UTC).isoformat() if appointmentFrom else None
-                ),
-                appointment_to=appointmentTo.astimezone(UTC).isoformat() if appointmentTo else None,
-                has_evidence=hasEvidence,
-                has_linked_expense=hasLinkedExpense,
-                expense_id=str(expenseId) if expenseId else None,
-                has_active_task=hasActiveTask,
-                search=search,
-                sort_by=sortBy,
-                cursor=parsed,
-                page_size=pageSize,
-            )
-        )
+        filters = {**primary, **secondary}
+        filters["cursor"] = _parse_issue_cursor(filters["cursor"], filters["sort_by"])
+        return invoke(lambda: service.list_issues(**filters))
 
 
 def _register_journal(journal, router, ready, invoke) -> None:

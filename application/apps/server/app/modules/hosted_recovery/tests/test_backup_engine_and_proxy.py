@@ -612,3 +612,38 @@ def test_r2_object_store_and_cloud_kms_validation_and_protocol():
         CloudKmsEnvelopeProvider(token_supplier=lambda: "tok", opener=_offline_opener).wrap_dek(
             KEY_OP_V1, dek, aad=b"aad"
         )
+
+
+def test_empty_retained_file_round_trip(tmp_path: Path):
+    _, _, _, handler = _make_proxy_stack(tmp_path)
+    engine = ChunkedAeadBackupEngine(
+        _DirectProxyTransport(handler, caller_uid=20001), chunk_size=4096
+    )
+    db = tmp_path / "property-management.sqlite"
+    db.write_bytes(b"database")
+    empty = tmp_path / "empty.txt"
+    empty.touch()
+    point = engine.create_point(
+        context=_context(point_id="pt_empty"),
+        captured_at=1700000010000,
+        business_revision="rev-1",
+        files_generation="fg-1",
+        source_generation=1,
+        release_ref="rel-1",
+        databases=[DatabaseInput(db.name, db)],
+        files=[RetainedFileInput(empty.name, empty)],
+        full_readback=True,
+    )
+    assert point.verified_chunks == 2
+    destination = tmp_path / "restored"
+    destination.mkdir(mode=0o700)
+    engine.restore_point(
+        manifest_ref=point.manifest_ref,
+        expected_deployment_id=DEPLOYMENT_ID,
+        expected_scope_kind="operator",
+        expected_operator_id=OP_A,
+        expected_workspace_id=WS_A,
+        expected_manifest_sha256=point.manifest_sha256,
+        destination_dir=destination,
+    )
+    assert (destination / "files" / empty.name).read_bytes() == b""

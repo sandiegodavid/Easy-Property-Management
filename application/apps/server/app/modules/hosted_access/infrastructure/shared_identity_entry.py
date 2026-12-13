@@ -1,29 +1,34 @@
 """Protected, installed Admin and central login composition on one TLS listener."""
 
 import argparse
-import logging
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from ipaddress import IPv4Address, ip_address, ip_network
+import logging
 import os
-from pathlib import Path
 import socket
 import stat
+from collections.abc import Callable
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from dataclasses import dataclass
+from ipaddress import IPv4Address, ip_address, ip_network
+from pathlib import Path
 from time import time_ns
 from typing import Annotated, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi import FastAPI
 from pydantic import Field, model_validator
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from starlette.responses import Response
 
 from app.hosted_candidates.runtime import inspect
 from app.modules.hosted_access.api.central_identity import build_central_identity_app
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
+from app.modules.hosted_access.application.identity_setup import IdentitySetup
 from app.modules.hosted_access.application.managed_provider import ProviderDenied
 from app.modules.hosted_access.infrastructure.admin_bootstrap import private_file
 from app.modules.hosted_access.infrastructure.admin_entry import (
+    AdminDeployment,
+    AdminRuntimeBundle,
     build_admin_runtime,
     load_deployment,
 )
@@ -35,7 +40,7 @@ from app.modules.hosted_access.infrastructure.central_pairing import CentralPair
 from app.modules.hosted_access.infrastructure.central_session_authority import (
     CentralSessionAuthority,
 )
-from app.modules.hosted_access.infrastructure.firebase_helpers import FirebaseHelpers, HELPER_PATHS
+from app.modules.hosted_access.infrastructure.firebase_helpers import HELPER_PATHS, FirebaseHelpers
 from app.modules.hosted_access.infrastructure.firebase_rest import connect_proxy
 from app.modules.hosted_access.infrastructure.handoff_channel import (
     CentralHandoffDispatch,
@@ -50,14 +55,36 @@ from app.modules.hosted_admin.infrastructure.recovery_status_ingest import (
     RecoveryStatusRelayServer,
 )
 from app.modules.hosted_recovery.infrastructure.scheduler import AdminControlBackupScheduler
-from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
-from app.platform.hosted_contracts.values import Contract, Reference
 from app.platform.config import application_root
 from app.platform.hosted_artifacts import load_manifest
+from app.platform.hosted_contracts.values import Contract, Reference
+from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
 from app.platform.hosted_writer_lock import HostedWriterLock
 
 MAX_PRIVATE_INPUT = 256 * 1024
 Uid = Annotated[int, Field(strict=True, ge=0)]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _CentralRuntime:
+    bundle: AdminRuntimeBundle
+    clock: Callable[[], int]
+    configuration: "SharedDeployment"
+    deployment: AdminDeployment
+    engine: Engine
+    registry: "SourceRegistry"
+    setup: IdentitySetup
+    signer: IdentitySigner
+    source: SourceBrowserDirectory
+    ui: dict[str, Path]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _BackgroundServices:
+    admin_scheduler: AdminControlBackupScheduler | None
+    configuration: "SharedDeployment"
+    recovery_ingest: RecoveryStatusIngestService
+    registry: "SourceRegistry"
 
 
 class SourcePeer(Contract):
@@ -286,21 +313,7 @@ class SharedIdentityHTTP:
 def create_app(config_path):
     configuration = SharedDeployment.model_validate_json(read_private(config_path))
     deployment, setup = load_deployment(configuration.admin_configuration)
-    if configuration.signing_key_id != setup.central_signing_key_ref:
-        raise ValueError("Central signing identity differs from the protected setup.")
-    registry = SourceRegistry.model_validate_json(read_private(configuration.source_registry))
-    if any(
-        source.binding.deployment_id != deployment.deployment_id
-        or source.binding.issuer != setup.realm.alias
-        for source in registry.sources
-    ):
-        raise ValueError("Sources must belong to the registered deployment and realm.")
-    key = Ed25519PrivateKey.from_private_bytes(read_private(configuration.signing_key, 32))
-    signer = IdentitySigner(configuration.signing_key_id, key)
-    root = Path(__file__).resolve().parents[3]
-    ui = {component: root / f"{component}_build/dist" for component in ("admin", "central")}
-    if not all((directory / "index.html").is_file() for directory in ui.values()):
-        raise ValueError("Both identity builds are required.")
+    registry, signer, ui = _deployment_resources(configuration, deployment, setup)
 
     def clock():
         return time_ns() // 1_000_000
@@ -320,30 +333,7 @@ def create_app(config_path):
     engine = bundle.engine
     try:
         if bundle.recovery_mode:
-
-            @asynccontextmanager
-            async def recovery_lifespan(_app):
-                try:
-                    with HostedWriterLock(deployment.writer_lock):
-                        yield
-                finally:
-                    if bundle.admin_recovery_engine is not None:
-                        bundle.admin_recovery_engine.dispose()
-
-            app = FastAPI(
-                openapi_url=None, docs_url=None, redoc_url=None, lifespan=recovery_lifespan
-            )
-            app.mount(
-                "/",
-                SharedIdentityHTTP(
-                    bundle.app,
-                    _recovery_mode_central_unavailable,
-                    _recovery_mode_central_unavailable,
-                    configuration=configuration,
-                    setup=setup,
-                ),
-            )
-            return app, configuration
+            return _recovery_application(bundle, configuration, deployment, setup)
 
         assert engine is not None
         with engine.connect() as connection:
@@ -352,69 +342,23 @@ def create_app(config_path):
             ).all() != [(deployment.deployment_id, setup.origins.central)]:
                 raise ValueError("Current Admin registration differs from the deployed origin.")
 
-        attempts = CentralAttempts(engine, setup, source, clock=clock)
-        readiness = AdminWorkspaceReadiness(engine)
-        invitations = CentralInvitations(engine, None, clock=clock, readiness=readiness)
-        login = CentralLogin(
-            attempts,
-            bundle.provider,
-            deployment_id=deployment.deployment_id,
-            readiness=readiness,
-            invitations=invitations,
-        )
-        handoffs = CentralHandoffs(
-            attempts,
-            signer,
-            source,
-            readiness,
-            deployment_id=deployment.deployment_id,
-        )
-        authority = CentralSessionAuthority(handoffs, bundle.provider)
-        pairing = CentralPairing(
-            attempts,
-            PairingSource(registry.resolve_key, source.observe_pairing, clock=clock),
-            deployment_id=deployment.deployment_id,
-        )
-        central = build_central_identity_app(
-            login,
-            web_config=bundle.web_config,
-            ui_directory=ui["central"],
-            network_source=network_source,
-            pairing=pairing,
-            handoffs=handoffs,
-            session_authority=authority,
-            resolve_origin=registry.by_origin,
-            email_link_enabled=configuration.operator_email_link_enabled,
-        )
-        helper = FirebaseHelpers(
-            setup, configuration.provider_proxy, public_config=bundle.web_config["firebase"]
-        )
-
-        def _resolve_summary_key(
-            operator_id: str, workspace_id: str, key_id: str
-        ) -> Ed25519PublicKey | None:
-            for peer in registry.sources:
-                if (
-                    peer.binding.scope.operator_id == operator_id
-                    and peer.binding.scope.workspace_id == workspace_id
-                    and peer.key_id == key_id
-                ):
-                    return Ed25519PublicKey.from_public_bytes(bytes.fromhex(peer.public_key))
-            return None
-
-        recovery_ingest = RecoveryStatusIngestService(
-            engine,
-            resolve_public_key=_resolve_summary_key,
-            clock=clock,
-        )
-        admin_scheduler = (
-            AdminControlBackupScheduler(
-                bundle.admin_recovery,
-                deployment_id=deployment.deployment_id,
+        central, helper, handoffs, authority = _central_services(
+            _CentralRuntime(
+                bundle=bundle,
                 clock=clock,
+                configuration=configuration,
+                deployment=deployment,
+                engine=engine,
+                registry=registry,
+                setup=setup,
+                signer=signer,
+                source=source,
+                ui=ui,
             )
-            if bundle.admin_recovery is not None
-            else None
+        )
+
+        recovery_ingest, admin_scheduler = _recovery_services(
+            bundle, clock, deployment, engine, registry
         )
 
         @asynccontextmanager
@@ -426,52 +370,25 @@ def create_app(config_path):
             try:
                 with HostedWriterLock(deployment.writer_lock):
                     async with AsyncExitStack() as stack:
-                        for peer in registry.sources:
-                            binding = peer.binding
-                            listener = stack.enter_context(
-                                owned_identity_socket(
-                                    configuration.socket_directory, binding.scope.operator_id
-                                )
-                            )
-                            await stack.enter_async_context(
-                                own_identity_listener(
-                                    listener,
-                                    CentralHandoffDispatch(
-                                        handoffs,
-                                        lambda bound=binding: bound,
-                                        session_authority=authority,
-                                    ),
-                                    peer_uid=configuration.host_relay_uid,
-                                )
-                            )
-                        if registry.sources:
-                            summary_listener = stack.enter_context(
-                                owned_relay_status_socket(configuration.socket_directory)
-                            )
-                            relay_server = RecoveryStatusRelayServer(
-                                summary_listener,
-                                recovery_ingest,
-                                allowed_uid=configuration.host_relay_uid,
-                            )
-                            relay_server.start()
-                        if admin_scheduler is not None:
-                            scheduler_task = asyncio.create_task(
-                                admin_scheduler.run_forever(stop_scheduler)
-                            )
+                        await _register_listeners(
+                            authority, configuration, handoffs, registry, stack
+                        )
+                        relay_server, scheduler_task = _start_background(
+                            stack,
+                            stop_scheduler,
+                            _BackgroundServices(
+                                admin_scheduler=admin_scheduler,
+                                configuration=configuration,
+                                recovery_ingest=recovery_ingest,
+                                registry=registry,
+                            ),
+                        )
                         lifespan_app.state.epm_ready = not bundle.recovery_mode
                         try:
                             yield
                         finally:
                             lifespan_app.state.epm_ready = False
-                            stop_scheduler.set()
-                            if scheduler_task is not None:
-                                scheduler_task.cancel()
-                                try:
-                                    await scheduler_task
-                                except asyncio.CancelledError:
-                                    pass
-                            if relay_server is not None:
-                                await asyncio.to_thread(relay_server.stop)
+                            await _shutdown_services(relay_server, scheduler_task, stop_scheduler)
             finally:
                 if bundle.admin_recovery_engine is not None:
                     bundle.admin_recovery_engine.dispose()
@@ -521,6 +438,174 @@ def main():
             error_type=type(error).__name__,
         )
         parser.exit(3, "The protected shared identity candidate is unavailable.\n")
+
+
+def _deployment_resources(configuration, deployment, setup):
+    if configuration.signing_key_id != setup.central_signing_key_ref:
+        raise ValueError("Central signing identity differs from the protected setup.")
+    registry = SourceRegistry.model_validate_json(read_private(configuration.source_registry))
+    if any(
+        source.binding.deployment_id != deployment.deployment_id
+        or source.binding.issuer != setup.realm.alias
+        for source in registry.sources
+    ):
+        raise ValueError("Sources must belong to the registered deployment and realm.")
+    key = Ed25519PrivateKey.from_private_bytes(read_private(configuration.signing_key, 32))
+    signer = IdentitySigner(configuration.signing_key_id, key)
+    root = Path(__file__).resolve().parents[3]
+    ui = {component: root / f"{component}_build/dist" for component in ("admin", "central")}
+    if not all((directory / "index.html").is_file() for directory in ui.values()):
+        raise ValueError("Both identity builds are required.")
+    return registry, signer, ui
+
+
+def _recovery_application(bundle, configuration, deployment, setup):
+    @asynccontextmanager
+    async def recovery_lifespan(_app):
+        try:
+            with HostedWriterLock(deployment.writer_lock):
+                yield
+        finally:
+            if bundle.admin_recovery_engine is not None:
+                bundle.admin_recovery_engine.dispose()
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=recovery_lifespan)
+    app.mount(
+        "/",
+        SharedIdentityHTTP(
+            bundle.app,
+            _recovery_mode_central_unavailable,
+            _recovery_mode_central_unavailable,
+            configuration=configuration,
+            setup=setup,
+        ),
+    )
+    return app, configuration
+
+
+def _central_services(context: _CentralRuntime):
+
+    attempts = CentralAttempts(context.engine, context.setup, context.source, clock=context.clock)
+    readiness = AdminWorkspaceReadiness(context.engine)
+    invitations = CentralInvitations(context.engine, None, clock=context.clock, readiness=readiness)
+    login = CentralLogin(
+        attempts,
+        context.bundle.provider,
+        deployment_id=context.deployment.deployment_id,
+        readiness=readiness,
+        invitations=invitations,
+    )
+    handoffs = CentralHandoffs(
+        attempts,
+        context.signer,
+        context.source,
+        readiness,
+        deployment_id=context.deployment.deployment_id,
+    )
+    authority = CentralSessionAuthority(handoffs, context.bundle.provider)
+    pairing = CentralPairing(
+        attempts,
+        PairingSource(
+            context.registry.resolve_key, context.source.observe_pairing, clock=context.clock
+        ),
+        deployment_id=context.deployment.deployment_id,
+    )
+    central = build_central_identity_app(
+        login,
+        web_config=context.bundle.web_config,
+        ui_directory=context.ui["central"],
+        network_source=network_source,
+        pairing=pairing,
+        handoffs=handoffs,
+        session_authority=authority,
+        resolve_origin=context.registry.by_origin,
+        email_link_enabled=context.configuration.operator_email_link_enabled,
+    )
+    helper = FirebaseHelpers(
+        context.setup,
+        context.configuration.provider_proxy,
+        public_config=context.bundle.web_config["firebase"],
+    )
+    return central, helper, handoffs, authority
+
+
+def _recovery_services(bundle, clock, deployment, engine, registry):
+    def _resolve_summary_key(
+        operator_id: str, workspace_id: str, key_id: str
+    ) -> Ed25519PublicKey | None:
+        for peer in registry.sources:
+            if (
+                peer.binding.scope.operator_id == operator_id
+                and peer.binding.scope.workspace_id == workspace_id
+                and peer.key_id == key_id
+            ):
+                return Ed25519PublicKey.from_public_bytes(bytes.fromhex(peer.public_key))
+        return None
+
+    recovery_ingest = RecoveryStatusIngestService(
+        engine,
+        resolve_public_key=_resolve_summary_key,
+        clock=clock,
+    )
+    admin_scheduler = (
+        AdminControlBackupScheduler(
+            bundle.admin_recovery,
+            deployment_id=deployment.deployment_id,
+            clock=clock,
+        )
+        if bundle.admin_recovery is not None
+        else None
+    )
+    return recovery_ingest, admin_scheduler
+
+
+async def _register_listeners(authority, configuration, handoffs, registry, stack):
+    for peer in registry.sources:
+        binding = peer.binding
+        listener = stack.enter_context(
+            owned_identity_socket(configuration.socket_directory, binding.scope.operator_id)
+        )
+        await stack.enter_async_context(
+            own_identity_listener(
+                listener,
+                CentralHandoffDispatch(
+                    handoffs,
+                    lambda bound=binding: bound,
+                    session_authority=authority,
+                ),
+                peer_uid=configuration.host_relay_uid,
+            )
+        )
+
+
+def _start_background(stack, stop_scheduler, context: _BackgroundServices):
+
+    relay_server = scheduler_task = None
+    if context.registry.sources:
+        summary_listener = stack.enter_context(
+            owned_relay_status_socket(context.configuration.socket_directory)
+        )
+        relay_server = RecoveryStatusRelayServer(
+            summary_listener,
+            context.recovery_ingest,
+            allowed_uid=context.configuration.host_relay_uid,
+        )
+        relay_server.start()
+    if context.admin_scheduler is not None:
+        scheduler_task = asyncio.create_task(context.admin_scheduler.run_forever(stop_scheduler))
+    return relay_server, scheduler_task
+
+
+async def _shutdown_services(relay_server, scheduler_task, stop_scheduler):
+    stop_scheduler.set()
+    if scheduler_task is not None:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+    if relay_server is not None:
+        await asyncio.to_thread(relay_server.stop)
 
 
 if __name__ == "__main__":

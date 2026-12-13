@@ -200,78 +200,16 @@ class _Transaction:
             item["participants"] = participants[item["id"]]
             item["followUpCount"] = counts.get(item["id"], 0)
 
-    def list_views(
-        self,
-        status,
-        direction=None,
-        channel=None,
-        party_id=None,
-        entity_type=None,
-        entity_id=None,
-        limit=100,
-        cursor=None,
-        occurred_on_or_after=None,
-        occurred_on_or_before=None,
-        task_status=None,
-    ):
-        query = select(
-            CommunicationModel.id,
-            CommunicationModel.subject,
-            CommunicationModel.direction,
-            CommunicationModel.channel,
-            CommunicationModel.status,
-            CommunicationModel.occurred_at_utc,
-            CommunicationModel.occurred_timezone,
-        ).order_by(CommunicationModel.occurred_at_utc.desc(), CommunicationModel.id.desc())
-        if status:
-            query = query.where(CommunicationModel.status == status)
-        if direction:
-            query = query.where(CommunicationModel.direction == direction)
-        if channel:
-            query = query.where(CommunicationModel.channel == channel)
-        if party_id:
-            query = query.where(
-                CommunicationModel.id.in_(
-                    select(CommunicationParticipantModel.communication_id).where(
-                        CommunicationParticipantModel.party_id == party_id
-                    )
-                )
-            )
-        if entity_type and entity_id:
-            query = query.where(
-                CommunicationModel.id.in_(
-                    select(CommunicationLinkModel.communication_id).where(
-                        CommunicationLinkModel.entity_type == entity_type,
-                        CommunicationLinkModel.entity_id == entity_id,
-                    )
-                )
-            )
-        if cursor:
-            occurred, item_id = cursor
-            query = query.where(
-                (CommunicationModel.occurred_at_utc < occurred)
-                | (
-                    (CommunicationModel.occurred_at_utc == occurred)
-                    & (CommunicationModel.id < item_id)
-                )
-            )
+    def list_views(self, query):
+        base_query = _communication_list_base_query(query)
         # Local-date conversion needs IANA-zone rules that SQLite does not provide.
         # Scan ordered database chunks and return a cursor for the last scanned
         # record whenever a selective filter has not yet filled the page.
         output: list[dict[str, object]] = []
-        scan_cursor = cursor
+        scan_cursor = query.cursor
         scanned = 0
         while True:
-            chunk_query = query
-            if scan_cursor:
-                occurred, item_id = scan_cursor
-                chunk_query = chunk_query.where(
-                    (CommunicationModel.occurred_at_utc < occurred)
-                    | (
-                        (CommunicationModel.occurred_at_utc == occurred)
-                        & (CommunicationModel.id < item_id)
-                    )
-                )
+            chunk_query = _apply_communication_cursor(base_query, scan_cursor)
             rows = list(self.connection.execute(chunk_query.limit(LIST_SCAN_CHUNK)).mappings())
             if not rows:
                 return output, None
@@ -280,38 +218,16 @@ class _Transaction:
                 self.context.matching_communication_ids_for_task_status(
                     self.connection,
                     {row["id"] for row in rows},
-                    task_status,
+                    query.task_status,
                 )
-                if task_status
+                if query.task_status
                 else None
             )
-            for row in rows:
-                scan_cursor = (row["occurred_at_utc"], row["id"])
-                if matching_ids is not None and row["id"] not in matching_ids:
-                    continue
-                local_date = (
-                    datetime.fromisoformat(row["occurred_at_utc"].replace("Z", "+00:00"))
-                    .astimezone(ZoneInfo(row["occurred_timezone"]))
-                    .date()
-                    .isoformat()
-                )
-                if occurred_on_or_after and local_date < occurred_on_or_after:
-                    continue
-                if occurred_on_or_before and local_date > occurred_on_or_before:
-                    continue
-                output.append(
-                    {
-                        "id": row["id"],
-                        "subject": row["subject"],
-                        "direction": row["direction"],
-                        "channel": row["channel"],
-                        "status": row["status"],
-                        "occurredAtUtc": row["occurred_at_utc"],
-                        "occurredTimezone": row["occurred_timezone"],
-                    }
-                )
-                if len(output) >= limit:
-                    return output, scan_cursor
+            scan_cursor, filled = _collect_matching_communications(
+                rows, output, query, matching_ids
+            )
+            if filled:
+                return output, scan_cursor
             if scanned >= MAX_LIST_CANDIDATES:
                 return output, scan_cursor
             if len(rows) < LIST_SCAN_CHUNK:
@@ -319,3 +235,81 @@ class _Transaction:
 
     def record_change(self, **kwargs):
         self.recorder.record_change(self.connection.connection.driver_connection, **kwargs)
+
+
+def _communication_list_base_query(filters):
+    query = select(
+        CommunicationModel.id,
+        CommunicationModel.subject,
+        CommunicationModel.direction,
+        CommunicationModel.channel,
+        CommunicationModel.status,
+        CommunicationModel.occurred_at_utc,
+        CommunicationModel.occurred_timezone,
+    ).order_by(CommunicationModel.occurred_at_utc.desc(), CommunicationModel.id.desc())
+    if filters.status:
+        query = query.where(CommunicationModel.status == filters.status)
+    if filters.direction:
+        query = query.where(CommunicationModel.direction == filters.direction)
+    if filters.channel:
+        query = query.where(CommunicationModel.channel == filters.channel)
+    if filters.party_id:
+        query = query.where(
+            CommunicationModel.id.in_(
+                select(CommunicationParticipantModel.communication_id).where(
+                    CommunicationParticipantModel.party_id == filters.party_id
+                )
+            )
+        )
+    if filters.entity_type and filters.entity_id:
+        query = query.where(
+            CommunicationModel.id.in_(
+                select(CommunicationLinkModel.communication_id).where(
+                    CommunicationLinkModel.entity_type == filters.entity_type,
+                    CommunicationLinkModel.entity_id == filters.entity_id,
+                )
+            )
+        )
+    return _apply_communication_cursor(query, filters.cursor)
+
+
+def _apply_communication_cursor(query, cursor):
+    if not cursor:
+        return query
+    occurred, item_id = cursor
+    return query.where(
+        (CommunicationModel.occurred_at_utc < occurred)
+        | ((CommunicationModel.occurred_at_utc == occurred) & (CommunicationModel.id < item_id))
+    )
+
+
+def _collect_matching_communications(rows, output, filters, matching_ids):
+    scan_cursor = None
+    for row in rows:
+        scan_cursor = (row["occurred_at_utc"], row["id"])
+        if matching_ids is not None and row["id"] not in matching_ids:
+            continue
+        local_date = (
+            datetime.fromisoformat(row["occurred_at_utc"].replace("Z", "+00:00"))
+            .astimezone(ZoneInfo(row["occurred_timezone"]))
+            .date()
+            .isoformat()
+        )
+        if filters.occurred_on_or_after and local_date < filters.occurred_on_or_after:
+            continue
+        if filters.occurred_on_or_before and local_date > filters.occurred_on_or_before:
+            continue
+        output.append(
+            {
+                "id": row["id"],
+                "subject": row["subject"],
+                "direction": row["direction"],
+                "channel": row["channel"],
+                "status": row["status"],
+                "occurredAtUtc": row["occurred_at_utc"],
+                "occurredTimezone": row["occurred_timezone"],
+            }
+        )
+        if len(output) >= filters.limit:
+            return scan_cursor, True
+    return scan_cursor, False

@@ -12,8 +12,8 @@ from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
-from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 from app.modules.finance.domain.models import FinanceError
+from app.platform.date_page_cursor import decode_date_cursor, encode_date_cursor
 
 _AMOUNT = re.compile(r"(?:0|[1-9][0-9]{0,7})\.[0-9]{2}")
 
@@ -377,27 +377,7 @@ class ExpenseQueryCommand:
     exact_amount: str | None = None
 
     def __post_init__(self) -> None:
-        for field, label in (
-            ("property_id", "Property ID"),
-            ("space_id", "Space ID"),
-            ("category_id", "Category ID"),
-            ("provider_party_id", "Provider party ID"),
-            ("paid_by_party_id", "Payer party ID"),
-        ):
-            value = getattr(self, field)
-            if value is not None:
-                object.__setattr__(self, field, identifier(value, label))
-        if self.paid_by_kind not in {None, "local_operator", "party"}:
-            raise FinanceError("Paid-by kind filter must be local_operator or party.")
-        if self.paid_by_kind == "local_operator" and self.paid_by_party_id is not None:
-            raise FinanceError("A local-operator payer filter cannot include a party ID.")
-        for field, label in (("paid_from", "Paid-from date"), ("paid_to", "Paid-to date")):
-            value = getattr(self, field)
-            if value is not None:
-                object.__setattr__(self, field, local_date(value, label))
-        if self.paid_from is not None and self.paid_to is not None:
-            if self.paid_from > self.paid_to:
-                raise FinanceError("Paid-from date cannot follow paid-to date.")
+        _validate_expense_scope(self)
         if self.has_evidence is not None and type(self.has_evidence) is not bool:
             raise FinanceError("Evidence filter must be boolean.")
         if type(self.include_voided) is not bool:
@@ -502,3 +482,27 @@ def _camel(values: dict[str, object]) -> dict[str, object]:
         key.split("_")[0] + "".join(word.title() for word in key.split("_")[1:]): value
         for key, value in values.items()
     }
+
+
+def _validate_expense_scope(self):
+    for field, label in (
+        ("property_id", "Property ID"),
+        ("space_id", "Space ID"),
+        ("category_id", "Category ID"),
+        ("provider_party_id", "Provider party ID"),
+        ("paid_by_party_id", "Payer party ID"),
+    ):
+        value = getattr(self, field)
+        if value is not None:
+            object.__setattr__(self, field, identifier(value, label))
+    if self.paid_by_kind not in {None, "local_operator", "party"}:
+        raise FinanceError("Paid-by kind filter must be local_operator or party.")
+    if self.paid_by_kind == "local_operator" and self.paid_by_party_id is not None:
+        raise FinanceError("A local-operator payer filter cannot include a party ID.")
+    for field, label in (("paid_from", "Paid-from date"), ("paid_to", "Paid-to date")):
+        value = getattr(self, field)
+        if value is not None:
+            object.__setattr__(self, field, local_date(value, label))
+    if self.paid_from is not None and self.paid_to is not None:
+        if self.paid_from > self.paid_to:
+            raise FinanceError("Paid-from date cannot follow paid-to date.")

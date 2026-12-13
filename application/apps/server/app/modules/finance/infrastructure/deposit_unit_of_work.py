@@ -1,27 +1,24 @@
 """SQLite FIN-008 transaction adapter."""
 
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import InitVar, asdict, dataclass
+from datetime import datetime
 from functools import cache
 from json import dumps
-from zoneinfo import ZoneInfo
+from typing import TypedDict, Unpack
 from uuid import uuid4
-
-from sqlalchemy import and_, case, func, select, text, tuple_, literal
-from sqlalchemy.exc import IntegrityError, OperationalError
+from zoneinfo import ZoneInfo
 
 from app.modules.audit.infrastructure.read_marker import SQLiteAuditReadMarker
-from app.modules.finance.application.deposit_service import deposit_queue_step
-from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
-from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.files.application.errors import FileError
 from app.modules.files.application.ports import FileLink
 from app.modules.files.infrastructure.sqlite_repository import insert_available_file_link
 from app.modules.finance.application.deposit_file_links import DepositFileLinkValidator
+from app.modules.finance.application.deposit_service import DepositBalances, deposit_queue_step
 from app.modules.finance.domain.models import FinanceConflictError
+from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.file_link_facts import SQLiteDepositFileLinkFacts
-from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     ExpenseModel,
     ExpenseRefundModel,
@@ -43,7 +40,12 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositSettlementReceiptModel,
     SecurityDepositTransferModel,
 )
+from app.modules.leases.infrastructure.location_relation import SQLiteLeaseLocationRelation
+from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+from sqlalchemy import and_, case, func, literal, select, text, tuple_
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 _MODELS = {
     "account": SecurityDepositAccountModel,
@@ -56,15 +58,51 @@ _MODELS = {
 }
 
 
+class QueuePage(TypedDict):
+    filters: object
+    instant: datetime
+    draft_flags: object
+    ranks: object
+    after: object
+    limit: int
+    queue_stage: str
+    settlement_state: str
+    deadline_state: str
+    unresolved_balance: bool
+    due_within_days: int
+    attention_horizon_days: int
+
+
+class RentCredit(TypedDict):
+    lease_id: str
+    expectation_id: str
+    amount_minor: int
+    effective_on: str
+    reason: str
+    stamp: str
+
+
+class FeeCredit(TypedDict):
+    lease_id: str
+    assessment_id: str
+    amount_minor: int
+    received_on: str
+    idempotency_key: str
+    stamp: str
+
+
+@dataclass(eq=False, repr=False)
 class SQLiteDepositUnitOfWork:
-    def __init__(self, database, recorder, leases, portfolio, parties, inspections, files):
+    database: InitVar[object]
+    recorder: object
+    leases: object
+    portfolio: object
+    parties: object
+    inspections: object
+    files: object
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.leases = leases
-        self.portfolio = portfolio
-        self.parties = parties
-        self.inspections = inspections
-        self.files = files
 
     def write(self, operation):
         try:
@@ -100,16 +138,18 @@ class SQLiteDepositUnitOfWork:
             )
 
 
+@dataclass(eq=False, repr=False)
 class _Transaction:
-    def __init__(self, connection, recorder, leases, portfolio, parties, inspections, files):
-        self.connection = connection
-        self.commands = SQLiteFinanceCommandTransaction(connection, recorder)
-        self.recorder = recorder
-        self.leases = leases
-        self.portfolio = portfolio
-        self.parties = parties
-        self.inspections = inspections
-        self.files = files
+    connection: object
+    recorder: object
+    leases: object
+    portfolio: object
+    parties: object
+    inspections: object
+    files: object
+
+    def __post_init__(self):
+        self.commands = SQLiteFinanceCommandTransaction(self.connection, self.recorder)
 
     def allows_deposit_carryover(self, prior_id, successor_id):
         return self.leases.allows_deposit_carryover(self.connection, prior_id, successor_id)
@@ -317,22 +357,20 @@ class _Transaction:
         )
         return SQLiteAuditReadMarker().marker(self.connection), local_days
 
-    def queue_page_ids(
-        self,
-        *,
-        filters,
-        instant,
-        draft_flags,
-        ranks,
-        after,
-        limit,
-        queue_stage,
-        settlement_state,
-        deadline_state,
-        unresolved_balance,
-        due_within_days,
-        attention_horizon_days,
-    ):
+    def queue_page_ids(self, **options: Unpack[QueuePage]):
+        validate_keywords(QueuePage, options)
+        filters = options["filters"]
+        instant = options["instant"]
+        draft_flags = options["draft_flags"]
+        ranks = options["ranks"]
+        after = options["after"]
+        limit = options["limit"]
+        queue_stage = options["queue_stage"]
+        settlement_state = options["settlement_state"]
+        deadline_state = options["deadline_state"]
+        unresolved_balance = options["unresolved_balance"]
+        due_within_days = options["due_within_days"]
+        attention_horizon_days = options["attention_horizon_days"]
         query, _ = self._queue_facts(**filters)
         facts = query.cte("deposit_queue_facts")
         locations = SQLiteLeaseLocationRelation(SQLitePortfolioLocationRelations()).locations()
@@ -346,27 +384,44 @@ class _Transaction:
             return instant.astimezone(ZoneInfo(zone)).date().isoformat()
 
         def classify(
-            account,
-            status,
-            move_out,
-            settlement,
-            replacement,
-            dispute,
-            variance,
-            held_amount,
-            refunded,
-            unsettled,
-            refund_remaining,
+            *columns: *tuple[
+                str,
+                str,
+                str | None,
+                str | None,
+                str | None,
+                str | None,
+                int,
+                int,
+                int,
+                int,
+                int | None,
+            ],
         ):
-            stage, reason, _ = deposit_queue_step(
-                {"status": status, "actualMoveOutOn": move_out},
-                {"status": settlement, "dispute_status": dispute} if settlement else None,
-                bool(replacement),
+            (
+                account,
+                status,
+                move_out,
+                settlement,
+                replacement,
+                dispute,
                 variance,
                 held_amount,
                 refunded,
                 unsettled,
                 refund_remaining,
+            ) = columns
+            stage, reason, _ = deposit_queue_step(
+                {"status": status, "actualMoveOutOn": move_out},
+                {"status": settlement, "dispute_status": dispute} if settlement else None,
+                bool(replacement),
+                DepositBalances(
+                    variance=variance,
+                    received=held_amount,
+                    refunded=refunded,
+                    unsettled=unsettled,
+                    remaining=refund_remaining,
+                ),
                 draft_flags.get(account),
             )
             return dumps([ranks[stage], stage, reason])
@@ -803,9 +858,14 @@ class _Transaction:
             }
         return {}
 
-    def apply_rent_deduction_credit(
-        self, *, lease_id, expectation_id, amount_minor, effective_on, reason, stamp
-    ):
+    def apply_rent_deduction_credit(self, **options: Unpack[RentCredit]):
+        validate_keywords(RentCredit, options)
+        lease_id = options["lease_id"]
+        expectation_id = options["expectation_id"]
+        amount_minor = options["amount_minor"]
+        effective_on = options["effective_on"]
+        reason = options["reason"]
+        stamp = options["stamp"]
         adjustment_id = str(uuid4())
         self.connection.execute(
             RentExpectationAdjustmentModel.__table__.insert().values(
@@ -835,9 +895,14 @@ class _Transaction:
             .values(voided_at=stamp, void_reason=reason)
         )
 
-    def apply_late_fee_deduction_receipt(
-        self, *, lease_id, assessment_id, amount_minor, received_on, idempotency_key, stamp
-    ):
+    def apply_late_fee_deduction_receipt(self, **options: Unpack[FeeCredit]):
+        validate_keywords(FeeCredit, options)
+        lease_id = options["lease_id"]
+        assessment_id = options["assessment_id"]
+        amount_minor = options["amount_minor"]
+        received_on = options["received_on"]
+        idempotency_key = options["idempotency_key"]
+        stamp = options["stamp"]
         receipt_id = str(uuid4())
         self.connection.execute(
             LateFeeReceiptModel.__table__.insert().values(

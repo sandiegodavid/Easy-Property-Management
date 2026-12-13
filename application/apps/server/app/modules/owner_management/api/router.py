@@ -281,70 +281,114 @@ class ConcernPage(Contract):
     nextCursor: str | None = None
 
 
-def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> APIRouter:
-    root = APIRouter()
-    router = APIRouter(
-        prefix="/api/owner-concerns",
-        tags=["owner concerns"],
-        responses={409: {"model": ConcernConflictResponse}},
+def _concern_invoke(operation):
+    try:
+        return operation()
+    except OwnerConcernNotFoundError as error:
+        raise domain_problem(error, status_code=404) from error
+    except OwnerConcernConflictError as error:
+        raise domain_problem(error, status_code=409, **error.details) from error
+    except OwnerConcernError as error:
+        raise domain_problem(error, status_code=400) from error
+
+
+def _concern_follow(value):
+    return (
+        None
+        if value is None
+        else FollowUpInput(
+            value.title,
+            value.notes,
+            value.priority,
+            value.dueAtUtc.isoformat() if value.dueAtUtc else None,
+            value.dueTimezone,
+        )
     )
 
-    def ready():
-        if not runtime.ready or runtime.error:
-            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
 
-    def writable():
-        ready()
-        if not runtime.can_write:
-            raise workspace_unavailable("Workspace writer lock is unavailable.")
+def _concern_command(data):
+    return ConcernCreateCommand(
+        str(data.ownerPartyId),
+        str(data.propertyId),
+        data.concernType,
+        data.summary,
+        data.description,
+        data.raisedAtUtc.isoformat() if data.raisedAtUtc else None,
+        str(data.idempotencyKey),
+        str(data.spaceId) if data.spaceId else None,
+        str(data.leaseId) if data.leaseId else None,
+        str(data.tenantPartyId) if data.tenantPartyId else None,
+        str(data.originatingCommunicationId) if data.originatingCommunicationId else None,
+        data.priority,
+        data.historicalSelectionConfirmed,
+        data.historicalSelectionReason,
+        data.duplicateConfirmed,
+        data.duplicateReason,
+        str(data.replacesConcernId) if data.replacesConcernId else None,
+        _concern_follow(data.followUp),
+        duplicate_review_token=data.duplicateReviewToken,
+        correction_reason=data.correctionReason,
+    )
 
-    def invoke(operation):
-        try:
-            return operation()
-        except OwnerConcernNotFoundError as error:
-            raise domain_problem(error, status_code=404) from error
-        except OwnerConcernConflictError as error:
-            raise domain_problem(error, status_code=409, **error.details) from error
-        except OwnerConcernError as error:
-            raise domain_problem(error, status_code=400) from error
 
-    def follow(value):
-        return (
-            None
-            if value is None
-            else FollowUpInput(
-                value.title,
-                value.notes,
-                value.priority,
-                value.dueAtUtc.isoformat() if value.dueAtUtc else None,
-                value.dueTimezone,
-            )
-        )
+def _concern_scope_filters(
+    ownerPartyId: UUID | None = None,
+    propertyId: UUID | None = None,
+    spaceId: UUID | None = None,
+    leaseId: UUID | None = None,
+    tenantPartyId: UUID | None = None,
+) -> dict[str, object]:
+    return {
+        "owner_party_id": str(ownerPartyId) if ownerPartyId else None,
+        "property_id": str(propertyId) if propertyId else None,
+        "space_id": str(spaceId) if spaceId else None,
+        "lease_id": str(leaseId) if leaseId else None,
+        "tenant_party_id": str(tenantPartyId) if tenantPartyId else None,
+    }
 
-    def command(data):
-        return ConcernCreateCommand(
-            str(data.ownerPartyId),
-            str(data.propertyId),
-            data.concernType,
-            data.summary,
-            data.description,
-            data.raisedAtUtc.isoformat() if data.raisedAtUtc else None,
-            str(data.idempotencyKey),
-            str(data.spaceId) if data.spaceId else None,
-            str(data.leaseId) if data.leaseId else None,
-            str(data.tenantPartyId) if data.tenantPartyId else None,
-            str(data.originatingCommunicationId) if data.originatingCommunicationId else None,
-            data.priority,
-            data.historicalSelectionConfirmed,
-            data.historicalSelectionReason,
-            data.duplicateConfirmed,
-            data.duplicateReason,
-            str(data.replacesConcernId) if data.replacesConcernId else None,
-            follow(data.followUp),
-            duplicate_review_token=data.duplicateReviewToken,
-            correction_reason=data.correctionReason,
-        )
 
+def _concern_attribute_filters(
+    concernType: Literal["general_rental", "lease", "tenant", "vacancy"] | None = None,
+    priority: Literal["low", "normal", "high", "urgent"] | None = None,
+    status: Literal["open", "in_progress", "resolved", "dismissed"] | None = None,
+    raisedLocalOnOrAfter: date | None = None,
+    raisedLocalOnOrBefore: date | None = None,
+) -> dict[str, object]:
+    return {
+        "concern_type": concernType,
+        "priority": priority,
+        "status": status,
+        "raised_local_on_or_after": raisedLocalOnOrAfter.isoformat()
+        if raisedLocalOnOrAfter
+        else None,
+        "raised_local_on_or_before": raisedLocalOnOrBefore.isoformat()
+        if raisedLocalOnOrBefore
+        else None,
+    }
+
+
+def _concern_flag_filters(
+    activeTask: bool | None = None,
+    linkedCommunication: bool | None = None,
+    q: str | None = Query(None, max_length=240),
+    queue: Literal["active", "closed", "needs_action", "waiting", "all"] | None = None,
+) -> dict[str, object]:
+    return {
+        "active_task": activeTask,
+        "linked_communication": linkedCommunication,
+        "q": q.strip() if q else None,
+        "queue": queue,
+    }
+
+
+def _concern_page_filters(
+    pageSize: int = Query(100, ge=1, le=500),
+    cursor: str | None = None,
+) -> dict[str, object]:
+    return {"page_size": pageSize, "cursor": cursor}
+
+
+def _register_collection_routes(router, service, ready, writable) -> None:
     @router.post(
         "",
         operation_id="create_owner_concern",
@@ -352,8 +396,8 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def create(data: ConcernCreateRequest):
-        return invoke(
-            lambda: service.create(command(data), expected_revision=data.expectedRevision)
+        return _concern_invoke(
+            lambda: service.create(_concern_command(data), expected_revision=data.expectedRevision)
         )
 
     @router.get(
@@ -363,46 +407,13 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def list_concerns(
-        ownerPartyId: UUID | None = None,
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        leaseId: UUID | None = None,
-        tenantPartyId: UUID | None = None,
-        concernType: Literal["general_rental", "lease", "tenant", "vacancy"] | None = None,
-        priority: Literal["low", "normal", "high", "urgent"] | None = None,
-        status: Literal["open", "in_progress", "resolved", "dismissed"] | None = None,
-        raisedLocalOnOrAfter: date | None = None,
-        raisedLocalOnOrBefore: date | None = None,
-        activeTask: bool | None = None,
-        linkedCommunication: bool | None = None,
-        q: str | None = Query(None, max_length=240),
-        queue: Literal["active", "closed", "needs_action", "waiting", "all"] | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-        cursor: str | None = None,
+        scope=Depends(_concern_scope_filters),
+        attributes=Depends(_concern_attribute_filters),
+        flags=Depends(_concern_flag_filters),
+        paging=Depends(_concern_page_filters),
     ):
-        items, next_cursor = invoke(
-            lambda: service.list(
-                owner_party_id=str(ownerPartyId) if ownerPartyId else None,
-                property_id=str(propertyId) if propertyId else None,
-                space_id=str(spaceId) if spaceId else None,
-                lease_id=str(leaseId) if leaseId else None,
-                tenant_party_id=str(tenantPartyId) if tenantPartyId else None,
-                concern_type=concernType,
-                priority=priority,
-                status=status,
-                raised_local_on_or_after=raisedLocalOnOrAfter.isoformat()
-                if raisedLocalOnOrAfter
-                else None,
-                raised_local_on_or_before=raisedLocalOnOrBefore.isoformat()
-                if raisedLocalOnOrBefore
-                else None,
-                q=q.strip() if q else None,
-                queue=queue,
-                active_task=activeTask,
-                linked_communication=linkedCommunication,
-                page_size=pageSize,
-                cursor=cursor,
-            )
+        items, next_cursor = _concern_invoke(
+            lambda: service.list(**scope, **attributes, **flags, **paging)
         )
         return {"items": items, "nextCursor": next_cursor}
 
@@ -413,7 +424,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def operation_by_key(key: UUID):
-        return invoke(lambda: service.command_operation_by_key(str(key)))
+        return _concern_invoke(lambda: service.command_operation_by_key(str(key)))
 
     @router.get(
         "/operations/{operation_id}",
@@ -422,7 +433,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def operation_by_id(operation_id: UUID):
-        return invoke(lambda: service.command_operation(str(operation_id)))
+        return _concern_invoke(lambda: service.command_operation(str(operation_id)))
 
     @router.get(
         "/conversation-origins/{communication_id}",
@@ -431,7 +442,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def conversation_origins(communication_id: UUID):
-        return invoke(lambda: service.conversation_origins(str(communication_id)))
+        return _concern_invoke(lambda: service.conversation_origins(str(communication_id)))
 
     @router.get(
         "/origin-conversation-choices",
@@ -446,11 +457,15 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         cursor: str | None = Query(None, max_length=4096),
         limit: int = Query(20, ge=1, le=50),
     ):
-        return invoke(
+        return _concern_invoke(
             lambda: service.conversation_choices(
                 q, cursor, limit, property_id=str(propertyId), owner_id=str(ownerId)
             )
         )
+
+
+def _register_conversation_and_file_routes(root, router, service, guards) -> None:
+    ready, writable = guards
 
     @router.get(
         "/{concern_id}",
@@ -459,7 +474,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def detail(concern_id: UUID):
-        return invoke(lambda: service.get(str(concern_id)))
+        return _concern_invoke(lambda: service.get(str(concern_id)))
 
     @root.get(
         "/api/files/owner-concerns/{concern_id}",
@@ -469,7 +484,9 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def concern_files(concern_id: UUID, history: bool = False, offset: int = Query(0, ge=0)):
-        return invoke(lambda: service.files(str(concern_id), history=history, offset=offset))
+        return _concern_invoke(
+            lambda: service.files(str(concern_id), history=history, offset=offset)
+        )
 
     @router.get(
         "/{concern_id}/conversations",
@@ -478,7 +495,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(ready)],
     )
     def linked_conversations(concern_id: UUID, offset: int = Query(0, ge=0)):
-        return invoke(lambda: service.linked_conversations(str(concern_id), offset))
+        return _concern_invoke(lambda: service.linked_conversations(str(concern_id), offset))
 
     @router.get(
         "/{concern_id}/conversation-choices",
@@ -492,7 +509,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         cursor: str | None = Query(None, max_length=4096),
         limit: int = Query(20, ge=1, le=50),
     ):
-        return invoke(
+        return _concern_invoke(
             lambda: service.conversation_choices(q, cursor, limit, concern_id=str(concern_id))
         )
 
@@ -505,7 +522,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
     def unlink_conversation(
         concern_id: UUID, communication_id: UUID, data: UnlinkConcernConversationRequest
     ):
-        invoke(
+        _concern_invoke(
             lambda: service.unlink_conversation(
                 str(concern_id), str(communication_id), str(data.linkId), data.reason
             )
@@ -519,9 +536,11 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def link_conversation(concern_id: UUID, communication_id: UUID):
-        invoke(lambda: service.link_conversation(str(concern_id), str(communication_id)))
+        _concern_invoke(lambda: service.link_conversation(str(concern_id), str(communication_id)))
         return Response(status_code=204)
 
+
+def _register_mutation_routes(router, service, writable) -> None:
     @router.patch(
         "/{concern_id}",
         operation_id="update_owner_concern",
@@ -529,7 +548,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def patch(concern_id: UUID, data: ConcernPatchRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.patch(
                 str(concern_id),
                 data.model_dump(exclude_unset=True, exclude={"expectedRevision", "idempotencyKey"}),
@@ -545,7 +564,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def start(concern_id: UUID, data: TransitionRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.transition(
                 str(concern_id),
                 "in_progress",
@@ -562,7 +581,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def resolve(concern_id: UUID, data: TransitionRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.transition(
                 str(concern_id),
                 "resolved",
@@ -581,7 +600,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def dismiss(concern_id: UUID, data: TransitionRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.transition(
                 str(concern_id),
                 "dismissed",
@@ -600,7 +619,7 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def reopen(concern_id: UUID, data: TransitionRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.transition(
                 str(concern_id),
                 "open",
@@ -618,14 +637,35 @@ def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> API
         dependencies=[Depends(writable)],
     )
     def follow_up(concern_id: UUID, data: ConcernFollowUpRequest):
-        return invoke(
+        return _concern_invoke(
             lambda: service.follow_up(
                 str(concern_id),
-                follow(data),
+                _concern_follow(data),
                 str(data.idempotencyKey),
                 expected_revision=data.expectedRevision,
             )
         )
 
+
+def build_router(service: OwnerConcernService, runtime: WorkspaceRuntime) -> APIRouter:
+    root = APIRouter()
+    router = APIRouter(
+        prefix="/api/owner-concerns",
+        tags=["owner concerns"],
+        responses={409: {"model": ConcernConflictResponse}},
+    )
+
+    def ready():
+        if not runtime.ready or runtime.error:
+            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
+
+    def writable():
+        ready()
+        if not runtime.can_write:
+            raise workspace_unavailable("Workspace writer lock is unavailable.")
+
+    _register_collection_routes(router, service, ready, writable)
+    _register_conversation_and_file_routes(root, router, service, (ready, writable))
+    _register_mutation_routes(router, service, writable)
     root.include_router(router)
     return root

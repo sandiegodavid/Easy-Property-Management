@@ -1,8 +1,8 @@
 """Admission for business routes on a managed Operator source."""
 
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
-import re
 from typing import Callable
 from uuid import UUID
 
@@ -23,20 +23,29 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.domain.models import HostedAccessError
+from app.modules.hosted_access.infrastructure.draft_leases import conflict
+from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
 from app.platform.actor_context import OperatorActor, operator_actor_scope
 from app.platform.attempt_fences import PreparedEditRequired
+from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_security_headers import (
     API_SECURITY_HEADER_NAMES_LOWER,
     API_SECURITY_HEADERS,
     API_SECURITY_HEADERS_ASGI,
 )
-from app.modules.hosted_access.infrastructure.draft_leases import conflict
 from app.platform.sqlite_engine import workspace_mutation_scope
 
 DRAFT_LEASE = re.compile(r"/api/hosted/drafts/[0-9a-f-]{36}/lease")
 EDIT_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 COOKIE = IdentityCookiePolicy().operator
 SMALL_BODY = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _AdmittedSession:
+    identity: WorkspaceScope
+    restore: int
+    session: object
 
 
 @dataclass(frozen=True)
@@ -67,8 +76,22 @@ def business_error(error):
     )
 
 
+@dataclass(frozen=True)
+class BusinessAccess:
+    sessions: SourceSessions
+    central: object
+    lock: object
+    leases: object
+
+
 class ManagedBusiness:
-    def __init__(self, app, sessions, central, lock, inputs, database, leases, namespaces):
+    def __init__(self, app, access: BusinessAccess, inputs, database, namespaces):
+        sessions, central, lock, leases = (
+            access.sessions,
+            access.central,
+            access.lock,
+            access.leases,
+        )
         self.sessions, self.lock, self.inputs, self.database = sessions, lock, inputs, database
         self.central = central
         self.leases = leases
@@ -103,18 +126,7 @@ class ManagedBusiness:
             raise HostedAccessError("hosted_route_forbidden", "Route is unavailable.", 403)
         if not path.isascii() or scope.get("raw_path", path.encode()) != path.encode():
             raise HostedAccessError("hosted_route_forbidden", "Route is unavailable.", 403)
-        headers = {}
-        for label, value in scope["headers"]:
-            name = label.decode("latin1")
-            if name in headers and name in SENSITIVE_HEADERS | {
-                "content-type",
-                "transfer-encoding",
-                "x-epm-prepared-form",
-            }:
-                raise HostedAccessError(
-                    "hosted_headers_rejected", "Ambiguous request headers.", 403
-                )
-            headers[name] = value.decode("latin1")
+        headers = _request_headers(scope)
         write = method not in SAFE_METHODS
         if headers.get("origin", origin) != origin or (write and "origin" not in headers):
             raise HostedAccessError("hosted_csrf_rejected", "Request verification failed.", 403)
@@ -137,14 +149,7 @@ class ManagedBusiness:
         multipart = headers.get("content-type", "").lower().startswith("multipart/")
         uses_files = root in {"files", "file-links"} or multipart
         limit = MAX_BODY_BYTES if multipart else SMALL_BODY
-        declared = headers.get("content-length")
-        if declared is not None and (not declared.isdecimal() or len(declared) > 10):
-            raise HostedAccessError("hosted_body_rejected", "Invalid request size.", 400)
-        if declared is not None and "transfer-encoding" in headers:
-            raise HostedAccessError("hosted_body_rejected", "Ambiguous request size.", 400)
-        size = int(declared) if declared is not None else limit if write else 0
-        if size > (limit if write else 0):
-            raise HostedAccessError("request_payload_too_large", "Request exceeds its limit.", 413)
+        size = _body_size(headers, limit, write)
         return matches[0], headers.get("x-epm-csrf"), write, uses_files, size, edit, prepared
 
     async def dispatch(self, app, scope, receive, send, origin):
@@ -152,62 +157,19 @@ class ManagedBusiness:
         try:
             cookie, csrf, write, files, size, edit, prepared = self._request(scope, origin)
 
-            def admit():
-                if self.inputs.maintenance_active is not None and self.inputs.maintenance_active():
-                    raise HostedAccessError(
-                        "maintenance_in_progress", "Updating your workspace.", 503
-                    )
-                capabilities = self.capabilities()
-                if not capabilities:
-                    raise ProviderUnavailable()
-                if files and ("files.write" if write else "files.read") not in capabilities:
-                    raise HostedAccessError(
-                        "hosted_capability_forbidden", "File action unavailable.", 403
-                    )
-                if write:
-                    session, restore = self.sessions.authorize_with_restore(
-                        cookie, csrf=csrf, write=True
-                    )
-                else:
-                    session, restore = self.sessions.authorize_read_with_restore_and_refresh(
-                        cookie, self.central
-                    )
-                return session, restore, self.sessions.destination.binding().scope
+            admit = self._admission(cookie, csrf, files, write)
 
             session, restore, identity = await run_in_threadpool(admit)
             actor = OperatorActor(
                 identity.operator_id, identity.workspace_id, session.session_hash, edit, restore
             )
 
-            def validate_commit():
-                try:
-                    current, current_restore, current_identity = admit()
-                    if (
-                        current.session_id != session.session_id
-                        or current.access_epoch != session.access_epoch
-                        or current_restore != restore
-                        or current_identity != identity
-                    ):
-                        raise ProviderDenied()
-                    recovery = self.leases.current_recovery.get()
-                    if recovery and prepared and recovery != prepared:
-                        raise PreparedEditRequired()
-                    edit_form = recovery or prepared
-                    if edit_form:
-                        self.leases.verify(edit_form, actor)
-                except ProviderDenied as error:
-                    raise ManagedSessionLost() from error
-                except HostedAccessError as error:
-                    if error.code != "hosted_draft_lease_conflict":
-                        raise
-                    raise PreparedEditRequired() from error
-
-            @contextmanager
-            def commit_guard():
-                with self.lock:
-                    validate_commit()
-                    yield validate_commit
-
+            commit_guard = self._commit_guards(
+                actor,
+                admit,
+                prepared,
+                _AdmittedSession(identity=identity, restore=restore, session=session),
+            )
             reservation_outcome = None
 
             async def private_send(message):
@@ -251,3 +213,85 @@ class ManagedBusiness:
             if response_started:
                 raise
             await business_error(error)(scope, receive, send)
+
+    def _admission(self, cookie, csrf, files, write):
+        def admit():
+            if self.inputs.maintenance_active is not None and self.inputs.maintenance_active():
+                raise HostedAccessError("maintenance_in_progress", "Updating your workspace.", 503)
+            capabilities = self.capabilities()
+            if not capabilities:
+                raise ProviderUnavailable()
+            if files and ("files.write" if write else "files.read") not in capabilities:
+                raise HostedAccessError(
+                    "hosted_capability_forbidden", "File action unavailable.", 403
+                )
+            if write:
+                session, restore = self.sessions.authorize_with_restore(
+                    cookie, csrf=csrf, write=True
+                )
+            else:
+                session, restore = self.sessions.authorize_read_with_restore_and_refresh(
+                    cookie, self.central
+                )
+            return session, restore, self.sessions.destination.binding().scope
+
+        return admit
+
+    def _commit_guards(self, actor, admit, prepared, context: _AdmittedSession):
+
+        def validate_commit():
+            try:
+                current, current_restore, current_identity = admit()
+                if (
+                    current.session_id != context.session.session_id
+                    or current.access_epoch != context.session.access_epoch
+                    or current_restore != context.restore
+                    or current_identity != context.identity
+                ):
+                    raise ProviderDenied()
+                recovery = self.leases.current_recovery.get()
+                if recovery and prepared and recovery != prepared:
+                    raise PreparedEditRequired()
+                edit_form = recovery or prepared
+                if edit_form:
+                    self.leases.verify(edit_form, actor)
+            except ProviderDenied as error:
+                raise ManagedSessionLost() from error
+            except HostedAccessError as error:
+                if error.code != "hosted_draft_lease_conflict":
+                    raise
+                raise PreparedEditRequired() from error
+
+        @contextmanager
+        def commit_guard():
+            with self.lock:
+                validate_commit()
+                yield validate_commit
+
+        return commit_guard
+
+
+def _request_headers(scope):
+    headers = {}
+    for label, value in scope["headers"]:
+        name = label.decode("latin1")
+        if name in headers and name in SENSITIVE_HEADERS | {
+            "content-type",
+            "transfer-encoding",
+            "x-epm-prepared-form",
+        }:
+            raise HostedAccessError("hosted_headers_rejected", "Ambiguous request headers.", 403)
+        headers[name] = value.decode("latin1")
+    return headers
+
+
+def _body_size(headers, limit, write):
+    declared = headers.get("content-length")
+    if declared is not None and (not declared.isdecimal() or len(declared) > 10):
+        raise HostedAccessError("hosted_body_rejected", "Invalid request size.", 400)
+    if declared is not None and "transfer-encoding" in headers:
+        raise HostedAccessError("hosted_body_rejected", "Ambiguous request size.", 400)
+    size = int(declared) if declared is not None else limit if write else 0
+    if size > (limit if write else 0):
+        raise HostedAccessError("request_payload_too_large", "Request exceeds its limit.", 413)
+    return size

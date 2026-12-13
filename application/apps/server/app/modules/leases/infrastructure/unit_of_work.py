@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
+from dataclasses import InitVar, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any, TypeVar, Unpack
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, column, exists, func, or_, select, table, tuple_
@@ -12,13 +13,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.modules.audit.application.recorder import AuditRecorder
-from dataclasses import replace
-
 from app.modules.inspections.application.ports import InspectionContextReader
 from app.modules.leases.application.ports import (
     LeaseConflictError,
+    LeaseDirectoryPageInputs,
     LeaseFinanceActivityReader,
     LeaseTransaction,
+    LeaseViewFilters,
     PortfolioLeaseOperations,
     TenantProfileAvailability,
 )
@@ -28,9 +29,9 @@ from app.modules.leases.domain.models import (
     LeaseParticipant,
     LeaseRenewalOption,
     LeaseTerm,
-    LeaseTermRecurringCharge,
     LeaseTerminationCase,
     LeaseTerminationProposal,
+    LeaseTermRecurringCharge,
 )
 from app.modules.leases.infrastructure.review_dates import lease_review_date
 from app.modules.leases.infrastructure.sqlalchemy_models import (
@@ -45,11 +46,13 @@ from app.modules.leases.infrastructure.sqlalchemy_models import (
     LeaseTermRecurringChargeModel,
 )
 from app.modules.portfolio.application.ports import PortfolioConflictError
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 Result = TypeVar("Result")
 
 
+@dataclass(eq=False, repr=False)
 class SQLiteLeaseUnitOfWork:
     def command_operation(self, *, operation_id=None, idempotency_key=None):
         column, value = (
@@ -66,24 +69,17 @@ class SQLiteLeaseUnitOfWork:
                 .first()
             )
 
-    def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        tenant_profiles: TenantProfileAvailability,
-        portfolio_operations: PortfolioLeaseOperations,
-        inspection_context_reader: InspectionContextReader,
-        finance_activity_reader: LeaseFinanceActivityReader | None = None,
-        *,
-        file_link_reader=None,
-    ) -> None:
+    database: InitVar[Any]
+    recorder: AuditRecorder
+    tenant_profiles: TenantProfileAvailability
+    portfolio_operations: PortfolioLeaseOperations
+    inspection_context_reader: InspectionContextReader
+    finance_activity_reader: LeaseFinanceActivityReader | None = None
+    file_link_reader: Any = field(default=None, kw_only=True)
+    engine: Any = field(init=False)
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.tenant_profiles = tenant_profiles
-        self.portfolio_operations = portfolio_operations
-        self.inspection_context_reader = inspection_context_reader
-        self.finance_activity_reader = finance_activity_reader
-        self._file_link_reader = file_link_reader
 
     def _transaction(self, connection):
         return _Transaction(
@@ -93,7 +89,7 @@ class SQLiteLeaseUnitOfWork:
             self.portfolio_operations,
             self.inspection_context_reader,
             self.finance_activity_reader,
-            file_link_reader=self._file_link_reader,
+            file_link_reader=self.file_link_reader,
         )
 
     def read(self, operation: Callable[[LeaseTransaction], Result]) -> Result:
@@ -118,20 +114,18 @@ class SQLiteLeaseUnitOfWork:
             lease = session.get(LeaseModel, lease_id)
             if lease is None:
                 return None
-            return _view_record(session, lease, file_link_reader=self._file_link_reader)
+            return _view_record(session, lease, file_link_reader=self.file_link_reader)
 
-    def lease_directory_page(
-        self,
-        *,
-        status,
-        property_id,
-        resolve_cursor,
-        limit,
-        tenant_party_id=None,
-        space_id=None,
-        review_due_through=None,
-        review_due_as_of=None,
-    ):
+    def lease_directory_page(self, **inputs: Unpack[LeaseDirectoryPageInputs]):
+        validate_keywords(LeaseDirectoryPageInputs, inputs)
+        status = inputs["status"]
+        property_id = inputs["property_id"]
+        resolve_cursor = inputs["resolve_cursor"]
+        limit = inputs["limit"]
+        tenant_party_id = inputs.get("tenant_party_id", None)
+        space_id = inputs.get("space_id", None)
+        review_due_through = inputs.get("review_due_through", None)
+        review_due_as_of = inputs.get("review_due_as_of", None)
         model = LeaseModel
         review_on, review_label = lease_review_date(
             model.__table__, self.portfolio_operations.occupancy_period_relation()
@@ -278,17 +272,15 @@ class SQLiteLeaseUnitOfWork:
                 for row in rows
             ], total
 
-    def lease_views(
-        self,
-        *,
-        status=None,
-        property_id=None,
-        space_id=None,
-        tenant_party_id=None,
-        contract_start_from=None,
-        contract_start_to=None,
-        renewal_due_on_or_before=None,
-    ):
+    def lease_views(self, **inputs: Unpack[LeaseViewFilters]):
+        validate_keywords(LeaseViewFilters, inputs)
+        status = inputs.get("status", None)
+        property_id = inputs.get("property_id", None)
+        space_id = inputs.get("space_id", None)
+        tenant_party_id = inputs.get("tenant_party_id", None)
+        contract_start_from = inputs.get("contract_start_from", None)
+        contract_start_to = inputs.get("contract_start_to", None)
+        renewal_due_on_or_before = inputs.get("renewal_due_on_or_before", None)
         with Session(self.engine) as session:
             query = select(LeaseModel)
             if status is not None:
@@ -336,7 +328,7 @@ class SQLiteLeaseUnitOfWork:
                     Lease(**{name: getattr(row, name) for name in Lease.__dataclass_fields__})
                     for row in leases
                 ],
-                file_link_reader=self._file_link_reader,
+                file_link_reader=self.file_link_reader,
             )
 
     def termination_case_view(self, case_id):
@@ -345,7 +337,7 @@ class SQLiteLeaseUnitOfWork:
             return (
                 None
                 if item is None
-                else _termination_record(session, item, file_link_reader=self._file_link_reader)
+                else _termination_record(session, item, file_link_reader=self.file_link_reader)
             )
 
     def termination_case_views(self, lease_id):
@@ -391,15 +383,15 @@ class SQLiteLeaseUnitOfWork:
             ):
                 proposal = LeaseTerminationProposal(**dict(row))
                 proposals_by_case[proposal.termination_case_id].append(proposal)
-            if self._file_link_reader is not None and hasattr(
-                self._file_link_reader, "active_entities_files_summary"
+            if self.file_link_reader is not None and hasattr(
+                self.file_link_reader, "active_entities_files_summary"
             ):
-                files_by_case = self._file_link_reader.active_entities_files_summary(
+                files_by_case = self.file_link_reader.active_entities_files_summary(
                     connection, "lease_termination_case", case_ids
                 )
-            elif self._file_link_reader is not None:
+            elif self.file_link_reader is not None:
                 files_by_case = {
-                    cid: self._file_link_reader.active_entity_files_summary(
+                    cid: self.file_link_reader.active_entity_files_summary(
                         connection, "lease_termination_case", cid
                     )
                     for cid in case_ids
@@ -458,6 +450,7 @@ class SQLiteLeaseUnitOfWork:
             }
 
 
+@dataclass(eq=False, repr=False)
 class _Transaction:
     def command_operation(self, idempotency_key):
         return (
@@ -477,26 +470,15 @@ class _Transaction:
         item = self.termination_case(case_id)
         if item is None:
             raise KeyError(case_id)
-        return _termination_snapshot(self.connection, item, file_link_reader=self._file_link_reader)
+        return _termination_snapshot(self.connection, item, file_link_reader=self.file_link_reader)
 
-    def __init__(
-        self,
-        connection: Any,
-        recorder: AuditRecorder,
-        tenant_profiles: TenantProfileAvailability,
-        portfolio_operations: PortfolioLeaseOperations,
-        inspection_context_reader,
-        finance_activity_reader: LeaseFinanceActivityReader | None = None,
-        *,
-        file_link_reader=None,
-    ) -> None:
-        self.connection = connection
-        self.recorder = recorder
-        self.tenant_profiles = tenant_profiles
-        self.portfolio_operations = portfolio_operations
-        self.inspection_context_reader = inspection_context_reader
-        self.finance_activity_reader = finance_activity_reader
-        self._file_link_reader = file_link_reader
+    connection: Any
+    recorder: AuditRecorder
+    tenant_profiles: TenantProfileAvailability
+    portfolio_operations: PortfolioLeaseOperations
+    inspection_context_reader: Any
+    finance_activity_reader: LeaseFinanceActivityReader | None = None
+    file_link_reader: Any = field(default=None, kw_only=True)
 
     def lease(self, lease_id):
         return _mapped(self.connection, LeaseModel, lease_id, Lease)
@@ -817,7 +799,7 @@ class _Transaction:
         lease = self.lease(lease_id)
         if lease is None:
             raise KeyError(lease_id)
-        return _lease_snapshot(self.connection, lease, file_link_reader=self._file_link_reader)
+        return _lease_snapshot(self.connection, lease, file_link_reader=self.file_link_reader)
 
     def store_source_timeline_consumer_result(self, operation_id, result):
         self.portfolio_operations.store_source_timeline_consumer_result(

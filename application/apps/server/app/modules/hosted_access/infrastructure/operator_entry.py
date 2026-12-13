@@ -1,18 +1,20 @@
 """Installed Operator authentication listener with protected workspace and source bindings."""
 
 import argparse
-from contextlib import contextmanager
-from ipaddress import IPv4Address
 import json
 import logging
 import os
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 from time import time_ns
 from typing import Annotated, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import Field
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from starlette.responses import Response
 
 from app.bootstrap.api import create_app
@@ -22,6 +24,7 @@ from app.modules.hosted_access.api.managed_business import ManagedBusinessInputs
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.identity_setup import HttpsOrigin
 from app.modules.hosted_access.infrastructure.admin_bootstrap import private_file
+from app.modules.hosted_access.infrastructure.firebase_tokens import unique_json
 from app.modules.hosted_access.infrastructure.free_storage_admission import (
     FreeStorageAdmission,
     PhysicalQuotaHeadroom,
@@ -38,33 +41,44 @@ from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
     create_minimal_recovery_app,
 )
-from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
-from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
-from app.modules.hosted_admin.infrastructure.recovery_status_ingest import UnixSummaryPublisher
-from app.modules.hosted_recovery.infrastructure.alerting import build_alert_emitter
-from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
-from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
-from app.modules.hosted_recovery.infrastructure.nightly_assessment_status import (
-    NightlyAssessmentStatusStore,
-)
-from app.modules.workspace.application.service import WorkspacePaths
-from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
 from app.modules.hosted_access.infrastructure.shared_identity_entry import (
     Uid,
     owned_identity_socket,
     read_private,
 )
+from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.tls_candidate import run_identity_tls
-from app.modules.hosted_access.infrastructure.firebase_tokens import unique_json
-from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
+from app.modules.hosted_access.infrastructure.usage_accounting import UsageAccountingStore
+from app.modules.hosted_admin.infrastructure.recovery_status_ingest import UnixSummaryPublisher
+from app.modules.hosted_recovery.infrastructure.alerting import build_alert_emitter
+from app.modules.hosted_recovery.infrastructure.engine import ChunkedAeadBackupEngine
+from app.modules.hosted_recovery.infrastructure.nightly_assessment_status import (
+    NightlyAssessmentStatusStore,
+)
+from app.modules.hosted_recovery.infrastructure.scheduler import WorkspaceBackupScheduler
+from app.modules.workspace.application.service import WorkspacePaths
+from app.modules.workspace.infrastructure.hosted_recovery import HostedWorkspaceRecoveryService
 from app.platform.config import application_root
 from app.platform.hosted_contracts.values import Contract, EmailAddress, Reference
+from app.platform.hosted_logging import configure_hosted_logging, emit_structured_event
 from app.platform.hosted_schema import validate_schema
 from app.platform.hosted_writer_lock import HostedWriterLock
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _RecoveryStartup:
+    binding: IdentityBinding
+    clock: Callable[[], int]
+    configuration: "OperatorDeployment"
+    current_binding: Callable[[], IdentityBinding]
+    engine: Engine
+    scratch: Path
+    signer: IdentitySigner
+    workspace: Path
 
 
 class OperatorDeployment(Contract):
@@ -280,24 +294,7 @@ def candidate(configuration):
     try:
         validate_operator_access(engine, binding)
 
-        def current_binding():
-            # Track post-restore access_epoch advancement when backed by a verified restore_binding receipt (#10).
-            with engine.connect() as conn:
-                live_epoch = conn.execute(
-                    text("SELECT access_epoch FROM access_meta WHERE id = 1")
-                ).scalar_one_or_none()
-                if live_epoch is not None and int(live_epoch) > binding.access_epoch:
-                    has_restore_receipt = conn.execute(
-                        text(
-                            "SELECT 1 FROM main.access_receipts "
-                            "WHERE kind = 'restore_binding' AND access_epoch >= :live_epoch "
-                            "LIMIT 1"
-                        ),
-                        {"live_epoch": int(live_epoch)},
-                    ).first()
-                    if has_restore_receipt is not None:
-                        return binding.model_copy(update={"access_epoch": int(live_epoch)})
-            return binding
+        current_binding = _live_binding(binding, engine)
 
         def clock():
             return time_ns() // 1_000_000
@@ -307,83 +304,20 @@ def candidate(configuration):
             if configuration.scratch_directory is not None
             else (Path("/scratch") if Path("/scratch").is_dir() else control)
         )
-        recovery_engine = None
-        recovery_service = None
-        live_business_engine_holder: list[object] = []
-        startup_recovery_mode = os.environ.get("EPM_RECOVERY_MODE_REQUIRED") == "1"
-        if configuration.recovery_database is not None:
-            private_file(configuration.recovery_database)
-            recovery_engine = create_sqlite_engine(configuration.recovery_database)
-            validate_operator_recovery(recovery_engine, binding)
-            if (
-                configuration.backup_proxy_socket is not None
-                and configuration.backup_proxy_uid is not None
-            ):
-                transport = UnixBackupProxyClient(
-                    configuration.backup_proxy_socket,
-                    expected_proxy_uid=configuration.backup_proxy_uid,
-                )
-                backup_engine = ChunkedAeadBackupEngine(transport)
-
-                def _close_business_connections() -> None:
-                    for active_eng in list(live_business_engine_holder):
-                        active_eng.dispose()
-
-                summary_publisher = (
-                    UnixSummaryPublisher(
-                        configuration.recovery_status_socket,
-                        expected_peer_uid=(
-                            configuration.recovery_status_peer_uid
-                            if configuration.recovery_status_peer_uid is not None
-                            else configuration.relay_uid
-                        ),
-                    )
-                    if configuration.recovery_status_socket is not None
-                    else None
-                )
-
-                @contextmanager
-                def _recovery_mutation():
-                    with immediate_transaction(engine) as tx_conn:
-                        yield tx_conn
-
-                recovery_lifecycle = SourceLifecycle(
-                    engine,
-                    mutation=_recovery_mutation,
-                    binding=current_binding,
+        recovery_engine, recovery_service, startup_recovery_mode, live_business_engine_holder = (
+            _prepare_recovery(
+                _RecoveryStartup(
+                    binding=binding,
                     clock=clock,
+                    configuration=configuration,
+                    current_binding=current_binding,
+                    engine=engine,
+                    scratch=scratch,
+                    signer=signer,
+                    workspace=workspace,
                 )
-                recovery_service = HostedWorkspaceRecoveryService(
-                    recovery_engine=recovery_engine,
-                    access_engine=engine,
-                    backup_engine=backup_engine,
-                    operator_id=binding.scope.operator_id,
-                    workspace_id=binding.scope.workspace_id,
-                    deployment_id=binding.deployment_id,
-                    workspace_root=workspace,
-                    scratch_root=scratch,
-                    release_ref=configuration.release_ref,
-                    business_schema_revision=configuration.business_schema_revision,
-                    access_schema_revision=configuration.access_schema_revision,
-                    clock=clock,
-                    alert_emitter=build_alert_emitter(webhook_url=configuration.alert_webhook_url),
-                    summary_signer_key=getattr(signer, "key", None),
-                    summary_key_id=configuration.signing_key_id,
-                    summary_publisher=summary_publisher,
-                    source_lifecycle=recovery_lifecycle,
-                    close_business_connections=_close_business_connections,
-                )
-                try:
-                    recovery_service.reconcile_startup()
-                    startup = recovery_service.detect_startup_mode(
-                        force_recovery_mode=startup_recovery_mode
-                    )
-                    startup_recovery_mode = startup.mode == "recovery"
-                except Exception:
-                    logger.exception(
-                        "Workspace recovery startup check failed; continuing in recovery mode."
-                    )
-                    startup_recovery_mode = True
+            )
+        )
 
         try:
             with owned_identity_socket(
@@ -581,6 +515,113 @@ def main():
             error_type=type(error).__name__,
         )
         parser.exit(3, "The protected Operator authentication candidate is unavailable.\n")
+
+
+def _live_binding(binding, engine):
+    def current_binding():
+        # Track post-restore access_epoch advancement when backed by a verified restore_binding receipt (#10).
+        with engine.connect() as conn:
+            live_epoch = conn.execute(
+                text("SELECT access_epoch FROM access_meta WHERE id = 1")
+            ).scalar_one_or_none()
+            if live_epoch is not None and int(live_epoch) > binding.access_epoch:
+                has_restore_receipt = conn.execute(
+                    text(
+                        "SELECT 1 FROM main.access_receipts "
+                        "WHERE kind = 'restore_binding' AND access_epoch >= :live_epoch "
+                        "LIMIT 1"
+                    ),
+                    {"live_epoch": int(live_epoch)},
+                ).first()
+                if has_restore_receipt is not None:
+                    return binding.model_copy(update={"access_epoch": int(live_epoch)})
+        return binding
+
+    return current_binding
+
+
+def _prepare_recovery(context: _RecoveryStartup):
+
+    recovery_engine = None
+    recovery_service = None
+    live_business_engine_holder: list[object] = []
+    startup_recovery_mode = os.environ.get("EPM_RECOVERY_MODE_REQUIRED") == "1"
+    if context.configuration.recovery_database is not None:
+        private_file(context.configuration.recovery_database)
+        recovery_engine = create_sqlite_engine(context.configuration.recovery_database)
+        validate_operator_recovery(recovery_engine, context.binding)
+        if (
+            context.configuration.backup_proxy_socket is not None
+            and context.configuration.backup_proxy_uid is not None
+        ):
+            transport = UnixBackupProxyClient(
+                context.configuration.backup_proxy_socket,
+                expected_proxy_uid=context.configuration.backup_proxy_uid,
+            )
+            backup_engine = ChunkedAeadBackupEngine(transport)
+
+            def _close_business_connections() -> None:
+                for active_eng in list(live_business_engine_holder):
+                    active_eng.dispose()
+
+            summary_publisher = (
+                UnixSummaryPublisher(
+                    context.configuration.recovery_status_socket,
+                    expected_peer_uid=(
+                        context.configuration.recovery_status_peer_uid
+                        if context.configuration.recovery_status_peer_uid is not None
+                        else context.configuration.relay_uid
+                    ),
+                )
+                if context.configuration.recovery_status_socket is not None
+                else None
+            )
+
+            @contextmanager
+            def _recovery_mutation():
+                with immediate_transaction(context.engine) as tx_conn:
+                    yield tx_conn
+
+            recovery_lifecycle = SourceLifecycle(
+                context.engine,
+                mutation=_recovery_mutation,
+                binding=context.current_binding,
+                clock=context.clock,
+            )
+            recovery_service = HostedWorkspaceRecoveryService(
+                recovery_engine=recovery_engine,
+                access_engine=context.engine,
+                backup_engine=backup_engine,
+                operator_id=context.binding.scope.operator_id,
+                workspace_id=context.binding.scope.workspace_id,
+                deployment_id=context.binding.deployment_id,
+                workspace_root=context.workspace,
+                scratch_root=context.scratch,
+                release_ref=context.configuration.release_ref,
+                business_schema_revision=context.configuration.business_schema_revision,
+                access_schema_revision=context.configuration.access_schema_revision,
+                clock=context.clock,
+                alert_emitter=build_alert_emitter(
+                    webhook_url=context.configuration.alert_webhook_url
+                ),
+                summary_signer_key=getattr(context.signer, "key", None),
+                summary_key_id=context.configuration.signing_key_id,
+                summary_publisher=summary_publisher,
+                source_lifecycle=recovery_lifecycle,
+                close_business_connections=_close_business_connections,
+            )
+            try:
+                recovery_service.reconcile_startup()
+                startup = recovery_service.detect_startup_mode(
+                    force_recovery_mode=startup_recovery_mode
+                )
+                startup_recovery_mode = startup.mode == "recovery"
+            except Exception:
+                logger.exception(
+                    "Workspace recovery startup check failed; continuing in recovery mode."
+                )
+                startup_recovery_mode = True
+    return recovery_engine, recovery_service, startup_recovery_mode, live_business_engine_holder
 
 
 if __name__ == "__main__":

@@ -1,25 +1,27 @@
 """Authorize before the packaged app, bootstrap, files, domains or original-result lookup."""
 
-from collections import deque
-from contextlib import nullcontext
 import ipaddress
 import re
-from urllib.parse import quote
+from collections import deque
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from time import monotonic
+from typing import TypedDict, Unpack
+from urllib.parse import quote
 
-from collections.abc import Mapping
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import compile_path
 
-from app.modules.hosted_access.api.router import SESSION_COOKIE
 from app.modules.hosted_access.api.request_body import MAX_BODY_BYTES, bounded_body
+from app.modules.hosted_access.api.router import SESSION_COOKIE
 from app.modules.hosted_access.application.ports import IdentityVerifier
 from app.modules.hosted_access.application.service import HostedAccessService
 from app.modules.hosted_access.domain.models import HostedAccessError
-from app.platform.web_delivery import accepts_html, browser_route
 from app.platform.actor_context import OperatorActor, operator_actor_scope
+from app.platform.keyword_inputs import validate_keywords
+from app.platform.web_delivery import accepts_html, browser_route
 
 SAFE_METHODS = {"GET", "HEAD"}
 MAX_REQUESTS_PER_MINUTE = 600
@@ -100,25 +102,27 @@ SENSITIVE_HEADERS = {
 }
 
 
+class _RequiredTransportPolicy(TypedDict):
+    verifier: IdentityVerifier
+    routes: Mapping[str, dict]
+    workspace_ready: Callable
+
+
+class TransportPolicy(_RequiredTransportPolicy, total=False):
+    storage: object
+
+
 class HostedTransportMiddleware:
-    def __init__(
-        self,
-        app,
-        *,
-        service: HostedAccessService,
-        verifier: IdentityVerifier,
-        routes: Mapping[str, dict],
-        workspace_ready,
-        storage=None,
-    ):
+    def __init__(self, app, *, service: HostedAccessService, **options: Unpack[TransportPolicy]):
+        validate_keywords(TransportPolicy, options)
         self.app = app
         self.service = service
-        self.verifier = verifier
-        self.workspace_ready = workspace_ready
-        self.storage = storage
+        self.verifier = options["verifier"]
+        self.workspace_ready = options["workspace_ready"]
+        self.storage = options.get("storage")
         self.routes = [
             (method.upper(), compile_path(path)[0])
-            for path, operations in routes.items()
+            for path, operations in options["routes"].items()
             for method in operations
             if method in {"get", "post", "put", "patch", "delete", "head"}
         ]
@@ -211,44 +215,8 @@ class HostedTransportMiddleware:
     async def _dispatch(self, scope, receive, send):
         headers = self._headers(scope)
         path, method = scope["path"], scope["method"]
-        try:
-            private_peer = ipaddress.ip_address(scope["client"][0]).is_loopback
-        except ValueError, TypeError, KeyError:
-            private_peer = False
-        expected = self.service.deployment.public_origin.removeprefix("https://")
-        if not private_peer or headers.get("host") != expected:
-            raise HostedAccessError("hosted_host_rejected", "Request host is not authorized.", 403)
-        origin = headers.get("origin")
-        public_navigation = (
-            method == "GET"
-            and origin is None
-            and headers.get("sec-fetch-mode") == "navigate"
-            and headers.get("sec-fetch-dest") == "document"
-            and accepts_html(scope["headers"])
-        )
-        sign_in_navigation = public_navigation and path == "/sign-in"
-        access_logout_return = (
-            public_navigation
-            and path == "/"
-            and scope.get("query_string") == b"__cf_access_message=logged_out"
-        )
-        if (
-            origin is not None
-            and origin != self.service.deployment.public_origin
-            or method not in SAFE_METHODS
-            and origin != self.service.deployment.public_origin
-            or headers.get("sec-fetch-site") == "cross-site"
-            and not (sign_in_navigation or access_logout_return)
-        ):
-            raise HostedAccessError(
-                "hosted_origin_rejected", "Request origin is not authorized.", 403
-            )
-        tick = monotonic()
-        while self.admissions and self.admissions[0] <= tick - 60:
-            self.admissions.popleft()
-        if len(self.admissions) >= MAX_REQUESTS_PER_MINUTE:
-            raise HostedAccessError("hosted_rate_limited", "Request limit reached; try later.", 429)
-        self.admissions.append(tick)
+        access_logout_return = self._check_origin(headers, method, path, scope)
+        self._admit_rate()
         if access_logout_return:
             # Access may return through a cross-site navigation after logout.
             # This public landing redirects only; it never admits a session.
@@ -263,14 +231,7 @@ class HostedTransportMiddleware:
             )
             await response(scope, receive, send)
             return
-        try:
-            size = int(headers.get("content-length", "0"))
-        except ValueError as error:
-            raise HostedAccessError(
-                "hosted_body_rejected", "Invalid request length.", 400
-            ) from error
-        if size < 0 or size > MAX_BODY_BYTES:
-            raise HostedAccessError("request_payload_too_large", "Request exceeds its limit.", 413)
+        size = _request_size(headers)
         public_asset = (
             bool(
                 re.fullmatch(
@@ -282,34 +243,7 @@ class HostedTransportMiddleware:
         )
         public_sign_in = path == "/sign-in" and method in SAFE_METHODS
         if not public_asset and not public_sign_in:
-            if not self._route_allowed(path, method):
-                raise HostedAccessError("hosted_route_forbidden", "Route is unavailable.", 403)
-            identity = await run_in_threadpool(
-                self.verifier.verify, headers.get("cf-access-jwt-assertion", "")
-            )
-            scope.setdefault("state", {})["hosted_identity"] = identity
-            if not (path == "/api/hosted/session" and method == "POST"):
-                request = Request(scope)
-                token = request.cookies.get(SESSION_COOKIE, "")
-                actor = await run_in_threadpool(
-                    self.service.authenticate,
-                    identity,
-                    token,
-                    csrf=headers.get("x-epm-csrf", "") if method not in SAFE_METHODS else None,
-                )
-                scope["state"]["hosted_actor"] = actor
-                self._capability(path, method)
-                if (
-                    headers.get("content-type", "").startswith("multipart/")
-                    and "files.write" not in self.service.deployment.capabilities
-                ):
-                    raise HostedAccessError(
-                        "hosted_capability_forbidden", "File action unavailable.", 403
-                    )
-                if not path.startswith("/api/hosted/") and not self.workspace_ready():
-                    raise HostedAccessError(
-                        "hosted_workspace_unavailable", "Workspace unavailable.", 503
-                    )
+            await self._authenticate_route(headers, method, path, scope)
 
         replaced_failure = False
 
@@ -402,3 +336,86 @@ class HostedTransportMiddleware:
                 raise HostedAccessError(
                     "hosted_capability_forbidden", "File action unavailable.", 403
                 )
+
+    def _check_origin(self, headers, method, path, scope):
+        try:
+            private_peer = ipaddress.ip_address(scope["client"][0]).is_loopback
+        except ValueError, TypeError, KeyError:
+            private_peer = False
+        expected = self.service.deployment.public_origin.removeprefix("https://")
+        if not private_peer or headers.get("host") != expected:
+            raise HostedAccessError("hosted_host_rejected", "Request host is not authorized.", 403)
+        origin = headers.get("origin")
+        public_navigation = (
+            method == "GET"
+            and origin is None
+            and headers.get("sec-fetch-mode") == "navigate"
+            and headers.get("sec-fetch-dest") == "document"
+            and accepts_html(scope["headers"])
+        )
+        sign_in_navigation = public_navigation and path == "/sign-in"
+        access_logout_return = (
+            public_navigation
+            and path == "/"
+            and scope.get("query_string") == b"__cf_access_message=logged_out"
+        )
+        if (
+            origin is not None
+            and origin != self.service.deployment.public_origin
+            or method not in SAFE_METHODS
+            and origin != self.service.deployment.public_origin
+            or headers.get("sec-fetch-site") == "cross-site"
+            and not (sign_in_navigation or access_logout_return)
+        ):
+            raise HostedAccessError(
+                "hosted_origin_rejected", "Request origin is not authorized.", 403
+            )
+        return access_logout_return
+
+    def _admit_rate(self):
+        tick = monotonic()
+        while self.admissions and self.admissions[0] <= tick - 60:
+            self.admissions.popleft()
+        if len(self.admissions) >= MAX_REQUESTS_PER_MINUTE:
+            raise HostedAccessError("hosted_rate_limited", "Request limit reached; try later.", 429)
+        self.admissions.append(tick)
+
+    async def _authenticate_route(self, headers, method, path, scope):
+        if not self._route_allowed(path, method):
+            raise HostedAccessError("hosted_route_forbidden", "Route is unavailable.", 403)
+        identity = await run_in_threadpool(
+            self.verifier.verify, headers.get("cf-access-jwt-assertion", "")
+        )
+        scope.setdefault("state", {})["hosted_identity"] = identity
+        if not (path == "/api/hosted/session" and method == "POST"):
+            request = Request(scope)
+            token = request.cookies.get(SESSION_COOKIE, "")
+            actor = await run_in_threadpool(
+                self.service.authenticate,
+                identity,
+                token,
+                csrf=headers.get("x-epm-csrf", "") if method not in SAFE_METHODS else None,
+            )
+            scope["state"]["hosted_actor"] = actor
+            self._capability(path, method)
+            if (
+                headers.get("content-type", "").startswith("multipart/")
+                and "files.write" not in self.service.deployment.capabilities
+            ):
+                raise HostedAccessError(
+                    "hosted_capability_forbidden", "File action unavailable.", 403
+                )
+            if not path.startswith("/api/hosted/") and not self.workspace_ready():
+                raise HostedAccessError(
+                    "hosted_workspace_unavailable", "Workspace unavailable.", 503
+                )
+
+
+def _request_size(headers):
+    try:
+        size = int(headers.get("content-length", "0"))
+    except ValueError as error:
+        raise HostedAccessError("hosted_body_rejected", "Invalid request length.", 400) from error
+    if size < 0 or size > MAX_BODY_BYTES:
+        raise HostedAccessError("request_payload_too_large", "Request exceeds its limit.", 413)
+    return size

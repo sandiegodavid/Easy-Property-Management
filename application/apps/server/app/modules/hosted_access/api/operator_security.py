@@ -14,8 +14,8 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired, session_hash
-from app.platform.hosted_contracts.values import CanonicalId, Contract
 from app.platform.hosted_contracts.operations import SemanticConflict
+from app.platform.hosted_contracts.values import CanonicalId, Contract
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 
 SESSION = "/api/hosted/session"
@@ -53,54 +53,9 @@ def operator_security_router(owner, *, origin):
     router = APIRouter(include_in_schema=False)
     name = IdentityCookiePolicy().operator
 
-    def inspect(request, *, mutating=False, cookie_required=True):
-        if (
-            str(request.base_url).rstrip("/") != origin
-            or request.scope.get("raw_path") != request.url.path.encode("ascii")
-            or request.url.query
-            or any(
-                len(request.headers.getlist(key)) > 1
-                for key in (
-                    "host",
-                    "origin",
-                    "cookie",
-                    "content-type",
-                    "content-length",
-                    "x-epm-csrf",
-                )
-            )
-        ):
-            raise OriginDenied()
-        if mutating and request.headers.get("origin") != origin:
-            raise OriginDenied()
-        cookies = [
-            entry.strip().split("=", 1)
-            for entry in request.headers.get("cookie", "").split(";")
-            if "=" in entry
-        ]
-        values = [value for key, value in cookies if key == name]
-        if len(values) > 1 or (cookie_required and not values):
-            raise ProviderDenied()
-        return values[0] if values else None
+    inspect = _request_inspector(name, origin)
 
-    def error(exc):
-        if isinstance(exc, (OriginDenied, FormTooLarge, SemanticConflict)):
-            status = (
-                403
-                if isinstance(exc, OriginDenied)
-                else 413
-                if isinstance(exc, FormTooLarge)
-                else 409
-            )
-            return JSONResponse({"state": "rejected"}, status_code=status, headers=HEADERS)
-        code, status = (
-            ("unavailable", 503)
-            if isinstance(exc, (ProviderUnavailable, TimeoutError))
-            else ("renewal_required", 401)
-            if isinstance(exc, SessionExpired)
-            else ("signed_out", 401)
-        )
-        return JSONResponse({"state": code}, status_code=status, headers=HEADERS)
+    error = _error_response()
 
     @router.get(SESSION)
     def session(request: Request):
@@ -134,6 +89,69 @@ def operator_security_router(owner, *, origin):
         except (ValueError, ProviderUnavailable) as exc:
             return error(exc)
 
+    _register_logout(error, inspect, name, owner, router)
+
+    return router
+
+
+def _request_inspector(name, origin):
+    def inspect(request, *, mutating=False, cookie_required=True):
+        if (
+            str(request.base_url).rstrip("/") != origin
+            or request.scope.get("raw_path") != request.url.path.encode("ascii")
+            or request.url.query
+            or any(
+                len(request.headers.getlist(key)) > 1
+                for key in (
+                    "host",
+                    "origin",
+                    "cookie",
+                    "content-type",
+                    "content-length",
+                    "x-epm-csrf",
+                )
+            )
+        ):
+            raise OriginDenied()
+        if mutating and request.headers.get("origin") != origin:
+            raise OriginDenied()
+        cookies = [
+            entry.strip().split("=", 1)
+            for entry in request.headers.get("cookie", "").split(";")
+            if "=" in entry
+        ]
+        values = [value for key, value in cookies if key == name]
+        if len(values) > 1 or (cookie_required and not values):
+            raise ProviderDenied()
+        return values[0] if values else None
+
+    return inspect
+
+
+def _error_response():
+    def error(exc):
+        if isinstance(exc, (OriginDenied, FormTooLarge, SemanticConflict)):
+            status = (
+                403
+                if isinstance(exc, OriginDenied)
+                else 413
+                if isinstance(exc, FormTooLarge)
+                else 409
+            )
+            return JSONResponse({"state": "rejected"}, status_code=status, headers=HEADERS)
+        code, status = (
+            ("unavailable", 503)
+            if isinstance(exc, (ProviderUnavailable, TimeoutError))
+            else ("renewal_required", 401)
+            if isinstance(exc, SessionExpired)
+            else ("signed_out", 401)
+        )
+        return JSONResponse({"state": code}, status_code=status, headers=HEADERS)
+
+    return error
+
+
+def _register_logout(error, inspect, name, owner, router):
     async def sign_out(request, *, check):
         try:
             cookie = inspect(request, mutating=True, cookie_required=not check)
@@ -175,5 +193,3 @@ def operator_security_router(owner, *, origin):
     @router.post(SESSION + "/logout/check")
     async def check_logout(request: Request):
         return await sign_out(request, check=True)
-
-    return router

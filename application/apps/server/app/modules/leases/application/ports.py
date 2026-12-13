@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypedDict, TypeVar, Unpack
 
+from app.modules.leases.application.commands import LeaseCommandReceipt
 from app.modules.leases.domain.models import (
     Lease,
     LeaseOperatingNote,
@@ -14,10 +15,9 @@ from app.modules.leases.domain.models import (
     LeaseTerminationCase,
     LeaseTerminationProposal,
 )
-from app.modules.leases.application.commands import LeaseCommandReceipt
+from app.modules.portfolio.application.ports import RentalLabel
 from app.modules.portfolio.application.source_timeline import SourceTimelineChangeSet
 from app.modules.portfolio.domain.models import Property, Space, SpaceOccupancyPeriod
-from app.modules.portfolio.application.ports import RentalLabel
 
 Result = TypeVar("Result")
 
@@ -165,31 +165,12 @@ class LeaseTransaction(Protocol):
     def store_source_timeline_consumer_result(
         self, operation_id: str, result: dict[str, object]
     ) -> None: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **inputs: Unpack[AuditEntry]) -> None: ...
 
 
 class LeaseUnitOfWork(Protocol):
     def lease_directory_page(
-        self,
-        *,
-        status: str | None,
-        property_id: str | None,
-        tenant_party_id: str | None = None,
-        space_id: str | None = None,
-        resolve_cursor: Callable[[str], tuple[str, str] | None],
-        limit: int,
-        review_due_through: str | None = None,
-        review_due_as_of: Any = None,
+        self, **inputs: Unpack[LeaseDirectoryPageInputs]
     ) -> tuple[list[dict[str, object]], int]: ...
     def command_operation(
         self, *, operation_id: str | None = None, idempotency_key: str | None = None
@@ -209,15 +190,7 @@ class LeaseUnitOfWork(Protocol):
         | None
     ): ...
     def lease_views(
-        self,
-        *,
-        status: str | None,
-        property_id: str | None,
-        space_id: str | None,
-        tenant_party_id: str | None,
-        contract_start_from: str | None,
-        contract_start_to: str | None,
-        renewal_due_on_or_before: str | None,
+        self, **inputs: Unpack[LeaseViewFilters]
     ) -> list[
         tuple[
             Lease,
@@ -243,3 +216,37 @@ class LeaseUnitOfWork(Protocol):
     ) -> bool: ...
     def space_time_zones(self, space_ids: Collection[str]) -> dict[str, str]: ...
     def lease_occupancy_ends(self, lease_ids: Collection[str]) -> dict[str, str | None]: ...
+
+
+class AuditEntry(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str
+
+
+class _RequiredLeaseDirectoryPageInputs(TypedDict):
+    status: str | None
+    property_id: str | None
+    resolve_cursor: Callable[[str], tuple[str, str] | None]
+    limit: int
+
+
+class LeaseDirectoryPageInputs(_RequiredLeaseDirectoryPageInputs, total=False):
+    tenant_party_id: str | None
+    space_id: str | None
+    review_due_through: str | None
+    review_due_as_of: Any
+
+
+class LeaseViewFilters(TypedDict, total=False):
+    status: str | None
+    property_id: str | None
+    space_id: str | None
+    tenant_party_id: str | None
+    contract_start_from: str | None
+    contract_start_to: str | None
+    renewal_due_on_or_before: str | None

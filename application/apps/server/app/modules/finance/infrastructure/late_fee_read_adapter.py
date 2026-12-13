@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from json import loads
-from typing import Any
-
-from sqlalchemy import and_, func, or_, select
+from typing import Any, Unpack
 
 from app.modules.finance.application.commands import canonical_uuid
-from app.modules.finance.application.late_fee_ports import LateFeeReadScope
+from app.modules.finance.application.late_fee_ports import AssessedFeeFilters, LateFeeReadScope
 from app.modules.finance.domain.late_fee_models import (
     LateFeeAssessment,
     LateFeeWaiver,
@@ -24,6 +22,8 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     RentReceiptAllocationModel,
     RentReceiptModel,
 )
+from app.platform.keyword_inputs import validate_keywords
+from sqlalchemy import and_, func, or_, select
 
 VALID_READ_SCOPES = frozenset({"operator", "tenant", "owner"})
 
@@ -44,16 +44,15 @@ class SQLiteLateFeeReadAdapter:
     """Projects immutable assessed late fees using one source of truth across all portals."""
 
     def list_assessed_late_fees_for_lease(
-        self,
-        connection: Any,
-        *,
-        lease_id: str,
-        scope: LateFeeReadScope,
-        as_of: datetime,
-        include_voided: bool = False,
-        cursor: str | None = None,
-        limit: int = 50,
+        self, connection: Any, **options: Unpack[AssessedFeeFilters]
     ) -> dict[str, object]:
+        validate_keywords(AssessedFeeFilters, options)
+        lease_id = options["lease_id"]
+        scope = options["scope"]
+        as_of = options["as_of"]
+        include_voided = options.get("include_voided", False)
+        cursor = options.get("cursor", None)
+        limit = options.get("limit", 50)
         lease_id = canonical_uuid(lease_id)
         scope = _validate_scope(scope)
         captured_as_of = _validate_as_of(as_of)
@@ -151,19 +150,7 @@ class SQLiteLateFeeReadAdapter:
         scope: LateFeeReadScope,
     ) -> list[dict[str, object]]:
         ids = [item.id for item in assessments]
-        waivers_by_id: dict[str, list[LateFeeWaiver]] = {}
-        for row in (
-            connection.execute(
-                LateFeeWaiverModel.__table__.select()
-                .where(LateFeeWaiverModel.assessment_id.in_(ids))
-                .order_by(LateFeeWaiverModel.waived_at, LateFeeWaiverModel.id)
-            )
-            .mappings()
-            .all()
-        ):
-            waiver = LateFeeWaiver(**dict(row))
-            waivers_by_id.setdefault(waiver.assessment_id, []).append(waiver)
-
+        waivers_by_id = _load_waivers(connection, ids)
         allocs_by_id: dict[str, list[dict[str, object]]] = {}
         for row in (
             connection.execute(
@@ -345,3 +332,19 @@ def _compute_drift(
     return through_grace != snapshot.get("paidThroughGraceMinor", 0) or after_grace != snapshot.get(
         "paidAfterGraceThroughAsOfMinor", 0
     )
+
+
+def _load_waivers(connection, ids):
+    waivers_by_id: dict[str, list[LateFeeWaiver]] = {}
+    for row in (
+        connection.execute(
+            LateFeeWaiverModel.__table__.select()
+            .where(LateFeeWaiverModel.assessment_id.in_(ids))
+            .order_by(LateFeeWaiverModel.waived_at, LateFeeWaiverModel.id)
+        )
+        .mappings()
+        .all()
+    ):
+        waiver = LateFeeWaiver(**dict(row))
+        waivers_by_id.setdefault(waiver.assessment_id, []).append(waiver)
+    return waivers_by_id

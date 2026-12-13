@@ -1,8 +1,9 @@
 """Source-owned request authorization, signed status application and recent authorization."""
 
+import re
 from dataclasses import dataclass
 from hmac import compare_digest
-import re
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -20,15 +21,25 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.application.source_contracts import SourceResult
 from app.modules.hosted_access.infrastructure.central_attempts import digest
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
-from app.platform.hosted_contracts.values import RequestHash
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.operations import OperationOutcome
-from app.modules.hosted_access.application.source_contracts import SourceResult
+from app.platform.hosted_contracts.values import RequestHash
+from app.platform.keyword_inputs import validate_keywords
 
 _COOKIE = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_RECENT_CHALLENGES = 8
+
+
+class RecentAuthPolicy(TypedDict, total=False):
+    require_mfa: bool
+
+
+class SessionChecks(TypedDict, total=False):
+    lineage: bool
+    allow_stale: bool
 
 
 @dataclass(frozen=True)
@@ -55,7 +66,8 @@ def session_hash(cookie):
     return digest(cookie)
 
 
-def session_row(connection, cookie, meta, now, *, lineage=False, allow_stale=False):
+def session_row(connection, cookie, meta, now, **options: Unpack[SessionChecks]):
+    validate_keywords(SessionChecks, options)
     row = (
         connection.execute(
             text("SELECT * FROM main.access_sessions WHERE session_hash=:hash"),
@@ -64,7 +76,13 @@ def session_row(connection, cookie, meta, now, *, lineage=False, allow_stale=Fal
         .mappings()
         .one_or_none()
     )
-    return check_session_row(row, meta, now, lineage=lineage, allow_stale=allow_stale)
+    return check_session_row(
+        row,
+        meta,
+        now,
+        lineage=options.get("lineage", False),
+        allow_stale=options.get("allow_stale", False),
+    )
 
 
 def check_session_row(row, meta, now, *, lineage=False, allow_stale=False):
@@ -327,8 +345,11 @@ class SourceSessions:
                 },
             )
 
-    def consume_recent(self, connection, cookie, csrf, request_hash, signed, *, require_mfa=False):
+    def consume_recent(
+        self, connection, cookie, csrf, request_hash, signed, **options: Unpack[RecentAuthPolicy]
+    ):
         """Consume inside the sensitive action's source transaction, including rollback."""
+        validate_keywords(RecentAuthPolicy, options)
         raw = connection.connection.driver_connection
         if (
             not connection.in_transaction()
@@ -348,7 +369,7 @@ class SourceSessions:
             or grant.nonce_hash != digest(grant.operation_id)
             or grant.managed.managed_session_id == row["managed_session_id"]
             or grant.managed.authenticated_at < meta["not_before"]
-            or (require_mfa and grant.managed.mfa_verified_at is None)
+            or (options.get("require_mfa", False) and grant.managed.mfa_verified_at is None)
         ):
             raise ProviderDenied()
         changed = connection.execute(

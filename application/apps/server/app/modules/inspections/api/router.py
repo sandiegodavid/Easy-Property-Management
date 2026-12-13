@@ -8,12 +8,11 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Query, APIRouter, File, Form, UploadFile, status
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
-
 from app.modules.files.application.errors import MAX_FILE_BYTES, FileError
+from app.modules.inspections.application.commands import InspectionRevisionConflict
 from app.modules.inspections.application.service import (
     AreaInput,
     InspectionConflictError,
@@ -22,8 +21,8 @@ from app.modules.inspections.application.service import (
     InspectionService,
     ObservationInput,
 )
-from app.modules.inspections.application.commands import InspectionRevisionConflict
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
 
 
 class Contract(BaseModel):
@@ -403,50 +402,64 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         if write and not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(operation):
-        try:
-            return operation()
-        except InspectionRevisionConflict as error:
-            raise api_problem(
-                409, "inspection_revision_conflict", str(error), current=error.current
-            ) from error
-        except InspectionNotFoundError as error:
-            raise domain_problem(error, status_code=404, code="inspection_not_found") from error
-        except InspectionConflictError as error:
-            raise domain_problem(error, status_code=409, code="inspection_conflict") from error
-        except InspectionError as error:
-            raise domain_problem(error, status_code=400, code="inspection_validation") from error
+    _register_work(router, service, ready)
+    _register_reports(router, service, ready)
+    _register_templates(router, service, ready)
+    _register_checklist(router, service, ready)
+    _register_evidence(router, service, ready)
+    _register_finalization(router, service, ready)
+    _register_comparison(router, service, ready)
+    return router
 
-    def areas(values):
-        return tuple(
-            AreaInput(
-                value.displayName,
-                tuple(
-                    ObservationInput(
-                        x.itemName,
-                        x.conditionState,
-                        x.cleanlinessState,
-                        None if x.observedOn is None else x.observedOn.isoformat(),
-                        x.isCompleted,
-                        x.notes,
-                        str(x.existingId) if x.existingId else None,
-                        str(x.priorObservationId) if x.priorObservationId else None,
-                        x.usePriorEvidence,
-                    )
-                    for x in value.observations
-                ),
-                value.notes,
-                str(value.existingId) if value.existingId else None,
-            )
-            for value in values
+
+def _invoke(operation):
+    try:
+        return operation()
+    except InspectionRevisionConflict as error:
+        raise api_problem(
+            409, "inspection_revision_conflict", str(error), current=error.current
+        ) from error
+    except InspectionNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="inspection_not_found") from error
+    except InspectionConflictError as error:
+        raise domain_problem(error, status_code=409, code="inspection_conflict") from error
+    except InspectionError as error:
+        raise domain_problem(error, status_code=400, code="inspection_validation") from error
+
+
+def _areas(values):
+    return tuple(
+        AreaInput(
+            value.displayName,
+            tuple(
+                ObservationInput(
+                    x.itemName,
+                    x.conditionState,
+                    x.cleanlinessState,
+                    None if x.observedOn is None else x.observedOn.isoformat(),
+                    x.isCompleted,
+                    x.notes,
+                    str(x.existingId) if x.existingId else None,
+                    str(x.priorObservationId) if x.priorObservationId else None,
+                    x.usePriorEvidence,
+                )
+                for x in value.observations
+            ),
+            value.notes,
+            str(value.existingId) if value.existingId else None,
         )
+        for value in values
+    )
 
-    def command(request):
-        return {
-            "expected_revision": request.expectedRevision,
-            "idempotency_key": str(request.idempotencyKey),
-        }
 
+def _command(request):
+    return {
+        "expected_revision": request.expectedRevision,
+        "idempotency_key": str(request.idempotencyKey),
+    }
+
+
+def _register_work(router, service, ready):
     @router.get(
         "/api/inspection-work",
         response_model=InspectionWorkPage,
@@ -473,7 +486,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def recover_by_key(key: UUID):
         ready(write=False)
-        return invoke(lambda: {"result": service.recover_command(idempotency_key=str(key))})
+        return _invoke(lambda: {"result": service.recover_command(idempotency_key=str(key))})
 
     @router.get(
         "/api/inspection-commands/{operation_id}",
@@ -482,8 +495,10 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def recover(operation_id: UUID):
         ready(write=False)
-        return invoke(lambda: {"result": service.recover_command(operation_id=str(operation_id))})
+        return _invoke(lambda: {"result": service.recover_command(operation_id=str(operation_id))})
 
+
+def _register_reports(router, service, ready):
     @router.post(
         "/api/leases/{lease_id}/condition-reports",
         status_code=status.HTTP_201_CREATED,
@@ -492,7 +507,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def create(lease_id: UUID, request: CreateReportRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.create(
                 str(lease_id),
                 report_kind=request.reportKind,
@@ -500,9 +515,9 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                 conducted_by=request.conductedBy,
                 tenant_presence=request.tenantPresence,
                 general_notes=request.generalNotes,
-                areas=areas(request.areas),
+                areas=_areas(request.areas),
                 template_id=str(request.templateId) if request.templateId else None,
-                **command(request),
+                **_command(request),
             )
         )
 
@@ -513,7 +528,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def list_reports(lease_id: UUID):
         ready(write=False)
-        return invoke(lambda: service.list_for_lease(str(lease_id)))
+        return _invoke(lambda: service.list_for_lease(str(lease_id)))
 
     @router.get(
         "/api/leases/{lease_id}/condition-evidence/choices",
@@ -528,7 +543,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
         limit: int = Query(25, ge=1, le=50),
     ):
         ready(write=False)
-        return invoke(
+        return _invoke(
             lambda: service.evidence_choices(
                 str(lease_id),
                 kind,
@@ -538,6 +553,8 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
             )
         )
 
+
+def _register_templates(router, service, ready):
     @router.post(
         "/api/condition-checklist-templates",
         status_code=status.HTTP_201_CREATED,
@@ -546,13 +563,13 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def create_template(request: TemplateRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.create_template(
                 display_name=request.displayName,
                 applicability=request.applicability,
                 notes=request.notes,
-                areas=areas(request.areas),
-                **command(request),
+                areas=_areas(request.areas),
+                **_command(request),
             )
         )
 
@@ -563,7 +580,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def list_templates(includeArchived: bool = False):
         ready(write=False)
-        return invoke(lambda: service.list_templates(include_archived=includeArchived))
+        return _invoke(lambda: service.list_templates(include_archived=includeArchived))
 
     @router.get(
         "/api/condition-observations/{observation_id}/report",
@@ -572,7 +589,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def observation_report(observation_id: UUID):
         ready(write=False)
-        return invoke(lambda: service.report_for_observation(str(observation_id)))
+        return _invoke(lambda: service.report_for_observation(str(observation_id)))
 
     @router.patch(
         "/api/condition-checklist-templates/{template_id}",
@@ -581,19 +598,21 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def patch_template(template_id: UUID, request: TemplatePatchRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.patch_template(
                 str(template_id),
                 display_name=request.displayName,
                 applicability=request.applicability,
                 notes=request.notes,
                 notes_provided="notes" in request.model_fields_set,
-                areas=None if request.areas is None else areas(request.areas),
+                areas=None if request.areas is None else _areas(request.areas),
                 archived=request.archived,
-                **command(request),
+                **_command(request),
             )
         )
 
+
+def _register_checklist(router, service, ready):
     @router.get(
         "/api/condition-reports/{report_id}",
         response_model=ReportResponse,
@@ -601,7 +620,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def get(report_id: UUID):
         ready(write=False)
-        return invoke(lambda: service.get(str(report_id)))
+        return _invoke(lambda: service.get(str(report_id)))
 
     @router.get(
         "/api/condition-reports/{report_id}/finalization-readiness",
@@ -610,7 +629,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def finalization_readiness(report_id: UUID):
         ready(write=False)
-        return invoke(lambda: service.finalization_readiness(str(report_id)))
+        return _invoke(lambda: service.finalization_readiness(str(report_id)))
 
     @router.patch(
         "/api/condition-reports/{report_id}",
@@ -619,7 +638,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def patch_report(report_id: UUID, request: ReportPatchRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.patch_report(
                 str(report_id),
                 walkthrough_on=None
@@ -629,7 +648,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                 tenant_presence=request.tenantPresence,
                 general_notes=request.generalNotes,
                 general_notes_provided="generalNotes" in request.model_fields_set,
-                **command(request),
+                **_command(request),
             )
         )
 
@@ -640,8 +659,10 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def replace_areas(report_id: UUID, request: ReplaceAreasRequest):
         ready()
-        return invoke(
-            lambda: service.replace_areas(str(report_id), areas(request.areas), **command(request))
+        return _invoke(
+            lambda: service.replace_areas(
+                str(report_id), _areas(request.areas), **_command(request)
+            )
         )
 
     @router.patch(
@@ -651,7 +672,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def patch_observation(observation_id: UUID, request: ObservationPatchRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.patch_observation(
                 str(observation_id),
                 condition_state=request.conditionState,
@@ -661,7 +682,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                 is_completed=request.isCompleted,
                 notes=request.notes,
                 notes_provided="notes" in request.model_fields_set,
-                **command(request),
+                **_command(request),
             )
         )
 
@@ -672,14 +693,16 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def acknowledge(report_id: UUID, request: AcknowledgmentRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.acknowledge(
                 str(report_id),
                 {key: value.model_dump() for key, value in request.acknowledgments.items()},
-                **command(request),
+                **_command(request),
             )
         )
 
+
+def _register_evidence(router, service, ready):
     @router.post(
         "/api/condition-observations/{observation_id}/evidence",
         status_code=status.HTTP_201_CREATED,
@@ -708,7 +731,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                             "File exceeds the 50 MiB local upload limit.",
                         )
                     staged.write(chunk)
-            return invoke(
+            return _invoke(
                 lambda: service.attach_evidence(
                     str(observation_id),
                     staged_path,
@@ -729,6 +752,8 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
             if staged_path is not None:
                 staged_path.unlink(missing_ok=True)
 
+
+def _register_finalization(router, service, ready):
     @router.post(
         "/api/condition-reports/{report_id}/finalize",
         response_model=ReportCommandResponse,
@@ -736,12 +761,12 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def finalize(report_id: UUID, request: FinalizeRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.finalize(
                 str(report_id),
                 confirmed=request.confirmed,
                 timing_exception_reason=request.timingExceptionReason,
-                **command(request),
+                **_command(request),
             )
         )
 
@@ -763,13 +788,13 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                 conducted_by=request.conductedBy,
                 tenant_presence=request.tenantPresence,
                 general_notes=request.generalNotes,
-                areas=areas(request.areas),
+                areas=_areas(request.areas),
                 correction_of=str(report_id),
                 correction_reason=request.correctionReason,
-                **command(request),
+                **_command(request),
             )
 
-        return invoke(operation)
+        return _invoke(operation)
 
     @router.post(
         "/api/condition-reports/{report_id}/abandon-correction",
@@ -778,12 +803,14 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def abandon_correction(report_id: UUID, request: AbandonCorrectionRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.abandon_correction(
-                str(report_id), reason=request.reason, **command(request)
+                str(report_id), reason=request.reason, **_command(request)
             )
         )
 
+
+def _register_comparison(router, service, ready):
     @router.get(
         "/api/leases/{lease_id}/condition-comparison",
         response_model=ComparisonResponse,
@@ -791,7 +818,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def comparison(lease_id: UUID):
         ready(write=False)
-        return invoke(lambda: service.comparison(str(lease_id)))
+        return _invoke(lambda: service.comparison(str(lease_id)))
 
     @router.put(
         "/api/leases/{lease_id}/condition-comparison",
@@ -800,7 +827,7 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
     )
     def save_comparison(lease_id: UUID, request: ComparisonRequest):
         ready()
-        return invoke(
+        return _invoke(
             lambda: service.save_comparisons(
                 str(lease_id),
                 [
@@ -816,8 +843,6 @@ def build_router(service: InspectionService, runtime: WorkspaceRuntime) -> APIRo
                     }
                     for item in request.comparisons
                 ],
-                **command(request),
+                **_command(request),
             )
         )
-
-    return router

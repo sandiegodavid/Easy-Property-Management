@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TypeVar
+from dataclasses import InitVar, dataclass
+from typing import TypedDict, TypeVar, Unpack
 
 from sqlalchemy import and_, func, or_, select
 
@@ -11,26 +12,39 @@ from app.modules.owner_accounting.infrastructure.sqlalchemy_models import (
     OwnerRentReportModel,
     OwnerRentReportOperationModel,
 )
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 Result = TypeVar("Result")
 
 
+class ReportFilters(TypedDict, total=False):
+    owner_party_id: str | None
+    property_id: str | None
+    space_id: str | None
+    lease_id: str | None
+    received_from: object
+    received_to: object
+    status: str | None
+    has_evidence: bool | None
+    receipt_lifecycle: object
+    newest_first: bool
+    cursor: object
+    limit: int
+
+
+@dataclass(eq=False, repr=False)
 class SQLiteOwnerRentReportUnitOfWork:
-    def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        leases,
-        portfolio,
-        parties,
-        files,
-        receipt_operations,
-    ):
+    database: InitVar[object]
+    recorder: AuditRecorder
+    leases: object
+    portfolio: object
+    parties: object
+    files: object
+    receipt_operations: object
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.leases, self.portfolio, self.parties, self.files = leases, portfolio, parties, files
-        self.receipt_operations = receipt_operations
 
     def write(self, operation: Callable[["_Tx"], Result]) -> Result:
         with immediate_transaction(self.engine) as connection:
@@ -115,22 +129,20 @@ class _Tx:
         )
         return None if row is None else OwnerRentReport(**dict(row))
 
-    def report_page(
-        self,
-        *,
-        owner_party_id=None,
-        property_id=None,
-        space_id=None,
-        lease_id=None,
-        received_from=None,
-        received_to=None,
-        status=None,
-        has_evidence=None,
-        receipt_lifecycle=None,
-        newest_first=False,
-        cursor=None,
-        limit=101,
-    ):
+    def report_page(self, **options: Unpack[ReportFilters]):
+        validate_keywords(ReportFilters, options)
+        owner_party_id = options.get("owner_party_id", None)
+        property_id = options.get("property_id", None)
+        space_id = options.get("space_id", None)
+        lease_id = options.get("lease_id", None)
+        received_from = options.get("received_from", None)
+        received_to = options.get("received_to", None)
+        status = options.get("status", None)
+        has_evidence = options.get("has_evidence", None)
+        receipt_lifecycle = options.get("receipt_lifecycle", None)
+        newest_first = options.get("newest_first", False)
+        cursor = options.get("cursor", None)
+        limit = options.get("limit", 101)
         query = select(OwnerRentReportModel.__table__)
         for model, value in (
             (OwnerRentReportModel.owner_party_id, owner_party_id),

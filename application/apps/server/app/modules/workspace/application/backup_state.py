@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TypedDict, Unpack
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.modules.workspace.application.backup_models import BackupError, BackupResult
@@ -15,12 +16,18 @@ from app.modules.workspace.infrastructure.encrypted_archive import (
     ArchiveError,
     _read_archive_layout,
 )
+from app.platform.keyword_inputs import validate_keywords
 
 AUTOMATIC_INTERVAL = timedelta(days=1)
 STATE_VERSION = 5
 MAX_HISTORY = 100
 MAX_REPORTED_RETENTION_DELETIONS = 100
 PACKAGE_TYPES = {"backup", "export"}
+
+
+class RetentionCounts(TypedDict):
+    considered_count: int
+    retained_count: int
 
 
 def _timestamp(value: object, *, label: str = "timestamp") -> datetime:
@@ -571,27 +578,9 @@ class BackupStateStore:
         current_destination = destination.resolve()
         candidates: list[tuple[datetime, Path, BackupInventoryRecord]] = []
         preserved_inventory: list[BackupInventoryRecord] = []
-        for record in state.retention_inventory:
-            if record.destination != current_destination:
-                preserved_inventory.append(record)
-                continue
-            archive = record.archive_path_in(current_destination)
-            if archive is None:
-                continue
-            try:
-                if not archive.is_file() or _digest(archive) != record.archive_sha256:
-                    continue
-                header, _, _, _ = _read_archive_layout(archive)
-                if (
-                    header.get("sourceWorkspaceId") != workspace_id
-                    or header.get("packageType") != "backup"
-                ):
-                    continue
-                candidates.append(
-                    (_timestamp(header.get("createdAt"), label="archive time"), archive, record)
-                )
-            except ArchiveError, OSError, ValueError:
-                continue
+        _classify_retention_candidates(
+            candidates, current_destination, preserved_inventory, state, workspace_id
+        )
         candidates.sort(reverse=True, key=lambda item: item[0])
         keep = _retention_keep_set(candidates)
         planned_deletions = [record for _, archive, record in candidates if archive not in keep]
@@ -648,23 +637,22 @@ class BackupStateStore:
         records: list[BackupInventoryRecord],
         correlation_id: str,
         archive_name: str | None,
-        *,
-        considered_count: int,
-        retained_count: int,
+        **options: Unpack[RetentionCounts],
     ) -> None:
         """Record a deletion plan before unlinking so an interrupted run can reconcile."""
+        validate_keywords(RetentionCounts, options)
         self.retention_journal_path.parent.mkdir(parents=True, exist_ok=True)
         journal = {
             "auditEventId": str(uuid5(NAMESPACE_URL, f"epm-retention:{correlation_id}")),
             "archiveName": archive_name,
             "destination": str(destination),
             "archiveNames": [record.archive_name for record in records],
-            "consideredArchiveCount": considered_count,
+            "consideredArchiveCount": options["considered_count"],
             "correlationId": correlation_id,
             "deletedArchiveCount": 0,
             "deletedArchiveNames": [],
             "operationAt": datetime.now(UTC).isoformat(),
-            "retainedArchiveCount": retained_count,
+            "retainedArchiveCount": options["retained_count"],
             "state": "deletion_pending",
         }
         temporary = self.retention_journal_path.with_name(
@@ -915,3 +903,29 @@ def _retention_keep_set(
             months.add(month)
             keep.add(archive)
     return keep
+
+
+def _classify_retention_candidates(
+    candidates, current_destination, preserved_inventory, state, workspace_id
+):
+    for record in state.retention_inventory:
+        if record.destination != current_destination:
+            preserved_inventory.append(record)
+            continue
+        archive = record.archive_path_in(current_destination)
+        if archive is None:
+            continue
+        try:
+            if not archive.is_file() or _digest(archive) != record.archive_sha256:
+                continue
+            header, _, _, _ = _read_archive_layout(archive)
+            if (
+                header.get("sourceWorkspaceId") != workspace_id
+                or header.get("packageType") != "backup"
+            ):
+                continue
+            candidates.append(
+                (_timestamp(header.get("createdAt"), label="archive time"), archive, record)
+            )
+        except ArchiveError, OSError, ValueError:
+            continue

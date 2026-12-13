@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar, Unpack
 
 from app.modules.communications.domain.models import (
     Communication,
@@ -16,6 +17,31 @@ if TYPE_CHECKING:
     from app.modules.communications.application.service import FollowUpInput
 
 Result = TypeVar("Result")
+
+
+@dataclass(frozen=True)
+class CommunicationListQuery:
+    status: str | None = None
+    direction: str | None = None
+    channel: str | None = None
+    party_id: str | None = None
+    entity_type: str | None = None
+    entity_id: str | None = None
+    limit: int = 100
+    cursor: tuple[str, str] | None = None
+    occurred_on_or_after: str | None = None
+    occurred_on_or_before: str | None = None
+    task_status: str | None = None
+
+
+class CommunicationAuditInputs(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str
 
 
 class CommunicationLinkReader(Protocol):
@@ -93,29 +119,9 @@ class CommunicationTransaction(Protocol):
     def link_contexts(self, links: Collection) -> dict: ...
     def list_views(
         self,
-        status: str | None,
-        direction: str | None = None,
-        channel: str | None = None,
-        party_id: str | None = None,
-        entity_type: str | None = None,
-        entity_id: str | None = None,
-        limit: int = 100,
-        cursor: tuple[str, str] | None = None,
-        occurred_on_or_after: str | None = None,
-        occurred_on_or_before: str | None = None,
-        task_status: str | None = None,
+        query: CommunicationListQuery,
     ) -> tuple[list[dict[str, object]], tuple[str, str] | None]: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **change: Unpack[CommunicationAuditInputs]) -> None: ...
 
 
 class CommunicationUnitOfWork(Protocol):

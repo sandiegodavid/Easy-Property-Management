@@ -6,12 +6,11 @@ import re
 from datetime import UTC, datetime
 from typing import Mapping
 
-from sqlalchemy import inspect, text
-
 from app.modules.files.application.errors import normalize_filename, normalize_media_type
 from app.modules.files.application.ports import FileLink
-from app.platform.migration_errors import MigrationSchemaError
 from app.modules.files.infrastructure.command_validation import validate_file_commands
+from app.platform.migration_errors import MigrationSchemaError
+from sqlalchemy import inspect, text
 
 
 def validate_file_schema(connection) -> None:
@@ -61,46 +60,8 @@ def validate_file_structure(connection) -> None:
     }
     all_indexes = []
     for table, columns in expected.items():
-        actual_columns = inspector.get_columns(table)
-        if (
-            table not in inspector.get_table_names()
-            or {item["name"] for item in actual_columns} != columns
-        ):
-            raise MigrationSchemaError(f"{table} has an incompatible shape.")
-        expected_pk = (
-            {"file_id"}
-            if table == "file_content_locations"
-            else ({"publication_id"} if table == "file_publication_cleanup_attentions" else {"id"})
-        )
-        if {item["name"] for item in actual_columns if item["primary_key"]} != expected_pk:
-            raise MigrationSchemaError(f"{table} has an incompatible primary key.")
-        for column in actual_columns:
-            expected_integer = table == "file_records" and column["name"] == "size_bytes"
-            actual_type = str(column["type"]).upper()
-            if (expected_integer and "INT" not in actual_type) or (
-                not expected_integer and not ("TEXT" in actual_type or "CHAR" in actual_type)
-            ):
-                raise MigrationSchemaError(f"{table} has incompatible column types.")
-            nullable = (
-                (
-                    table == "file_content_locations"
-                    and column["name"]
-                    in {
-                        "local_relative_path",
-                        "s3_bucket",
-                        "s3_object_key",
-                        "s3_version_id",
-                        "provider_etag",
-                    }
-                )
-                or (table == "file_links" and column["name"] in {"archived_at", "archive_reason"})
-                or (
-                    table == "file_publication_cleanup_attentions"
-                    and column["name"] == "resolved_at"
-                )
-            )
-            if bool(column["nullable"]) != nullable and not column["primary_key"]:
-                raise MigrationSchemaError(f"{table} has incompatible nullability.")
+        actual_columns = _file_columns(inspector, table, columns)
+        _validate_file_column_types(table, actual_columns)
         all_indexes.extend(inspector.get_indexes(table))
     indexes = {item["name"]: tuple(item["column_names"]) for item in all_indexes}
     active_link_index = next(
@@ -193,35 +154,7 @@ def validate_file_data(connection, policy_registry: Mapping[str, object]) -> Non
     if len(rows) != connection.execute(text("SELECT count(*) FROM file_records")).scalar_one():
         raise MigrationSchemaError("Every file record must have exactly one content location.")
     for row in rows:
-        _uuid(row["id"], "file ID")
-        if normalize_filename(row["original_name"]) != row["original_name"]:
-            raise MigrationSchemaError("A retained file has a non-normalized display name.")
-        if normalize_media_type(row["media_type"]) != row["media_type"]:
-            raise MigrationSchemaError("A retained file has a non-normalized media type.")
-        if (
-            type(row["size_bytes"]) is not int
-            or row["size_bytes"] < 0
-            or not _SHA256.fullmatch(row["content_sha256"])
-        ):
-            raise MigrationSchemaError("A retained file has invalid immutable content metadata.")
-        _utc(row["created_at"], "file created_at")
-        _utc(row["verified_at"], "file verified_at")
-        provider, state = row["storage_provider"], row["storage_state"]
-        if provider not in {"local", "s3"} or state not in {"available", "missing", "quarantined"}:
-            raise MigrationSchemaError("A retained file has unsupported storage state.")
-        if provider == "local":
-            if row["local_relative_path"] != f"managed/{row['content_sha256']}" or any(
-                row[key] is not None for key in ("s3_bucket", "s3_object_key", "s3_version_id")
-            ):
-                raise MigrationSchemaError("A retained local file has an invalid location.")
-        elif (
-            not all(
-                isinstance(row[key], str) and row[key]
-                for key in ("s3_bucket", "s3_object_key", "s3_version_id")
-            )
-            or row["local_relative_path"] is not None
-        ):
-            raise MigrationSchemaError("A retained S3 file has an invalid exact-version location.")
+        _validate_retained_file(row)
     link_rows = (
         connection.execute(
             text(
@@ -234,61 +167,13 @@ def validate_file_data(connection, policy_registry: Mapping[str, object]) -> Non
     links_by_file: dict[str, int] = {}
     seen_active: set[tuple[str, str, str, str]] = set()
     for row in link_rows:
-        _uuid(row["id"], "file link ID")
-        _uuid(row["file_id"], "file link file ID")
-        if not all(
-            isinstance(row[key], str) and row[key].strip()
-            for key in ("entity_type", "entity_id", "purpose")
-        ):
-            raise MigrationSchemaError("A retained file link has missing association fields.")
-        _utc(row["created_at"], "file link created_at")
-        if (row["archived_at"] is None) != (row["archive_reason"] is None):
-            raise MigrationSchemaError("A retained file link has invalid archive fields.")
-        if row["archived_at"] is not None:
-            _utc(row["archived_at"], "file link archived_at")
-            if not isinstance(row["archive_reason"], str) or not (
-                1 <= len(row["archive_reason"].strip()) <= 1000
-            ):
-                raise MigrationSchemaError("A retained file link has invalid archive reason.")
-        else:
-            association = (row["file_id"], row["entity_type"], row["entity_id"], row["purpose"])
-            if association in seen_active:
-                raise MigrationSchemaError("A retained file has duplicate active associations.")
-            seen_active.add(association)
+        _validate_link_fields(row, seen_active)
         links_by_file[row["file_id"]] = links_by_file.get(row["file_id"], 0) + 1
-        policy = policy_registry.get(row["entity_type"])
-        if policy is None:
-            raise MigrationSchemaError(
-                f"A retained file link has unsupported entity type {row['entity_type']}."
-            )
-        retained = getattr(policy, "validate_retained", None)
-        if retained is None:
-            raise MigrationSchemaError(
-                f"File-link policy {row['entity_type']} has no retained-data validator."
-            )
-        try:
-            retained(connection, FileLink(**dict(row)))
-        except Exception as error:
-            raise MigrationSchemaError(
-                f"A retained {row['entity_type']} file link is invalid: {error}"
-            ) from error
+        _validate_link_target(connection, policy_registry, row)
     missing = {row["id"] for row in rows} - set(links_by_file)
     if missing:
         raise MigrationSchemaError("Every committed file must retain at least one file link.")
-    for row in connection.execute(
-        text(
-            "SELECT publication_id,provider,opened_at,resolved_at FROM file_publication_cleanup_attentions"
-        )
-    ).mappings():
-        if (
-            not isinstance(row["publication_id"], str)
-            or not row["publication_id"].strip()
-            or row["provider"] not in {"local", "s3"}
-        ):
-            raise MigrationSchemaError("A retained file cleanup attention is invalid.")
-        _utc(row["opened_at"], "cleanup attention opened_at")
-        if row["resolved_at"] is not None:
-            _utc(row["resolved_at"], "cleanup attention resolved_at")
+    _validate_cleanup_records(connection)
 
 
 def _uuid(value: object, label: str) -> None:
@@ -309,3 +194,139 @@ def _utc(value: object, label: str) -> None:
         or not (value.endswith("+00:00") or value.endswith("Z"))
     ):
         raise MigrationSchemaError(f"A retained {label} must be UTC.")
+
+
+def _file_columns(inspector, table, columns):
+    actual_columns = inspector.get_columns(table)
+    if (
+        table not in inspector.get_table_names()
+        or {item["name"] for item in actual_columns} != columns
+    ):
+        raise MigrationSchemaError(f"{table} has an incompatible shape.")
+    expected_pk = (
+        {"file_id"}
+        if table == "file_content_locations"
+        else ({"publication_id"} if table == "file_publication_cleanup_attentions" else {"id"})
+    )
+    if {item["name"] for item in actual_columns if item["primary_key"]} != expected_pk:
+        raise MigrationSchemaError(f"{table} has an incompatible primary key.")
+    return actual_columns
+
+
+def _validate_file_column_types(table, actual_columns):
+    for column in actual_columns:
+        expected_integer = table == "file_records" and column["name"] == "size_bytes"
+        actual_type = str(column["type"]).upper()
+        if (expected_integer and "INT" not in actual_type) or (
+            not expected_integer and not ("TEXT" in actual_type or "CHAR" in actual_type)
+        ):
+            raise MigrationSchemaError(f"{table} has incompatible column types.")
+        nullable = (
+            (
+                table == "file_content_locations"
+                and column["name"]
+                in {
+                    "local_relative_path",
+                    "s3_bucket",
+                    "s3_object_key",
+                    "s3_version_id",
+                    "provider_etag",
+                }
+            )
+            or (table == "file_links" and column["name"] in {"archived_at", "archive_reason"})
+            or (table == "file_publication_cleanup_attentions" and column["name"] == "resolved_at")
+        )
+        if bool(column["nullable"]) != nullable and not column["primary_key"]:
+            raise MigrationSchemaError(f"{table} has incompatible nullability.")
+
+
+def _validate_retained_file(row):
+    _uuid(row["id"], "file ID")
+    if normalize_filename(row["original_name"]) != row["original_name"]:
+        raise MigrationSchemaError("A retained file has a non-normalized display name.")
+    if normalize_media_type(row["media_type"]) != row["media_type"]:
+        raise MigrationSchemaError("A retained file has a non-normalized media type.")
+    if (
+        type(row["size_bytes"]) is not int
+        or row["size_bytes"] < 0
+        or not _SHA256.fullmatch(row["content_sha256"])
+    ):
+        raise MigrationSchemaError("A retained file has invalid immutable content metadata.")
+    _utc(row["created_at"], "file created_at")
+    _utc(row["verified_at"], "file verified_at")
+    provider, state = row["storage_provider"], row["storage_state"]
+    if provider not in {"local", "s3"} or state not in {"available", "missing", "quarantined"}:
+        raise MigrationSchemaError("A retained file has unsupported storage state.")
+    if provider == "local":
+        if row["local_relative_path"] != f"managed/{row['content_sha256']}" or any(
+            row[key] is not None for key in ("s3_bucket", "s3_object_key", "s3_version_id")
+        ):
+            raise MigrationSchemaError("A retained local file has an invalid location.")
+    elif (
+        not all(
+            isinstance(row[key], str) and row[key]
+            for key in ("s3_bucket", "s3_object_key", "s3_version_id")
+        )
+        or row["local_relative_path"] is not None
+    ):
+        raise MigrationSchemaError("A retained S3 file has an invalid exact-version location.")
+
+
+def _validate_link_fields(row, seen_active):
+    _uuid(row["id"], "file link ID")
+    _uuid(row["file_id"], "file link file ID")
+    if not all(
+        isinstance(row[key], str) and row[key].strip()
+        for key in ("entity_type", "entity_id", "purpose")
+    ):
+        raise MigrationSchemaError("A retained file link has missing association fields.")
+    _utc(row["created_at"], "file link created_at")
+    if (row["archived_at"] is None) != (row["archive_reason"] is None):
+        raise MigrationSchemaError("A retained file link has invalid archive fields.")
+    if row["archived_at"] is not None:
+        _utc(row["archived_at"], "file link archived_at")
+        if not isinstance(row["archive_reason"], str) or not (
+            1 <= len(row["archive_reason"].strip()) <= 1000
+        ):
+            raise MigrationSchemaError("A retained file link has invalid archive reason.")
+    else:
+        association = (row["file_id"], row["entity_type"], row["entity_id"], row["purpose"])
+        if association in seen_active:
+            raise MigrationSchemaError("A retained file has duplicate active associations.")
+        seen_active.add(association)
+
+
+def _validate_link_target(connection, policy_registry, row):
+    policy = policy_registry.get(row["entity_type"])
+    if policy is None:
+        raise MigrationSchemaError(
+            f"A retained file link has unsupported entity type {row['entity_type']}."
+        )
+    retained = getattr(policy, "validate_retained", None)
+    if retained is None:
+        raise MigrationSchemaError(
+            f"File-link policy {row['entity_type']} has no retained-data validator."
+        )
+    try:
+        retained(connection, FileLink(**dict(row)))
+    except Exception as error:
+        raise MigrationSchemaError(
+            f"A retained {row['entity_type']} file link is invalid: {error}"
+        ) from error
+
+
+def _validate_cleanup_records(connection):
+    for row in connection.execute(
+        text(
+            "SELECT publication_id,provider,opened_at,resolved_at FROM file_publication_cleanup_attentions"
+        )
+    ).mappings():
+        if (
+            not isinstance(row["publication_id"], str)
+            or not row["publication_id"].strip()
+            or row["provider"] not in {"local", "s3"}
+        ):
+            raise MigrationSchemaError("A retained file cleanup attention is invalid.")
+        _utc(row["opened_at"], "cleanup attention opened_at")
+        if row["resolved_at"] is not None:
+            _utc(row["resolved_at"], "cleanup attention resolved_at")

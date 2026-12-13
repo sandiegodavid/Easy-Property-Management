@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict, Unpack
 
 from app.modules.audit.domain.models import (
     DEFAULT_SNAPSHOT_POLICY,
@@ -12,6 +12,29 @@ from app.modules.audit.domain.models import (
     AuditSnapshotPolicy,
 )
 from app.platform.actor_context import current_operator_actor, current_support_actor
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredBulkSummary(TypedDict):
+    summary_entity_type: str
+    summary_entity_id: str
+
+
+class BulkSummary(_RequiredBulkSummary, total=False):
+    reason: str | None
+
+
+class _RequiredAuditChange(TypedDict):
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+
+
+class AuditChange(_RequiredAuditChange, total=False):
+    reason: str | None
+    actor_reference: str | None
+    correlation_id: str | None
+    event_id: str | None
+    occurred_at: datetime | None
 
 
 class AuditEventRepository(Protocol):
@@ -46,29 +69,25 @@ class AuditRecorder:
         entity_type: str,
         entity_id: str,
         action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
         actor_kind: ActorKind = "local_operator",
-        reason: str | None = None,
-        actor_reference: str | None = None,
-        correlation_id: str | None = None,
-        event_id: str | None = None,
-        occurred_at: datetime | None = None,
+        **options: Unpack[AuditChange],
     ) -> AuditEvent:
+        validate_keywords(AuditChange, options)
+        actor_reference = options.get("actor_reference", None)
         actor_kind, actor_reference = invocation_actor(actor_kind, actor_reference)
         event = AuditEvent.change(
             entity_type=entity_type,
             entity_id=entity_id,
             action=action,
-            before_snapshot=before,
-            after_snapshot=after,
+            before_snapshot=options["before"],
+            after_snapshot=options["after"],
             actor_kind=actor_kind,
-            reason=reason,
+            reason=options.get("reason"),
             actor_reference=actor_reference,
-            correlation_id=correlation_id,
+            correlation_id=options.get("correlation_id"),
             snapshot_policy=self.snapshot_policy,
-            event_id=event_id,
-            occurred_at=occurred_at,
+            event_id=options.get("event_id"),
+            occurred_at=options.get("occurred_at"),
         )
         self.repository.append(connection, event)
         return event
@@ -79,11 +98,10 @@ class AuditRecorder:
         changes: list[dict[str, Any]],
         *,
         correlation_id: str,
-        summary_entity_type: str,
-        summary_entity_id: str,
-        reason: str | None = None,
+        **options: Unpack[BulkSummary],
     ) -> list[AuditEvent]:
         """Record a bounded bulk operation plus one event per affected record."""
+        validate_keywords(BulkSummary, options)
         if len(changes) > 500:
             raise ValueError("An audit bulk operation may contain at most 500 record changes.")
         events = []
@@ -100,14 +118,14 @@ class AuditRecorder:
             )
         kind, reference = invocation_actor("system", None)
         summary = AuditEvent.change(
-            entity_type=summary_entity_type,
-            entity_id=summary_entity_id,
+            entity_type=options["summary_entity_type"],
+            entity_id=options["summary_entity_id"],
             action="operation_summary",
             before_snapshot=None,
             after_snapshot={"changedRecordCount": len(events)},
             actor_kind=kind,
             actor_reference=reference,
-            reason=reason,
+            reason=options.get("reason"),
             correlation_id=correlation_id,
             snapshot_policy=self.snapshot_policy,
         )

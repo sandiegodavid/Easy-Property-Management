@@ -5,17 +5,6 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response, status
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    StrictInt,
-    field_validator,
-)
-
 from app.modules.finance.api.conflicts import FinanceConflictResponse
 from app.modules.finance.application.late_fee_ports import (
     NightlyAssessmentAttempt,
@@ -45,6 +34,16 @@ from app.modules.finance.domain.models import (
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, Query, Response, status
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
 
 
 class Contract(BaseModel):
@@ -533,6 +532,19 @@ class NightlyLateFeeStatusResponse(Contract):
     attempt: NightlyLateFeeAttemptResponse | None
 
 
+class AssessmentFilters(BaseModel):
+    propertyId: UUID | None = None
+    leaseId: UUID | None = None
+    rentExpectationId: UUID | None = None
+    policyVersionId: UUID | None = None
+    settlementStatus: (
+        Literal["unpaid", "partially_paid", "paid", "waived", "voided", "open"] | None
+    ) = None
+    includeVoided: bool = False
+    cursor: str | None = None
+    pageSize: int = Query(50, ge=1, le=100)
+
+
 def build_router(
     service: LateFeeService,
     runtime: WorkspaceRuntime,
@@ -563,6 +575,15 @@ def build_router(
                 error, status_code=422, code="late_fee_validation_error"
             ) from error
 
+    _register_policies(router, service, ready, invoke, nightly_assessment_reader)
+    _register_assessment_queue(router, service, ready, invoke)
+    _register_waivers(router, service, ready, invoke)
+    _register_assessments(router, service, ready, invoke)
+    _register_receipts(router, service, ready, invoke)
+    return router
+
+
+def _register_policies(router, service, ready, invoke, nightly_assessment_reader):
     @router.get(
         "/api/late-fees/nightly-status",
         response_model=NightlyLateFeeStatusResponse,
@@ -647,6 +668,8 @@ def build_router(
             )
         )
 
+
+def _register_assessment_queue(router, service, ready, invoke):
     @router.post(
         "/api/leases/{lease_id}/late-fees/preview",
         response_model=LateFeePreviewResponse,
@@ -739,31 +762,25 @@ def build_router(
         response_model=LateFeeAssessmentPageResponse,
         operation_id="listLateFeeAssessments",
     )
-    def list_portfolio_assessments(
-        propertyId: UUID | None = None,
-        leaseId: UUID | None = None,
-        rentExpectationId: UUID | None = None,
-        policyVersionId: UUID | None = None,
-        settlementStatus: Literal["unpaid", "partially_paid", "paid", "waived", "voided", "open"]
-        | None = None,
-        includeVoided: bool = False,
-        cursor: str | None = None,
-        pageSize: int = Query(50, ge=1, le=100),
-    ):
+    def list_portfolio_assessments(filters: AssessmentFilters = Query()):
         ready()
         return invoke(
             lambda: service.list_assessments(
-                lease_id=str(leaseId) if leaseId else None,
-                property_id=str(propertyId) if propertyId else None,
-                rent_expectation_id=str(rentExpectationId) if rentExpectationId else None,
-                policy_version_id=str(policyVersionId) if policyVersionId else None,
-                settlement_status=settlementStatus,
-                include_voided=includeVoided,
-                cursor=cursor,
-                page_size=pageSize,
+                lease_id=str(filters.leaseId) if filters.leaseId else None,
+                property_id=str(filters.propertyId) if filters.propertyId else None,
+                rent_expectation_id=str(filters.rentExpectationId)
+                if filters.rentExpectationId
+                else None,
+                policy_version_id=str(filters.policyVersionId) if filters.policyVersionId else None,
+                settlement_status=filters.settlementStatus,
+                include_voided=filters.includeVoided,
+                cursor=filters.cursor,
+                page_size=filters.pageSize,
             )
         )
 
+
+def _register_waivers(router, service, ready, invoke):
     @router.get(
         "/api/leases/{lease_id}/late-fee-waiver",
         response_model=LateFeeLeaseWaiverStateResponse,
@@ -811,6 +828,8 @@ def build_router(
             )
         )
 
+
+def _register_assessments(router, service, ready, invoke):
     @router.get(
         "/api/late-fee-assessments/{assessment_id}",
         response_model=LateFeeAssessmentDetailResponse,
@@ -858,6 +877,8 @@ def build_router(
             )
         )
 
+
+def _register_receipts(router, service, ready, invoke):
     @router.post(
         "/api/leases/{lease_id}/late-fee-receipts",
         response_model=LateFeeReceiptMutationResponse,
@@ -956,5 +977,3 @@ def build_router(
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    return router

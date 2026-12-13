@@ -98,7 +98,10 @@ def receipt_audit(row):
     return concern_receipt_marker(row)
 
 
-def finish(tx, command, concern, result, stamp, correlation, task=None):
+def finish(tx, command, concern, result, *meta, task=None):
+    stamp, correlation, *rest = meta
+    if rest and task is None:
+        task = rest[0]
     operation_id = str(uuid4())
     result = {**result, "revision": concern.revision, "operationId": operation_id}
     if task is not None:

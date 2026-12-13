@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import NotRequired, TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from app.modules.maintenance.application.commands import execute_command, receipt_view
-from app.modules.maintenance.application.ports import MaintenanceTransaction, MaintenanceUnitOfWork
+from app.modules.maintenance.application.ports import (
+    IssueFilter,
+    IssuePage,
+    MaintenanceTransaction,
+    MaintenanceUnitOfWork,
+)
 from app.modules.maintenance.domain.models import (
     CATEGORIES,
     PRIORITIES,
@@ -27,6 +34,64 @@ from app.modules.maintenance.domain.models import (
     uuid,
 )
 from app.modules.maintenance.domain.models import text as maintenance_text
+
+
+class CommandOptions(TypedDict):
+    idempotency_key: str
+    expected_revision: int
+    transaction: NotRequired[MaintenanceTransaction | None]
+
+
+class TransitionOptions(CommandOptions):
+    end_open_assignment: NotRequired[bool]
+
+
+class LinkExpenseOptions(TypedDict):
+    expected_revision: int
+    replaces_link_id: NotRequired[str | None]
+    confirmed: NotRequired[bool]
+    transaction: NotRequired[MaintenanceTransaction | None]
+
+
+class FinishAppointmentOptions(CommandOptions):
+    cancelled: bool
+    reason: str | None
+    confirmed: bool
+
+
+class IssueListOptions(TypedDict, total=False):
+    property_id: str | None
+    space_id: str | None
+    category: str | None
+    priority: str | None
+    status: str | None
+    statuses: list[str] | None
+    reporter_role: str | None
+    reporter_party_id: str | None
+    reporter_subject_kind: str | None
+    provider_party_id: str | None
+    has_active_quote: bool | None
+    has_current_assignment: bool | None
+    reported_from: str | None
+    reported_to: str | None
+    appointment_from: str | None
+    appointment_to: str | None
+    has_evidence: bool | None
+    has_linked_expense: bool | None
+    expense_id: str | None
+    has_active_task: bool | None
+    search: str | None
+    sort_by: str
+    cursor: tuple[str, ...] | None
+    page_size: int
+
+
+@dataclass(frozen=True)
+class _ReporterContext:
+    property_id: str
+    space_id: str | None
+    reported_at_utc: str
+    time_zone: str
 
 
 def _stamp():
@@ -107,10 +172,12 @@ class MaintenanceService:
             reporter = self._validated_reporter(
                 tx,
                 command.reporter,
-                command.property_id,
-                command.space_id,
-                reported_at,
-                context["property"]["time_zone"],
+                _ReporterContext(
+                    command.property_id,
+                    command.space_id,
+                    reported_at,
+                    context["property"]["time_zone"],
+                ),
             )
             item = {
                 "id": str(uuid4()),
@@ -214,10 +281,12 @@ class MaintenanceService:
                         self._validated_reporter(
                             tx,
                             reporter,
-                            old["property_id"],
-                            old["space_id"],
-                            old["reported_at_utc"],
-                            old["reported_timezone"],
+                            _ReporterContext(
+                                old["property_id"],
+                                old["space_id"],
+                                old["reported_at_utc"],
+                                old["reported_timezone"],
+                            ),
                         )
                     )
             if not reporter_changed and "reporter_correction_reason" in values:
@@ -288,10 +357,12 @@ class MaintenanceService:
             replacement = self._validated_reporter(
                 tx,
                 command.reporter,
-                old["property_id"],
-                old["space_id"],
-                old["reported_at_utc"],
-                old["reported_timezone"],
+                _ReporterContext(
+                    old["property_id"],
+                    old["space_id"],
+                    old["reported_at_utc"],
+                    old["reported_timezone"],
+                ),
             )
             if all(old[key] == value for key, value in replacement.items()):
                 raise MaintenanceConflictError(
@@ -334,103 +405,17 @@ class MaintenanceService:
         action,
         reason=None,
         confirmed=None,
-        *,
-        end_open_assignment: bool = False,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[TransitionOptions],
     ):
+        end_open_assignment = options.get("end_open_assignment", False)
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
-            nonlocal reason
-            if action in {"resolve", "cancel", "reopen"}:
-                if type(confirmed) is not bool or not confirmed:
-                    raise MaintenanceError("Explicit confirmation is required.")
-                reason = maintenance_text(reason, "reason", 1000, required=True)
-            elif action not in {"start", "return_to_open"}:
-                raise MaintenanceError("Transition is invalid.")
-            old = self._require(tx.issue, issue_id, "Issue")
-            if action == "start" and old["status"] != "open":
-                raise MaintenanceConflictError("Issue cannot be started.")
-            if action == "return_to_open" and old["status"] != "in_progress":
-                raise MaintenanceConflictError("Issue cannot return to open.")
-            if action in {"resolve", "cancel"} and old["status"] not in {"open", "in_progress"}:
-                raise MaintenanceConflictError("Issue cannot transition.")
-            if action == "reopen" and old["status"] not in {"resolved", "cancelled"}:
-                raise MaintenanceConflictError("Issue cannot be reopened.")
-            if action in {"resolve", "cancel"} and any(
-                x["status"] == "scheduled" and x["starts_at_utc"] > _stamp()
-                for x in tx.appointments_for_issue(issue_id)
-            ):
-                verb = "resolving" if action == "resolve" else "cancelling"
-                raise MaintenanceConflictError(
-                    f"This issue still has an upcoming scheduled appointment. Complete or cancel it before {verb} the issue.",
-                    "scheduled_appointment",
-                )
-            correlation = str(uuid4())
-            if action in {"resolve", "cancel"} and end_open_assignment:
-                current_assignment = tx.current_assignment(issue_id)
-                if current_assignment is not None:
-                    ended = {
-                        **current_assignment,
-                        "ended_at": _stamp(),
-                        "end_reason": reason,
-                    }
-                    tx.replace_assignment(current_assignment["id"], ended)
-                    self._audit(
-                        tx,
-                        "maintenance_assignment",
-                        current_assignment["id"],
-                        "ended",
-                        _dict(current_assignment),
-                        _dict(ended),
-                        "assignment_ended",
-                        narrative=reason,
-                        correlation_id=correlation,
-                    )
-            new = {
-                **old,
-                "status": {
-                    "start": "in_progress",
-                    "return_to_open": "open",
-                    "resolve": "resolved",
-                    "cancel": "cancelled",
-                    "reopen": "open",
-                }[action],
-                "updated_at": _stamp(),
-                "resolution_summary": reason if action == "resolve" else None,
-                "resolved_at": _stamp() if action == "resolve" else None,
-                "cancellation_reason": reason if action == "cancel" else None,
-                "cancelled_at": _stamp() if action == "cancel" else None,
-            }
-            # Reopen keeps the former terminal narrative in historical audit
-            # snapshots, but clears terminal fields on the current record.
-            if action == "reopen":
-                new.update(
-                    resolution_summary=None,
-                    resolved_at=None,
-                    cancellation_reason=None,
-                    cancelled_at=None,
-                )
-            action_name = {
-                "start": "started",
-                "return_to_open": "returned_to_open",
-                "resolve": "resolved",
-                "cancel": "cancelled",
-                "reopen": "reopened",
-            }[action]
-            tx.replace_issue(issue_id, new)
-            self._audit(
-                tx,
-                "maintenance_issue",
-                issue_id,
-                action_name,
-                _dict(old),
-                _dict(new),
-                "issue_" + action,
-                narrative=reason,
-                correlation_id=correlation,
+            return self._apply_transition(
+                tx, issue_id, action, (reason, confirmed, end_open_assignment)
             )
-            return self._detail(tx, issue_id)
 
         payload = {
             "issue_id": issue_id,
@@ -450,6 +435,54 @@ class MaintenanceService:
             idempotency_key=idempotency_key,
             expected_revision=expected_revision,
             transaction=transaction,
+        )
+
+    def _apply_transition(self, tx, issue_id, action, details):
+        reason, confirmed, end_open_assignment = details
+        reason = _validate_transition_request(action, reason, confirmed)
+        old = self._require(tx.issue, issue_id, "Issue")
+        _validate_transition_state(tx, issue_id, old, action)
+        correlation = str(uuid4())
+        if action in {"resolve", "cancel"} and end_open_assignment:
+            self._end_current_assignment_for_transition(tx, issue_id, reason, correlation)
+        new = _transitioned_issue(old, action, reason)
+        action_name = {
+            "start": "started",
+            "return_to_open": "returned_to_open",
+            "resolve": "resolved",
+            "cancel": "cancelled",
+            "reopen": "reopened",
+        }[action]
+        tx.replace_issue(issue_id, new)
+        self._audit(
+            tx,
+            "maintenance_issue",
+            issue_id,
+            action_name,
+            _dict(old),
+            _dict(new),
+            "issue_" + action,
+            narrative=reason,
+            correlation_id=correlation,
+        )
+        return self._detail(tx, issue_id)
+
+    def _end_current_assignment_for_transition(self, tx, issue_id, reason, correlation):
+        current_assignment = tx.current_assignment(issue_id)
+        if current_assignment is None:
+            return
+        ended = {**current_assignment, "ended_at": _stamp(), "end_reason": reason}
+        tx.replace_assignment(current_assignment["id"], ended)
+        self._audit(
+            tx,
+            "maintenance_assignment",
+            current_assignment["id"],
+            "ended",
+            _dict(current_assignment),
+            _dict(ended),
+            "assignment_ended",
+            narrative=reason,
+            correlation_id=correlation,
         )
 
     def create_appointment(
@@ -588,12 +621,12 @@ class MaintenanceService:
         issue_id,
         expense_id,
         idempotency_key,
-        *,
-        expected_revision: int,
-        replaces_link_id: str | None = None,
-        confirmed: bool = False,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[LinkExpenseOptions],
     ):
+        expected_revision = options["expected_revision"]
+        replaces_link_id = options.get("replaces_link_id")
+        confirmed = options.get("confirmed", False)
+        transaction = options.get("transaction")
         payload = {"issue_id": issue_id, "expense_id": expense_id}
         if replaces_link_id is not None:
             uuid(replaces_link_id, "replacesLinkId")
@@ -681,11 +714,12 @@ class MaintenanceService:
         appointment_id,
         command: AppointmentCreate,
         reschedule_reason: str | None = None,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             old = self._require(tx.appointment, appointment_id, "Appointment")
             if old["status"] != "scheduled":
@@ -768,14 +802,15 @@ class MaintenanceService:
     def finish_appointment(
         self,
         appointment_id,
-        *,
-        cancelled: bool,
-        reason: str | None,
-        confirmed: bool,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[FinishAppointmentOptions],
     ):
+        cancelled = options["cancelled"]
+        reason = options["reason"]
+        confirmed = options["confirmed"]
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -833,11 +868,12 @@ class MaintenanceService:
         context_id,
         reason,
         confirmed,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -879,11 +915,12 @@ class MaintenanceService:
         link_id,
         reason,
         confirmed,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -1000,11 +1037,12 @@ class MaintenanceService:
         quote_id,
         reason,
         confirmed,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -1052,11 +1090,12 @@ class MaintenanceService:
         quote_id,
         reason,
         confirmed,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -1104,104 +1143,13 @@ class MaintenanceService:
         issue_id,
         command: AssignmentCreate,
         idempotency_key: str,
-        *,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
-            uuid(idempotency_key, "idempotencyKey")
-            fp = fingerprint("assignment", {"issueId": issue_id, "command": command.__dict__})
-            issue = self._require(tx.issue, issue_id, "Issue")
-            if issue["status"] not in {"open", "in_progress"}:
-                raise MaintenanceConflictError(
-                    "Assignments require an active issue.", "issue_closed"
-                )
-            provider = self._active_provider(tx, command.provider_party_id)
-            if provider["selection_status"] == "avoid" and (
-                command.avoid_override_confirmed is not True
-                or command.avoid_override_reason is None
-            ):
-                raise MaintenanceConflictError(
-                    "Avoided provider assignment requires confirmation and a reason.",
-                    "avoid_override_required",
-                )
-            if not provider["has_official_id"]:
-                raise MaintenanceConflictError(
-                    "Record at least one official ID for this provider before assigning maintenance work. Only masked details are needed.",
-                    "provider_official_id_required",
-                )
-            if (
-                provider["selection_status"] != "avoid"
-                and command.avoid_override_reason is not None
-            ):
-                raise MaintenanceError("avoidOverrideReason applies only to an avoided provider.")
-            if command.quote_id:
-                quote = self._require(tx.quote, command.quote_id, "Quote")
-                today = self._quote_day(tx, issue)
-                if (
-                    quote["issue_id"] != issue_id
-                    or quote["provider_party_id"] != command.provider_party_id
-                    or quote["withdrawn_at"]
-                    or quote["declined_at"]
-                    or (quote["valid_through"] and quote["valid_through"] < today)
-                ):
-                    raise MaintenanceConflictError(
-                        "Assignment quote is not an active compatible quote.", "quote_unavailable"
-                    )
-            current = tx.current_assignment(issue_id)
-            correlation = str(uuid4())
-            if current:
-                if command.replaces_assignment_id != current["id"]:
-                    raise MaintenanceConflictError(
-                        "Current assignment must be explicitly replaced.", "current_assignment"
-                    )
-                ended = {**current, "ended_at": _stamp(), "end_reason": command.end_reason}
-                tx.replace_assignment(current["id"], ended)
-                self._audit(
-                    tx,
-                    "maintenance_assignment",
-                    current["id"],
-                    "ended",
-                    _dict(current),
-                    _dict(ended),
-                    "assignment_reassigned",
-                    narrative=command.end_reason,
-                    correlation_id=correlation,
-                )
-            elif command.replaces_assignment_id is not None:
-                raise MaintenanceConflictError(
-                    "Replacement assignment is not current.", "stale_replacement"
-                )
-            now = _stamp()
-            item = {
-                "id": str(uuid4()),
-                "issue_id": issue_id,
-                "provider_party_id": command.provider_party_id,
-                "provider_display_name_snapshot": provider["display_name"],
-                "quote_id": command.quote_id,
-                "provider_selection_status_snapshot": provider["selection_status"],
-                "selection_reason": command.selection_reason,
-                "avoid_override_reason": command.avoid_override_reason,
-                "instructions": command.instructions,
-                "replaces_assignment_id": current["id"] if current else None,
-                "assigned_at": now,
-                "ended_at": None,
-                "end_reason": None,
-                "idempotency_key": idempotency_key,
-                "request_fingerprint": fp,
-            }
-            tx.insert_assignment(item)
-            self._audit(
-                tx,
-                "maintenance_assignment",
-                item["id"],
-                "created",
-                None,
-                _dict(item),
-                "assignment_created",
-                correlation_id=correlation,
-            )
-            return _dict(item)
+            return self._create_assignment_record(tx, issue_id, command, idempotency_key)
 
         return execute_command(
             self.unit_of_work,
@@ -1215,16 +1163,118 @@ class MaintenanceService:
             transaction=transaction,
         )
 
+    def _create_assignment_record(self, tx, issue_id, command: AssignmentCreate, idempotency_key):
+        uuid(idempotency_key, "idempotencyKey")
+        fp = fingerprint("assignment", {"issueId": issue_id, "command": command.__dict__})
+        issue = self._require(tx.issue, issue_id, "Issue")
+        if issue["status"] not in {"open", "in_progress"}:
+            raise MaintenanceConflictError("Assignments require an active issue.", "issue_closed")
+        provider = self._validate_assignment_provider(tx, command)
+        self._validate_assignment_quote(tx, issue_id, issue, command)
+        correlation = str(uuid4())
+        current = self._replace_current_assignment(tx, issue_id, command, correlation)
+        item = {
+            "id": str(uuid4()),
+            "issue_id": issue_id,
+            "provider_party_id": command.provider_party_id,
+            "provider_display_name_snapshot": provider["display_name"],
+            "quote_id": command.quote_id,
+            "provider_selection_status_snapshot": provider["selection_status"],
+            "selection_reason": command.selection_reason,
+            "avoid_override_reason": command.avoid_override_reason,
+            "instructions": command.instructions,
+            "replaces_assignment_id": current["id"] if current else None,
+            "assigned_at": _stamp(),
+            "ended_at": None,
+            "end_reason": None,
+            "idempotency_key": idempotency_key,
+            "request_fingerprint": fp,
+        }
+        tx.insert_assignment(item)
+        self._audit(
+            tx,
+            "maintenance_assignment",
+            item["id"],
+            "created",
+            None,
+            _dict(item),
+            "assignment_created",
+            correlation_id=correlation,
+        )
+        return _dict(item)
+
+    def _validate_assignment_provider(self, tx, command: AssignmentCreate):
+        provider = self._active_provider(tx, command.provider_party_id)
+        if provider["selection_status"] == "avoid" and (
+            command.avoid_override_confirmed is not True or command.avoid_override_reason is None
+        ):
+            raise MaintenanceConflictError(
+                "Avoided provider assignment requires confirmation and a reason.",
+                "avoid_override_required",
+            )
+        if not provider["has_official_id"]:
+            raise MaintenanceConflictError(
+                "Record at least one official ID for this provider before assigning maintenance work. Only masked details are needed.",
+                "provider_official_id_required",
+            )
+        if provider["selection_status"] != "avoid" and command.avoid_override_reason is not None:
+            raise MaintenanceError("avoidOverrideReason applies only to an avoided provider.")
+        return provider
+
+    def _validate_assignment_quote(self, tx, issue_id, issue, command: AssignmentCreate):
+        if not command.quote_id:
+            return
+        quote = self._require(tx.quote, command.quote_id, "Quote")
+        today = self._quote_day(tx, issue)
+        if (
+            quote["issue_id"] != issue_id
+            or quote["provider_party_id"] != command.provider_party_id
+            or quote["withdrawn_at"]
+            or quote["declined_at"]
+            or (quote["valid_through"] and quote["valid_through"] < today)
+        ):
+            raise MaintenanceConflictError(
+                "Assignment quote is not an active compatible quote.", "quote_unavailable"
+            )
+
+    def _replace_current_assignment(self, tx, issue_id, command: AssignmentCreate, correlation):
+        current = tx.current_assignment(issue_id)
+        if current:
+            if command.replaces_assignment_id != current["id"]:
+                raise MaintenanceConflictError(
+                    "Current assignment must be explicitly replaced.", "current_assignment"
+                )
+            ended = {**current, "ended_at": _stamp(), "end_reason": command.end_reason}
+            tx.replace_assignment(current["id"], ended)
+            self._audit(
+                tx,
+                "maintenance_assignment",
+                current["id"],
+                "ended",
+                _dict(current),
+                _dict(ended),
+                "assignment_reassigned",
+                narrative=command.end_reason,
+                correlation_id=correlation,
+            )
+            return current
+        if command.replaces_assignment_id is not None:
+            raise MaintenanceConflictError(
+                "Replacement assignment is not current.", "stale_replacement"
+            )
+        return None
+
     def end_assignment(
         self,
         assignment_id,
         reason,
         confirmed,
-        *,
-        idempotency_key: str,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        **options: Unpack[CommandOptions],
     ):
+        idempotency_key = options["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             nonlocal reason
             if type(confirmed) is not bool or not confirmed:
@@ -1263,15 +1313,21 @@ class MaintenanceService:
         self,
         issue_id,
         title,
-        notes,
-        priority,
-        due_at_utc,
-        due_timezone,
-        idempotency_key,
-        *,
-        expected_revision: int,
-        transaction: MaintenanceTransaction | None = None,
+        *details,
+        **options,
     ):
+        detail_names = ("notes", "priority", "due_at_utc", "due_timezone", "idempotency_key")
+        resolved = dict(zip(detail_names, details, strict=False))
+        for name in detail_names[len(details) :]:
+            resolved[name] = options[name]
+        notes = resolved["notes"]
+        priority = resolved["priority"]
+        due_at_utc = resolved["due_at_utc"]
+        due_timezone = resolved["due_timezone"]
+        idempotency_key = resolved["idempotency_key"]
+        expected_revision = options["expected_revision"]
+        transaction = options.get("transaction")
+
         def op(tx):
             uuid(idempotency_key, "idempotencyKey")
             payload = {
@@ -1360,115 +1416,16 @@ class MaintenanceService:
             transaction=transaction,
         )
 
-    def list_issues(
-        self,
-        *,
-        property_id=None,
-        space_id=None,
-        category=None,
-        priority=None,
-        status=None,
-        statuses=None,
-        reporter_role=None,
-        reporter_party_id=None,
-        reporter_subject_kind=None,
-        provider_party_id=None,
-        has_active_quote=None,
-        has_current_assignment=None,
-        reported_from=None,
-        reported_to=None,
-        appointment_from=None,
-        appointment_to=None,
-        has_evidence=None,
-        has_linked_expense=None,
-        expense_id=None,
-        has_active_task=None,
-        search=None,
-        sort_by="priority",
-        cursor=None,
-        page_size=100,
-    ):
-        if not isinstance(page_size, int) or not 1 <= page_size <= 500:
-            raise MaintenanceError("pageSize must be between 1 and 500.")
-        if sort_by not in {"priority", "reported_newest", "reported_oldest", "updated_newest"}:
-            raise MaintenanceError("sortBy is invalid.")
-        for item, name in ((property_id, "propertyId"), (space_id, "spaceId")):
-            if item is not None:
-                uuid(item, name)
-        if category is not None and category not in CATEGORIES:
-            raise MaintenanceError("Category is invalid.")
-        if priority is not None and priority not in PRIORITIES:
-            raise MaintenanceError("Priority is invalid.")
-        allowed_statuses = {"open", "in_progress", "resolved", "cancelled"}
-        if status is not None and status not in allowed_statuses:
-            raise MaintenanceError("Status is invalid.")
-        if statuses is not None and (not statuses or not allowed_statuses.issuperset(statuses)):
-            raise MaintenanceError("Statuses are invalid.")
-        if reporter_role is not None and reporter_role not in REPORTER_ROLES:
-            raise MaintenanceError("Reporter role is invalid.")
-        if (
-            reporter_subject_kind is not None
-            and reporter_subject_kind not in REPORTER_SUBJECT_KINDS
-        ):
-            raise MaintenanceError("Reporter subject kind is invalid.")
-        if reporter_party_id is not None:
-            uuid(reporter_party_id, "reporterPartyId")
-        if provider_party_id is not None:
-            uuid(provider_party_id, "providerPartyId")
-        if expense_id is not None:
-            uuid(expense_id, "expenseId")
+    def list_issues(self, **options: Unpack[IssueListOptions]):
+        filters, page_size, sort_by, cursor = _parse_issue_list_options(options)
 
         def op(tx):
-            for value, name in (
-                (has_evidence, "hasEvidence"),
-                (has_linked_expense, "hasLinkedExpense"),
-                (has_active_task, "hasActiveTask"),
-                (has_active_quote, "hasActiveQuote"),
-                (has_current_assignment, "hasCurrentAssignment"),
-            ):
-                if value is not None and type(value) is not bool:
-                    raise MaintenanceError(f"{name} must be a boolean.")
             records, resume_cursor = tx.issues_page(
-                property_id=property_id,
-                space_id=space_id,
-                category=category,
-                priority=priority,
-                status=status,
-                statuses=statuses,
-                reporter_role=reporter_role,
-                reporter_party_id=reporter_party_id,
-                reporter_subject_kind=reporter_subject_kind,
-                provider_party_id=provider_party_id,
-                has_active_quote=has_active_quote,
-                has_current_assignment=has_current_assignment,
-                reported_from=reported_from,
-                reported_to=reported_to,
-                appointment_from=appointment_from,
-                appointment_to=appointment_to,
-                has_evidence=has_evidence,
-                has_linked_expense=has_linked_expense,
-                expense_id=expense_id,
-                has_active_task=has_active_task,
-                search=search,
-                sort_by=sort_by,
-                cursor=cursor,
-                limit=page_size + 1,
+                filters,
+                IssuePage(sort_by=sort_by, cursor=cursor, limit=page_size + 1),
             )
             page = records[:page_size]
-            next_cursor = None
-            if len(records) > page_size:
-                tail = page[-1]
-                if sort_by in {"reported_newest", "reported_oldest"}:
-                    next_cursor = f"{sort_by}|{tail['reported_at_utc']}|{tail['id']}"
-                elif sort_by == "updated_newest":
-                    next_cursor = f"{sort_by}|{tail['updated_at']}|{tail['id']}"
-                else:
-                    next_cursor = f"{tail['priority']}|{tail['reported_at_utc']}|{tail['id']}"
-            elif resume_cursor is not None:
-                if sort_by == "priority":
-                    next_cursor = "|".join(resume_cursor)
-                else:
-                    next_cursor = f"{sort_by}|{'|'.join(resume_cursor)}"
+            next_cursor = _format_issue_next_cursor(records, page_size, sort_by, resume_cursor)
             projection = tx.projection([row["id"] for row in page], include_detail=False)
             return {
                 "items": [self._summary(projection[row["id"]]) for row in page],
@@ -1574,7 +1531,11 @@ class MaintenanceService:
                 raise MaintenanceNotFoundError("Provider profile was not found.")
         return assignment_id, provider_party_id
 
-    def _validated_reporter(self, tx, reporter, property_id, space_id, reported_at_utc, time_zone):
+    def _validated_reporter(self, tx, reporter, context: _ReporterContext):
+        property_id = context.property_id
+        space_id = context.space_id
+        reported_at_utc = context.reported_at_utc
+        time_zone = context.time_zone
         reported_on = (
             datetime.fromisoformat(reported_at_utc)
             .astimezone(ZoneInfo(time_zone))
@@ -1929,14 +1890,11 @@ class MaintenanceService:
         tx,
         entity_type,
         entity_id,
-        action,
-        before,
-        after,
-        reason,
-        *,
+        *change,
         narrative=None,
         correlation_id=None,
     ):
+        action, before, after, reason = change
         # General activity exposes only stable action labels.  Free-form
         # operator narratives remain in a snapshot field redacted by the
         # maintenance activity policy, while contextual history retains them.
@@ -1951,3 +1909,162 @@ class MaintenanceService:
             reason=reason,
             correlation_id=correlation_id or str(uuid4()),
         )
+
+
+def _validate_transition_request(action, reason, confirmed):
+    if action in {"resolve", "cancel", "reopen"}:
+        if type(confirmed) is not bool or not confirmed:
+            raise MaintenanceError("Explicit confirmation is required.")
+        return maintenance_text(reason, "reason", 1000, required=True)
+    if action not in {"start", "return_to_open"}:
+        raise MaintenanceError("Transition is invalid.")
+    return reason
+
+
+def _validate_transition_state(tx, issue_id, old, action) -> None:
+    if action == "start" and old["status"] != "open":
+        raise MaintenanceConflictError("Issue cannot be started.")
+    if action == "return_to_open" and old["status"] != "in_progress":
+        raise MaintenanceConflictError("Issue cannot return to open.")
+    if action in {"resolve", "cancel"} and old["status"] not in {"open", "in_progress"}:
+        raise MaintenanceConflictError("Issue cannot transition.")
+    if action == "reopen" and old["status"] not in {"resolved", "cancelled"}:
+        raise MaintenanceConflictError("Issue cannot be reopened.")
+    if action in {"resolve", "cancel"} and any(
+        x["status"] == "scheduled" and x["starts_at_utc"] > _stamp()
+        for x in tx.appointments_for_issue(issue_id)
+    ):
+        verb = "resolving" if action == "resolve" else "cancelling"
+        raise MaintenanceConflictError(
+            f"This issue still has an upcoming scheduled appointment. Complete or cancel it before {verb} the issue.",
+            "scheduled_appointment",
+        )
+
+
+def _transitioned_issue(old, action, reason):
+    now = _stamp()
+    new = {
+        **old,
+        "status": {
+            "start": "in_progress",
+            "return_to_open": "open",
+            "resolve": "resolved",
+            "cancel": "cancelled",
+            "reopen": "open",
+        }[action],
+        "updated_at": now,
+        "resolution_summary": reason if action == "resolve" else None,
+        "resolved_at": now if action == "resolve" else None,
+        "cancellation_reason": reason if action == "cancel" else None,
+        "cancelled_at": now if action == "cancel" else None,
+    }
+    # Reopen keeps the former terminal narrative in historical audit
+    # snapshots, but clears terminal fields on the current record.
+    if action == "reopen":
+        new.update(
+            resolution_summary=None,
+            resolved_at=None,
+            cancellation_reason=None,
+            cancelled_at=None,
+        )
+    return new
+
+
+def _parse_issue_list_options(options: IssueListOptions):
+    page_size = options.get("page_size", 100)
+    sort_by = options.get("sort_by", "priority")
+    cursor = options.get("cursor")
+    if not isinstance(page_size, int) or not 1 <= page_size <= 500:
+        raise MaintenanceError("pageSize must be between 1 and 500.")
+    if sort_by not in {"priority", "reported_newest", "reported_oldest", "updated_newest"}:
+        raise MaintenanceError("sortBy is invalid.")
+    _validate_issue_filter_ids(options)
+    _validate_issue_filter_enums(options)
+    _validate_issue_filter_booleans(options)
+    filters = IssueFilter(
+        property_id=options.get("property_id"),
+        space_id=options.get("space_id"),
+        category=options.get("category"),
+        priority=options.get("priority"),
+        status=options.get("status"),
+        statuses=options.get("statuses"),
+        reporter_role=options.get("reporter_role"),
+        reporter_party_id=options.get("reporter_party_id"),
+        reporter_subject_kind=options.get("reporter_subject_kind"),
+        provider_party_id=options.get("provider_party_id"),
+        has_active_quote=options.get("has_active_quote"),
+        has_current_assignment=options.get("has_current_assignment"),
+        reported_from=options.get("reported_from"),
+        reported_to=options.get("reported_to"),
+        appointment_from=options.get("appointment_from"),
+        appointment_to=options.get("appointment_to"),
+        has_evidence=options.get("has_evidence"),
+        has_linked_expense=options.get("has_linked_expense"),
+        expense_id=options.get("expense_id"),
+        has_active_task=options.get("has_active_task"),
+        search=options.get("search"),
+    )
+    return filters, page_size, sort_by, cursor
+
+
+def _validate_issue_filter_ids(options: IssueListOptions) -> None:
+    for key, name in (
+        ("property_id", "propertyId"),
+        ("space_id", "spaceId"),
+        ("reporter_party_id", "reporterPartyId"),
+        ("provider_party_id", "providerPartyId"),
+        ("expense_id", "expenseId"),
+    ):
+        value = options.get(key)
+        if value is not None:
+            uuid(value, name)
+
+
+def _validate_issue_filter_enums(options: IssueListOptions) -> None:
+    category = options.get("category")
+    priority = options.get("priority")
+    status = options.get("status")
+    statuses = options.get("statuses")
+    reporter_role = options.get("reporter_role")
+    reporter_subject_kind = options.get("reporter_subject_kind")
+    if category is not None and category not in CATEGORIES:
+        raise MaintenanceError("Category is invalid.")
+    if priority is not None and priority not in PRIORITIES:
+        raise MaintenanceError("Priority is invalid.")
+    allowed_statuses = {"open", "in_progress", "resolved", "cancelled"}
+    if status is not None and status not in allowed_statuses:
+        raise MaintenanceError("Status is invalid.")
+    if statuses is not None and (not statuses or not allowed_statuses.issuperset(statuses)):
+        raise MaintenanceError("Statuses are invalid.")
+    if reporter_role is not None and reporter_role not in REPORTER_ROLES:
+        raise MaintenanceError("Reporter role is invalid.")
+    if reporter_subject_kind is not None and reporter_subject_kind not in REPORTER_SUBJECT_KINDS:
+        raise MaintenanceError("Reporter subject kind is invalid.")
+
+
+def _validate_issue_filter_booleans(options: IssueListOptions) -> None:
+    for key, name in (
+        ("has_evidence", "hasEvidence"),
+        ("has_linked_expense", "hasLinkedExpense"),
+        ("has_active_task", "hasActiveTask"),
+        ("has_active_quote", "hasActiveQuote"),
+        ("has_current_assignment", "hasCurrentAssignment"),
+    ):
+        value = options.get(key)
+        if value is not None and type(value) is not bool:
+            raise MaintenanceError(f"{name} must be a boolean.")
+
+
+def _format_issue_next_cursor(records, page_size: int, sort_by: str, resume_cursor):
+    if len(records) > page_size:
+        tail = records[page_size - 1]
+        if sort_by in {"reported_newest", "reported_oldest"}:
+            return f"{sort_by}|{tail['reported_at_utc']}|{tail['id']}"
+        if sort_by == "updated_newest":
+            return f"{sort_by}|{tail['updated_at']}|{tail['id']}"
+        return f"{tail['priority']}|{tail['reported_at_utc']}|{tail['id']}"
+    if resume_cursor is not None:
+        if sort_by == "priority":
+            return "|".join(resume_cursor)
+        return f"{sort_by}|{'|'.join(resume_cursor)}"
+    return None

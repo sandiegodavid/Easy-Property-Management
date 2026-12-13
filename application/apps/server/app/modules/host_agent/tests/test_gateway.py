@@ -6,27 +6,28 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
-from sqlalchemy import Engine, event
-
-from app.modules.host_agent.application.ingress import IngressRecord, IngressProjection
 from app.modules.host_agent.application.dispatch import (
     HostAgentUnavailable,
     IngressPolicy,
 )
+from app.modules.host_agent.application.ingress import IngressProjection, IngressRecord
 from app.modules.host_agent.infrastructure.gateway import (
     Gateway,
     GatewaySettings,
     HostEffects,
     closed_config,
 )
-from app.modules.host_agent.tests.test_runtime_effects import runtime as runtime
 from app.modules.host_agent.tests.test_agent import (
-    setup as setup,
+    follow,
     ready,
     rows,
-    follow,
 )
+from app.modules.host_agent.tests.test_agent import (
+    setup as setup,
+)
+from app.modules.host_agent.tests.test_runtime_effects import runtime as runtime
+from pydantic import ValidationError
+from sqlalchemy import Engine, event
 
 
 @pytest.fixture
@@ -163,7 +164,7 @@ def test_malformed_registered_origin_rejects(gateway, origin):
 
 
 def test_deny_projection_read_budget_is_bounded(setup):
-    from app.modules.host_agent.tests.test_agent import prepare, OTHER, uid
+    from app.modules.host_agent.tests.test_agent import OTHER, prepare, uid
 
     ready(setup)
     statements = []
@@ -249,6 +250,7 @@ def test_start_projection_contains_uncommitted_runtime_under_gate(runtime):
 
 def test_retained_container_is_stopped_even_without_start_projection(runtime):
     from contextlib import nullcontext
+
     from app.modules.host_agent.infrastructure.gateway import IngressContainment
 
     registry = SimpleNamespace(lock=lambda *a, **k: nullcontext(), targets=lambda: ())
@@ -259,6 +261,7 @@ def test_retained_container_is_stopped_even_without_start_projection(runtime):
 
 def test_corrupt_stop_projection_never_proves_absence(runtime):
     from contextlib import nullcontext
+
     from app.modules.host_agent.infrastructure.gateway import IngressContainment
 
     def unavailable():
@@ -293,6 +296,7 @@ def test_projection_failure_still_contains_runtime(gateway, monkeypatch, retry):
 
 def test_corrupt_projection_does_not_prevent_other_exact_target_containment(runtime):
     from contextlib import nullcontext
+
     from app.modules.host_agent.infrastructure.gateway import IngressContainment
 
     target = runtime.driver.stops.target("original")
@@ -317,6 +321,7 @@ def test_corrupt_projection_does_not_prevent_other_exact_target_containment(runt
 
 def test_lost_stop_reply_is_verified_without_repeating_a_stopped_effect(runtime):
     from contextlib import nullcontext
+
     from app.modules.host_agent.infrastructure.gateway import IngressContainment
 
     registry = SimpleNamespace(lock=lambda *a, **k: nullcontext(), targets=lambda: ())
@@ -336,8 +341,8 @@ def test_lost_stop_reply_is_verified_without_repeating_a_stopped_effect(runtime)
 
 def auth_command(gateway):
     from app.modules.host_agent.application.auth_routes import ApplyAuthRoutes, AuthRouteManifest
-    from app.modules.host_agent.application.dispatch import HostEffect
     from app.modules.host_agent.application.contracts import StartContainer
+    from app.modules.host_agent.application.dispatch import HostEffect
     from app.modules.host_agent.infrastructure.auth_projection import VerifiedAuthEndpoint
     from app.modules.host_agent.tests.test_agent import BINDING, ID, prepare
     from app.platform.hosted_contracts.semantic import semantic_hash
@@ -564,9 +569,10 @@ def test_registered_source_rejects_stale_epoch_before_live_host_inspection():
     from app.modules.host_agent.infrastructure.auth_registration import (
         AuthRegistration,
         RegisteredSources,
+        SourceNetwork,
         SourceRegistration,
     )
-    from app.modules.host_agent.tests.test_agent import ID, BINDING
+    from app.modules.host_agent.tests.test_agent import BINDING, ID
 
     manifest = AuthRouteManifest(component_id=ID, artifact_sha256="a" * 64, private_endpoint_id=ID)
     registration = SourceRegistration(
@@ -588,9 +594,7 @@ def test_registered_source_rejects_stale_epoch_before_live_host_inspection():
     engine = Mock()
     sources = RegisteredSources(
         inventory,
-        engine,
-        Mock(),
-        Mock(),
+        SourceNetwork(engine, Mock(), Mock()),
         AuthRegistration(sources=(registration,)),
         Path("/run/epm-source-identity"),
     )

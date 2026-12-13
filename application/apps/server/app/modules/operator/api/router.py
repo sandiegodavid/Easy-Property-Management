@@ -15,17 +15,12 @@ from app.modules.operator.domain.models import (
 )
 from app.modules.operator.application.command_forms import source_owns_fingerprint
 from app.platform.api_errors import domain_problem
-from app.modules.operator.application.directory_service import OperatorDirectoryService
 from app.modules.operator.api.directory_router import register_directory
 from app.modules.operator.api.overview_router import register_overviews
-from app.modules.operator.application.overview_service import OperatorOverviewService
-from app.modules.operator.application.search_service import OperatorSearchService
 from app.modules.operator.api.search_router import register_search
 from app.modules.operator.api.coverage_router import register_coverage
-from app.modules.operator.application.coverage_service import OperatorCoverageService
 from app.modules.operator.application.recovery_schemas import registered_schemas
 from app.modules.operator.application.command_forms import COMMAND_SCHEMAS, command_source_kind
-from app.modules.operator.application.home_service import HomeCompositionService
 from app.modules.operator.api.home_router import register_home
 
 FormKey = Literal[tuple(registered_schemas())]
@@ -240,17 +235,17 @@ def invoke(operation):
         raise domain_problem(error, status_code=error.status_code, **details) from error
 
 
-def build_router(
-    service,
-    directories: OperatorDirectoryService | None = None,
-    overviews: OperatorOverviewService | None = None,
-    search: OperatorSearchService | None = None,
-    coverage: OperatorCoverageService | None = None,
-    home: HomeCompositionService | None = None,
-    *,
-    recovery_dependencies=(),
-    coverage_dependencies=(),
-):
+def build_router(service, *optional_services, **options):
+    names = ("directories", "overviews", "search", "coverage", "home")
+    resolved = dict(zip(names, optional_services, strict=False))
+    resolved.update(options)
+    directories = resolved.get("directories")
+    overviews = resolved.get("overviews")
+    search = resolved.get("search")
+    coverage = resolved.get("coverage")
+    home = resolved.get("home")
+    recovery_dependencies = resolved.get("recovery_dependencies", ())
+    coverage_dependencies = resolved.get("coverage_dependencies", ())
     router = APIRouter(prefix="/api/operator", tags=["operator"])
     recovery = APIRouter(dependencies=list(recovery_dependencies))
 
@@ -316,6 +311,11 @@ def build_router(
 
 
 def register_recovery(router, service):
+    _register_recovery_collection_routes(router, service)
+    _register_recovery_item_routes(router, service)
+
+
+def _register_recovery_collection_routes(router, service):
     @router.post(
         "/recovery/{record_id}/return",
         response_model=RecoveryResponse,
@@ -354,6 +354,8 @@ def register_recovery(router, service):
     def operation(key: UUID):
         return invoke(lambda: service.operation(str(key)))
 
+
+def _register_recovery_item_routes(router, service):
     @router.get(
         "/recovery/{record_id}", response_model=RecoveryResponse, operation_id="getOperatorRecovery"
     )

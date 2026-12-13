@@ -3,25 +3,17 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from json import loads
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.platform.command_history import (
-    CommandIdentityError,
-    SpecCommandHooks,
-    SpecCommandOutcome,
-    SpecCommandRequest,
-    execute_spec_command,
-    validate_command_concurrency,
-)
-from app.platform.date_page_cursor import encode_date_cursor
-from app.modules.owner_accounting.application.command_specs import (
-    OWNER_REPORT_COMMAND_SPECS,
-    OWNER_REPORT_RECEIPT_ADAPTER,
-)
 from app.modules.finance.domain.models import (
     ReceiptAllocationCommand,
     RecordReceiptCommand,
+)
+from app.modules.owner_accounting.application.command_specs import (
+    OWNER_REPORT_COMMAND_SPECS,
+    OWNER_REPORT_RECEIPT_ADAPTER,
 )
 from app.modules.owner_accounting.application.ports import OwnerRentReportUnitOfWork
 from app.modules.owner_accounting.domain.models import (
@@ -33,6 +25,29 @@ from app.modules.owner_accounting.domain.models import (
     RejectOwnerRentReportCommand,
     VerifyOwnerRentReportCommand,
 )
+from app.platform.command_history import (
+    CommandIdentityError,
+    SpecCommandHooks,
+    SpecCommandOutcome,
+    SpecCommandRequest,
+    execute_spec_command,
+    validate_command_concurrency,
+)
+from app.platform.date_page_cursor import encode_date_cursor
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredReportWrite(TypedDict):
+    action: str
+    report_id: str
+    key: str
+    expected_revision: int
+    payload: object
+    instant: datetime
+
+
+class ReportWrite(_RequiredReportWrite, total=False):
+    receipt_created: bool | None
 
 
 class OwnerRentReportService:
@@ -197,16 +212,7 @@ class OwnerRentReportService:
         def operation(tx, correlation):
             report = _required(tx.report(report_id))
             tx.require_ledger_revision(report.lease_id, expected_ledger_revision)
-            if report.status != "pending":
-                raise OwnerReportConflictError("Only pending reports can be verified.")
-            if not tx.has_evidence(report.id):
-                raise OwnerReportError(
-                    "At least one active available evidence file is required before verification."
-                )
-            if not tx.owner_eligible(report.property_id, report.owner_party_id, report.received_on):
-                raise OwnerReportConflictError(
-                    "Owner was not a client owner on the claimed receipt date."
-                )
+            _require_verifiable_report(report, tx)
             if command.existing_receipt_id:
                 receipt = tx.receipt(command.existing_receipt_id)
                 if receipt is None:
@@ -339,18 +345,15 @@ class OwnerRentReportService:
             instant=instant,
         )
 
-    def _command_write(
-        self,
-        mutation,
-        *,
-        action,
-        report_id,
-        key,
-        expected_revision,
-        payload,
-        instant,
-        receipt_created=None,
-    ):
+    def _command_write(self, mutation, **options: Unpack[ReportWrite]):
+        validate_keywords(ReportWrite, options)
+        action = options["action"]
+        report_id = options["report_id"]
+        key = options["key"]
+        expected_revision = options["expected_revision"]
+        payload = options["payload"]
+        instant = options["instant"]
+        receipt_created = options.get("receipt_created", None)
         _validate_owner_concurrency(expected_revision, key)
         if instant.tzinfo is None or instant.utcoffset() is None:
             raise OwnerReportError("The application clock must be timezone-aware.")
@@ -655,3 +658,14 @@ def _compatible(report, receipt):
             report.other_payment_method_note,
         )
     )
+
+
+def _require_verifiable_report(report, tx):
+    if report.status != "pending":
+        raise OwnerReportConflictError("Only pending reports can be verified.")
+    if not tx.has_evidence(report.id):
+        raise OwnerReportError(
+            "At least one active available evidence file is required before verification."
+        )
+    if not tx.owner_eligible(report.property_id, report.owner_party_id, report.received_on):
+        raise OwnerReportConflictError("Owner was not a client owner on the claimed receipt date.")

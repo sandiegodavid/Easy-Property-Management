@@ -1,10 +1,11 @@
 """Compose peer-authenticated handoff dispatch with its owning process."""
 
-from contextlib import asynccontextmanager
-from concurrent.futures import ThreadPoolExecutor
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from threading import Event
 from time import monotonic
+from typing import TypedDict, Unpack
 
 from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAgentUnavailable
 from app.modules.host_agent.infrastructure.identity_relay import (
@@ -23,17 +24,27 @@ from app.modules.hosted_access.application.handoff_channel import (
     LookupIssuance,
     ObserveDestination,
     ObserveRecent,
-    RecheckIntegrity,
-    RefreshStatus,
-    SignedStatus,
     ReadContinuation,
+    RecheckIntegrity,
     ReconcileRevocation,
+    RefreshStatus,
     ReserveHandoff,
+    SignedStatus,
 )
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.platform.keyword_inputs import validate_keywords
+
+
+class DestinationHandlers(TypedDict, total=False):
+    lifecycle: object
+    sessions: object
+    inspector: object
+    integrity_inspector: object
+    integrity_rechecker: object
+    integrity_remediator: object
 
 
 def _check_deadline(deadline):
@@ -42,24 +53,14 @@ def _check_deadline(deadline):
 
 
 class DestinationDispatch:
-    def __init__(
-        self,
-        owner,
-        *,
-        runtime,
-        lifecycle=None,
-        sessions=None,
-        inspector=None,
-        integrity_inspector=None,
-        integrity_rechecker=None,
-        integrity_remediator=None,
-    ):
-        self.owner, self.runtime, self.lifecycle = owner, runtime, lifecycle
-        self.sessions = sessions
-        self.inspector = inspector
-        self.integrity_inspector = integrity_inspector
-        self.integrity_rechecker = integrity_rechecker
-        self.integrity_remediator = integrity_remediator
+    def __init__(self, owner, *, runtime, **options: Unpack[DestinationHandlers]):
+        validate_keywords(DestinationHandlers, options)
+        self.owner, self.runtime, self.lifecycle = owner, runtime, options.get("lifecycle")
+        self.sessions = options.get("sessions")
+        self.inspector = options.get("inspector")
+        self.integrity_inspector = options.get("integrity_inspector")
+        self.integrity_rechecker = options.get("integrity_rechecker")
+        self.integrity_remediator = options.get("integrity_remediator")
 
     def __call__(self, request, *, deadline):
         _check_deadline(deadline)
@@ -68,37 +69,52 @@ class DestinationDispatch:
         if isinstance(request, IdentityRelayCall) and self.lifecycle is not None:
             return self.lifecycle(request, deadline=deadline)
         if isinstance(request, InspectSource):
-            if (
-                self.inspector is None
-                or self.runtime.workspace_id != request.binding.scope.workspace_id
-            ):
-                raise ProviderUnavailable()
-            return self.inspector(request.binding)
+            return self._inspect_source(request)
         if isinstance(request, InspectIntegrity):
-            if (
-                self.integrity_inspector is None
-                or self.runtime.workspace_id != request.binding.scope.workspace_id
-            ):
-                raise ProviderUnavailable()
-            return self.integrity_inspector(request.binding)
+            return self._inspect_integrity(request)
         if isinstance(request, RecheckIntegrity):
-            if (
-                self.integrity_rechecker is None
-                or self.runtime.workspace_id != request.binding.scope.workspace_id
-            ):
-                raise ProviderUnavailable()
-            return self.integrity_rechecker(request.binding, request.modules)
+            return self._recheck_integrity(request)
         if isinstance(request, ExecuteIntegrityRemediation):
-            if (
-                self.integrity_remediator is None
-                or self.runtime.workspace_id != request.binding.scope.workspace_id
-            ):
-                raise ProviderUnavailable()
-            return self.integrity_remediator(request)
+            return self._remediate_integrity(request)
         if not isinstance(request, (ObserveDestination, LookupIssuance, ObserveRecent)):
             raise ProviderDenied()
         if self.runtime.workspace_id != request.binding.scope.workspace_id:
             raise ProviderDenied()
+        return self._dispatch_session(request)
+
+    def _inspect_source(self, request):
+        if (
+            self.inspector is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.inspector(request.binding)
+
+    def _inspect_integrity(self, request):
+        if (
+            self.integrity_inspector is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.integrity_inspector(request.binding)
+
+    def _recheck_integrity(self, request):
+        if (
+            self.integrity_rechecker is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.integrity_rechecker(request.binding, request.modules)
+
+    def _remediate_integrity(self, request):
+        if (
+            self.integrity_remediator is None
+            or self.runtime.workspace_id != request.binding.scope.workspace_id
+        ):
+            raise ProviderUnavailable()
+        return self.integrity_remediator(request)
+
+    def _dispatch_session(self, request):
         if isinstance(request, ObserveDestination):
             binding, attempt, renewal = self.owner.observe(request.attempt_id)
             if binding != request.binding:

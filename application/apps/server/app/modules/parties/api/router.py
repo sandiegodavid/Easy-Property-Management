@@ -3,17 +3,6 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    StrictInt,
-    model_validator,
-)
-
 from app.modules.parties.application.service import (
     ContactMethodCommand,
     ContactReferenceResolution,
@@ -27,6 +16,16 @@ from app.modules.parties.application.service import (
     PossibleDuplicatePartyError,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 
 
 class Contract(BaseModel):
@@ -176,28 +175,6 @@ def build_router(
         if write and not runtime.can_write:
             raise HTTPException(503, "Workspace writer lock is unavailable.")
 
-    def invoke(operation):
-        try:
-            return operation()
-        except PartyNotFoundError as error:
-            raise HTTPException(404, str(error)) from error
-        except PartyConflictError as error:
-            raise HTTPException(
-                409,
-                {
-                    "code": error.code,
-                    "message": str(error),
-                    "current": error.current,
-                    "currentTenant": TenantPreferenceState.model_validate(
-                        error.current_tenant
-                    ).model_dump(mode="json")
-                    if error.current_tenant
-                    else None,
-                },
-            ) from error
-        except PartyValidationError as error:
-            raise HTTPException(400, str(error)) from error
-
     def party_view(record) -> dict[str, object]:
         party, methods = record
         return {
@@ -206,6 +183,43 @@ def build_router(
             "activeRoles": identity.active_roles(party.id),
         }
 
+    _register_creation(router, identity, ready)
+    _register_directory(router, identity, party_view, ready)
+    _register_identity(router, identity, ready)
+    _register_contacts(router, service, ready)
+    return router
+
+
+def _command(data: ContactRequest) -> ContactMethodCommand:
+    return ContactMethodCommand(
+        data.methodKind, data.value, data.extension, data.label, data.isPrimary
+    )
+
+
+def _invoke(operation):
+    try:
+        return operation()
+    except PartyNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except PartyConflictError as error:
+        raise HTTPException(
+            409,
+            {
+                "code": error.code,
+                "message": str(error),
+                "current": error.current,
+                "currentTenant": TenantPreferenceState.model_validate(
+                    error.current_tenant
+                ).model_dump(mode="json")
+                if error.current_tenant
+                else None,
+            },
+        ) from error
+    except PartyValidationError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+def _register_creation(router, identity, ready):
     @router.post(
         "",
         response_model=PartyMutationResponse,
@@ -243,10 +257,12 @@ def build_router(
         except PartyValidationError as error:
             raise HTTPException(400, str(error)) from error
 
+
+def _register_directory(router, identity, party_view, ready):
     @router.get("/names", response_model=list[PartyNameResponse], operation_id="getPartyNames")
     def names(ids: list[UUID] = Query(min_length=1, max_length=100)):
         ready()
-        return invoke(lambda: identity.names([str(value) for value in ids]))
+        return _invoke(lambda: identity.names([str(value) for value in ids]))
 
     @router.get("/selection", response_model=PartySelectionPage, operation_id="selectParties")
     def selection(
@@ -256,7 +272,7 @@ def build_router(
         limit: int = Query(25, ge=1, le=100),
     ):
         ready()
-        return invoke(
+        return _invoke(
             lambda: identity.selection(
                 search=search,
                 include_archived=includeArchived,
@@ -270,7 +286,7 @@ def build_router(
         archiveState: Literal["active", "archived", "all"] = "active", search: str | None = None
     ):
         ready()
-        return invoke(
+        return _invoke(
             lambda: [
                 party_view(item)
                 for item in identity.list(archive_state=archiveState, search=search)
@@ -284,7 +300,7 @@ def build_router(
     )
     def operation_by_key(key: UUID):
         ready()
-        return invoke(lambda: identity.recovery(key=str(key)))
+        return _invoke(lambda: identity.recovery(key=str(key)))
 
     @router.get(
         "/operations/{operation_id}",
@@ -293,13 +309,15 @@ def build_router(
     )
     def operation_by_id(operation_id: UUID):
         ready()
-        return invoke(lambda: identity.recovery(operation_id=str(operation_id)))
+        return _invoke(lambda: identity.recovery(operation_id=str(operation_id)))
 
     @router.get("/{party_id}", response_model=PartyResponse, operation_id="getParty")
     def get_party(party_id: UUID):
         ready()
-        return invoke(lambda: party_view(identity.get(str(party_id))))
+        return _invoke(lambda: party_view(identity.get(str(party_id))))
 
+
+def _register_identity(router, identity, ready):
     @router.patch(
         "/{party_id}",
         response_model=PartyMutationResponse,
@@ -308,7 +326,7 @@ def build_router(
     )
     def patch_party(party_id: UUID, data: PartyPatchRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: identity.patch(
                 str(party_id),
                 PartyPatchCommand(data.displayName),
@@ -325,7 +343,7 @@ def build_router(
     )
     def archive_party(party_id: UUID, data: IdentityArchiveRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: identity.archive(
                 str(party_id),
                 confirmed=data.confirmed,
@@ -342,7 +360,7 @@ def build_router(
     )
     def restore_party(party_id: UUID, data: IdentityConcurrency):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: identity.restore(
                 str(party_id),
                 expected_revision=data.expectedRevision,
@@ -350,6 +368,8 @@ def build_router(
             )
         )
 
+
+def _register_contacts(router, service, ready):
     @router.post(
         "/{party_id}/contact-methods",
         status_code=status.HTTP_201_CREATED,
@@ -359,7 +379,7 @@ def build_router(
     )
     def add_contact(party_id: UUID, data: ContactMutationRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.add(
                 str(party_id),
                 _command(data),
@@ -376,7 +396,7 @@ def build_router(
     )
     def update_contact(party_id: UUID, method_id: UUID, data: ContactMutationRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.update(
                 str(party_id),
                 str(method_id),
@@ -394,7 +414,7 @@ def build_router(
     )
     def archive_contact(party_id: UUID, method_id: UUID, data: ArchiveRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.archive(
                 str(party_id),
                 str(method_id),
@@ -424,7 +444,7 @@ def build_router(
     )
     def restore_contact(party_id: UUID, method_id: UUID, data: ContactConcurrency):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.restore(
                 str(party_id),
                 str(method_id),
@@ -432,11 +452,3 @@ def build_router(
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    return router
-
-
-def _command(data: ContactRequest) -> ContactMethodCommand:
-    return ContactMethodCommand(
-        data.methodKind, data.value, data.extension, data.label, data.isPrimary
-    )

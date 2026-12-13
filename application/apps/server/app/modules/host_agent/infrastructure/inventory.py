@@ -1,13 +1,14 @@
 """Single private inventory authority; short writes around independently inspected effects."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import fcntl
 import json
 import os
-from pathlib import Path
 import sqlite3
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TypedDict, Unpack
 from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter
@@ -15,8 +16,6 @@ from sqlalchemy import Connection, MetaData, Table, create_engine, func, select
 from sqlalchemy.pool import NullPool
 
 from app.modules.host_agent.application.build_inputs import PrincipalRange
-from app.modules.host_agent.application.network import NetworkRecord, NetworkProjection
-from app.modules.host_agent.application.ingress import IngressRecord, IngressProjection, MAX_ORIGINS
 from app.modules.host_agent.application.dispatch import (
     AdmittedEffect,
     Allocation,
@@ -25,16 +24,29 @@ from app.modules.host_agent.application.dispatch import (
     HostAgentDenied,
     HostAgentUnavailable,
     HostEffect,
-    StoredEffect,
     ResourceLimits,
+    StoredEffect,
     TreeLimits,
 )
+from app.modules.host_agent.application.ingress import MAX_ORIGINS, IngressProjection, IngressRecord
+from app.modules.host_agent.application.network import NetworkProjection, NetworkRecord
 from app.modules.host_agent.infrastructure.schema_store import HostMetadata
 from app.platform.hosted_contracts.operations import SemanticConflict
 from app.platform.hosted_contracts.semantic import canonical_bytes, semantic_hash
-from app.platform.hosted_schema import validate_schema
 from app.platform.hosted_contracts.values import CanonicalId
+from app.platform.hosted_schema import validate_schema
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
+
+
+class InventoryConfiguration(TypedDict):
+    application_directory: Path
+    identity: HostMetadata
+    uids: PrincipalRange
+    gids: PrincipalRange
+    projects: PrincipalRange
+    public_domain: str
+    system_ids: object
 
 
 class Inventory:
@@ -45,26 +57,16 @@ class Inventory:
     The agent is host-trusted; this does not defend against hostile host root.
     """
 
-    def __init__(
-        self,
-        path: Path,
-        *,
-        application_directory: Path,
-        identity: HostMetadata,
-        uids: PrincipalRange,
-        gids: PrincipalRange,
-        projects: PrincipalRange,
-        public_domain: str,
-        system_ids,
-    ):
+    def __init__(self, path: Path, **options: Unpack[InventoryConfiguration]):
+        validate_keywords(InventoryConfiguration, options)
         self.path = path
-        self.application_directory = application_directory
-        self.identity = identity
-        self.uids, self.gids, self.projects = uids, gids, projects
-        self.public_domain = public_domain
+        self.application_directory = options["application_directory"]
+        self.identity = options["identity"]
+        self.uids, self.gids, self.projects = options["uids"], options["gids"], options["projects"]
+        self.public_domain = options["public_domain"]
         # Protected setup supplies a full system/container identity collision probe.
         # There is no permissive NSS-only fallback or empty production identity set.
-        self.system_ids = system_ids
+        self.system_ids = options["system_ids"]
         self._pin = self._file_identity(path)
         self._lock_path = path.with_name(path.name + ".effects.lock")
         with self.transaction(write=False):
@@ -243,24 +245,7 @@ class Inventory:
             or current["resource_generation"] != binding["resource_generation"]
         ):
             raise HostAgentDenied()
-        if command.effect.kind == "apply_ingress_policy":
-            if (
-                command.access_epoch < current["access_epoch"]
-                or command.payload.expected_ingress_revision != current["revision"]
-            ):
-                raise HostAgentDenied()
-            if command.payload.desired_state == "eligible" and (
-                current["auth_route_state"] != "ready"
-                or current["auth_access_epoch"] != command.access_epoch
-                or not current["auth_manifest_sha256"]
-                or not current["auth_operation_id"]
-                or command.payload.source_identity_proof_ref
-                != f"auth-op:{current['auth_operation_id']}"
-                or command.payload.resource_readiness_proof_ref != current["auth_manifest_ref"]
-            ):
-                raise HostAgentUnavailable()
-        elif command.access_epoch != current["access_epoch"]:
-            raise HostAgentDenied()
+        _require_ingress_epoch(command, current)
         if command.effect.kind == "apply_auth_routes" and (
             current["desired_state"] != "held"
             or command.payload.expected_ingress_revision != current["revision"]
@@ -822,34 +807,7 @@ class Inventory:
 
     def _apply_observed(self, connection, command, observation, now):
         if command.effect.kind == "apply_ingress_policy":
-            table = self.table(connection, "ingress_bindings")
-            row = (
-                connection.execute(
-                    select(table).where(
-                        table.c.operator_id == command.effect.parent.scope.operator_id
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            if (
-                row["operation_id"] != command.effect.child_id()
-                or row["access_epoch"] != command.access_epoch
-                or observation.ingress_revision != row["revision"] + 1
-            ):
-                raise HostAgentDenied()
-            connection.execute(
-                table.update()
-                .where(table.c.operator_id == row["operator_id"])
-                .values(
-                    verified_state=observation.ingress_state,
-                    verified_revision=observation.ingress_revision,
-                    verification_ref=observation.evidence_ref,
-                    verified_at=now,
-                    updated_at=now,
-                    revision=row["revision"] + 1,
-                )
-            )
+            self._record_auth_route(command, connection, now, observation)
         elif command.effect.kind == "apply_auth_routes":
             table = self.table(connection, "ingress_bindings")
             expected = command.payload.expected_ingress_revision + 1
@@ -949,6 +907,34 @@ class Inventory:
             )
         return self._binding(connection, command)["revision"] == command.expected_revision
 
+    def _record_auth_route(self, command, connection, now, observation):
+        table = self.table(connection, "ingress_bindings")
+        row = (
+            connection.execute(
+                select(table).where(table.c.operator_id == command.effect.parent.scope.operator_id)
+            )
+            .mappings()
+            .one()
+        )
+        if (
+            row["operation_id"] != command.effect.child_id()
+            or row["access_epoch"] != command.access_epoch
+            or observation.ingress_revision != row["revision"] + 1
+        ):
+            raise HostAgentDenied()
+        connection.execute(
+            table.update()
+            .where(table.c.operator_id == row["operator_id"])
+            .values(
+                verified_state=observation.ingress_state,
+                verified_revision=observation.ingress_revision,
+                verification_ref=observation.evidence_ref,
+                verified_at=now,
+                updated_at=now,
+                revision=row["revision"] + 1,
+            )
+        )
+
 
 def safe_receipt(row):
     observed = json.loads(row["observed_json"]) if row["observed_json"] else {}
@@ -978,3 +964,24 @@ def next_id(bounds: PrincipalRange, used: set[int]) -> int:
     if candidate > bounds.last:
         raise HostAgentUnavailable()
     return candidate
+
+
+def _require_ingress_epoch(command, current):
+    if command.effect.kind == "apply_ingress_policy":
+        if (
+            command.access_epoch < current["access_epoch"]
+            or command.payload.expected_ingress_revision != current["revision"]
+        ):
+            raise HostAgentDenied()
+        if command.payload.desired_state == "eligible" and (
+            current["auth_route_state"] != "ready"
+            or current["auth_access_epoch"] != command.access_epoch
+            or not current["auth_manifest_sha256"]
+            or not current["auth_operation_id"]
+            or command.payload.source_identity_proof_ref
+            != f"auth-op:{current['auth_operation_id']}"
+            or command.payload.resource_readiness_proof_ref != current["auth_manifest_ref"]
+        ):
+            raise HostAgentUnavailable()
+    elif command.access_epoch != current["access_epoch"]:
+        raise HostAgentDenied()

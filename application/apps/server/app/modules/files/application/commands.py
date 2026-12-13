@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Protocol
 
+from app.modules.files.application.errors import FileError, normalize_filename, normalize_media_type
 from app.platform.command_history import CommandIdentityError, canonical_uuid, fingerprint
 from app.platform.command_recovery import CommandRecoveryReader
-
-from app.modules.files.application.errors import FileError, normalize_filename, normalize_media_type
 
 
 class FileCommandRecoveryReader(CommandRecoveryReader, Protocol):
@@ -31,9 +30,9 @@ def link_fields(entity_type: str, entity_id: str, purpose: str) -> tuple[str, st
     return entity_type, entity_id, purpose
 
 
-def upload_request(original_name, media_type, digest, entity_type, entity_id, purpose):
+def upload_request(original_name, media_type, digest, link: tuple[str, str, str]):
     name, mime = normalize_filename(original_name), normalize_media_type(media_type)
-    entity_type, entity_id, purpose = link_fields(entity_type, entity_id, purpose)
+    entity_type, entity_id, purpose = link_fields(*link)
     if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise FileError("Content hash must be lowercase SHA-256.")
     return {

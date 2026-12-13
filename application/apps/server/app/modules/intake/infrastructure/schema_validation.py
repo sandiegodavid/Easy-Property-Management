@@ -148,193 +148,11 @@ def validate_intake_data(connection) -> None:
         r["id"]: r
         for r in connection.execute(text("SELECT * FROM intake_evidence_revisions")).mappings()
     }
-    for source in sources.values():
-        _uuid(source["id"])
-        if type(source["source_revision"]) is not int or source["source_revision"] < 1:
-            raise MigrationSchemaError("INGEST-001 source revision is invalid.")
-        _timestamp(source["occurred_at_utc"])
-        _timestamp(source["received_at_utc"])
-        _timestamp(source["created_at"])
-        _timestamp(source["updated_at"])
-        revision = revisions.get(source["current_revision_id"])
-        if revision is None or revision["source_id"] != source["id"]:
-            raise MigrationSchemaError("INGEST-001 current revision is invalid.")
-        if source["technical_status"] == "superseded" and not source["superseded_by_source_id"]:
-            raise MigrationSchemaError("INGEST-001 superseded source is invalid.")
-        if source["technical_status"] == "failed" and source["failure_code"] not in FAILURE_CODES:
-            raise MigrationSchemaError("INGEST-001 failed source has an unsupported failure code.")
-        if source["technical_status"] != "failed" and source["failure_code"] is not None:
-            raise MigrationSchemaError("INGEST-001 nonfailed source has a failure code.")
-        for pointer, inverse in (
-            ("supersedes_source_id", "superseded_by_source_id"),
-            ("superseded_by_source_id", "supersedes_source_id"),
-        ):
-            target = source[pointer]
-            if target and (target not in sources or sources[target][inverse] != source["id"]):
-                raise MigrationSchemaError("INGEST-001 source lineage is invalid.")
-    for source_id in sources:
-        seen: set[str] = set()
-        current = source_id
-        while sources[current]["supersedes_source_id"] is not None:
-            if current in seen:
-                raise MigrationSchemaError("INGEST-001 source lineage has a cycle.")
-            seen.add(current)
-            current = sources[current]["supersedes_source_id"]
-    trusted = {"transport_verified", "operator_confirmed"}
-    for root in (row for row in sources.values() if row["supersedes_source_id"] is None):
-        lineage = [root]
-        while lineage[-1]["superseded_by_source_id"] is not None:
-            lineage.append(sources[lineage[-1]["superseded_by_source_id"]])
-        if any(row["account_identity_state"] in trusted for row in lineage):
-            identity = tuple(
-                root[key]
-                for key in (
-                    "origin_system",
-                    "account_scope_hash",
-                    "source_kind",
-                    "external_source_id",
-                    "account_identity_state",
-                )
-            )
-            if any(
-                row["account_identity_state"] not in trusted
-                or tuple(
-                    row[key]
-                    for key in (
-                        "origin_system",
-                        "account_scope_hash",
-                        "source_kind",
-                        "external_source_id",
-                        "account_identity_state",
-                    )
-                )
-                != identity
-                for row in lineage
-            ):
-                raise MigrationSchemaError(
-                    "INGEST-001 trusted source lineage has inconsistent identity."
-                )
-            if sum(row["superseded_by_source_id"] is None for row in lineage) != 1:
-                raise MigrationSchemaError(
-                    "INGEST-001 trusted source lineage has an invalid current tip."
-                )
-    for revision in revisions.values():
-        _uuid(revision["id"])
-        _timestamp(revision["created_at"])
-        if revision["source_id"] not in sources:
-            raise MigrationSchemaError("INGEST-001 revision source is invalid.")
-        try:
-            envelope = json.loads(revision["envelope_json"])
-            required = {
-                "schemaVersion",
-                "sourceKind",
-                "channel",
-                "subject",
-                "body",
-                "participants",
-                "occurredAtUtc",
-                "occurredAtContext",
-                "provider",
-                "conversationRef",
-                "externalSourceId",
-                "attachments",
-            }
-            if (
-                set(envelope) != required
-                or envelope["schemaVersion"] != 1
-                or canonical_json(envelope) != revision["envelope_json"]
-            ):
-                raise ValueError
-            evidence = EvidenceEnvelope(
-                envelope["sourceKind"],
-                envelope["channel"],
-                envelope["body"],
-                envelope["occurredAtUtc"],
-                envelope.get("subject"),
-                tuple(envelope.get("participants", [])),
-                envelope.get("provider"),
-                envelope.get("conversationRef"),
-                envelope.get("externalSourceId"),
-                envelope.get("occurredAtContext"),
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            raise MigrationSchemaError("INGEST-001 evidence envelope is invalid.") from error
-        if (
-            fingerprint(envelope) != revision["content_fingerprint"]
-            or evidence.source_kind != sources[revision["source_id"]]["source_kind"]
-        ):
-            raise MigrationSchemaError("INGEST-001 evidence fingerprint is invalid.")
-        if revision["revision_number"] == 1 and revision["revision_kind"] != "submitted":
-            raise MigrationSchemaError("INGEST-001 initial revision is invalid.")
-    for source_id in sources:
-        chain = sorted(
-            (r for r in revisions.values() if r["source_id"] == source_id),
-            key=lambda r: r["revision_number"],
-        )
-        if [r["revision_number"] for r in chain] != list(range(1, len(chain) + 1)):
-            raise MigrationSchemaError("INGEST-001 revision sequence is invalid.")
-        if chain[-1]["id"] != sources[source_id]["current_revision_id"]:
-            raise MigrationSchemaError("INGEST-001 current revision is not the lineage tip.")
-        for index, revision in enumerate(chain):
-            previous = chain[index - 1] if index else None
-            if previous is None:
-                if revision["supersedes_revision_id"] is not None:
-                    raise MigrationSchemaError("INGEST-001 initial revision has a predecessor.")
-            elif (
-                revision["supersedes_revision_id"] != previous["id"]
-                or previous["superseded_by_revision_id"] != revision["id"]
-            ):
-                raise MigrationSchemaError("INGEST-001 revision lineage is invalid.")
-    links = list(connection.execute(text("SELECT * FROM intake_revision_file_links")).mappings())
-    for link in links:
-        revision = revisions.get(link["revision_id"])
-        row = (
-            connection.execute(
-                text(
-                    "SELECT l.entity_type,l.entity_id,l.purpose,l.archived_at,f.content_sha256,c.storage_state FROM file_links l JOIN file_records f ON f.id=l.file_id JOIN file_content_locations c ON c.file_id=f.id WHERE l.id=:id"
-                ),
-                {"id": link["file_link_id"]},
-            )
-            .mappings()
-            .first()
-        )
-        # Availability is mutable FILE-001 lifecycle state.  It is verified
-        # when admitted and later changes source technical status; historical
-        # Intake evidence must remain valid and explainable while unavailable.
-        if (
-            revision is None
-            or row is None
-            or row["entity_type"] != "intake_source"
-            or row["entity_id"] != revision["source_id"]
-            or row["purpose"] != link["attachment_role"]
-            or row["archived_at"] is not None
-        ):
-            raise MigrationSchemaError("INGEST-001 attachment association is invalid.")
-    for revision in revisions.values():
-        declared = json.loads(revision["envelope_json"])["attachments"]
-        actual = sorted(
-            (link for link in links if link["revision_id"] == revision["id"]),
-            key=lambda link: link["display_order"],
-        )
-        manifest = []
-        for link in actual:
-            row = (
-                connection.execute(
-                    text(
-                        "SELECT f.content_sha256 FROM file_links l JOIN file_records f ON f.id=l.file_id WHERE l.id=:id"
-                    ),
-                    {"id": link["file_link_id"]},
-                )
-                .mappings()
-                .one()
-            )
-            manifest.append(
-                {"role": link["attachment_role"], "contentSha256": row["content_sha256"]}
-            )
-        if declared != manifest or [link["display_order"] for link in actual] != list(
-            range(len(actual))
-        ):
-            raise MigrationSchemaError("INGEST-001 attachment manifest is invalid.")
+    _validate_sources(sources, revisions)
+    _validate_lineage(sources)
+    _validate_revisions(revisions, sources)
+    _validate_revision_chains(sources, revisions)
+    _validate_attachments(connection, revisions)
     audits = list(
         connection.execute(
             text(
@@ -356,130 +174,24 @@ def _validate_operations(connection, sources, revisions, audits):
         raise MigrationSchemaError("INGEST-001 operation correlations must be unique.")
     expected: set[tuple[str, str, str, str]] = set()
     for operation in operations:
-        _uuid(operation["id"])
-        _uuid(operation["idempotency_key"])
-        _uuid(operation["correlation_id"])
-        _timestamp(operation["created_at"])
-        if operation["source_id"] not in sources or not _sha256(operation["request_fingerprint"]):
-            raise MigrationSchemaError("INGEST-001 operation is invalid.")
-        if operation["actor_kind"] not in {
-            "local_operator",
-            "assistant_connection",
-            "voice_workflow",
-            "system",
-            "ai_assistant",
-        }:
-            raise MigrationSchemaError("INGEST-001 operation actor is invalid.")
-        payload = _operation_payload(operation)
-        result = (
-            revisions.get(operation["result_revision_id"])
-            if operation["result_revision_id"]
-            else None
-        )
-        if result is not None and result["source_id"] != operation["source_id"]:
-            raise MigrationSchemaError(
-                "INGEST-001 operation result revision belongs to another source."
-            )
-        if (
-            operation["outcome"] != "succeeded"
-            or result is None
-            or operation["error_code"] is not None
-        ):
-            raise MigrationSchemaError("INGEST-001 operation outcome is invalid.")
+        payload, result = _operation_request_and_result(operation, sources, revisions)
         related = [
             event for event in audits if event["correlation_id"] == operation["correlation_id"]
         ]
         kind = operation["operation_type"]
-        _validate_operation_payload(operation, payload, result, sources, revisions, related)
+        _validate_operation_payload(operation, payload, result, (sources, revisions), related)
         if kind not in {"integrity_failed", "integrity_restored"}:
             _validate_command_result(operation, result)
         if kind == "admit":
-            admitted = _audit(related, "intake_source", operation["source_id"], "admitted")
-            replayed = _audit(
-                related, "intake_source", operation["source_id"], "admission_replayed"
-            )
-            if admitted:
-                if result["revision_number"] != 1 or result["revision_kind"] != "submitted":
-                    raise MigrationSchemaError("INGEST-001 admission result is invalid.")
-                _require_snapshot(
-                    admitted, None, _admitted_snapshot(sources[operation["source_id"]])
-                )
-                created = _require_audit(
-                    related, "intake_evidence_revision", result["id"], "created"
-                )
-                _require_snapshot(created, None, _revision_snapshot(result))
-                expected.update({_audit_key(admitted), _audit_key(created)})
-            elif replayed:
-                _require_snapshot(
-                    replayed, None, {"sourceId": operation["source_id"], "revision": result["id"]}
-                )
-                expected.add(_audit_key(replayed))
-            else:
-                raise MigrationSchemaError("INGEST-001 admission audit evidence is missing.")
+            _validate_admission_audit(operation, related, result, sources, expected)
         elif kind == "supersede":
-            predecessor = sources[operation["source_id"]]["supersedes_source_id"]
-            if predecessor is None or result["revision_number"] != 1:
-                raise MigrationSchemaError("INGEST-001 supersession result is invalid.")
-            admitted = _require_audit(related, "intake_source", operation["source_id"], "admitted")
-            superseded = _require_audit(related, "intake_source", predecessor, "superseded")
-            created = _require_audit(related, "intake_evidence_revision", result["id"], "created")
-            _require_snapshot(admitted, None, _admitted_snapshot(sources[operation["source_id"]]))
-            _require_snapshot(
-                superseded,
-                {"technicalStatus": "ready"},
-                {"supersededBySourceId": operation["source_id"], "technicalStatus": "superseded"},
-            )
-            _require_snapshot(created, None, _revision_snapshot(result))
-            expected.update({_audit_key(admitted), _audit_key(superseded), _audit_key(created)})
+            _validate_supersession_audit(operation, related, result, sources, expected)
         elif kind == "correct":
-            if result["revision_number"] <= 1:
-                raise MigrationSchemaError("INGEST-001 correction result is invalid.")
-            corrected = _require_audit(
-                related, "intake_source", operation["source_id"], "corrected"
-            )
-            created = _require_audit(related, "intake_evidence_revision", result["id"], "created")
-            _require_snapshot(
-                corrected,
-                {"revision": result["supersedes_revision_id"]},
-                {"revision": result["id"]},
-            )
-            _require_snapshot(created, None, _revision_snapshot(result))
-            expected.update({_audit_key(corrected), _audit_key(created)})
+            _validate_correction_audit(operation, related, result, expected)
         elif kind == "attention_transition":
-            event = _require_audit(
-                related, "intake_source", operation["source_id"], "attention_changed"
-            )
-            before, after = _snapshots(event)
-            if (
-                set(before) != {"attentionStatus"}
-                or set(after) != {"attentionStatus"}
-                or not attention_transition_allowed(
-                    before["attentionStatus"], after["attentionStatus"]
-                )
-            ):
-                raise MigrationSchemaError("INGEST-001 attention operation audit is invalid.")
-            expected.add(_audit_key(event))
+            _validate_attention_audit(operation, related, expected)
         elif kind in {"integrity_failed", "integrity_restored"}:
-            event = _require_audit(related, "intake_source", operation["source_id"], kind)
-            before, after = _snapshots(event)
-            expected_before, expected_after = (
-                ("ready", "failed") if kind == "integrity_failed" else ("failed", "ready")
-            )
-            if (
-                set(before) not in ({"technicalStatus"}, {"technicalStatus", "failureCode"})
-                or before["technicalStatus"] != expected_before
-                or (
-                    "failureCode" in before
-                    and before["failureCode"]
-                    != (None if expected_before == "ready" else "attachment_content_unavailable")
-                )
-                or set(after) != {"technicalStatus", "failureCode"}
-                or after["technicalStatus"] != expected_after
-                or (expected_after == "failed" and after["failureCode"] not in FAILURE_CODES)
-                or (expected_after == "ready" and after["failureCode"] is not None)
-            ):
-                raise MigrationSchemaError("INGEST-001 integrity operation audit is invalid.")
-            expected.add(_audit_key(event))
+            _validate_integrity_audit(operation, related, kind, expected)
         else:
             raise MigrationSchemaError("INGEST-001 operation type is invalid.")
     return operations, expected
@@ -533,36 +245,7 @@ def _validate_duplicate_candidates(connection, sources, revisions, audits, opera
             or after.get("disposition") != candidate["disposition"]
         ):
             raise MigrationSchemaError("INGEST-001 duplicate candidate audit evidence is invalid.")
-        operation = next(
-            (
-                row
-                for row in operations
-                if row["correlation_id"] == event["correlation_id"]
-                and row["operation_type"] in {"admit", "supersede", "correct"}
-                and row["source_id"] == after["introducedSourceId"]
-            ),
-            None,
-        )
-        if operation is None or operation["source_id"] not in {
-            candidate["source_id"],
-            candidate["candidate_source_id"],
-        }:
-            raise MigrationSchemaError(
-                "INGEST-001 duplicate candidate audit correlation is invalid."
-            )
-        other = (
-            candidate["candidate_source_id"]
-            if operation["source_id"] == candidate["source_id"]
-            else candidate["source_id"]
-        )
-        result = revisions[operation["result_revision_id"]]
-        if candidate["reason"] == "content_fingerprint" and not any(
-            row["source_id"] == other
-            and row["content_fingerprint"] == result["content_fingerprint"]
-            and _before_or_equal(row["created_at"], candidate["created_at"])
-            for row in revisions.values()
-        ):
-            raise MigrationSchemaError("INGEST-001 duplicate candidate evidence is invalid.")
+        _validate_candidate_evidence(operations, candidate, after, event, revisions)
         expected.add(_audit_key(event))
     return expected
 
@@ -581,40 +264,12 @@ def _operation_payload(operation):
     return payload
 
 
-def _validate_operation_payload(operation, payload, result, sources, revisions, related):
+def _validate_operation_payload(operation, payload, result, records, related):
+    sources, revisions = records
     source = sources[operation["source_id"]]
     kind = operation["operation_type"]
     if kind in {"admit", "supersede"}:
-        replay = (
-            _audit(related, "intake_source", operation["source_id"], "admission_replayed")
-            is not None
-        )
-        identity = {
-            "origin": source["origin_system"],
-            "scope": source["account_scope_hash"],
-            "identity": source["account_identity_state"],
-            "submitter": {
-                "kind": source["submitter_kind"],
-                "reference": source["submitter_reference"],
-            },
-            "supersedes": None if replay else source["supersedes_source_id"],
-        }
-        if kind == "supersede":
-            identity["expectedSourceRevision"] = payload.get("expectedSourceRevision")
-            identity["expectedEvidenceRevisionId"] = payload.get("expectedEvidenceRevisionId")
-            _validate_expected_revision(payload, revisions, source["supersedes_source_id"])
-        admitted_revisions = [
-            row
-            for row in revisions.values()
-            if row["source_id"] == operation["source_id"]
-            and json.loads(row["envelope_json"]) == payload.get("admit")
-        ]
-        if (
-            set(payload) != {"admit", *identity}
-            or any(payload[key] != value for key, value in identity.items())
-            or not admitted_revisions
-        ):
-            raise MigrationSchemaError("INGEST-001 admission request payload is invalid.")
+        _validate_admission_payload(operation, payload, source, revisions, related)
     elif kind == "correct":
         if payload != {
             "correct": operation["source_id"],
@@ -815,131 +470,18 @@ def _validate_lifecycle_consequences(sources, operations, audits):
         ]
         kind = operation["operation_type"]
         if kind == "admit":
-            if _audit(related, "intake_source", source_id, "admitted"):
-                if source_id in state:
-                    raise MigrationSchemaError("INGEST-001 source was admitted more than once.")
-                state[source_id] = {
-                    "revision": 1,
-                    "evidence": operation["result_revision_id"],
-                    "updated_at": operation["created_at"],
-                    "technical": "ready",
-                    "attention": "unprocessed",
-                    "failure": None,
-                }
-            elif source_id not in state:
-                raise MigrationSchemaError("INGEST-001 admission replay precedes admission.")
+            _check_admission_state(operation, related, source_id, state)
         elif kind == "supersede":
-            predecessor = sources[source_id]["supersedes_source_id"]
-            if (
-                source_id in state
-                or predecessor not in state
-                or state[predecessor]["technical"] != "ready"
-            ):
-                raise MigrationSchemaError("INGEST-001 supersession lifecycle is invalid.")
-            state[source_id] = {"technical": "ready", "attention": "unprocessed", "failure": None}
-            state[source_id]["revision"] = 1
-            state[source_id]["evidence"] = operation["result_revision_id"]
-            state[source_id]["updated_at"] = operation["created_at"]
-            payload = json.loads(operation["request_payload_json"])
-            if (
-                payload["expectedSourceRevision"] != state[predecessor]["revision"]
-                or payload["expectedEvidenceRevisionId"] != state[predecessor]["evidence"]
-            ):
-                raise MigrationSchemaError("INGEST-001 supersession revision is invalid.")
-            state[predecessor]["revision"] += 1
-            state[predecessor]["updated_at"] = operation["created_at"]
-            state[predecessor]["technical"] = "superseded"
+            _check_supersession_state(operation, sources, source_id, state)
         elif kind == "correct":
-            if source_id not in state or state[source_id]["technical"] == "superseded":
-                raise MigrationSchemaError("INGEST-001 correction lifecycle is invalid.")
-            payload = json.loads(operation["request_payload_json"])
-            if (
-                payload["expectedSourceRevision"] != state[source_id]["revision"]
-                or payload["expectedEvidenceRevisionId"] != state[source_id]["evidence"]
-            ):
-                raise MigrationSchemaError("INGEST-001 correction revision is invalid.")
-            state[source_id]["revision"] += 1
-            state[source_id]["evidence"] = operation["result_revision_id"]
-            state[source_id]["updated_at"] = operation["created_at"]
+            _check_correction_state(operation, source_id, state)
         elif kind == "attention_transition":
-            current = state.get(source_id)
-            before, after = _snapshots(
-                _require_audit(related, "intake_source", source_id, "attention_changed")
-            )
-            if (
-                current is None
-                or current["technical"] != "ready"
-                or before["attentionStatus"] != current["attention"]
-            ):
-                raise MigrationSchemaError("INGEST-001 attention lifecycle is invalid.")
-            current["attention"] = after["attentionStatus"]
-            payload = json.loads(operation["request_payload_json"])
-            if (
-                payload["expectedSourceRevision"] != current["revision"]
-                or payload["expectedRevision"] != current["evidence"]
-            ):
-                raise MigrationSchemaError("INGEST-001 attention revision is invalid.")
-            current["revision"] += 1
-            current["updated_at"] = operation["created_at"]
+            _check_attention_state(operation, related, source_id, state)
         elif kind in {"integrity_failed", "integrity_restored"}:
-            current = state.get(source_id)
-            before, after = _snapshots(_require_audit(related, "intake_source", source_id, kind))
-            expected_before, expected_after = (
-                ("ready", "failed") if kind == "integrity_failed" else ("failed", "ready")
-            )
-            if (
-                current is None
-                or current["technical"] != expected_before
-                or before["technicalStatus"] != expected_before
-                or after["technicalStatus"] != expected_after
-            ):
-                raise MigrationSchemaError("INGEST-001 integrity lifecycle is invalid.")
-            current["technical"] = expected_after
-            current["failure"] = after["failureCode"]
-            current["revision"] += 1
-            current["updated_at"] = operation["created_at"]
+            _check_integrity_state(operation, related, source_id, state, kind)
         if kind not in {"integrity_failed", "integrity_restored"}:
-            result = json.loads(operation["result_json"])
-            if result["sourceRevision"] != state[source_id]["revision"]:
-                raise MigrationSchemaError("INGEST-001 operation result revision is invalid.")
-            current = state[source_id]
-            if (
-                result["revision"],
-                result["technicalStatus"],
-                result["attentionStatus"],
-                result["failureCode"],
-                result["updatedAt"],
-            ) != (
-                current["evidence"],
-                current["technical"],
-                current["attention"],
-                current["failure"],
-                current["updated_at"],
-            ):
-                raise MigrationSchemaError(
-                    "INGEST-001 command receipt contradicts its resulting state."
-                )
-    if set(state) != set(sources):
-        raise MigrationSchemaError("INGEST-001 source admission lifecycle is incomplete.")
-    for source_id, source in sources.items():
-        current = state[source_id]
-        if current["revision"] != source["source_revision"]:
-            raise MigrationSchemaError(
-                "INGEST-001 retained source revision contradicts operations."
-            )
-        if (current["evidence"], current["updated_at"]) != (
-            source["current_revision_id"],
-            source["updated_at"],
-        ):
-            raise MigrationSchemaError("INGEST-001 retained source state contradicts operations.")
-        if (current["technical"], current["attention"], current["failure"]) != (
-            source["technical_status"],
-            source["attention_status"],
-            source["failure_code"],
-        ):
-            raise MigrationSchemaError(
-                "INGEST-001 retained source lifecycle contradicts operations."
-            )
+            _check_result_state(operation, state, source_id)
+    _validate_source_state(sources, state)
 
 
 def _parsed_timestamp(value):
@@ -971,3 +513,517 @@ def _timestamp(value):
         raise MigrationSchemaError("INGEST-001 timestamp is invalid.") from error
     if parsed.tzinfo is None or parsed.utcoffset() != UTC.utcoffset(parsed):
         raise MigrationSchemaError("INGEST-001 timestamp is not UTC.")
+
+
+def _validate_sources(sources, revisions):
+    for source in sources.values():
+        _uuid(source["id"])
+        if type(source["source_revision"]) is not int or source["source_revision"] < 1:
+            raise MigrationSchemaError("INGEST-001 source revision is invalid.")
+        _timestamp(source["occurred_at_utc"])
+        _timestamp(source["received_at_utc"])
+        _timestamp(source["created_at"])
+        _timestamp(source["updated_at"])
+        revision = revisions.get(source["current_revision_id"])
+        if revision is None or revision["source_id"] != source["id"]:
+            raise MigrationSchemaError("INGEST-001 current revision is invalid.")
+        if source["technical_status"] == "superseded" and not source["superseded_by_source_id"]:
+            raise MigrationSchemaError("INGEST-001 superseded source is invalid.")
+        if source["technical_status"] == "failed" and source["failure_code"] not in FAILURE_CODES:
+            raise MigrationSchemaError("INGEST-001 failed source has an unsupported failure code.")
+        if source["technical_status"] != "failed" and source["failure_code"] is not None:
+            raise MigrationSchemaError("INGEST-001 nonfailed source has a failure code.")
+        for pointer, inverse in (
+            ("supersedes_source_id", "superseded_by_source_id"),
+            ("superseded_by_source_id", "supersedes_source_id"),
+        ):
+            target = source[pointer]
+            if target and (target not in sources or sources[target][inverse] != source["id"]):
+                raise MigrationSchemaError("INGEST-001 source lineage is invalid.")
+
+
+def _validate_lineage(sources):
+    for source_id in sources:
+        seen: set[str] = set()
+        current = source_id
+        while sources[current]["supersedes_source_id"] is not None:
+            if current in seen:
+                raise MigrationSchemaError("INGEST-001 source lineage has a cycle.")
+            seen.add(current)
+            current = sources[current]["supersedes_source_id"]
+    trusted = {"transport_verified", "operator_confirmed"}
+    for root in (row for row in sources.values() if row["supersedes_source_id"] is None):
+        lineage = [root]
+        while lineage[-1]["superseded_by_source_id"] is not None:
+            lineage.append(sources[lineage[-1]["superseded_by_source_id"]])
+        if any(row["account_identity_state"] in trusted for row in lineage):
+            identity = tuple(
+                root[key]
+                for key in (
+                    "origin_system",
+                    "account_scope_hash",
+                    "source_kind",
+                    "external_source_id",
+                    "account_identity_state",
+                )
+            )
+            if any(
+                row["account_identity_state"] not in trusted
+                or tuple(
+                    row[key]
+                    for key in (
+                        "origin_system",
+                        "account_scope_hash",
+                        "source_kind",
+                        "external_source_id",
+                        "account_identity_state",
+                    )
+                )
+                != identity
+                for row in lineage
+            ):
+                raise MigrationSchemaError(
+                    "INGEST-001 trusted source lineage has inconsistent identity."
+                )
+            if sum(row["superseded_by_source_id"] is None for row in lineage) != 1:
+                raise MigrationSchemaError(
+                    "INGEST-001 trusted source lineage has an invalid current tip."
+                )
+
+
+def _validate_revisions(revisions, sources):
+    for revision in revisions.values():
+        _uuid(revision["id"])
+        _timestamp(revision["created_at"])
+        if revision["source_id"] not in sources:
+            raise MigrationSchemaError("INGEST-001 revision source is invalid.")
+        try:
+            envelope = json.loads(revision["envelope_json"])
+            required = {
+                "schemaVersion",
+                "sourceKind",
+                "channel",
+                "subject",
+                "body",
+                "participants",
+                "occurredAtUtc",
+                "occurredAtContext",
+                "provider",
+                "conversationRef",
+                "externalSourceId",
+                "attachments",
+            }
+            if (
+                set(envelope) != required
+                or envelope["schemaVersion"] != 1
+                or canonical_json(envelope) != revision["envelope_json"]
+            ):
+                raise ValueError
+            evidence = EvidenceEnvelope(
+                envelope["sourceKind"],
+                envelope["channel"],
+                envelope["body"],
+                envelope["occurredAtUtc"],
+                envelope.get("subject"),
+                tuple(envelope.get("participants", [])),
+                envelope.get("provider"),
+                envelope.get("conversationRef"),
+                envelope.get("externalSourceId"),
+                envelope.get("occurredAtContext"),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationSchemaError("INGEST-001 evidence envelope is invalid.") from error
+        if (
+            fingerprint(envelope) != revision["content_fingerprint"]
+            or evidence.source_kind != sources[revision["source_id"]]["source_kind"]
+        ):
+            raise MigrationSchemaError("INGEST-001 evidence fingerprint is invalid.")
+        if revision["revision_number"] == 1 and revision["revision_kind"] != "submitted":
+            raise MigrationSchemaError("INGEST-001 initial revision is invalid.")
+
+
+def _validate_revision_chains(sources, revisions):
+    for source_id in sources:
+        chain = sorted(
+            (r for r in revisions.values() if r["source_id"] == source_id),
+            key=lambda r: r["revision_number"],
+        )
+        if [r["revision_number"] for r in chain] != list(range(1, len(chain) + 1)):
+            raise MigrationSchemaError("INGEST-001 revision sequence is invalid.")
+        if chain[-1]["id"] != sources[source_id]["current_revision_id"]:
+            raise MigrationSchemaError("INGEST-001 current revision is not the lineage tip.")
+        for index, revision in enumerate(chain):
+            previous = chain[index - 1] if index else None
+            if previous is None:
+                if revision["supersedes_revision_id"] is not None:
+                    raise MigrationSchemaError("INGEST-001 initial revision has a predecessor.")
+            elif (
+                revision["supersedes_revision_id"] != previous["id"]
+                or previous["superseded_by_revision_id"] != revision["id"]
+            ):
+                raise MigrationSchemaError("INGEST-001 revision lineage is invalid.")
+
+
+def _validate_attachments(connection, revisions):
+    links = list(connection.execute(text("SELECT * FROM intake_revision_file_links")).mappings())
+    for link in links:
+        revision = revisions.get(link["revision_id"])
+        row = (
+            connection.execute(
+                text(
+                    "SELECT l.entity_type,l.entity_id,l.purpose,l.archived_at,f.content_sha256,c.storage_state FROM file_links l JOIN file_records f ON f.id=l.file_id JOIN file_content_locations c ON c.file_id=f.id WHERE l.id=:id"
+                ),
+                {"id": link["file_link_id"]},
+            )
+            .mappings()
+            .first()
+        )
+        # Availability is mutable FILE-001 lifecycle state.  It is verified
+        # when admitted and later changes source technical status; historical
+        # Intake evidence must remain valid and explainable while unavailable.
+        if (
+            revision is None
+            or row is None
+            or row["entity_type"] != "intake_source"
+            or row["entity_id"] != revision["source_id"]
+            or row["purpose"] != link["attachment_role"]
+            or row["archived_at"] is not None
+        ):
+            raise MigrationSchemaError("INGEST-001 attachment association is invalid.")
+    for revision in revisions.values():
+        declared = json.loads(revision["envelope_json"])["attachments"]
+        actual = sorted(
+            (link for link in links if link["revision_id"] == revision["id"]),
+            key=lambda link: link["display_order"],
+        )
+        manifest = []
+        for link in actual:
+            row = (
+                connection.execute(
+                    text(
+                        "SELECT f.content_sha256 FROM file_links l JOIN file_records f ON f.id=l.file_id WHERE l.id=:id"
+                    ),
+                    {"id": link["file_link_id"]},
+                )
+                .mappings()
+                .one()
+            )
+            manifest.append(
+                {"role": link["attachment_role"], "contentSha256": row["content_sha256"]}
+            )
+        if declared != manifest or [link["display_order"] for link in actual] != list(
+            range(len(actual))
+        ):
+            raise MigrationSchemaError("INGEST-001 attachment manifest is invalid.")
+
+
+def _operation_request_and_result(operation, sources, revisions):
+    _uuid(operation["id"])
+    _uuid(operation["idempotency_key"])
+    _uuid(operation["correlation_id"])
+    _timestamp(operation["created_at"])
+    if operation["source_id"] not in sources or not _sha256(operation["request_fingerprint"]):
+        raise MigrationSchemaError("INGEST-001 operation is invalid.")
+    if operation["actor_kind"] not in {
+        "local_operator",
+        "assistant_connection",
+        "voice_workflow",
+        "system",
+        "ai_assistant",
+    }:
+        raise MigrationSchemaError("INGEST-001 operation actor is invalid.")
+    payload = _operation_payload(operation)
+    result = (
+        revisions.get(operation["result_revision_id"]) if operation["result_revision_id"] else None
+    )
+    if result is not None and result["source_id"] != operation["source_id"]:
+        raise MigrationSchemaError(
+            "INGEST-001 operation result revision belongs to another source."
+        )
+    if operation["outcome"] != "succeeded" or result is None or operation["error_code"] is not None:
+        raise MigrationSchemaError("INGEST-001 operation outcome is invalid.")
+    return payload, result
+
+
+def _validate_admission_audit(operation, related, result, sources, expected):
+    admitted = _audit(related, "intake_source", operation["source_id"], "admitted")
+    replayed = _audit(related, "intake_source", operation["source_id"], "admission_replayed")
+    if admitted:
+        if result["revision_number"] != 1 or result["revision_kind"] != "submitted":
+            raise MigrationSchemaError("INGEST-001 admission result is invalid.")
+        _require_snapshot(admitted, None, _admitted_snapshot(sources[operation["source_id"]]))
+        created = _require_audit(related, "intake_evidence_revision", result["id"], "created")
+        _require_snapshot(created, None, _revision_snapshot(result))
+        expected.update({_audit_key(admitted), _audit_key(created)})
+    elif replayed:
+        _require_snapshot(
+            replayed, None, {"sourceId": operation["source_id"], "revision": result["id"]}
+        )
+        expected.add(_audit_key(replayed))
+    else:
+        raise MigrationSchemaError("INGEST-001 admission audit evidence is missing.")
+
+
+def _validate_supersession_audit(operation, related, result, sources, expected):
+    predecessor = sources[operation["source_id"]]["supersedes_source_id"]
+    if predecessor is None or result["revision_number"] != 1:
+        raise MigrationSchemaError("INGEST-001 supersession result is invalid.")
+    admitted = _require_audit(related, "intake_source", operation["source_id"], "admitted")
+    superseded = _require_audit(related, "intake_source", predecessor, "superseded")
+    created = _require_audit(related, "intake_evidence_revision", result["id"], "created")
+    _require_snapshot(admitted, None, _admitted_snapshot(sources[operation["source_id"]]))
+    _require_snapshot(
+        superseded,
+        {"technicalStatus": "ready"},
+        {"supersededBySourceId": operation["source_id"], "technicalStatus": "superseded"},
+    )
+    _require_snapshot(created, None, _revision_snapshot(result))
+    expected.update({_audit_key(admitted), _audit_key(superseded), _audit_key(created)})
+
+
+def _validate_correction_audit(operation, related, result, expected):
+    if result["revision_number"] <= 1:
+        raise MigrationSchemaError("INGEST-001 correction result is invalid.")
+    corrected = _require_audit(related, "intake_source", operation["source_id"], "corrected")
+    created = _require_audit(related, "intake_evidence_revision", result["id"], "created")
+    _require_snapshot(
+        corrected,
+        {"revision": result["supersedes_revision_id"]},
+        {"revision": result["id"]},
+    )
+    _require_snapshot(created, None, _revision_snapshot(result))
+    expected.update({_audit_key(corrected), _audit_key(created)})
+
+
+def _validate_attention_audit(operation, related, expected):
+    event = _require_audit(related, "intake_source", operation["source_id"], "attention_changed")
+    before, after = _snapshots(event)
+    if (
+        set(before) != {"attentionStatus"}
+        or set(after) != {"attentionStatus"}
+        or not attention_transition_allowed(before["attentionStatus"], after["attentionStatus"])
+    ):
+        raise MigrationSchemaError("INGEST-001 attention operation audit is invalid.")
+    expected.add(_audit_key(event))
+
+
+def _validate_integrity_audit(operation, related, kind, expected):
+    event = _require_audit(related, "intake_source", operation["source_id"], kind)
+    before, after = _snapshots(event)
+    expected_before, expected_after = (
+        ("ready", "failed") if kind == "integrity_failed" else ("failed", "ready")
+    )
+    if (
+        set(before) not in ({"technicalStatus"}, {"technicalStatus", "failureCode"})
+        or before["technicalStatus"] != expected_before
+        or (
+            "failureCode" in before
+            and before["failureCode"]
+            != (None if expected_before == "ready" else "attachment_content_unavailable")
+        )
+        or set(after) != {"technicalStatus", "failureCode"}
+        or after["technicalStatus"] != expected_after
+        or (expected_after == "failed" and after["failureCode"] not in FAILURE_CODES)
+        or (expected_after == "ready" and after["failureCode"] is not None)
+    ):
+        raise MigrationSchemaError("INGEST-001 integrity operation audit is invalid.")
+    expected.add(_audit_key(event))
+
+
+def _validate_candidate_evidence(operations, candidate, after, event, revisions):
+    operation = next(
+        (
+            row
+            for row in operations
+            if row["correlation_id"] == event["correlation_id"]
+            and row["operation_type"] in {"admit", "supersede", "correct"}
+            and row["source_id"] == after["introducedSourceId"]
+        ),
+        None,
+    )
+    if operation is None or operation["source_id"] not in {
+        candidate["source_id"],
+        candidate["candidate_source_id"],
+    }:
+        raise MigrationSchemaError("INGEST-001 duplicate candidate audit correlation is invalid.")
+    other = (
+        candidate["candidate_source_id"]
+        if operation["source_id"] == candidate["source_id"]
+        else candidate["source_id"]
+    )
+    result = revisions[operation["result_revision_id"]]
+    if candidate["reason"] == "content_fingerprint" and not any(
+        row["source_id"] == other
+        and row["content_fingerprint"] == result["content_fingerprint"]
+        and _before_or_equal(row["created_at"], candidate["created_at"])
+        for row in revisions.values()
+    ):
+        raise MigrationSchemaError("INGEST-001 duplicate candidate evidence is invalid.")
+
+
+def _validate_admission_payload(operation, payload, source, revisions, related):
+    kind = operation["operation_type"]
+    replay = (
+        _audit(related, "intake_source", operation["source_id"], "admission_replayed") is not None
+    )
+    identity = {
+        "origin": source["origin_system"],
+        "scope": source["account_scope_hash"],
+        "identity": source["account_identity_state"],
+        "submitter": {
+            "kind": source["submitter_kind"],
+            "reference": source["submitter_reference"],
+        },
+        "supersedes": None if replay else source["supersedes_source_id"],
+    }
+    if kind == "supersede":
+        identity["expectedSourceRevision"] = payload.get("expectedSourceRevision")
+        identity["expectedEvidenceRevisionId"] = payload.get("expectedEvidenceRevisionId")
+        _validate_expected_revision(payload, revisions, source["supersedes_source_id"])
+    admitted_revisions = [
+        row
+        for row in revisions.values()
+        if row["source_id"] == operation["source_id"]
+        and json.loads(row["envelope_json"]) == payload.get("admit")
+    ]
+    if (
+        set(payload) != {"admit", *identity}
+        or any(payload[key] != value for key, value in identity.items())
+        or not admitted_revisions
+    ):
+        raise MigrationSchemaError("INGEST-001 admission request payload is invalid.")
+
+
+def _check_admission_state(operation, related, source_id, state):
+    if _audit(related, "intake_source", source_id, "admitted"):
+        if source_id in state:
+            raise MigrationSchemaError("INGEST-001 source was admitted more than once.")
+        state[source_id] = {
+            "revision": 1,
+            "evidence": operation["result_revision_id"],
+            "updated_at": operation["created_at"],
+            "technical": "ready",
+            "attention": "unprocessed",
+            "failure": None,
+        }
+    elif source_id not in state:
+        raise MigrationSchemaError("INGEST-001 admission replay precedes admission.")
+
+
+def _check_supersession_state(operation, sources, source_id, state):
+    predecessor = sources[source_id]["supersedes_source_id"]
+    if source_id in state or predecessor not in state or state[predecessor]["technical"] != "ready":
+        raise MigrationSchemaError("INGEST-001 supersession lifecycle is invalid.")
+    state[source_id] = {"technical": "ready", "attention": "unprocessed", "failure": None}
+    state[source_id]["revision"] = 1
+    state[source_id]["evidence"] = operation["result_revision_id"]
+    state[source_id]["updated_at"] = operation["created_at"]
+    payload = json.loads(operation["request_payload_json"])
+    if (
+        payload["expectedSourceRevision"] != state[predecessor]["revision"]
+        or payload["expectedEvidenceRevisionId"] != state[predecessor]["evidence"]
+    ):
+        raise MigrationSchemaError("INGEST-001 supersession revision is invalid.")
+    state[predecessor]["revision"] += 1
+    state[predecessor]["updated_at"] = operation["created_at"]
+    state[predecessor]["technical"] = "superseded"
+
+
+def _check_correction_state(operation, source_id, state):
+    if source_id not in state or state[source_id]["technical"] == "superseded":
+        raise MigrationSchemaError("INGEST-001 correction lifecycle is invalid.")
+    payload = json.loads(operation["request_payload_json"])
+    if (
+        payload["expectedSourceRevision"] != state[source_id]["revision"]
+        or payload["expectedEvidenceRevisionId"] != state[source_id]["evidence"]
+    ):
+        raise MigrationSchemaError("INGEST-001 correction revision is invalid.")
+    state[source_id]["revision"] += 1
+    state[source_id]["evidence"] = operation["result_revision_id"]
+    state[source_id]["updated_at"] = operation["created_at"]
+
+
+def _check_attention_state(operation, related, source_id, state):
+    current = state.get(source_id)
+    before, after = _snapshots(
+        _require_audit(related, "intake_source", source_id, "attention_changed")
+    )
+    if (
+        current is None
+        or current["technical"] != "ready"
+        or before["attentionStatus"] != current["attention"]
+    ):
+        raise MigrationSchemaError("INGEST-001 attention lifecycle is invalid.")
+    current["attention"] = after["attentionStatus"]
+    payload = json.loads(operation["request_payload_json"])
+    if (
+        payload["expectedSourceRevision"] != current["revision"]
+        or payload["expectedRevision"] != current["evidence"]
+    ):
+        raise MigrationSchemaError("INGEST-001 attention revision is invalid.")
+    current["revision"] += 1
+    current["updated_at"] = operation["created_at"]
+
+
+def _check_integrity_state(operation, related, source_id, state, kind):
+    current = state.get(source_id)
+    before, after = _snapshots(_require_audit(related, "intake_source", source_id, kind))
+    expected_before, expected_after = (
+        ("ready", "failed") if kind == "integrity_failed" else ("failed", "ready")
+    )
+    if (
+        current is None
+        or current["technical"] != expected_before
+        or before["technicalStatus"] != expected_before
+        or after["technicalStatus"] != expected_after
+    ):
+        raise MigrationSchemaError("INGEST-001 integrity lifecycle is invalid.")
+    current["technical"] = expected_after
+    current["failure"] = after["failureCode"]
+    current["revision"] += 1
+    current["updated_at"] = operation["created_at"]
+
+
+def _check_result_state(operation, state, source_id):
+    result = json.loads(operation["result_json"])
+    if result["sourceRevision"] != state[source_id]["revision"]:
+        raise MigrationSchemaError("INGEST-001 operation result revision is invalid.")
+    current = state[source_id]
+    if (
+        result["revision"],
+        result["technicalStatus"],
+        result["attentionStatus"],
+        result["failureCode"],
+        result["updatedAt"],
+    ) != (
+        current["evidence"],
+        current["technical"],
+        current["attention"],
+        current["failure"],
+        current["updated_at"],
+    ):
+        raise MigrationSchemaError("INGEST-001 command receipt contradicts its resulting state.")
+
+
+def _validate_source_state(sources, state):
+    if set(state) != set(sources):
+        raise MigrationSchemaError("INGEST-001 source admission lifecycle is incomplete.")
+    for source_id, source in sources.items():
+        current = state[source_id]
+        if current["revision"] != source["source_revision"]:
+            raise MigrationSchemaError(
+                "INGEST-001 retained source revision contradicts operations."
+            )
+        if (current["evidence"], current["updated_at"]) != (
+            source["current_revision_id"],
+            source["updated_at"],
+        ):
+            raise MigrationSchemaError("INGEST-001 retained source state contradicts operations.")
+        if (current["technical"], current["attention"], current["failure"]) != (
+            source["technical_status"],
+            source["attention_status"],
+            source["failure_code"],
+        ):
+            raise MigrationSchemaError(
+                "INGEST-001 retained source lifecycle contradicts operations."
+            )

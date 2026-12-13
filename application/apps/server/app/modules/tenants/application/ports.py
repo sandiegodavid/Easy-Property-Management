@@ -1,7 +1,7 @@
 """Transaction ports for tenant profile and atomic tenant creation changes."""
 
 from collections.abc import Callable
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypedDict, TypeVar, Unpack
 
 from app.modules.parties.domain.models import Party, PartyContactMethod
 from app.modules.tenants.domain.models import TenantProfile
@@ -29,17 +29,7 @@ class TenantTransaction(TenantProfileTransaction, Protocol):
     def insert_party(self, party: Party) -> None: ...
     def insert_profile(self, profile: TenantProfile) -> None: ...
     def insert_method(self, method: PartyContactMethod) -> None: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **inputs: Unpack[AuditEntry]) -> None: ...
 
 
 class TenantUnitOfWork(Protocol):
@@ -54,3 +44,13 @@ class TenantUnitOfWork(Protocol):
     def list(
         self, *, archive_state: str, search: str | None
     ) -> list[tuple[Party, TenantProfile, list[PartyContactMethod]]]: ...
+
+
+class AuditEntry(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str

@@ -32,23 +32,7 @@ async def bounded_body(receive, *, max_bytes=MAX_BODY_BYTES):
     # Large multipart requests roll onto the service account's private TMPDIR.
     with SpooledTemporaryFile(max_size=1024 * 1024) as staged:
         try:
-            async with asyncio.timeout(BODY_TIMEOUT_SECONDS):
-                total = 0
-                while True:
-                    message = await receive()
-                    if message["type"] == "http.disconnect":
-                        raise HostedAccessError(
-                            "hosted_body_incomplete", "Request interrupted.", 400
-                        )
-                    chunk = message.get("body", b"")
-                    total += len(chunk)
-                    if total > min(MAX_BODY_BYTES, max_bytes):
-                        raise HostedAccessError(
-                            "request_payload_too_large", "Request exceeds its limit.", 413
-                        )
-                    await run_in_threadpool(staged.write, chunk)
-                    if not message.get("more_body", False):
-                        break
+            total = await _stage_body(max_bytes, receive, staged)
         except TimeoutError as error:
             raise HostedAccessError("hosted_body_timeout", "Request timed out.", 408) from error
         except Exception as error:
@@ -88,3 +72,22 @@ async def bounded_body(receive, *, max_bytes=MAX_BODY_BYTES):
                     507,
                 ) from error
             raise
+
+
+async def _stage_body(max_bytes, receive, staged):
+    async with asyncio.timeout(BODY_TIMEOUT_SECONDS):
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                raise HostedAccessError("hosted_body_incomplete", "Request interrupted.", 400)
+            chunk = message.get("body", b"")
+            total += len(chunk)
+            if total > min(MAX_BODY_BYTES, max_bytes):
+                raise HostedAccessError(
+                    "request_payload_too_large", "Request exceeds its limit.", 413
+                )
+            await run_in_threadpool(staged.write, chunk)
+            if not message.get("more_body", False):
+                break
+    return total

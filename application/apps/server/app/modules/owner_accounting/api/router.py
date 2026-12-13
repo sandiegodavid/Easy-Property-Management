@@ -4,15 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
-from pydantic import AwareDatetime, Field, StrictBool, StrictInt, model_validator
-
-from app.platform.date_page_cursor import decode_date_cursor
-from app.platform.api_errors import (
-    api_problem,
-    domain_problem,
-    require_module_ready,
-    workspace_unavailable,
-)
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, StrictInt, model_validator
 
 from app.modules.finance.api.router import Contract
 from app.modules.finance.domain.models import (
@@ -30,6 +22,13 @@ from app.modules.owner_accounting.domain.models import (
     RejectOwnerRentReportCommand,
     VerifyOwnerRentReportCommand,
 )
+from app.platform.api_errors import (
+    api_problem,
+    domain_problem,
+    require_module_ready,
+    workspace_unavailable,
+)
+from app.platform.date_page_cursor import decode_date_cursor
 
 
 class PaymentMethodKind(str, Enum):
@@ -223,6 +222,21 @@ class OwnerReportConflictResponse(Contract):
     detail: OwnerReportConflictDetail
 
 
+class ReportFilters(BaseModel):
+    ownerPartyId: UUID | None = None
+    propertyId: UUID | None = None
+    spaceId: UUID | None = None
+    leaseId: UUID | None = None
+    receivedFrom: date | None = None
+    receivedTo: date | None = None
+    status: ReportStatus | None = None
+    hasEvidence: bool | None = None
+    receiptLifecycle: ReceiptLifecycle | None = None
+    newestFirst: bool = False
+    cursor: str | None = None
+    pageSize: int = Query(100, ge=1, le=500)
+
+
 def build_router(service: OwnerRentReportService, runtime):
     router = APIRouter(
         prefix="/api",
@@ -236,28 +250,13 @@ def build_router(service: OwnerRentReportService, runtime):
         if write and not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(call):
-        try:
-            return call()
-        except OwnerReportNotFoundError as error:
-            raise domain_problem(error, status_code=404) from error
-        except OwnerReportConflictError as error:
-            raise domain_problem(error, status_code=409, details=error.details) from error
-        except OwnerReportError as error:
-            raise domain_problem(error, status_code=400) from error
-        except FinanceNotFoundError as error:
-            raise domain_problem(
-                error, status_code=404, code="owner_rent_report_not_found"
-            ) from error
-        except FinanceConflictError as error:
-            raise domain_problem(
-                error, status_code=409, code=error.code, **error.details
-            ) from error
-        except FinanceError as error:
-            raise domain_problem(
-                error, status_code=400, code="owner_rent_report_validation"
-            ) from error
+    _register_reports(router, service, ready)
+    _register_corrections(router, service, ready)
+    _register_decisions(router, service, ready, runtime)
+    return router
 
+
+def _register_reports(router, service, ready):
     @router.post(
         "/owner-rent-reports",
         status_code=status.HTTP_201_CREATED,
@@ -266,7 +265,7 @@ def build_router(service: OwnerRentReportService, runtime):
     )
     def create(data: ReportInput):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.create(
                 OwnerRentReportCommand(
                     str(data.leaseId),
@@ -291,43 +290,34 @@ def build_router(service: OwnerRentReportService, runtime):
         response_model=OwnerRentReportPageResponse,
         operation_id="listOwnerRentReports",
     )
-    def reports(
-        ownerPartyId: UUID | None = None,
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        leaseId: UUID | None = None,
-        receivedFrom: date | None = None,
-        receivedTo: date | None = None,
-        status: ReportStatus | None = None,
-        hasEvidence: bool | None = None,
-        receiptLifecycle: ReceiptLifecycle | None = None,
-        newestFirst: bool = False,
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-    ):
+    def reports(filters: ReportFilters = Query()):
         ready()
         try:
             parsed = (
-                decode_date_cursor(cursor, "owner-report", newestFirst)
-                if cursor is not None
+                decode_date_cursor(filters.cursor, "owner-report", filters.newestFirst)
+                if filters.cursor is not None
                 else None
             )
         except ValueError as error:
             raise api_problem(400, "owner_rent_report_validation", str(error)) from error
-        return invoke(
+        return _invoke(
             lambda: service.list(
-                owner_party_id=str(ownerPartyId) if ownerPartyId else None,
-                property_id=str(propertyId) if propertyId else None,
-                space_id=str(spaceId) if spaceId else None,
-                lease_id=str(leaseId) if leaseId else None,
-                received_from=None if receivedFrom is None else receivedFrom.isoformat(),
-                received_to=None if receivedTo is None else receivedTo.isoformat(),
-                status=None if status is None else status.value,
-                has_evidence=hasEvidence,
-                receipt_lifecycle=None if receiptLifecycle is None else receiptLifecycle.value,
+                owner_party_id=str(filters.ownerPartyId) if filters.ownerPartyId else None,
+                property_id=str(filters.propertyId) if filters.propertyId else None,
+                space_id=str(filters.spaceId) if filters.spaceId else None,
+                lease_id=str(filters.leaseId) if filters.leaseId else None,
+                received_from=None
+                if filters.receivedFrom is None
+                else filters.receivedFrom.isoformat(),
+                received_to=None if filters.receivedTo is None else filters.receivedTo.isoformat(),
+                status=None if filters.status is None else filters.status.value,
+                has_evidence=filters.hasEvidence,
+                receipt_lifecycle=None
+                if filters.receiptLifecycle is None
+                else filters.receiptLifecycle.value,
                 cursor=parsed,
-                newest_first=newestFirst,
-                page_size=pageSize,
+                newest_first=filters.newestFirst,
+                page_size=filters.pageSize,
             )
         )
 
@@ -338,8 +328,10 @@ def build_router(service: OwnerRentReportService, runtime):
     )
     def detail(report_id: UUID):
         ready()
-        return invoke(lambda: service.detail(str(report_id)))
+        return _invoke(lambda: service.detail(str(report_id)))
 
+
+def _register_corrections(router, service, ready):
     @router.patch(
         "/owner-rent-reports/{report_id}",
         response_model=OwnerRentReportMutationResponse,
@@ -371,7 +363,7 @@ def build_router(service: OwnerRentReportService, runtime):
             )
             for key, value in raw.items()
         }
-        return invoke(
+        return _invoke(
             lambda: service.patch(
                 str(report_id),
                 values,
@@ -380,6 +372,8 @@ def build_router(service: OwnerRentReportService, runtime):
             )
         )
 
+
+def _register_decisions(router, service, ready, runtime):
     @router.post(
         "/owner-rent-reports/{report_id}/verify",
         response_model=OwnerRentReportVerificationResponse,
@@ -388,7 +382,7 @@ def build_router(service: OwnerRentReportService, runtime):
     def verify(report_id: UUID, data: VerifyInput):
         ready(True)
         require_module_ready(runtime, "finance", write=True)
-        return invoke(
+        return _invoke(
             lambda: service.verify(
                 str(report_id),
                 VerifyOwnerRentReportCommand(
@@ -415,7 +409,7 @@ def build_router(service: OwnerRentReportService, runtime):
     )
     def reject(report_id: UUID, data: RejectInput):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.reject(
                 str(report_id),
                 RejectOwnerRentReportCommand(data.confirmed, data.reason),
@@ -431,6 +425,21 @@ def build_router(service: OwnerRentReportService, runtime):
     )
     def operation(key: UUID):
         ready()
-        return invoke(lambda: service.command_operation(str(key)))
+        return _invoke(lambda: service.command_operation(str(key)))
 
-    return router
+
+def _invoke(call):
+    try:
+        return call()
+    except OwnerReportNotFoundError as error:
+        raise domain_problem(error, status_code=404) from error
+    except OwnerReportConflictError as error:
+        raise domain_problem(error, status_code=409, details=error.details) from error
+    except OwnerReportError as error:
+        raise domain_problem(error, status_code=400) from error
+    except FinanceNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="owner_rent_report_not_found") from error
+    except FinanceConflictError as error:
+        raise domain_problem(error, status_code=409, code=error.code, **error.details) from error
+    except FinanceError as error:
+        raise domain_problem(error, status_code=400, code="owner_rent_report_validation") from error

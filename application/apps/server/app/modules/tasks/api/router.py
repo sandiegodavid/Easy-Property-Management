@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -98,39 +98,71 @@ def _register_creation(service, router, ready, invoke) -> None:
         return invoke(lambda: service.creation_receipt(str(key)))
 
 
+def _task_list_filters(
+    status: str | None = None,
+    due: str | None = None,
+    priority: str | None = None,
+    includeVoided: bool = False,
+) -> dict[str, object]:
+    return {
+        "status": status,
+        "due": due,
+        "priority": priority,
+        "include_voided": includeVoided,
+    }
+
+
+def _task_list_scope_and_page(
+    relatedEntityType: str | None = None,
+    relatedEntityId: str | None = None,
+    pageSize: int = Query(100, ge=1, le=500),
+    cursor: str | None = None,
+) -> dict[str, object]:
+    if (relatedEntityType is None) != (relatedEntityId is None):
+        raise api_problem(
+            422,
+            "task_validation",
+            "relatedEntityType and relatedEntityId must be supplied together.",
+        )
+    return {
+        "related_entity_type": relatedEntityType,
+        "related_entity_id": relatedEntityId,
+        "page_size": pageSize,
+        "cursor": cursor,
+    }
+
+
+def _follow_up_filters(
+    state: Literal["scheduled", "due", "overdue", "unscheduled"] | None = None,
+    actionable: bool | None = None,
+    priority: Literal["low", "normal", "high", "urgent"] | None = None,
+) -> tuple[str | None, bool | None, str | None]:
+    return state, actionable, priority
+
+
+def _follow_up_scope_and_page(
+    relatedEntityType: str | None = None,
+    relatedEntityId: UUID | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = None,
+) -> tuple[str | None, str | None, int, str | None]:
+    return (
+        relatedEntityType,
+        str(relatedEntityId) if relatedEntityId else None,
+        limit,
+        cursor,
+    )
+
+
 def _register_directory(service, waiting, router, ready, invoke) -> None:
     @router.get("", response_model=TaskPageResponse, operation_id="listTasks")
     def list_tasks(
-        status: str | None = None,
-        due: str | None = None,
-        priority: str | None = None,
-        includeVoided: bool = False,
-        relatedEntityType: str | None = None,
-        relatedEntityId: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-        cursor: str | None = None,
+        filters=Depends(_task_list_filters),
+        scope=Depends(_task_list_scope_and_page),
     ):
         ready()
-        if (relatedEntityType is None) != (relatedEntityId is None):
-            raise api_problem(
-                422,
-                "task_validation",
-                "relatedEntityType and relatedEntityId must be supplied together.",
-            )
         now = service.instant()
-        tasks, next_cursor = invoke(
-            lambda: service.page(
-                status=status,
-                due=due,
-                priority=priority,
-                include_voided=includeVoided,
-                related_entity_type=relatedEntityType,
-                related_entity_id=relatedEntityId,
-                page_size=pageSize,
-                cursor=cursor,
-                as_of=now,
-            )
-        )
+        tasks, next_cursor = invoke(lambda: service.page(**filters, **scope, as_of=now))
         return {
             "items": [service.view(task, now) for task in tasks],
             "nextCursor": next_cursor,
@@ -144,30 +176,13 @@ def _register_directory(service, waiting, router, ready, invoke) -> None:
 
     @router.get("/follow-ups", response_model=FollowUpPageResponse, operation_id="getTaskFollowUps")
     def follow_ups(
-        state: Literal["scheduled", "due", "overdue", "unscheduled"] | None = None,
-        actionable: bool | None = None,
-        priority: Literal["low", "normal", "high", "urgent"] | None = None,
-        relatedEntityType: str | None = None,
-        relatedEntityId: UUID | None = None,
-        limit: int = Query(50, ge=1, le=100),
-        cursor: str | None = None,
+        filters=Depends(_follow_up_filters),
+        scope=Depends(_follow_up_scope_and_page),
     ):
         ready()
         if waiting is None:
             raise workspace_unavailable("Follow-up service is unavailable.")
-        return invoke(
-            lambda: waiting.follow_ups(
-                FollowUpQuery(
-                    state,
-                    actionable,
-                    priority,
-                    relatedEntityType,
-                    str(relatedEntityId) if relatedEntityId else None,
-                    limit,
-                    cursor,
-                )
-            )
-        )
+        return invoke(lambda: waiting.follow_ups(FollowUpQuery(*filters, *scope)))
 
     @router.get(
         "/waiting-operations/{key}",

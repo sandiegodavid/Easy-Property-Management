@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.platform.api_errors import api_problem, domain_problem, workspace_unavailable
@@ -155,43 +155,35 @@ class DraftDecisionInput(Contract):
     operatorNote: str | None = Field(None, max_length=1000)
 
 
-def build_router(
-    configuration: AiConfigurationService,
-    generation: AiGenerationCoordinator,
-    drafts_service: AiDraftReviewService,
-    runtime: WorkspaceRuntime,
-    external: AiExternalEffectService,
-) -> APIRouter:
-    router = APIRouter(
-        prefix="/api/ai",
-        tags=["ai-governance"],
-        responses={409: {"model": AiConflictResponse}},
-    )
+def _ai_draft_filter_params(
+    status: DraftStatus | None = None,
+    owningModule: str | None = None,
+    entityKind: str | None = None,
+    actionType: str | None = None,
+):
+    return {
+        "status": status,
+        "owning_module": owningModule,
+        "entity_kind": entityKind,
+        "action_type": actionType,
+    }
 
-    def ready(write=False):
-        if not runtime.ready or runtime.error:
-            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
-        if write and not runtime.can_write:
-            raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(call):
-        try:
-            return call()
-        except AiNotFoundError as error:
-            raise domain_problem(error, status_code=404) from error
-        except AiConflictError as error:
-            raise api_problem(
-                409,
-                str(error) if str(error).startswith("ai_") else error.code,
-                str(error),
-                current=getattr(error, "current", None),
-                revision=getattr(error, "revision", None),
-            ) from error
-        except AiValidationError as error:
-            raise domain_problem(error, status_code=422) from error
-        except AiGovernanceError as error:
-            raise domain_problem(error, status_code=400) from error
+def _ai_draft_paging_params(
+    sourceEntityType: str | None = None,
+    sourceEntityId: str | None = None,
+    cursor: str | None = None,
+    pageSize: int = Query(100, ge=1, le=500),
+):
+    return {
+        "source_entity_type": sourceEntityType,
+        "source_entity_id": sourceEntityId,
+        "cursor": cursor,
+        "page_size": pageSize,
+    }
 
+
+def _register_settings_routes(router, ready, invoke, configuration):
     @router.get("/settings", response_model=SettingsResponse, operation_id="getAiSettings")
     def settings():
         ready()
@@ -215,6 +207,8 @@ def build_router(
             )
         )
 
+
+def _register_connection_routes(router, ready, invoke, configuration):
     @router.get(
         "/connections",
         response_model=list[ModelConnectionResponse],
@@ -292,6 +286,8 @@ def build_router(
             )
         )
 
+
+def _register_external_routes(router, ready, invoke, external):
     @router.put(
         "/connections/{connection_id}/credential",
         response_model=ExternalEffectResponse,
@@ -378,6 +374,8 @@ def build_router(
             )
         return invoke(lambda: external.acknowledge_unknown(str(operation_id)))
 
+
+def _register_limit_and_profile_routes(router, ready, invoke, configuration, generation):
     @router.get(
         "/limits", response_model=list[ActionLimitResponse], operation_id="listAiActionLimits"
     )
@@ -429,19 +427,16 @@ def build_router(
             for item in generation.profiles.all()
         ]
 
+
+def _register_draft_routes(router, ready, invoke, drafts_service):
     @router.get("/drafts", response_model=DraftPageResponse, operation_id="listAiDrafts")
     def drafts(
-        status: DraftStatus | None = None,
-        owningModule: str | None = None,
-        entityKind: str | None = None,
-        actionType: str | None = None,
-        sourceEntityType: str | None = None,
-        sourceEntityId: str | None = None,
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
+        filters: dict = Depends(_ai_draft_filter_params),
+        paging: dict = Depends(_ai_draft_paging_params),
     ):
         ready()
         parsed = None
+        cursor = paging["cursor"]
         if cursor:
             parts = cursor.split("|", 1)
             if len(parts) != 2:
@@ -449,14 +444,14 @@ def build_router(
             parsed = (parts[0], parts[1])
         return invoke(
             lambda: drafts_service.list_drafts(
-                status=status,
-                owning_module=owningModule,
-                entity_kind=entityKind,
-                action_type=actionType,
-                source_entity_type=sourceEntityType,
-                source_entity_id=sourceEntityId,
+                status=filters["status"],
+                owning_module=filters["owning_module"],
+                entity_kind=filters["entity_kind"],
+                action_type=filters["action_type"],
+                source_entity_type=paging["source_entity_type"],
+                source_entity_id=paging["source_entity_id"],
                 cursor=parsed,
-                page_size=pageSize,
+                page_size=paging["page_size"],
             )
         )
 
@@ -512,6 +507,8 @@ def build_router(
             )
         )
 
+
+def _register_command_routes(router, ready, invoke, configuration):
     @router.get(
         "/command-operations/by-key/{key}",
         response_model=AiCommandReceiptResponse,
@@ -520,5 +517,50 @@ def build_router(
     def command_by_key(key: UUID):
         ready()
         return invoke(lambda: configuration.command_result(idempotency_key=str(key)))
+
+
+def build_router(
+    configuration: AiConfigurationService,
+    generation: AiGenerationCoordinator,
+    drafts_service: AiDraftReviewService,
+    runtime: WorkspaceRuntime,
+    external: AiExternalEffectService,
+) -> APIRouter:
+    router = APIRouter(
+        prefix="/api/ai",
+        tags=["ai-governance"],
+        responses={409: {"model": AiConflictResponse}},
+    )
+
+    def ready(write=False):
+        if not runtime.ready or runtime.error:
+            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
+        if write and not runtime.can_write:
+            raise workspace_unavailable("Workspace writer lock is unavailable.")
+
+    def invoke(call):
+        try:
+            return call()
+        except AiNotFoundError as error:
+            raise domain_problem(error, status_code=404) from error
+        except AiConflictError as error:
+            raise api_problem(
+                409,
+                str(error) if str(error).startswith("ai_") else error.code,
+                str(error),
+                current=getattr(error, "current", None),
+                revision=getattr(error, "revision", None),
+            ) from error
+        except AiValidationError as error:
+            raise domain_problem(error, status_code=422) from error
+        except AiGovernanceError as error:
+            raise domain_problem(error, status_code=400) from error
+
+    _register_settings_routes(router, ready, invoke, configuration)
+    _register_connection_routes(router, ready, invoke, configuration)
+    _register_external_routes(router, ready, invoke, external)
+    _register_limit_and_profile_routes(router, ready, invoke, configuration, generation)
+    _register_draft_routes(router, ready, invoke, drafts_service)
+    _register_command_routes(router, ready, invoke, configuration)
 
     return router

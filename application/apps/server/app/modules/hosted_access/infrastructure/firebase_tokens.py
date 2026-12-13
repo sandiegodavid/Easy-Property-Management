@@ -7,8 +7,8 @@ objects authorize no EPM principal or workspace and never retain a bearer token.
 import base64
 import json
 import re
-from threading import Event, Lock
 import time
+from threading import Event, Lock
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -97,15 +97,7 @@ class CertificateCache:
                 waiting = Event()
                 self.refreshing = waiting
         if not leader:
-            if not waiting.wait(MAX_WAIT_SECONDS):
-                raise ProviderUnavailable()
-            with self.lock:
-                now = self.clock()
-                if now < self.expires and kid in self.keys:
-                    return self.keys[kid][0]
-                if now >= self.expires:
-                    raise ProviderUnavailable()
-                raise ProviderDenied()
+            return self._await_refresh(kid, waiting)
         try:
             documents, max_age = self.fetch()
             keys = self._certificates(documents, now)
@@ -154,6 +146,17 @@ class CertificateCache:
         if not keys:
             raise ValueError()
         return keys
+
+    def _await_refresh(self, kid, waiting):
+        if not waiting.wait(MAX_WAIT_SECONDS):
+            raise ProviderUnavailable()
+        with self.lock:
+            now = self.clock()
+            if now < self.expires and kid in self.keys:
+                return self.keys[kid][0]
+            if now >= self.expires:
+                raise ProviderUnavailable()
+            raise ProviderDenied()
 
 
 class FirebaseTokenVerifier:

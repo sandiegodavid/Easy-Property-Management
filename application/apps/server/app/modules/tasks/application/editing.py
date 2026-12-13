@@ -32,44 +32,74 @@ def normalize_changes(changes) -> tuple[tuple[str, object], ...]:
     except (ValueError, TypeError) as error:
         raise WaitingError("Task edits require distinct supported fields.") from error
     for field, value in values.items():
-        if field in TEXT_FIELDS:
-            maximum, nullable = TEXT_FIELDS[field]
-            if nullable and value is None:
-                continue
-            if field == "notes" and isinstance(value, str) and not value.strip():
-                values[field] = None
-                continue
-            if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
-                raise WaitingError(f"Invalid {field}.")
-            values[field] = value.strip()
-        elif field == "priority" and (
-            not isinstance(value, str) or value not in {"low", "normal", "high", "urgent"}
-        ):
-            raise WaitingError("Invalid Task priority.")
-        elif field == "is_all_day" and type(value) is not bool:
-            raise WaitingError("isAllDay must be a boolean.")
-        elif field == "related_entity_id" and value is not None:
-            try:
-                if not isinstance(value, str) or str(UUID(value)) != value:
-                    raise ValueError
-            except (ValueError, TypeError, AttributeError) as error:
-                raise WaitingError("Related entity ID must be a canonical UUID.") from error
-        elif field == "due_at_utc" and value is not None:
-            try:
-                instant = datetime.fromisoformat(value)
-                if instant.tzinfo is None or instant.utcoffset() is None:
-                    raise ValueError
-            except (TypeError, ValueError) as error:
-                raise WaitingError("Due time requires an offset-bearing timestamp.") from error
-            values[field] = instant.astimezone(UTC).isoformat()
-        elif field == "due_timezone" and value is not None:
-            try:
-                if not isinstance(value, str):
-                    raise ValueError
-                ZoneInfo(value)
-            except (ValueError, TypeError, ZoneInfoNotFoundError) as error:
-                raise WaitingError("Due timezone must be an IANA zone.") from error
+        values[field] = _normalize_change_field(field, value)
     return tuple(sorted(values.items()))
+
+
+def _normalize_change_field(field: str, value: object) -> object:
+    if field in TEXT_FIELDS:
+        return _normalize_text_field(field, value)
+    if field == "priority":
+        if not isinstance(value, str) or value not in {"low", "normal", "high", "urgent"}:
+            raise WaitingError("Invalid Task priority.")
+        return value
+    if field == "is_all_day":
+        if type(value) is not bool:
+            raise WaitingError("isAllDay must be a boolean.")
+        return value
+    if field == "related_entity_id":
+        return _normalize_uuid_field(value)
+    if field == "due_at_utc":
+        return _normalize_due_at_field(value)
+    if field == "due_timezone":
+        return _normalize_timezone_field(value)
+    return value
+
+
+def _normalize_text_field(field: str, value: object) -> object:
+    maximum, nullable = TEXT_FIELDS[field]
+    if nullable and value is None:
+        return None
+    if field == "notes" and isinstance(value, str) and not value.strip():
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > maximum:
+        raise WaitingError(f"Invalid {field}.")
+    return value.strip()
+
+
+def _normalize_uuid_field(value: object) -> object:
+    if value is None:
+        return None
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as error:
+        raise WaitingError("Related entity ID must be a canonical UUID.") from error
+    return value
+
+
+def _normalize_due_at_field(value: object) -> object:
+    if value is None:
+        return None
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError
+    except (TypeError, ValueError) as error:
+        raise WaitingError("Due time requires an offset-bearing timestamp.") from error
+    return instant.astimezone(UTC).isoformat()
+
+
+def _normalize_timezone_field(value: object) -> object:
+    if value is None:
+        return None
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        ZoneInfo(value)
+    except (ValueError, TypeError, ZoneInfoNotFoundError) as error:
+        raise WaitingError("Due timezone must be an IANA zone.") from error
+    return value
 
 
 def edit_task(task: Task, changes: tuple[tuple[str, object], ...], stamp: str) -> Task:

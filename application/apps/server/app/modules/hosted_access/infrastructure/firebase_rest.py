@@ -1,17 +1,19 @@
 """Fixed-endpoint bounded provider transport; no redirects, retries, or credential vault."""
 
-from dataclasses import dataclass
-from ipaddress import IPv4Address
+import json
 import os
 import re
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import json
-import subprocess
-import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from ipaddress import IPv4Address
 from threading import BoundedSemaphore
+from typing import TypedDict, Unpack, override
 
 from pydantic import SecretStr
 
@@ -27,6 +29,7 @@ from app.modules.hosted_access.infrastructure.firebase_tokens import (
     unique_json,
 )
 from app.modules.hosted_access.infrastructure.provider_status import RevocationCache, UserStatus
+from app.platform.keyword_inputs import validate_keywords
 
 MAX_RESPONSE = 131072
 TIMEOUT_SECONDS = 5
@@ -36,7 +39,13 @@ ID_CERTS = (
 SESSION_CERTS = "https://www.googleapis.com/identitytoolkit/v3/relyingparty/publicKeys"
 
 
+class ProviderTransport(TypedDict, total=False):
+    http: object
+    rate_admission: Callable | None
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
+    @override
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
@@ -86,22 +95,7 @@ class _SocketHttp:
         )
         try:
             with self.opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-                content = bytearray()
-                while len(content) <= MAX_RESPONSE:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise ProviderUnavailable()
-                    if response.fp is None:
-                        break
-                    sock = getattr(getattr(response.fp, "raw", None), "_sock", None)
-                    if sock is not None and sock.fileno() >= 0:
-                        sock.settimeout(remaining)
-                    chunk = response.read1(min(16384, MAX_RESPONSE + 1 - len(content)))
-                    if not chunk:
-                        break
-                    content.extend(chunk)
-                if len(content) > MAX_RESPONSE or time.monotonic() > deadline:
-                    raise ProviderUnavailable()
+                content = _read_response(deadline, response)
                 match = re.search(
                     r"(?:^|,)\s*max-age=(\d+)", response.headers.get("Cache-Control", "")
                 )
@@ -215,12 +209,13 @@ class ProviderHttp:
 
 class FirebaseRest:
     def __init__(
-        self, setup, api_key: SecretStr, bearer, verifier, *, http=None, rate_admission=None
+        self, setup, api_key: SecretStr, bearer, verifier, **options: Unpack[ProviderTransport]
     ):
+        validate_keywords(ProviderTransport, options)
         require_verified_setup(setup)
         self.setup, self.api_key, self.bearer, self.verifier = setup, api_key, bearer, verifier
-        self.http = http or ProviderHttp()
-        self.rate_admission = rate_admission
+        self.http = options.get("http") or ProviderHttp()
+        self.rate_admission = options.get("rate_admission")
         self.status_cache = RevocationCache(self._lookup_status, clock=verifier.clock)
 
     def _public(self, action, body):
@@ -364,3 +359,23 @@ class FirebaseRest:
         ):
             raise ProviderDenied()
         return SecretStr(cookie), proof
+
+
+def _read_response(deadline, response):
+    content = bytearray()
+    while len(content) <= MAX_RESPONSE:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderUnavailable()
+        if response.fp is None:
+            break
+        sock = getattr(getattr(response.fp, "raw", None), "_sock", None)
+        if sock is not None and sock.fileno() >= 0:
+            sock.settimeout(remaining)
+        chunk = response.read1(min(16384, MAX_RESPONSE + 1 - len(content)))
+        if not chunk:
+            break
+        content.extend(chunk)
+    if len(content) > MAX_RESPONSE or time.monotonic() > deadline:
+        raise ProviderUnavailable()
+    return content

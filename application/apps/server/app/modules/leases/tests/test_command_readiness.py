@@ -1033,6 +1033,25 @@ def test_read_only_recovery_is_one_query_and_does_not_hydrate_current_state(fixt
     )
 
 
+def test_lease_options_reject_missing_and_unrecognized_fields_before_write(fixture):
+    draft = _vacant_draft(fixture)
+    lease_id = draft["id"]
+    space_revision = fixture.portfolio.get_space_status(draft["spaceId"])["revision"]
+    metadata = dict(
+        expected_lease_revision=draft["leaseRevision"],
+        expected_revision=space_revision,
+        idempotency_key=str(uuid4()),
+    )
+    with pytest.raises(TypeError, match="confirmed"):
+        fixture.service.execute(lease_id, executed_on=date.today(), **metadata)
+    with pytest.raises(TypeError, match="unexpected_field"):
+        fixture.service.execute(
+            lease_id, executed_on=date.today(), confirmed=True, unexpected_field=True, **metadata
+        )
+    assert fixture.service.action_readiness(lease_id)["leaseRevision"] == draft["leaseRevision"]
+    assert fixture.portfolio.get_space_status(draft["spaceId"])["revision"] == space_revision
+
+
 def test_public_contracts_require_concurrency_and_reject_boolean_revisions(fixture):
     for action in COMMAND_ACTIONS - {"ended", "terminated", "early_move_out"} | {
         "end",

@@ -75,6 +75,50 @@ def validate_mutations(connection, uuid_validator, utc_validator):
 
 
 def _validate_operation(connection, row, uuid_validator, utc_validator):
+    command, instant = _validate_operation_header(row, uuid_validator, utc_validator)
+    events = (
+        connection.execute(
+            text(
+                "SELECT rowid AS sequence, * FROM audit_events WHERE correlation_id=:correlation ORDER BY rowid"
+            ),
+            {"correlation": row["correlation_id"]},
+        )
+        .mappings()
+        .all()
+    )
+    _validate_operation_marker(row, events)
+    if command.action == "edit" and row["resulting_revision"] == row["expected_revision"]:
+        _validate_unchanged_edit(connection, row, command, events, instant)
+        return
+    before, after, change_event = _validate_task_mutation_transition(row, command, events)
+    expected_result = {
+        "task": {**after.to_dict(), **waiting_facts(after, instant)},
+        "reminder": None,
+        "revision": after.revision,
+        "operationId": row["id"],
+    }
+    if command.action in {"add_reminder", "acknowledge", "dismiss"}:
+        expected_result["reminder"] = _validate_reminder_mutation_audit(
+            connection,
+            (row, command, before),
+            events,
+            (uuid_validator, utc_validator),
+        )
+    elif after.status in {"completed", "cancelled"} or command.action == "delete":
+        _validate_terminal_effects(connection, before, after, change_event, events)
+    elif len(events) != 2:
+        raise ValueError("Unexpected lifecycle command audits.")
+    result = loads(row["result_json"])
+    if result != expected_result or canonical(result) != row["result_json"]:
+        raise ValueError("Task command replay differs from its original state.")
+    current_revision = connection.scalar(
+        text("SELECT revision FROM tasks WHERE id=:id"), {"id": before.id}
+    )
+    if current_revision is None or current_revision < after.revision:
+        raise ValueError("Task command lost its resulting Task.")
+
+
+def _validate_operation_header(row, uuid_validator, utc_validator):
     for name in ("id", "task_id", "idempotency_key", "correlation_id"):
         uuid_validator(row[name])
     instant = utc_validator(row["created_at_utc"])
@@ -89,16 +133,10 @@ def _validate_operation(connection, row, uuid_validator, utc_validator):
         or row["resulting_revision"] not in {row["expected_revision"], row["expected_revision"] + 1}
     ):
         raise ValueError("Task command identity is invalid.")
-    events = (
-        connection.execute(
-            text(
-                "SELECT rowid AS sequence, * FROM audit_events WHERE correlation_id=:correlation ORDER BY rowid"
-            ),
-            {"correlation": row["correlation_id"]},
-        )
-        .mappings()
-        .all()
-    )
+    return command, instant
+
+
+def _validate_operation_marker(row, events):
     operation_events = [
         event for event in events if event["entity_type"] == "task_mutation_operation"
     ]
@@ -112,19 +150,17 @@ def _validate_operation(connection, row, uuid_validator, utc_validator):
         or loads(audit["after_snapshot"]) != TaskMutationOperation(**row).audit_snapshot()
     ):
         raise ValueError("Operation audit differs from receipt.")
-    if command.action == "edit" and row["resulting_revision"] == row["expected_revision"]:
-        _validate_unchanged_edit(connection, row, command, events, instant)
-        return
+
+
+def _validate_task_mutation_transition(row, command, events):
     action = mutation_action(command.action)
     changes = [
         event for event in events if event["entity_type"] == "task" and event["action"] == action
     ]
     if len(changes) != 1 or changes[0]["entity_id"] != row["task_id"]:
         raise ValueError("Missing correlated Task change.")
-    before, after = (
-        _task(loads(changes[0]["before_snapshot"])),
-        _task(loads(changes[0]["after_snapshot"])),
-    )
+    before = _task(loads(changes[0]["before_snapshot"]))
+    after = _task(loads(changes[0]["after_snapshot"]))
     stamp = row["created_at_utc"]
     if before.revision != row["expected_revision"]:
         raise ValueError("Invalid command revision.")
@@ -147,65 +183,49 @@ def _validate_operation(connection, row, uuid_validator, utc_validator):
         expected = replace(before, revision=before.revision + 1, updated_at_utc=stamp)
     if after != expected:
         raise ValueError("Task command did not apply its declared transition.")
-    result = loads(row["result_json"])
-    expected_result = {
-        "task": {**after.to_dict(), **waiting_facts(after, instant)},
-        "reminder": None,
-        "revision": after.revision,
-        "operationId": row["id"],
-    }
-    if command.action in {"add_reminder", "acknowledge", "dismiss"}:
-        reminder_events = [event for event in events if event["entity_type"] == "task_reminder"]
-        if len(reminder_events) != 1 or before.status not in {"open", "in_progress"}:
-            raise ValueError("Invalid reminder command history.")
-        event = reminder_events[0]
-        reminder = _reminder(loads(event["after_snapshot"]))
-        uuid_validator(reminder.id)
-        utc_validator(reminder.remind_at_utc)
-        if command.action == "add_reminder":
-            expected_reminder = TaskReminder(
-                reminder.id, before.id, command.remind_at_utc, "pending", None, None, stamp
-            )
-            if event["before_snapshot"] is not None or event["action"] != "created":
-                raise ValueError("Invalid reminder creation.")
-        else:
-            previous = _reminder(loads(event["before_snapshot"]))
-            if (
-                previous.id != command.reminder_id
-                or previous.status != "pending"
-                or event["action"] != "status_changed"
-            ):
-                raise ValueError("Invalid reminder transition.")
-            expected_reminder = (
-                dismiss(previous, stamp)
-                if command.action == "dismiss"
-                else replace(
-                    previous,
-                    status="acknowledged",
-                    acknowledged_at_utc=stamp,
-                )
-            )
+    return before, after, changes[0]
+
+
+def _validate_reminder_mutation_audit(connection, context, events, validators):
+    row, command, before = context
+    uuid_validator, utc_validator = validators
+    stamp = row["created_at_utc"]
+    reminder_events = [event for event in events if event["entity_type"] == "task_reminder"]
+    if len(reminder_events) != 1 or before.status not in {"open", "in_progress"}:
+        raise ValueError("Invalid reminder command history.")
+    event = reminder_events[0]
+    reminder = _reminder(loads(event["after_snapshot"]))
+    uuid_validator(reminder.id)
+    utc_validator(reminder.remind_at_utc)
+    if command.action == "add_reminder":
+        expected_reminder = TaskReminder(
+            reminder.id, before.id, command.remind_at_utc, "pending", None, None, stamp
+        )
+        if event["before_snapshot"] is not None or event["action"] != "created":
+            raise ValueError("Invalid reminder creation.")
+    else:
+        previous = _reminder(loads(event["before_snapshot"]))
         if (
-            reminder != expected_reminder
-            or reminder.task_id != before.id
-            or event["entity_id"] != reminder.id
+            previous.id != command.reminder_id
+            or previous.status != "pending"
+            or event["action"] != "status_changed"
         ):
-            raise ValueError("Reminder audit differs from command.")
-        expected_result["reminder"] = reminder.to_dict()
-        _validate_reminder_history(connection, reminder.id)
-        if len(events) != 3:
-            raise ValueError("Unexpected reminder command audits.")
-    elif after.status in {"completed", "cancelled"} or command.action == "delete":
-        _validate_terminal_effects(connection, before, after, changes[0], events)
-    elif len(events) != 2:
-        raise ValueError("Unexpected lifecycle command audits.")
-    if result != expected_result or canonical(result) != row["result_json"]:
-        raise ValueError("Task command replay differs from its original state.")
-    current_revision = connection.scalar(
-        text("SELECT revision FROM tasks WHERE id=:id"), {"id": before.id}
-    )
-    if current_revision is None or current_revision < after.revision:
-        raise ValueError("Task command lost its resulting Task.")
+            raise ValueError("Invalid reminder transition.")
+        expected_reminder = (
+            dismiss(previous, stamp)
+            if command.action == "dismiss"
+            else replace(previous, status="acknowledged", acknowledged_at_utc=stamp)
+        )
+    if (
+        reminder != expected_reminder
+        or reminder.task_id != before.id
+        or event["entity_id"] != reminder.id
+    ):
+        raise ValueError("Reminder audit differs from command.")
+    _validate_reminder_history(connection, reminder.id)
+    if len(events) != 3:
+        raise ValueError("Unexpected reminder command audits.")
+    return reminder.to_dict()
 
 
 def _validate_reminder_history(connection, reminder_id):

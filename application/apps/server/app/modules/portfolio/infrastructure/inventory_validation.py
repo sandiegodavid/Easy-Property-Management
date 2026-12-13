@@ -28,8 +28,10 @@ from app.platform.command_history import (
     ChainValidatorConfig,
     ProofContext,
     ValidationInputs,
-    canonical_utc as _utc,
     validate_command_chain,
+)
+from app.platform.command_history import (
+    canonical_utc as _utc,
 )
 from app.platform.migration_errors import MigrationSchemaError
 
@@ -132,15 +134,7 @@ def _validate_inventory_request(spaces: dict[str, list[Space]]):
             or not isinstance(request["payload"], dict)
         ):
             raise ValueError("Inventory request identity differs.")
-        target = request["targetId"]
-        if action == "create_property":
-            if target is not None:
-                raise ValueError("Creation target must be unassigned.")
-        elif action in {"patch_space", "archive_space", "restore_space"}:
-            if target not in {item.id for item in spaces.get(property_id, [])}:
-                raise ValueError("Space target belongs to another property.")
-        elif target != property_id:
-            raise ValueError("Property target differs.")
+        target = _inventory_target(request, action, spaces, property_id)
         if (
             response.get("operationId") != row["id"]
             or type(response.get("propertyRevision")) is not int
@@ -238,3 +232,16 @@ def _history(connection):
         storage=_InventoryReceiptStorage(),
         inputs=ValidationInputs(current_states=current_states),
     )
+
+
+def _inventory_target(request, action, spaces, property_id):
+    target = request["targetId"]
+    if action == "create_property":
+        if target is not None:
+            raise ValueError("Creation target must be unassigned.")
+    elif action in {"patch_space", "archive_space", "restore_space"}:
+        if target not in {item.id for item in spaces.get(property_id, [])}:
+            raise ValueError("Space target belongs to another property.")
+    elif target != property_id:
+        raise ValueError("Property target differs.")
+    return target

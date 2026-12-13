@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-
-from sqlalchemy import and_, func, or_, select, text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from dataclasses import InitVar, dataclass
 
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.files.application.ports import FileLinkReader, FileLinkWithFile
-from app.modules.finance.application.expense_ports import PartyExpenseOperations
 from app.modules.finance.application.commands import FinanceScope
+from app.modules.finance.application.expense_ports import PartyExpenseOperations
 from app.modules.finance.domain.expense_models import (
     Expense,
     ExpenseCategory,
@@ -20,8 +18,8 @@ from app.modules.finance.domain.expense_models import (
 from app.modules.finance.domain.models import FinanceConflictError, FinanceError
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
-    ExpenseCategoryModel,
     ExpenseCategoryCommandOperationModel,
+    ExpenseCategoryModel,
     ExpenseModel,
     ExpenseRefundModel,
 )
@@ -29,24 +27,21 @@ from app.modules.maintenance.infrastructure.summary_reader import active_issue_l
 from app.modules.portfolio.application.ports import PortfolioContextReader
 from app.modules.vendors.application.ports import ProviderContextReader
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 
+@dataclass(eq=False, repr=False)
 class SQLiteExpenseUnitOfWork:
-    def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        portfolio: PortfolioContextReader,
-        providers: ProviderContextReader,
-        parties: PartyExpenseOperations,
-        files: FileLinkReader,
-    ) -> None:
+    database: InitVar[object]
+    recorder: AuditRecorder
+    portfolio: PortfolioContextReader
+    providers: ProviderContextReader
+    parties: PartyExpenseOperations
+    files: FileLinkReader
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.portfolio = portfolio
-        self.providers = providers
-        self.parties = parties
-        self.files = files
 
     def write(self, operation):
         try:
@@ -85,15 +80,17 @@ class SQLiteExpenseUnitOfWork:
             )
 
 
+@dataclass(eq=False, repr=False)
 class _Transaction:
-    def __init__(self, connection, recorder, portfolio, providers, parties, files) -> None:
-        self.connection = connection
-        self.commands = SQLiteFinanceCommandTransaction(connection, recorder)
-        self.recorder = recorder
-        self.portfolio = portfolio
-        self.providers = providers
-        self.parties = parties
-        self.files = files
+    connection: object
+    recorder: object
+    portfolio: object
+    providers: object
+    parties: object
+    files: object
+
+    def __post_init__(self):
+        self.commands = SQLiteFinanceCommandTransaction(self.connection, self.recorder)
 
     def category(self, record_id):
         return _one(self.connection, ExpenseCategoryModel, record_id, ExpenseCategory)
@@ -175,45 +172,7 @@ class _Transaction:
 
     def expenses(self, **filters):
         query = ExpenseModel.__table__.select()
-        for key in (
-            "property_id",
-            "space_id",
-            "category_id",
-            "provider_party_id",
-            "paid_by_kind",
-            "paid_by_party_id",
-            "amount_minor",
-        ):
-            if filters.get(key) is not None:
-                match = getattr(ExpenseModel, key) == filters[key]
-                if key == "space_id" and filters.get("include_property_wide"):
-                    match = or_(match, ExpenseModel.space_id.is_(None))
-                query = query.where(match)
-        if filters.get("without_maintenance_link"):
-            active_link = active_issue_links_for_expense(ExpenseModel.id)
-            query = query.where(~active_link.exists())
-        if filters.get("paid_from") is not None:
-            query = query.where(ExpenseModel.paid_on >= filters["paid_from"])
-        if filters.get("paid_to") is not None:
-            query = query.where(ExpenseModel.paid_on <= filters["paid_to"])
-        search = filters.get("search")
-        if search:
-            escaped = (
-                search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            )
-            pattern = f"%{escaped}%"
-            query = query.where(
-                or_(
-                    func.unicode_casefold(ExpenseModel.payee_name).like(pattern, escape="\\"),
-                    func.unicode_casefold(ExpenseModel.description).like(pattern, escape="\\"),
-                    func.unicode_casefold(func.coalesce(ExpenseModel.reference, "")).like(
-                        pattern, escape="\\"
-                    ),
-                    func.unicode_casefold(func.coalesce(ExpenseModel.notes, "")).like(
-                        pattern, escape="\\"
-                    ),
-                )
-            )
+        query = _expense_filters(filters, query)
         if filters.get("voided_only", False):
             query = query.where(ExpenseModel.voided_at.is_not(None))
         elif not filters.get("include_voided", False):
@@ -584,3 +543,44 @@ def _correction_chain(rows, record_id, replacement_field):
         chain.append(replacement)
         current = replacement
     return chain
+
+
+def _expense_filters(filters, query):
+    for key in (
+        "property_id",
+        "space_id",
+        "category_id",
+        "provider_party_id",
+        "paid_by_kind",
+        "paid_by_party_id",
+        "amount_minor",
+    ):
+        if filters.get(key) is not None:
+            match = getattr(ExpenseModel, key) == filters[key]
+            if key == "space_id" and filters.get("include_property_wide"):
+                match = or_(match, ExpenseModel.space_id.is_(None))
+            query = query.where(match)
+    if filters.get("without_maintenance_link"):
+        active_link = active_issue_links_for_expense(ExpenseModel.id)
+        query = query.where(~active_link.exists())
+    if filters.get("paid_from") is not None:
+        query = query.where(ExpenseModel.paid_on >= filters["paid_from"])
+    if filters.get("paid_to") is not None:
+        query = query.where(ExpenseModel.paid_on <= filters["paid_to"])
+    search = filters.get("search")
+    if search:
+        escaped = search.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.where(
+            or_(
+                func.unicode_casefold(ExpenseModel.payee_name).like(pattern, escape="\\"),
+                func.unicode_casefold(ExpenseModel.description).like(pattern, escape="\\"),
+                func.unicode_casefold(func.coalesce(ExpenseModel.reference, "")).like(
+                    pattern, escape="\\"
+                ),
+                func.unicode_casefold(func.coalesce(ExpenseModel.notes, "")).like(
+                    pattern, escape="\\"
+                ),
+            )
+        )
+    return query

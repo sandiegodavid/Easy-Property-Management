@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from datetime import datetime
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, TypeVar
+from datetime import datetime
+from typing import Any, Literal, Protocol, TypedDict, TypeVar, Unpack
 
+from app.modules.parties.domain.models import PartyContactMethod
 from app.modules.portfolio.domain.models import (
     Party,
     Property,
@@ -15,7 +16,6 @@ from app.modules.portfolio.domain.models import (
     SpaceAvailability,
     SpaceOccupancyPeriod,
 )
-from app.modules.parties.domain.models import PartyContactMethod
 
 Result = TypeVar("Result")
 
@@ -145,16 +145,7 @@ class PortfolioTransaction(Protocol):
         self, *, status: str | None = None
     ) -> list[tuple[Property, list[PropertyOwnership], dict[str, Party], list[Space]]]: ...
     def property_page_ids(
-        self,
-        *,
-        status: str | None,
-        ownership_context: str | None,
-        occupancy: str | None,
-        availability: str | None,
-        needs_attention: bool | None,
-        local_days: dict[str, str],
-        cursor: tuple[str, str] | None,
-        limit: int,
+        self, **inputs: Unpack[PropertyPageIdsInputs]
     ) -> tuple[list[str], int]: ...
     def property_time_zones(self) -> set[str]: ...
     def property_views_for_ids(
@@ -163,17 +154,7 @@ class PortfolioTransaction(Protocol):
     def space_statuses(
         self, space_ids: list[str]
     ) -> tuple[dict[str, list[SpaceOccupancyPeriod]], dict[str, SpaceAvailability]]: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **inputs: Unpack[AuditEntry]) -> None: ...
 
 
 class PortfolioUnitOfWork(Protocol):
@@ -191,3 +172,24 @@ class PortfolioUnitOfWork(Protocol):
     def space_statuses(
         self, space_ids: list[str]
     ) -> tuple[dict[str, list[SpaceOccupancyPeriod]], dict[str, SpaceAvailability]]: ...
+
+
+class PropertyPageIdsInputs(TypedDict):
+    status: str | None
+    ownership_context: str | None
+    occupancy: str | None
+    availability: str | None
+    needs_attention: bool | None
+    local_days: dict[str, str]
+    cursor: tuple[str, str] | None
+    limit: int
+
+
+class AuditEntry(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str

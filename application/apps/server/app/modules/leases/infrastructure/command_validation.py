@@ -33,9 +33,13 @@ from app.platform.command_history import (
     ChainValidatorConfig,
     ProofContext,
     ValidationInputs,
-    canonical_utc as _utc,
-    canonical_uuid as _uuid,
     validate_command_chain,
+)
+from app.platform.command_history import (
+    canonical_utc as _utc,
+)
+from app.platform.command_history import (
+    canonical_uuid as _uuid,
 )
 from app.platform.migration_errors import MigrationSchemaError
 
@@ -59,21 +63,7 @@ def validate_lease_commands(connection, source_operations: SourceTimelineOperati
 
 
 def _schema(connection):
-    table = LeaseCommandOperationModel.__table__
-    inspector = inspect(connection)
-    if not inspector.has_table(table.name):
-        raise ValueError("Lease command receipts are missing.")
-    columns = inspector.get_columns(table.name)
-    if {column["name"] for column in columns} != set(table.columns.keys()):
-        raise ValueError("Lease command columns differ.")
-    for column in columns:
-        expected = table.columns[column["name"]]
-        if (
-            bool(column["nullable"]) != expected.nullable
-            or bool(column["primary_key"]) != expected.primary_key
-            or str(column["type"]).upper() != str(expected.type).upper()
-        ):
-            raise ValueError("Lease command column definition differs.")
+    table, inspector = _validate_columns(connection)
     uniques = {tuple(item["column_names"]) for item in inspector.get_unique_constraints(table.name)}
     if uniques != {("idempotency_key",)}:
         raise ValueError("Lease command keys must be unique.")
@@ -221,7 +211,7 @@ def _history(connection, source_operations: SourceTimelineOperationReader):
     extra: dict[str, object] = {"early_moves": {}, "children": {}, "accepted_cases": accepted_cases}
 
     def prove(ctx: ProofContext) -> None:
-        row, request, response, after = ctx.row, ctx.request, ctx.response, ctx.after
+        row, request, response = ctx.row, ctx.request, ctx.response
         action = row["action"]
         lease = leases[row["lease_id"]]
         if action == "accept_termination_proposal":
@@ -254,16 +244,7 @@ def _history(connection, source_operations: SourceTimelineOperationReader):
 
         _prove_lease_timeline(connection, source_operations, ctx, lease, cases)
 
-        if response.get("leaseId", response["id"]) != lease["id"]:
-            raise ValueError("Response belongs to another lease.")
-        committed = _utc(row["created_at"], strict_isoformat=False)
-        if _utc(response["updatedAt"], strict_isoformat=False) > committed:
-            raise ValueError("Response timestamp follows commit.")
-        assert after is not None
-        if after.get("leaseRevision") != row["result_revision"] or (
-            ctx.effective and after.get("updatedAt") != row["created_at"]
-        ):
-            raise ValueError("Lease effect revision differs.")
+        _validate_lease_response(ctx, lease)
         if "terms" in response:
             children = extra["children"]
             assert isinstance(children, dict)
@@ -317,3 +298,36 @@ def _validate_children(connection, children_by_lease: dict[str, dict]):
             actual = sorted(grouped.get(lease_id, []), key=lambda item: item["id"])
             if expected != actual:
                 raise ValueError("Current Lease children differ from command history.")
+
+
+def _validate_columns(connection):
+    table = LeaseCommandOperationModel.__table__
+    inspector = inspect(connection)
+    if not inspector.has_table(table.name):
+        raise ValueError("Lease command receipts are missing.")
+    columns = inspector.get_columns(table.name)
+    if {column["name"] for column in columns} != set(table.columns.keys()):
+        raise ValueError("Lease command columns differ.")
+    for column in columns:
+        expected = table.columns[column["name"]]
+        if (
+            bool(column["nullable"]) != expected.nullable
+            or bool(column["primary_key"]) != expected.primary_key
+            or str(column["type"]).upper() != str(expected.type).upper()
+        ):
+            raise ValueError("Lease command column definition differs.")
+    return table, inspector
+
+
+def _validate_lease_response(ctx: ProofContext, lease):
+    row, response, after = ctx.row, ctx.response, ctx.after
+    if response.get("leaseId", response["id"]) != lease["id"]:
+        raise ValueError("Response belongs to another lease.")
+    committed = _utc(row["created_at"], strict_isoformat=False)
+    if _utc(response["updatedAt"], strict_isoformat=False) > committed:
+        raise ValueError("Response timestamp follows commit.")
+    assert after is not None
+    if after.get("leaseRevision") != row["result_revision"] or (
+        ctx.effective and after.get("updatedAt") != row["created_at"]
+    ):
+        raise ValueError("Lease effect revision differs.")

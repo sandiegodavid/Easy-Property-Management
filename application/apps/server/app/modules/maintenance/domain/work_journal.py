@@ -33,6 +33,20 @@ class WorkJournalCreate:
     historical_entry_confirmed: bool | None = None
 
     def __post_init__(self) -> None:
+        self._validate_base_fields()
+        correction = self.entry_kind == "correction"
+        self._validate_correction_fields(correction)
+        effective_kind = self.corrected_entry_kind if correction else self.entry_kind
+        self._validate_outcome_fields(effective_kind)
+        if self.source_kind == "provider_report" and self.assignment_id is None:
+            raise MaintenanceError("providerReport entries require an assignment.")
+        if (
+            self.historical_entry_confirmed is not None
+            and type(self.historical_entry_confirmed) is not bool
+        ):
+            raise MaintenanceError("historicalEntryConfirmed must be a boolean.")
+
+    def _validate_base_fields(self) -> None:
         if self.entry_kind not in ENTRY_KINDS:
             raise MaintenanceError("entryKind is invalid.")
         if self.source_kind not in SOURCE_KINDS:
@@ -44,7 +58,8 @@ class WorkJournalCreate:
         object.__setattr__(
             self, "detail", text(self.detail, "detail", 4000) if self.detail is not None else None
         )
-        correction = self.entry_kind == "correction"
+
+    def _validate_correction_fields(self, correction: bool) -> None:
         if correction:
             object.__setattr__(
                 self, "corrects_entry_id", uuid(self.corrects_entry_id, "correctsEntryId")
@@ -56,12 +71,14 @@ class WorkJournalCreate:
                 "correction_reason",
                 text(self.correction_reason, "correctionReason", 1000, required=True),
             )
-        elif any(
+            return
+        if any(
             value is not None
             for value in (self.corrects_entry_id, self.corrected_entry_kind, self.correction_reason)
         ):
             raise MaintenanceError("Correction fields apply only to correction entries.")
-        effective_kind = self.corrected_entry_kind if correction else self.entry_kind
+
+    def _validate_outcome_fields(self, effective_kind: str) -> None:
         if effective_kind == "work_completed":
             if self.outcome_status not in OUTCOME_STATUSES:
                 raise MaintenanceError("outcomeStatus is required for completed work.")
@@ -77,7 +94,8 @@ class WorkJournalCreate:
                 raise MaintenanceError(
                     "followUpRequired and operatorVerified are required booleans for completed work."
                 )
-        elif any(
+            return
+        if any(
             value is not None
             for value in (
                 self.outcome_status,
@@ -87,13 +105,6 @@ class WorkJournalCreate:
             )
         ):
             raise MaintenanceError("Outcome fields apply only to completed work.")
-        if self.source_kind == "provider_report" and self.assignment_id is None:
-            raise MaintenanceError("providerReport entries require an assignment.")
-        if (
-            self.historical_entry_confirmed is not None
-            and type(self.historical_entry_confirmed) is not bool
-        ):
-            raise MaintenanceError("historicalEntryConfirmed must be a boolean.")
 
     @property
     def effective_kind(self) -> str:

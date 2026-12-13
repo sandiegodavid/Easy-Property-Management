@@ -8,12 +8,12 @@ import errno
 import fcntl
 import json
 import os
-from pathlib import Path
 import sqlite3
 import struct
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def denied(operation, allowed=(errno.EPERM, errno.EACCES, errno.EROFS, errno.EXDEV)):
@@ -123,16 +123,7 @@ def attacks(workspace, other, scratch):
         assert not target.is_file() or target.is_relative_to(workspace)
     result["inherited_descriptors"] = "no-unbudgeted-regular-files"
     # The same boundary must still support actual SQLite and file publication.
-    connection = sqlite3.connect(workspace / "records.sqlite")
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("CREATE TABLE records(value TEXT)")
-    connection.execute("INSERT INTO records VALUES ('retained')")
-    connection.commit()
-    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    assert connection.execute("SELECT value FROM records").fetchone() == ("retained",)
-    connection.close()
-    (child / "nested").write_text("inherits project")
-    result["normal_writes"] = "sqlite-wal-checkpoint-and-files"
+    _verify_sqlite_access(child, result, workspace)
     return result
 
 
@@ -149,6 +140,19 @@ def main():
     else:
         result = attacks(directory, Path(other), Path(scratch))
     print(json.dumps(result, sort_keys=True))
+
+
+def _verify_sqlite_access(child, result, workspace):
+    connection = sqlite3.connect(workspace / "records.sqlite")
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("CREATE TABLE records(value TEXT)")
+    connection.execute("INSERT INTO records VALUES ('retained')")
+    connection.commit()
+    connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert connection.execute("SELECT value FROM records").fetchone() == ("retained",)
+    connection.close()
+    (child / "nested").write_text("inherits project")
+    result["normal_writes"] = "sqlite-wal-checkpoint-and-files"
 
 
 if __name__ == "__main__":

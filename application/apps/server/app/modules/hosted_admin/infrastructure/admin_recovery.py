@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
-from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import sqlite3
 import stat
 import threading
-from typing import Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import Field
@@ -70,8 +70,64 @@ from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import CanonicalId, Contract, DeploymentScope, Reference
 from app.platform.hosted_schema import HostedSchemaError, initialize_store, validate_schema
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+
+
+class ReconstructionInputs(TypedDict):
+    admin_recovery_db_path: Path
+    bootstrap_authority_path: Path
+    control_root: Path
+    scratch_root: Path
+    backup_engine: ChunkedAeadBackupEngine
+    kms_key_ref: str
+    release_ref: str
+    admin_schema_revision: str
+    inventory_schema_revision: str
+    application_directory: Path
+
+
+class ControlConfirmation(TypedDict, total=False):
+    operation_id: str | None
+    command: AdminRecoveryCommand | None
+
+
+class RecoveryAudit(TypedDict):
+    operation_id: str | None
+    actor_ref: str
+    facts: dict[str, object]
+
+
+class _RequiredControlRecoveryConfiguration(TypedDict):
+    admin_recovery_engine: Engine
+    backup_engine: ChunkedAeadBackupEngine
+    bootstrap_authority_path: Path
+    control_root: Path
+    scratch_root: Path
+    release_ref: str
+    admin_schema_revision: str
+    inventory_schema_revision: str
+    application_directory: Path
+
+
+class ControlRecoveryConfiguration(_RequiredControlRecoveryConfiguration, total=False):
+    retention_points: int
+    retention_window_ms: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _ControlSwitch:
+    actor: AdminRecoveryAuthority
+    command: AdminRecoveryCommand
+    new_gen: int
+    new_reg_gen: int
+    op_id: str
+    point_id: str
+    prior_ref: str
+    result: AdminRecoveryResult
+    switched_at: int
+    target_ref: str
 
 
 class AdminRecoveryDenied(HostedRecoveryError):
@@ -211,33 +267,24 @@ class AdminControlRecoveryService:
     def __init__(
         self,
         *,
-        admin_recovery_engine: Engine,
-        backup_engine: ChunkedAeadBackupEngine,
-        bootstrap_authority_path: Path,
-        control_root: Path,
-        scratch_root: Path,
         deployment_id: str,
-        release_ref: str,
-        admin_schema_revision: str,
-        inventory_schema_revision: str,
-        application_directory: Path,
         clock: Callable[[], int],
-        retention_points: int = DEFAULT_RETENTION_POINTS,
-        retention_window_ms: int = DEFAULT_RETENTION_WINDOW_MS,
+        **options: Unpack[ControlRecoveryConfiguration],
     ):
-        self.admin_recovery_engine = admin_recovery_engine
-        self.backup_engine = backup_engine
-        self.bootstrap_authority_path = bootstrap_authority_path
-        self.control_root = control_root
-        self.scratch_root = scratch_root
+        validate_keywords(ControlRecoveryConfiguration, options)
+        self.admin_recovery_engine = options["admin_recovery_engine"]
+        self.backup_engine = options["backup_engine"]
+        self.bootstrap_authority_path = options["bootstrap_authority_path"]
+        self.control_root = options["control_root"]
+        self.scratch_root = options["scratch_root"]
         self.deployment_id = deployment_id
-        self.release_ref = release_ref
-        self.admin_schema_revision = admin_schema_revision
-        self.inventory_schema_revision = inventory_schema_revision
-        self.application_directory = application_directory
+        self.release_ref = options["release_ref"]
+        self.admin_schema_revision = options["admin_schema_revision"]
+        self.inventory_schema_revision = options["inventory_schema_revision"]
+        self.application_directory = options["application_directory"]
         self.clock = clock
-        self.retention_points = max(1, retention_points)
-        self.retention_window_ms = retention_window_ms
+        self.retention_points = max(1, options.get("retention_points", DEFAULT_RETENTION_POINTS))
+        self.retention_window_ms = options.get("retention_window_ms", DEFAULT_RETENTION_WINDOW_MS)
         self._op_lock = threading.Lock()
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
@@ -274,15 +321,9 @@ class AdminControlRecoveryService:
         authority.require_principal(actor.bootstrap_principal_ref)
 
     def _record_audit(
-        self,
-        conn,
-        *,
-        operation_id: str | None,
-        actor_ref: str,
-        action: str,
-        now: int,
-        facts: dict[str, object],
+        self, conn, *, action: str, now: int, **options: Unpack[RecoveryAudit]
     ) -> None:
+        validate_keywords(RecoveryAudit, options)
         conn.execute(
             text(
                 "INSERT INTO control_recovery_audit "
@@ -291,11 +332,11 @@ class AdminControlRecoveryService:
             ),
             {
                 "aid": str(uuid4()),
-                "op_id": operation_id,
-                "actor": actor_ref,
+                "op_id": options["operation_id"],
+                "actor": options["actor_ref"],
                 "action": action,
                 "now": now,
-                "facts": json.dumps(facts, sort_keys=True, separators=(",", ":")),
+                "facts": json.dumps(options["facts"], sort_keys=True, separators=(",", ":")),
             },
         )
 
@@ -572,22 +613,7 @@ class AdminControlRecoveryService:
                     },
                     key_ref=kms_key,
                 )
-                if self._last_wrapped_dek_b64 is None:
-                    with self.admin_recovery_engine.connect() as conn:
-                        prev_mref = conn.execute(
-                            text(
-                                "SELECT manifest_ref FROM control_recovery_points "
-                                "WHERE state = 'verified' ORDER BY captured_at DESC LIMIT 1"
-                            )
-                        ).scalar_one_or_none()
-                    if prev_mref is not None:
-                        loaded_dek = self.backup_engine.read_wrapped_dek(
-                            manifest_ref=object_key_for_manifest_ref(str(prev_mref)),
-                            expected_key_ref=kms_key,
-                        )
-                        if loaded_dek is not None:
-                            self._last_wrapped_dek_b64 = loaded_dek
-                            self._last_wrapped_key_ref = kms_key
+                self._previous_envelope(kms_key)
                 backup_result = self.backup_engine.create_point(
                     context=context,
                     captured_at=captured_at,
@@ -787,31 +813,15 @@ class AdminControlRecoveryService:
         point_id: str,
         preview_id: str,
         idempotency_key: str,
-        operation_id: str | None = None,
-        command: AdminRecoveryCommand | None = None,
+        **options: Unpack[ControlConfirmation],
     ) -> OperationOutcome[AdminRecoveryResult]:
         """Restore main admin.sqlite + host_inventory.sqlite into a separate incarnation."""
+        validate_keywords(ControlConfirmation, options)
+        command = options.get("command", None)
         now = self.clock()
-        op_id = operation_id or str(uuid4())
+        op_id = options.get("operation_id") or str(uuid4())
         if command is None:
-            intent = CommandIntent(
-                deployment_id=self.deployment_id,
-                scope=DeploymentScope(),
-                kind="confirm_control_restore",
-                expected_revision=1,
-                access_epoch=1,
-                payload=ConfirmControlRestore(
-                    point_id=point_id,
-                    preview_id=preview_id,
-                    confirmation_id=preview_id,
-                ),
-            )
-            command = AdminRecoveryCommand(
-                operation_id=op_id,
-                idempotency_key=idempotency_key,
-                intent=intent,
-                request_hash=semantic_hash(intent),
-            )
+            command = self._control_restore_command(idempotency_key, op_id, point_id, preview_id)
 
         with self.admin_recovery_engine.connect() as conn:
             self._verify_recovery_actor(conn, actor)
@@ -824,15 +834,7 @@ class AdminControlRecoveryService:
             if existing is not None:
                 return existing
 
-        preview = self.get_preview(preview_id)
-        if preview is None or preview_id in self._consumed_previews:
-            raise AdminRecoveryDenied(
-                "Control restore preview is missing, expired, or already used."
-            )
-        if preview.point_id != point_id:
-            raise AdminRecoveryDenied("Control restore point_id does not match preview.")
-        if actor.confirmed_request_hash not in {preview.exact_request_hash, command.request_hash}:
-            raise AdminRecoveryDenied("Admin recovery confirmation hash mismatch.")
+        preview = self._check_restore_preview(actor, command, point_id, preview_id)
 
         if not self._op_lock.acquire(blocking=False):
             raise SemanticConflict()
@@ -842,19 +844,7 @@ class AdminControlRecoveryService:
             self._previews.pop(preview_id, None)
             with immediate_transaction(self.admin_recovery_engine) as conn:
                 self._verify_recovery_actor(conn, actor)
-                point = (
-                    conn.execute(
-                        text(
-                            "SELECT point_id, manifest_ref, manifest_sha256, state "
-                            "FROM control_recovery_points WHERE point_id = :pid"
-                        ),
-                        {"pid": point_id},
-                    )
-                    .mappings()
-                    .first()
-                )
-                if point is None or point["state"] != "verified":
-                    raise AdminRecoveryDenied("Selected control recovery point is unavailable.")
+                point = _verified_control_point(conn, point_id)
                 meta = (
                     conn.execute(
                         text(
@@ -916,208 +906,43 @@ class AdminControlRecoveryService:
                     },
                 )
 
-            target_dir = (self.control_root / target_ref).resolve()
-            target_dir.relative_to(self.control_root.resolve())
-            if target_dir.exists():
-                raise RecoveryIntegrityError("Control restore target directory already exists.")
-            target_dir.mkdir(mode=0o700, parents=False)
+            target_dir = self._create_control_target(target_ref)
 
-            self.backup_engine.restore_point(
-                manifest_ref=object_key_for_manifest_ref(manifest_ref),
-                expected_deployment_id=self.deployment_id,
-                expected_scope_kind="control",
-                expected_point_id=point_id,
-                expected_manifest_sha256=manifest_sha,
-                destination_dir=target_dir,
+            restored_admin_db, restored_inv_db = self._restore_control_files(
+                manifest_ref, manifest_sha, point_id, target_dir
             )
-
-            restored_admin_db = target_dir / "admin.sqlite"
-            restored_inv_db = target_dir / "host_inventory.sqlite"
             # Validate schemas + integrity, advance control fences, revoke historical sessions,
             # and render historical pending/running operations inert (never replay old jobs!).
-            for db_file, store in (
-                (restored_admin_db, HostedStore.ADMIN),
-                (restored_inv_db, HostedStore.HOST_INVENTORY),
-            ):
-                chk = sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True)
-                try:
-                    if chk.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise RecoveryIntegrityError(
-                            f"Restored {db_file.name} failed integrity_check."
-                        )
-                finally:
-                    chk.close()
-                eng = create_sqlite_engine(db_file)
-                try:
-                    with eng.connect() as c:
-                        validate_schema(c, store, application_directory=self.application_directory)
-                finally:
-                    eng.dispose()
+            self._verify_staged_databases(restored_admin_db, restored_inv_db)
 
             reconcile_now = self.clock()
             restored_admin_engine = create_sqlite_engine(restored_admin_db)
-            try:
-                with immediate_transaction(restored_admin_engine) as aconn:
-                    aconn.execute(
-                        text(
-                            "UPDATE main.control_meta SET "
-                            "registry_generation = registry_generation + 1 WHERE id = 1"
-                        )
-                    )
-                    aconn.execute(
-                        text(
-                            "UPDATE main.admin_sessions SET revoked_at = :now "
-                            "WHERE revoked_at IS NULL"
-                        ),
-                        {"now": reconcile_now},
-                    )
-                    aconn.execute(
-                        text(
-                            "UPDATE main.managed_identity_sessions SET revoked_at = :now, "
-                            "revision = revision + 1 WHERE revoked_at IS NULL"
-                        ),
-                        {"now": reconcile_now},
-                    )
-                    aconn.execute(
-                        text(
-                            "UPDATE main.operations SET state = 'unknown', "
-                            "error_code = 'historical_after_control_restore', "
-                            "updated_at = :now, revision = revision + 1 "
-                            "WHERE state IN ('pending', 'running')"
-                        ),
-                        {"now": reconcile_now},
-                    )
-                    # Also invalidate in-flight handoffs, login attempts, continuations,
-                    # and pending identity commands captured in the backup (#25).
-                    existing_tables = {
-                        row[0]
-                        for row in aconn.execute(
-                            text("SELECT name FROM main.sqlite_master WHERE type = 'table'")
-                        ).fetchall()
-                    }
-                    if "login_handoffs" in existing_tables:
-                        aconn.execute(
-                            text(
-                                "UPDATE main.login_handoffs SET state = 'expired' "
-                                "WHERE state NOT IN ('redeemed', 'expired')"
-                            )
-                        )
-                    if "login_attempts" in existing_tables:
-                        aconn.execute(
-                            text(
-                                "UPDATE main.login_attempts SET state = 'expired' "
-                                "WHERE state NOT IN ('completed', 'failed', 'superseded', 'expired')"
-                            )
-                        )
-                    if "email_continuations" in existing_tables:
-                        aconn.execute(
-                            text(
-                                "UPDATE main.email_continuations SET state = 'expired' "
-                                "WHERE state NOT IN ('completed', 'rejected', 'expired')"
-                            )
-                        )
-                    if "identity_commands" in existing_tables:
-                        aconn.execute(
-                            text(
-                                "UPDATE main.identity_commands SET state = 'unknown' "
-                                "WHERE state IN ('pending', 'running')"
-                            )
-                        )
-                    new_reg_gen = int(
-                        aconn.execute(
-                            text("SELECT registry_generation FROM main.control_meta WHERE id = 1")
-                        ).scalar_one()
-                    )
-            finally:
-                restored_admin_engine.dispose()
+            new_reg_gen = _invalidate_restored_sessions(reconcile_now, restored_admin_engine)
 
             switched_at = self.clock()
             result = AdminRecoveryResult(
                 point_id=point_id, phase="restored", receipt_ref=f"op:{op_id}"
             )
-            with immediate_transaction(self.admin_recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE admin_recovery_meta SET "
-                        "active_admin_resource_ref = :target, "
-                        "source_generation = :new_gen, revision = revision + 1 WHERE id = 1"
-                    ),
-                    {"target": target_ref, "new_gen": new_gen},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE control_restore_operations SET phase = 'switched', "
-                        "new_registry_generation = :rgen, validation_ref = :vref, "
-                        "updated_at = :now WHERE operation_id = :op_id"
-                    ),
-                    {
-                        "rgen": new_reg_gen,
-                        "vref": f"integrity:{op_id}",
-                        "now": switched_at,
-                        "op_id": op_id,
-                    },
-                )
-                conn.execute(
-                    text(
-                        "UPDATE control_recovery_operations SET state = 'succeeded', "
-                        "result_json = :res, error_code = NULL, updated_at = :now, "
-                        "revision = revision + 1 WHERE operation_id = :op_id"
-                    ),
-                    {"res": result.model_dump_json(), "now": switched_at, "op_id": op_id},
-                )
-                self._record_audit(
-                    conn,
-                    operation_id=op_id,
-                    actor_ref=actor.bootstrap_principal_ref,
-                    action="control_restore_switched",
-                    now=switched_at,
-                    facts={
-                        "point_id": point_id,
-                        "target_ref": target_ref,
-                        "prior_ref": prior_ref,
-                        "new_registry_generation": new_reg_gen,
-                    },
-                )
-            return OperationOutcome[AdminRecoveryResult](
-                operation=command.reference(),
-                state=OperationState.SUCCEEDED,
-                revision=2,
-                observed_at=switched_at,
-                result=result,
+            return self._switch_control_store(
+                _ControlSwitch(
+                    actor=actor,
+                    command=command,
+                    new_gen=new_gen,
+                    new_reg_gen=new_reg_gen,
+                    op_id=op_id,
+                    point_id=point_id,
+                    prior_ref=prior_ref,
+                    result=result,
+                    switched_at=switched_at,
+                    target_ref=target_ref,
+                ),
             )
         except AdminRecoveryDenied:
             raise
         except Exception as error:
             if target_dir is not None and target_dir.exists():
                 shutil.rmtree(target_dir, ignore_errors=True)
-            err_code = (
-                error.code if isinstance(error, HostedRecoveryError) else "control_restore_failed"
-            )
-            failed_at = self.clock()
-            with immediate_transaction(self.admin_recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE control_restore_operations SET phase = 'needs_attention', "
-                        "updated_at = :now WHERE operation_id = :op_id AND phase != 'switched'"
-                    ),
-                    {"now": failed_at, "op_id": op_id},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE control_recovery_operations SET state = 'failed', "
-                        "error_code = :err, updated_at = :now, revision = revision + 1 "
-                        "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                    ),
-                    {"err": err_code, "now": failed_at, "op_id": op_id},
-                )
-            return OperationOutcome[AdminRecoveryResult](
-                operation=command.reference(),
-                state=OperationState.FAILED,
-                revision=2,
-                observed_at=failed_at,
-                result=None,
-                error_code=err_code,
-            )
+            return self._fail_control_restore(command, error, op_id)
         finally:
             self._op_lock.release()
 
@@ -1392,22 +1217,195 @@ class AdminControlRecoveryService:
             raise SemanticConflict()
         return self._outcome_from_row(row)
 
+    def _previous_envelope(self, kms_key):
+        if self._last_wrapped_dek_b64 is None:
+            with self.admin_recovery_engine.connect() as conn:
+                prev_mref = conn.execute(
+                    text(
+                        "SELECT manifest_ref FROM control_recovery_points "
+                        "WHERE state = 'verified' ORDER BY captured_at DESC LIMIT 1"
+                    )
+                ).scalar_one_or_none()
+            if prev_mref is not None:
+                loaded_dek = self.backup_engine.read_wrapped_dek(
+                    manifest_ref=object_key_for_manifest_ref(str(prev_mref)),
+                    expected_key_ref=kms_key,
+                )
+                if loaded_dek is not None:
+                    self._last_wrapped_dek_b64 = loaded_dek
+                    self._last_wrapped_key_ref = kms_key
+
+    def _control_restore_command(self, idempotency_key, op_id, point_id, preview_id):
+        intent = CommandIntent(
+            deployment_id=self.deployment_id,
+            scope=DeploymentScope(),
+            kind="confirm_control_restore",
+            expected_revision=1,
+            access_epoch=1,
+            payload=ConfirmControlRestore(
+                point_id=point_id,
+                preview_id=preview_id,
+                confirmation_id=preview_id,
+            ),
+        )
+        command = AdminRecoveryCommand(
+            operation_id=op_id,
+            idempotency_key=idempotency_key,
+            intent=intent,
+            request_hash=semantic_hash(intent),
+        )
+        return command
+
+    def _check_restore_preview(self, actor, command, point_id, preview_id):
+        preview = self.get_preview(preview_id)
+        if preview is None or preview_id in self._consumed_previews:
+            raise AdminRecoveryDenied(
+                "Control restore preview is missing, expired, or already used."
+            )
+        if preview.point_id != point_id:
+            raise AdminRecoveryDenied("Control restore point_id does not match preview.")
+        if actor.confirmed_request_hash not in {preview.exact_request_hash, command.request_hash}:
+            raise AdminRecoveryDenied("Admin recovery confirmation hash mismatch.")
+        return preview
+
+    def _create_control_target(self, target_ref):
+        target_dir = (self.control_root / target_ref).resolve()
+        target_dir.relative_to(self.control_root.resolve())
+        if target_dir.exists():
+            raise RecoveryIntegrityError("Control restore target directory already exists.")
+        target_dir.mkdir(mode=0o700, parents=False)
+        return target_dir
+
+    def _restore_control_files(self, manifest_ref, manifest_sha, point_id, target_dir):
+        self.backup_engine.restore_point(
+            manifest_ref=object_key_for_manifest_ref(manifest_ref),
+            expected_deployment_id=self.deployment_id,
+            expected_scope_kind="control",
+            expected_point_id=point_id,
+            expected_manifest_sha256=manifest_sha,
+            destination_dir=target_dir,
+        )
+
+        restored_admin_db = target_dir / "admin.sqlite"
+        restored_inv_db = target_dir / "host_inventory.sqlite"
+        return restored_admin_db, restored_inv_db
+
+    def _verify_staged_databases(self, restored_admin_db, restored_inv_db):
+        for db_file, store in (
+            (restored_admin_db, HostedStore.ADMIN),
+            (restored_inv_db, HostedStore.HOST_INVENTORY),
+        ):
+            chk = sqlite3.connect(db_file.as_uri() + "?mode=ro", uri=True)
+            try:
+                if chk.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RecoveryIntegrityError(f"Restored {db_file.name} failed integrity_check.")
+            finally:
+                chk.close()
+            eng = create_sqlite_engine(db_file)
+            try:
+                with eng.connect() as c:
+                    validate_schema(c, store, application_directory=self.application_directory)
+            finally:
+                eng.dispose()
+
+    def _switch_control_store(self, context: _ControlSwitch):
+        # Build the response before committing so validation cannot trigger staging cleanup after the switch.
+        outcome = OperationOutcome[AdminRecoveryResult](
+            operation=context.command.reference(),
+            state=OperationState.SUCCEEDED,
+            revision=2,
+            observed_at=context.switched_at,
+            result=context.result,
+        )
+        with immediate_transaction(self.admin_recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE admin_recovery_meta SET "
+                    "active_admin_resource_ref = :target, "
+                    "source_generation = :new_gen, revision = revision + 1 WHERE id = 1"
+                ),
+                {"target": context.target_ref, "new_gen": context.new_gen},
+            )
+            conn.execute(
+                text(
+                    "UPDATE control_restore_operations SET phase = 'switched', "
+                    "new_registry_generation = :rgen, validation_ref = :vref, "
+                    "updated_at = :now WHERE operation_id = :op_id"
+                ),
+                {
+                    "rgen": context.new_reg_gen,
+                    "vref": f"integrity:{context.op_id}",
+                    "now": context.switched_at,
+                    "op_id": context.op_id,
+                },
+            )
+            conn.execute(
+                text(
+                    "UPDATE control_recovery_operations SET state = 'succeeded', "
+                    "result_json = :res, error_code = NULL, updated_at = :now, "
+                    "revision = revision + 1 WHERE operation_id = :op_id"
+                ),
+                {
+                    "res": context.result.model_dump_json(),
+                    "now": context.switched_at,
+                    "op_id": context.op_id,
+                },
+            )
+            self._record_audit(
+                conn,
+                operation_id=context.op_id,
+                actor_ref=context.actor.bootstrap_principal_ref,
+                action="control_restore_switched",
+                now=context.switched_at,
+                facts={
+                    "point_id": context.point_id,
+                    "target_ref": context.target_ref,
+                    "prior_ref": context.prior_ref,
+                    "new_registry_generation": context.new_reg_gen,
+                },
+            )
+        return outcome
+
+    def _fail_control_restore(self, command, error, op_id):
+        err_code = (
+            error.code if isinstance(error, HostedRecoveryError) else "control_restore_failed"
+        )
+        failed_at = self.clock()
+        with immediate_transaction(self.admin_recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE control_restore_operations SET phase = 'needs_attention', "
+                    "updated_at = :now WHERE operation_id = :op_id AND phase != 'switched'"
+                ),
+                {"now": failed_at, "op_id": op_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE control_recovery_operations SET state = 'failed', "
+                    "error_code = :err, updated_at = :now, revision = revision + 1 "
+                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
+                ),
+                {"err": err_code, "now": failed_at, "op_id": op_id},
+            )
+        return OperationOutcome[AdminRecoveryResult](
+            operation=command.reference(),
+            state=OperationState.FAILED,
+            revision=2,
+            observed_at=failed_at,
+            result=None,
+            error_code=err_code,
+        )
+
 
 def reconstruct_on_clean_host(
-    *,
-    admin_recovery_db_path: Path,
-    bootstrap_authority_path: Path,
-    control_root: Path,
-    scratch_root: Path,
-    backup_engine: ChunkedAeadBackupEngine,
-    kms_key_ref: str,
-    release_ref: str,
-    admin_schema_revision: str,
-    inventory_schema_revision: str,
-    application_directory: Path,
-    clock: Callable[[], int],
+    *, clock: Callable[[], int], **options: Unpack[ReconstructionInputs]
 ) -> tuple[AdminControlRecoveryService, ControlReconstructResult, str]:
     """Initialize a fresh admin-recovery.sqlite incarnation and reconstruct verified points (whole-host loss)."""
+    validate_keywords(ReconstructionInputs, options)
+    admin_recovery_db_path = options["admin_recovery_db_path"]
+    bootstrap_authority_path = options["bootstrap_authority_path"]
+    kms_key_ref = options["kms_key_ref"]
+    application_directory = options["application_directory"]
     authority, authority_ref = load_bootstrap_authority(bootstrap_authority_path)
     validate_kms_key_ref(kms_key_ref)
     admin_recovery_db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1451,14 +1449,14 @@ def reconstruct_on_clean_host(
 
     service = AdminControlRecoveryService(
         admin_recovery_engine=engine,
-        backup_engine=backup_engine,
+        backup_engine=options["backup_engine"],
         bootstrap_authority_path=bootstrap_authority_path,
-        control_root=control_root,
-        scratch_root=scratch_root,
+        control_root=options["control_root"],
+        scratch_root=options["scratch_root"],
         deployment_id=authority.deployment_id,
-        release_ref=release_ref,
-        admin_schema_revision=admin_schema_revision,
-        inventory_schema_revision=inventory_schema_revision,
+        release_ref=options["release_ref"],
+        admin_schema_revision=options["admin_schema_revision"],
+        inventory_schema_revision=options["inventory_schema_revision"],
         application_directory=application_directory,
         clock=clock,
     )
@@ -1520,7 +1518,9 @@ def create_admin_recovery_app(
     authenticate_recovery,
 ):
     """Standalone Admin recovery-mode ASGI app that boots without opening admin.sqlite (#22)."""
-    from fastapi import FastAPI, HTTPException, Request as FastAPIRequest
+    from fastapi import FastAPI, HTTPException
+    from fastapi import Request as FastAPIRequest
+
     from app.modules.hosted_admin.api.recovery_router import build_admin_recovery_router
     from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 
@@ -1582,6 +1582,7 @@ def build_host_loss_cli_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Execute restricted whole-host Admin control-plane reconstruction CLI (#37a)."""
     from time import time_ns
+
     from app.modules.host_agent.infrastructure.backup_proxy import UnixBackupProxyClient
     from app.platform.config import application_root
 
@@ -1618,5 +1619,97 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _invalidate_restored_sessions(reconcile_now, restored_admin_engine):
+    try:
+        with immediate_transaction(restored_admin_engine) as aconn:
+            aconn.execute(
+                text(
+                    "UPDATE main.control_meta SET "
+                    "registry_generation = registry_generation + 1 WHERE id = 1"
+                )
+            )
+            aconn.execute(
+                text("UPDATE main.admin_sessions SET revoked_at = :now WHERE revoked_at IS NULL"),
+                {"now": reconcile_now},
+            )
+            aconn.execute(
+                text(
+                    "UPDATE main.managed_identity_sessions SET revoked_at = :now, "
+                    "revision = revision + 1 WHERE revoked_at IS NULL"
+                ),
+                {"now": reconcile_now},
+            )
+            aconn.execute(
+                text(
+                    "UPDATE main.operations SET state = 'unknown', "
+                    "error_code = 'historical_after_control_restore', "
+                    "updated_at = :now, revision = revision + 1 "
+                    "WHERE state IN ('pending', 'running')"
+                ),
+                {"now": reconcile_now},
+            )
+            # Also invalidate in-flight handoffs, login attempts, continuations,
+            # and pending identity commands captured in the backup (#25).
+            existing_tables = {
+                row[0]
+                for row in aconn.execute(
+                    text("SELECT name FROM main.sqlite_master WHERE type = 'table'")
+                ).fetchall()
+            }
+            if "login_handoffs" in existing_tables:
+                aconn.execute(
+                    text(
+                        "UPDATE main.login_handoffs SET state = 'expired' "
+                        "WHERE state NOT IN ('redeemed', 'expired')"
+                    )
+                )
+            if "login_attempts" in existing_tables:
+                aconn.execute(
+                    text(
+                        "UPDATE main.login_attempts SET state = 'expired' "
+                        "WHERE state NOT IN ('completed', 'failed', 'superseded', 'expired')"
+                    )
+                )
+            if "email_continuations" in existing_tables:
+                aconn.execute(
+                    text(
+                        "UPDATE main.email_continuations SET state = 'expired' "
+                        "WHERE state NOT IN ('completed', 'rejected', 'expired')"
+                    )
+                )
+            if "identity_commands" in existing_tables:
+                aconn.execute(
+                    text(
+                        "UPDATE main.identity_commands SET state = 'unknown' "
+                        "WHERE state IN ('pending', 'running')"
+                    )
+                )
+            new_reg_gen = int(
+                aconn.execute(
+                    text("SELECT registry_generation FROM main.control_meta WHERE id = 1")
+                ).scalar_one()
+            )
+    finally:
+        restored_admin_engine.dispose()
+    return new_reg_gen
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _verified_control_point(conn, point_id):
+    point = (
+        conn.execute(
+            text(
+                "SELECT point_id, manifest_ref, manifest_sha256, state "
+                "FROM control_recovery_points WHERE point_id = :pid"
+            ),
+            {"pid": point_id},
+        )
+        .mappings()
+        .first()
+    )
+    if point is None or point["state"] != "verified":
+        raise AdminRecoveryDenied("Selected control recovery point is unavailable.")
+    return point

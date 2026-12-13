@@ -231,14 +231,7 @@ def _validate_receipt(operation) -> None:
     ):
         raise ValueError("Manual receipt does not match its command.")
     date.fromisoformat(snapshot["effectiveLocalDate"])
-    periods = snapshot["scheduledOccupancyTimeline"]
-    if not isinstance(periods, list) or not isinstance(snapshot["attentionReasons"], list):
-        raise ValueError("Manual receipt timeline is invalid.")
-    if snapshot["scheduledOccupancy"] != (periods[0] if periods else None):
-        raise ValueError("Manual receipt next transition differs from its timeline.")
-    for item in [snapshot["currentOccupancy"], *periods, snapshot["availability"]]:
-        if not isinstance(item, dict) or item.get("spaceId") != operation["space_id"]:
-            raise ValueError("Manual receipt status belongs to another space.")
+    _validate_receipt_timeline(snapshot, operation)
 
 
 def _validate_columns(inspector, expected_columns) -> None:
@@ -425,3 +418,14 @@ def _validate_checks(inspector, expected_columns) -> None:
 
 def _normalise_sql(value: str) -> str:
     return "".join(value.lower().split())
+
+
+def _validate_receipt_timeline(snapshot, operation):
+    periods = snapshot["scheduledOccupancyTimeline"]
+    if not isinstance(periods, list) or not isinstance(snapshot["attentionReasons"], list):
+        raise ValueError("Manual receipt timeline is invalid.")
+    if snapshot["scheduledOccupancy"] != (periods[0] if periods else None):
+        raise ValueError("Manual receipt next transition differs from its timeline.")
+    for item in [snapshot["currentOccupancy"], *periods, snapshot["availability"]]:
+        if not isinstance(item, dict) or item.get("spaceId") != operation["space_id"]:
+            raise ValueError("Manual receipt status belongs to another space.")

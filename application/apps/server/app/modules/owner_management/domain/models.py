@@ -116,6 +116,11 @@ class ConcernCreateCommand:
     correction_reason: str | None = None
 
     def __post_init__(self):
+        self._validate_identifiers()
+        self._validate_core_fields()
+        self._validate_confirmations_and_scope()
+
+    def _validate_identifiers(self):
         for field, label in (
             ("owner_party_id", "Owner party ID"),
             ("property_id", "Property ID"),
@@ -132,6 +137,8 @@ class ConcernCreateCommand:
             value = getattr(self, field)
             if value is not None:
                 object.__setattr__(self, field, uuid(value, label))
+
+    def _validate_core_fields(self):
         if self.concern_type not in CONCERN_TYPES:
             raise OwnerConcernError("Concern type is invalid.")
         if self.priority not in PRIORITIES:
@@ -142,6 +149,8 @@ class ConcernCreateCommand:
         )
         if self.raised_at_utc is not None:
             object.__setattr__(self, "raised_at_utc", timestamp(self.raised_at_utc, "Raised time"))
+
+    def _validate_confirmations_and_scope(self):
         for flag in ("historical_selection_confirmed", "duplicate_confirmed"):
             if type(getattr(self, flag)) is not bool:
                 raise OwnerConcernError(f"{flag} must be a boolean.")

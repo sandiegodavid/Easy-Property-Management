@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypedDict, TypeVar, Unpack
 
 from app.modules.finance.application.commands import FinanceCommandTransaction
 from app.modules.finance.domain.models import (
@@ -16,6 +16,85 @@ from app.modules.finance.domain.models import (
 )
 
 Result = TypeVar("Result")
+
+
+class _RequiredReceiptWrite(TypedDict):
+    expected_revision: int
+    now: Callable[[], Any]
+    correlation_id: str
+    audit_reason: str
+
+
+class ReceiptWrite(_RequiredReceiptWrite, total=False):
+    duplicate_conflict: Callable[[list[RentReceipt]], Exception] | None
+
+
+class _RequiredExpectationPage(TypedDict):
+    lease_id: str | None
+    due_from: str | None
+    due_to: str | None
+    include_voided: bool
+    voided_only: bool
+    cursor: tuple[str, str] | None
+    limit: int
+
+
+class ExpectationPage(_RequiredExpectationPage, total=False):
+    property_id: str | None
+    space_id: str | None
+    open_as_of: str | None
+    newest_first: bool
+
+
+class _RequiredReceiptPage(TypedDict):
+    lease_id: str | None
+    received_from: str | None
+    received_to: str | None
+    received_by_party_id: str | None
+    voided: bool | None
+    cursor: tuple[str, str] | None
+    limit: int
+
+
+class ReceiptPage(_RequiredReceiptPage, total=False):
+    property_id: str | None
+    amount_minor: int | None
+    newest_first: bool
+
+
+class _RequiredChainPage(TypedDict):
+    receipt_id: str
+    lease_id: str | None
+    received_from: str | None
+    received_to: str | None
+    received_by_party_id: str | None
+    voided: bool | None
+    cursor: tuple[str, str] | None
+    limit: int
+
+
+class ChainPage(_RequiredChainPage, total=False):
+    property_id: str | None
+    amount_minor: int | None
+    newest_first: bool
+
+
+class _RequiredCheckPage(TypedDict):
+    lease_id: str | None
+    property_id: str | None
+    space_id: str | None
+    payer_party_id: str | None
+    expectation_id: str | None
+    status: str | None
+    eligibility: str | None
+    work_queue: bool
+    as_of: datetime
+    cursor: tuple[int, str, str] | None
+    limit: int
+
+
+class CheckPage(_RequiredCheckPage, total=False):
+    newest_first: bool
 
 
 @dataclass(frozen=True)
@@ -71,15 +150,7 @@ class ReceiptTransactionOperations(Protocol):
     def transaction(self, connection: Any): ...
     def command_transaction(self, connection: Any) -> FinanceCommandTransaction: ...
     def record_receipt(
-        self,
-        connection: Any,
-        command: Any,
-        *,
-        expected_revision: int,
-        now: Callable[[], Any],
-        correlation_id: str,
-        audit_reason: str,
-        duplicate_conflict: Callable[[list[RentReceipt]], Exception] | None = None,
+        self, connection: Any, command: Any, **options: Unpack[ReceiptWrite]
     ) -> "RecordedReceipt": ...
     def receipt_contexts(
         self, connection: Any, receipt_ids: list[str]
@@ -133,21 +204,7 @@ class FinanceTransaction(Protocol):
     def expectations(self, **filters: Any) -> list[RentExpectation]: ...
     def properties_with_rent(self, *, after_id: str | None, limit: int): ...
     def rent_receipt_by_batch(self, batch_id: str) -> RentReceipt | None: ...
-    def expectation_page(
-        self,
-        *,
-        lease_id: str | None,
-        property_id: str | None = None,
-        space_id: str | None = None,
-        due_from: str | None,
-        due_to: str | None,
-        include_voided: bool,
-        voided_only: bool,
-        open_as_of: str | None = None,
-        cursor: tuple[str, str] | None,
-        limit: int,
-        newest_first: bool = False,
-    ) -> list[RentExpectation]: ...
+    def expectation_page(self, **options: Unpack[ExpectationPage]) -> list[RentExpectation]: ...
     def receipt(self, receipt_id: str) -> RentReceipt | None: ...
     def receipt_relationships(self, receipt: RentReceipt) -> dict[str, object]: ...
     def latest_non_voided_receipt(self, lease_id: str) -> RentReceipt | None: ...
@@ -160,35 +217,8 @@ class FinanceTransaction(Protocol):
         received_by_party_id: str | None,
         limit: int = 20,
     ) -> list[RentReceipt]: ...
-    def receipt_page(
-        self,
-        *,
-        lease_id: str | None,
-        property_id: str | None = None,
-        amount_minor: int | None = None,
-        received_from: str | None,
-        received_to: str | None,
-        received_by_party_id: str | None,
-        voided: bool | None,
-        cursor: tuple[str, str] | None,
-        limit: int,
-        newest_first: bool = False,
-    ) -> list[RentReceipt]: ...
-    def receipt_chain_page(
-        self,
-        *,
-        receipt_id: str,
-        lease_id: str | None,
-        property_id: str | None = None,
-        amount_minor: int | None = None,
-        received_from: str | None,
-        received_to: str | None,
-        received_by_party_id: str | None,
-        voided: bool | None,
-        cursor: tuple[str, str] | None,
-        limit: int,
-        newest_first: bool = False,
-    ) -> list[RentReceipt]: ...
+    def receipt_page(self, **options: Unpack[ReceiptPage]) -> list[RentReceipt]: ...
+    def receipt_chain_page(self, **options: Unpack[ChainPage]) -> list[RentReceipt]: ...
     def receipt_by_key(self, key: str) -> RentReceipt | None: ...
     def receipt_allocations(self, receipt_id: str) -> list[dict[str, Any]]: ...
     def receipt_projection(self, receipt_ids: list[str]) -> dict[str, list[dict[str, Any]]]: ...
@@ -225,20 +255,7 @@ class FinanceTransaction(Protocol):
         self, *, lease_id: str | None = None, status: str | None = None
     ) -> list[PrepaidCheck]: ...
     def prepaid_check_page(
-        self,
-        *,
-        lease_id: str | None,
-        property_id: str | None,
-        space_id: str | None,
-        payer_party_id: str | None,
-        expectation_id: str | None,
-        status: str | None,
-        eligibility: str | None,
-        work_queue: bool,
-        as_of: datetime,
-        cursor: tuple[int, str, str] | None,
-        limit: int,
-        newest_first: bool = False,
+        self, **options: Unpack[CheckPage]
     ) -> list[tuple[PrepaidCheck, int, str | None]]: ...
     def prepaid_check_by_operation_key(self, key: str) -> dict[str, Any] | None: ...
     def prepaid_check_by_receipt(self, receipt_id: str) -> PrepaidCheck | None: ...

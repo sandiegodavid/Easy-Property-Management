@@ -11,14 +11,13 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, sta
 from fastapi.responses import FileResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-
+from app.modules.files.application.commands import FileRevisionConflict
 from app.modules.files.application.errors import (
     MAX_FILE_BYTES,
     FileError,
     PublicationCleanupIncomplete,
 )
 from app.modules.files.application.service import FileService
-from app.modules.files.application.commands import FileRevisionConflict
 from app.modules.files.application.verification import FileStorageVerificationService
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 
@@ -160,6 +159,15 @@ def build_router(
         if write and not runtime.can_write:
             raise HTTPException(status_code=503, detail="Workspace writer lock is unavailable.")
 
+    _register_upload(router, service, require_ready)
+    _register_recovery(router, service, require_ready)
+    _register_metadata(router, service, require_ready)
+    _register_content(router, service, require_ready)
+    _register_lifecycle(router, service, require_ready, verification)
+    return router
+
+
+def _register_upload(router, service, require_ready):
     @router.post(
         "/api/files",
         status_code=status.HTTP_201_CREATED,
@@ -206,6 +214,8 @@ def build_router(
                 staged_path.unlink(missing_ok=True)
         return result
 
+
+def _register_recovery(router, service, require_ready):
     @router.get(
         "/api/files/commands/by-key/{key}",
         operation_id="recoverFileCommandByKey",
@@ -230,6 +240,8 @@ def build_router(
         except FileError as error:
             raise _file_http_error(error) from error
 
+
+def _register_metadata(router, service, require_ready):
     @router.get(
         "/api/files/integrity-attention",
         response_model=FileIntegrityAttentionResponse,
@@ -261,6 +273,8 @@ def build_router(
         except FileError as error:
             raise _file_http_error(error) from error
 
+
+def _register_content(router, service, require_ready):
     @router.get(
         "/api/files/{file_id}/content",
         operation_id="downloadFileContent",
@@ -290,6 +304,8 @@ def build_router(
         except FileError as error:
             raise _file_http_error(error) from error
 
+
+def _register_lifecycle(router, service, require_ready, verification):
     @router.post(
         "/api/files/verify",
         response_model=StorageVerificationResponse,
@@ -327,5 +343,3 @@ def build_router(
             )
         except FileError as error:
             raise _file_http_error(error) from error
-
-    return router

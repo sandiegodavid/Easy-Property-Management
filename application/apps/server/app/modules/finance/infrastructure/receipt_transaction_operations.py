@@ -1,8 +1,7 @@
 """Neutral transaction-scoped access to the FIN-001 receipt policy."""
 
-from sqlalchemy import select
+from typing import Unpack
 
-from app.modules.finance.application.ports import RecordedReceipt
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
@@ -10,16 +9,19 @@ from app.modules.finance.application.commands import (
     apply_finance_command,
     validate_command_concurrency,
 )
+from app.modules.finance.application.ports import ReceiptWrite, RecordedReceipt
 from app.modules.finance.application.receipt_handoff import record_receipt_in_transaction
 from app.modules.finance.application.service import (
     _command_payload,
-    _receipt_payload,
     _receipt_command_request,
+    _receipt_payload,
 )
 from app.modules.finance.domain.models import FinanceConflictError, RentReceipt
 from app.modules.finance.infrastructure.command_operations import SQLiteFinanceCommandTransaction
 from app.modules.finance.infrastructure.sqlalchemy_models import RentReceiptModel
 from app.modules.finance.infrastructure.unit_of_work import _Tx
+from app.platform.keyword_inputs import validate_keywords
+from sqlalchemy import select
 
 
 class SQLiteReceiptTransactionOperations:
@@ -42,17 +44,13 @@ class SQLiteReceiptTransactionOperations:
     def command_transaction(self, connection):
         return SQLiteFinanceCommandTransaction(connection, self.recorder)
 
-    def record_receipt(
-        self,
-        connection,
-        command,
-        *,
-        expected_revision,
-        now,
-        correlation_id,
-        audit_reason,
-        duplicate_conflict=None,
-    ):
+    def record_receipt(self, connection, command, **options: Unpack[ReceiptWrite]):
+        validate_keywords(ReceiptWrite, options)
+        expected_revision = options["expected_revision"]
+        now = options["now"]
+        correlation_id = options["correlation_id"]
+        audit_reason = options["audit_reason"]
+        duplicate_conflict = options.get("duplicate_conflict", None)
         tx = self.transaction(connection)
         validate_command_concurrency(expected_revision, command.idempotency_key)
         prior = tx.receipt_by_key(command.idempotency_key)

@@ -6,7 +6,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import (
     AwareDatetime,
     BaseModel,
@@ -22,19 +22,15 @@ from app.modules.leases.api.clauses import (
     SignedLeaseClauses,
     SignedTermClauses,
 )
-from app.modules.leases.domain.clauses import POLICY_NAMES, TERM_NAMES, provided_clauses
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
 from app.modules.leases.application.commands import LeaseCommandAction
-from app.modules.portfolio.application.status_contracts import SpaceStatusResponse
 from app.modules.leases.application.ports import LeaseConflictError
 from app.modules.leases.application.service import (
     LeaseCreateCommand,
     LeaseError,
-    OperatingNoteCommand,
     LeaseNotFoundError,
     LeasePatchCommand,
     LeaseService,
+    OperatingNoteCommand,
     ParticipantCommand,
     RecurringChargeCommand,
     RenewalCommand,
@@ -43,7 +39,10 @@ from app.modules.leases.application.service import (
     TerminationCaseCommand,
     TerminationProposalCommand,
 )
+from app.modules.leases.domain.clauses import POLICY_NAMES, TERM_NAMES, provided_clauses
+from app.modules.portfolio.application.status_contracts import SpaceStatusResponse
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
 
 
 class Contract(BaseModel):
@@ -573,17 +572,9 @@ def _register_directory(service, runtime, leases, ready, invoke) -> None:
         )
 
     @leases.get("", response_model=list[LeaseResponse], operation_id="listLeases")
-    def list_leases(
-        lease_status: Literal["draft", "executed", "ended", "terminated", "void"] | None = Query(
-            None, alias="status"
-        ),
-        property_id: str | None = Query(None, alias="propertyId"),
-        space_id: str | None = Query(None, alias="spaceId"),
-        tenant_party_id: str | None = Query(None, alias="tenantPartyId"),
-        contract_start_from: date | None = Query(None, alias="contractStartFrom"),
-        contract_start_to: date | None = Query(None, alias="contractStartTo"),
-        renewal_due_on_or_before: date | None = Query(None, alias="renewalDueOnOrBefore"),
-    ):
+    def list_leases(scope=Depends(_list_leases_scope), options=Depends(_list_leases_options)):
+        lease_status, property_id, space_id, tenant_party_id = scope
+        contract_start_from, contract_start_to, renewal_due_on_or_before = options
         ready()
         return invoke(
             lambda: service.list(
@@ -598,17 +589,9 @@ def _register_directory(service, runtime, leases, ready, invoke) -> None:
         )
 
     @leases.get("/directory", response_model=LeaseDirectoryPage, operation_id="getLeaseDirectory")
-    def directory(
-        lease_status: Literal["draft", "executed", "ended", "terminated", "void"] | None = Query(
-            None, alias="status"
-        ),
-        property_id: UUID | None = Query(None, alias="propertyId"),
-        tenant_party_id: UUID | None = Query(None, alias="tenantPartyId"),
-        space_id: UUID | None = Query(None, alias="spaceId"),
-        review_due: bool = Query(False, alias="reviewDue"),
-        cursor: str | None = Query(None, max_length=4096),
-        limit: int = Query(25, ge=1, le=100),
-    ):
+    def directory(scope=Depends(_directory_scope), options=Depends(_directory_options)):
+        lease_status, property_id, tenant_party_id, space_id = scope
+        review_due, cursor, limit = options
         ready()
         return invoke(
             lambda: service.directory_page(
@@ -1162,3 +1145,41 @@ def _create_command(data: LeaseCreateRequest) -> LeaseCreateCommand:
         str(data.renewalOptionId) if data.renewalOptionId else None,
         provided_clauses(data.model_dump(exclude_unset=True), POLICY_NAMES),
     )
+
+
+def _list_leases_scope(
+    lease_status: Literal["draft", "executed", "ended", "terminated", "void"] | None = Query(
+        None, alias="status"
+    ),
+    property_id: str | None = Query(None, alias="propertyId"),
+    space_id: str | None = Query(None, alias="spaceId"),
+    tenant_party_id: str | None = Query(None, alias="tenantPartyId"),
+):
+    return lease_status, property_id, space_id, tenant_party_id
+
+
+def _list_leases_options(
+    contract_start_from: date | None = Query(None, alias="contractStartFrom"),
+    contract_start_to: date | None = Query(None, alias="contractStartTo"),
+    renewal_due_on_or_before: date | None = Query(None, alias="renewalDueOnOrBefore"),
+):
+    return contract_start_from, contract_start_to, renewal_due_on_or_before
+
+
+def _directory_scope(
+    lease_status: Literal["draft", "executed", "ended", "terminated", "void"] | None = Query(
+        None, alias="status"
+    ),
+    property_id: UUID | None = Query(None, alias="propertyId"),
+    tenant_party_id: UUID | None = Query(None, alias="tenantPartyId"),
+    space_id: UUID | None = Query(None, alias="spaceId"),
+):
+    return lease_status, property_id, tenant_party_id, space_id
+
+
+def _directory_options(
+    review_due: bool = Query(False, alias="reviewDue"),
+    cursor: str | None = Query(None, max_length=4096),
+    limit: int = Query(25, ge=1, le=100),
+):
+    return review_due, cursor, limit

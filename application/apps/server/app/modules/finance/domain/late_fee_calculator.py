@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import TypedDict, Unpack
 
 from app.modules.finance.application.commands import canonical_json, fingerprint
 from app.modules.finance.application.late_fee_ports import (
@@ -12,8 +13,58 @@ from app.modules.finance.application.late_fee_ports import (
 )
 from app.modules.finance.domain.late_fee_models import LateFeePolicyVersion
 from app.modules.finance.domain.models import FinanceValidationError, RentExpectation
+from app.platform.keyword_inputs import validate_keywords
 
 MAX_FUTURE_PREVIEW_DAYS = 31
+
+
+class PreviewFingerprint(TypedDict):
+    lease_id: str
+    rent_expectation_id: str
+    policy_version_id: str
+    as_of_date: str
+    occurrence_number: int
+    accrual_starts_on: str
+    accrual_ends_on: str
+    rent_ledger_revision: int
+    calculated_amount_minor: int
+    calculation_snapshot: dict[str, object]
+
+
+class _RequiredPreviewInputs(TypedDict):
+    lease_id: str
+    expectation: RentExpectation
+    policy: LateFeePolicyVersion | None
+    as_of_date: str
+    time_zone: str
+    rent_ledger_revision: int
+    paid_through_grace_minor: int
+    paid_after_grace_through_as_of_minor: int
+
+
+class PreviewInputs(_RequiredPreviewInputs, total=False):
+    active_assessments: tuple[PriorAssessmentFact, ...]
+    scheduled_prepaid_checks: tuple[ScheduledPrepaidCheckWarning, ...]
+    processing_payments: PendingPaymentSummary
+    excluded_waiver_windows: tuple[tuple[str, str], ...]
+
+
+class _RequiredPreviewOutcome(TypedDict):
+    eligibility_status: str
+
+
+class PreviewOutcome(_RequiredPreviewOutcome, total=False):
+    calculated_amount_minor: int
+    grace_ends_on: str | None
+    first_eligible_on: str | None
+    unpaid_at_grace_end_minor: int | None
+    unpaid_as_of_date_minor: int | None
+    basis_amount_minor: int | None
+    occurrence_number: int | None
+    accrual_starts_on: str | None
+    accrual_ends_on: str | None
+    accrual_days: int | None
+    previously_assessed_minor: int
 
 
 @dataclass(frozen=True)
@@ -73,19 +124,18 @@ def validate_preview_as_of_date(as_of_date: str, current_property_local_date: st
     return as_of > today
 
 
-def compute_preview_fingerprint(
-    *,
-    lease_id: str,
-    rent_expectation_id: str,
-    policy_version_id: str,
-    as_of_date: str,
-    occurrence_number: int,
-    accrual_starts_on: str,
-    accrual_ends_on: str,
-    rent_ledger_revision: int,
-    calculated_amount_minor: int,
-    calculation_snapshot: dict[str, object],
-) -> str:
+def compute_preview_fingerprint(**options: Unpack[PreviewFingerprint]) -> str:
+    validate_keywords(PreviewFingerprint, options)
+    lease_id = options["lease_id"]
+    rent_expectation_id = options["rent_expectation_id"]
+    policy_version_id = options["policy_version_id"]
+    as_of_date = options["as_of_date"]
+    occurrence_number = options["occurrence_number"]
+    accrual_starts_on = options["accrual_starts_on"]
+    accrual_ends_on = options["accrual_ends_on"]
+    rent_ledger_revision = options["rent_ledger_revision"]
+    calculated_amount_minor = options["calculated_amount_minor"]
+    calculation_snapshot = options["calculation_snapshot"]
     payload = {
         "leaseId": lease_id,
         "rentExpectationId": rent_expectation_id,
@@ -193,123 +243,22 @@ def _apply_formula(
     return raw_minor
 
 
-def calculate_late_fee_preview(
-    *,
-    lease_id: str,
-    expectation: RentExpectation,
-    policy: LateFeePolicyVersion | None,
-    as_of_date: str,
-    time_zone: str,
-    rent_ledger_revision: int,
-    paid_through_grace_minor: int,
-    paid_after_grace_through_as_of_minor: int,
-    active_assessments: tuple[PriorAssessmentFact, ...] = (),
-    scheduled_prepaid_checks: tuple[ScheduledPrepaidCheckWarning, ...] = (),
-    processing_payments: PendingPaymentSummary = EMPTY_PENDING_PAYMENTS,
-    excluded_waiver_windows: tuple[tuple[str, str], ...] = (),
-) -> dict[str, object]:
+def calculate_late_fee_preview(**options: Unpack[PreviewInputs]) -> dict[str, object]:
     """Deterministically compute a read-only late-fee quote for one active expectation."""
+    validate_keywords(PreviewInputs, options)
+    expectation = options["expectation"]
+    policy = options["policy"]
+    as_of_date = options["as_of_date"]
+    time_zone = options["time_zone"]
+    paid_through_grace_minor = options["paid_through_grace_minor"]
+    paid_after_grace_through_as_of_minor = options["paid_after_grace_through_as_of_minor"]
+    active_assessments = options.get("active_assessments", ())
+    excluded_waiver_windows = options.get("excluded_waiver_windows", ())
     due_date = date.fromisoformat(expectation.due_on)
     as_of = date.fromisoformat(as_of_date)
     steps: list[CalculationStep] = []
 
-    prepaid_warning = {
-        "count": len(scheduled_prepaid_checks),
-        "totalMinor": sum(item.amount_minor for item in scheduled_prepaid_checks),
-        "checkDates": [item.check_dated_on for item in scheduled_prepaid_checks],
-    }
-    processing_warning = processing_payments.to_dict()
-    requires_processing_ack = processing_payments.count > 0
-
-    def _result(
-        *,
-        eligibility_status: str,
-        calculated_amount_minor: int = 0,
-        grace_ends_on: str | None = None,
-        first_eligible_on: str | None = None,
-        unpaid_at_grace_end_minor: int | None = None,
-        unpaid_as_of_date_minor: int | None = None,
-        basis_amount_minor: int | None = None,
-        occurrence_number: int | None = None,
-        accrual_starts_on: str | None = None,
-        accrual_ends_on: str | None = None,
-        accrual_days: int | None = None,
-        previously_assessed_minor: int = 0,
-    ) -> dict[str, object]:
-        step_dicts = [step.to_dict() for step in steps]
-        policy_fields = _preview_policy_fields(policy)
-        snapshot: dict[str, object] = {
-            **policy_fields,
-            "timeZone": time_zone,
-            "asOfDate": as_of_date,
-            "dueOn": expectation.due_on,
-            "graceEndsOn": grace_ends_on,
-            "firstEligibleOn": first_eligible_on,
-            "expectedAmountMinor": expectation.expected_amount_minor,
-            "paidThroughGraceMinor": paid_through_grace_minor,
-            "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
-            "unpaidAtGraceEndMinor": unpaid_at_grace_end_minor,
-            "unpaidAsOfDateMinor": unpaid_as_of_date_minor,
-            "basisAmountMinor": basis_amount_minor,
-            "previouslyAssessedMinor": previously_assessed_minor,
-            "occurrenceNumber": occurrence_number,
-            "accrualStartsOn": accrual_starts_on,
-            "accrualEndsOn": accrual_ends_on,
-            "accrualDays": accrual_days,
-            "calculatedAmountMinor": calculated_amount_minor,
-            "calculationSteps": step_dicts,
-        }
-        preview_fp: str | None = None
-        if (
-            eligibility_status == "eligible"
-            and policy is not None
-            and occurrence_number is not None
-            and accrual_starts_on is not None
-            and accrual_ends_on is not None
-            and calculated_amount_minor > 0
-        ):
-            preview_fp = compute_preview_fingerprint(
-                lease_id=lease_id,
-                rent_expectation_id=expectation.id,
-                policy_version_id=policy.id,
-                as_of_date=as_of_date,
-                occurrence_number=occurrence_number,
-                accrual_starts_on=accrual_starts_on,
-                accrual_ends_on=accrual_ends_on,
-                rent_ledger_revision=rent_ledger_revision,
-                calculated_amount_minor=calculated_amount_minor,
-                calculation_snapshot=snapshot,
-            )
-        return {
-            "rentExpectationId": expectation.id,
-            "periodStartsOn": expectation.period_starts_on,
-            "periodEndsOn": expectation.period_ends_on,
-            "dueOn": expectation.due_on,
-            "isProrated": bool(expectation.is_partial_period),
-            "expectedAmountMinor": expectation.expected_amount_minor,
-            **policy_fields,
-            "eligibilityStatus": eligibility_status,
-            "graceEndsOn": grace_ends_on,
-            "firstEligibleOn": first_eligible_on,
-            "paidThroughGraceMinor": paid_through_grace_minor,
-            "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
-            "unpaidAtGraceEndMinor": unpaid_at_grace_end_minor,
-            "unpaidAsOfDateMinor": unpaid_as_of_date_minor,
-            "basisAmountMinor": basis_amount_minor,
-            "previouslyAssessedMinor": previously_assessed_minor,
-            "occurrenceNumber": occurrence_number,
-            "accrualStartsOn": accrual_starts_on,
-            "accrualEndsOn": accrual_ends_on,
-            "accrualDays": accrual_days,
-            "calculatedAmountMinor": calculated_amount_minor,
-            "currencyCode": "USD",
-            "scheduledPrepaidChecks": prepaid_warning,
-            "processingPayments": processing_warning,
-            "requiresProcessingAcknowledgment": requires_processing_ack,
-            "calculationSteps": step_dicts,
-            "calculationSnapshot": snapshot,
-            "previewFingerprint": preview_fp,
-        }
+    _result = _preview_result_builder(options, steps)
 
     # Step 2: Policy & prorated applicability
     exclusion = _policy_exclusion(policy, expectation, steps)
@@ -346,31 +295,9 @@ def calculate_late_fee_preview(
         )
 
     # Step 4: Active rent receipt facts
-    unpaid_at_grace_end_minor = max(0, expectation.expected_amount_minor - paid_through_grace_minor)
-    unpaid_as_of_date_minor = max(
-        0,
-        expectation.expected_amount_minor
-        - paid_through_grace_minor
-        - paid_after_grace_through_as_of_minor,
+    unpaid_at_grace_end_minor, unpaid_as_of_date_minor = _unpaid_balances(
+        expectation, paid_after_grace_through_as_of_minor, paid_through_grace_minor, steps
     )
-    steps.append(
-        CalculationStep(
-            step_code="rent_balances",
-            label="Compute unpaid rent at grace end and as of the review date.",
-            inputs={
-                "expectedAmountMinor": expectation.expected_amount_minor,
-                "paidThroughGraceMinor": paid_through_grace_minor,
-                "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
-            },
-            result_minor=unpaid_as_of_date_minor,
-            expression=(
-                f"unpaid_at_grace_end = max(0, {expectation.expected_amount_minor} - {paid_through_grace_minor}) = {unpaid_at_grace_end_minor}; "
-                f"unpaid_as_of_date = max(0, {expectation.expected_amount_minor} - {paid_through_grace_minor} - {paid_after_grace_through_as_of_minor}) = {unpaid_as_of_date_minor}"
-            ),
-        )
-    )
-
-    # Step 5: Delinquency gate & calculation basis
     gate_amount_minor, basis_amount_minor = _delinquency_amounts(
         policy, unpaid_at_grace_end_minor, unpaid_as_of_date_minor, expectation
     )
@@ -737,3 +664,145 @@ def _unpaid_exclusion(policy, gate_amount_minor, steps):
         )
         return "below_minimum_threshold"
     return None
+
+
+def _unpaid_balances(
+    expectation, paid_after_grace_through_as_of_minor, paid_through_grace_minor, steps
+):
+    unpaid_at_grace_end_minor = max(0, expectation.expected_amount_minor - paid_through_grace_minor)
+    unpaid_as_of_date_minor = max(
+        0,
+        expectation.expected_amount_minor
+        - paid_through_grace_minor
+        - paid_after_grace_through_as_of_minor,
+    )
+    steps.append(
+        CalculationStep(
+            step_code="rent_balances",
+            label="Compute unpaid rent at grace end and as of the review date.",
+            inputs={
+                "expectedAmountMinor": expectation.expected_amount_minor,
+                "paidThroughGraceMinor": paid_through_grace_minor,
+                "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
+            },
+            result_minor=unpaid_as_of_date_minor,
+            expression=(
+                f"unpaid_at_grace_end = max(0, {expectation.expected_amount_minor} - {paid_through_grace_minor}) = {unpaid_at_grace_end_minor}; "
+                f"unpaid_as_of_date = max(0, {expectation.expected_amount_minor} - {paid_through_grace_minor} - {paid_after_grace_through_as_of_minor}) = {unpaid_as_of_date_minor}"
+            ),
+        )
+    )
+
+    # Step 5: Delinquency gate & calculation basis
+    return unpaid_at_grace_end_minor, unpaid_as_of_date_minor
+
+
+def _preview_result_builder(options: PreviewInputs, steps):
+    lease_id = options["lease_id"]
+    expectation = options["expectation"]
+    policy = options["policy"]
+    as_of_date = options["as_of_date"]
+    time_zone = options["time_zone"]
+    rent_ledger_revision = options["rent_ledger_revision"]
+    paid_through_grace_minor = options["paid_through_grace_minor"]
+    paid_after_grace_through_as_of_minor = options["paid_after_grace_through_as_of_minor"]
+    scheduled_prepaid_checks = options.get("scheduled_prepaid_checks", ())
+    processing_payments = options.get("processing_payments", EMPTY_PENDING_PAYMENTS)
+    prepaid_warning = {
+        "count": len(scheduled_prepaid_checks),
+        "totalMinor": sum(item.amount_minor for item in scheduled_prepaid_checks),
+        "checkDates": [item.check_dated_on for item in scheduled_prepaid_checks],
+    }
+    processing_warning = processing_payments.to_dict()
+    requires_processing_ack = processing_payments.count > 0
+
+    def _result(**outcome: Unpack[PreviewOutcome]) -> dict[str, object]:
+        validate_keywords(PreviewOutcome, outcome)
+        eligibility_status = outcome["eligibility_status"]
+        calculated_amount_minor = outcome.get("calculated_amount_minor", 0)
+        grace_ends_on = outcome.get("grace_ends_on", None)
+        first_eligible_on = outcome.get("first_eligible_on", None)
+        unpaid_at_grace_end_minor = outcome.get("unpaid_at_grace_end_minor", None)
+        unpaid_as_of_date_minor = outcome.get("unpaid_as_of_date_minor", None)
+        basis_amount_minor = outcome.get("basis_amount_minor", None)
+        occurrence_number = outcome.get("occurrence_number", None)
+        accrual_starts_on = outcome.get("accrual_starts_on", None)
+        accrual_ends_on = outcome.get("accrual_ends_on", None)
+        accrual_days = outcome.get("accrual_days", None)
+        previously_assessed_minor = outcome.get("previously_assessed_minor", 0)
+        step_dicts = [step.to_dict() for step in steps]
+        policy_fields = _preview_policy_fields(policy)
+        snapshot: dict[str, object] = {
+            **policy_fields,
+            "timeZone": time_zone,
+            "asOfDate": as_of_date,
+            "dueOn": expectation.due_on,
+            "graceEndsOn": grace_ends_on,
+            "firstEligibleOn": first_eligible_on,
+            "expectedAmountMinor": expectation.expected_amount_minor,
+            "paidThroughGraceMinor": paid_through_grace_minor,
+            "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
+            "unpaidAtGraceEndMinor": unpaid_at_grace_end_minor,
+            "unpaidAsOfDateMinor": unpaid_as_of_date_minor,
+            "basisAmountMinor": basis_amount_minor,
+            "previouslyAssessedMinor": previously_assessed_minor,
+            "occurrenceNumber": occurrence_number,
+            "accrualStartsOn": accrual_starts_on,
+            "accrualEndsOn": accrual_ends_on,
+            "accrualDays": accrual_days,
+            "calculatedAmountMinor": calculated_amount_minor,
+            "calculationSteps": step_dicts,
+        }
+        preview_fp: str | None = None
+        if (
+            eligibility_status == "eligible"
+            and policy is not None
+            and occurrence_number is not None
+            and accrual_starts_on is not None
+            and accrual_ends_on is not None
+            and calculated_amount_minor > 0
+        ):
+            preview_fp = compute_preview_fingerprint(
+                lease_id=lease_id,
+                rent_expectation_id=expectation.id,
+                policy_version_id=policy.id,
+                as_of_date=as_of_date,
+                occurrence_number=occurrence_number,
+                accrual_starts_on=accrual_starts_on,
+                accrual_ends_on=accrual_ends_on,
+                rent_ledger_revision=rent_ledger_revision,
+                calculated_amount_minor=calculated_amount_minor,
+                calculation_snapshot=snapshot,
+            )
+        return {
+            "rentExpectationId": expectation.id,
+            "periodStartsOn": expectation.period_starts_on,
+            "periodEndsOn": expectation.period_ends_on,
+            "dueOn": expectation.due_on,
+            "isProrated": bool(expectation.is_partial_period),
+            "expectedAmountMinor": expectation.expected_amount_minor,
+            **policy_fields,
+            "eligibilityStatus": eligibility_status,
+            "graceEndsOn": grace_ends_on,
+            "firstEligibleOn": first_eligible_on,
+            "paidThroughGraceMinor": paid_through_grace_minor,
+            "paidAfterGraceThroughAsOfMinor": paid_after_grace_through_as_of_minor,
+            "unpaidAtGraceEndMinor": unpaid_at_grace_end_minor,
+            "unpaidAsOfDateMinor": unpaid_as_of_date_minor,
+            "basisAmountMinor": basis_amount_minor,
+            "previouslyAssessedMinor": previously_assessed_minor,
+            "occurrenceNumber": occurrence_number,
+            "accrualStartsOn": accrual_starts_on,
+            "accrualEndsOn": accrual_ends_on,
+            "accrualDays": accrual_days,
+            "calculatedAmountMinor": calculated_amount_minor,
+            "currencyCode": "USD",
+            "scheduledPrepaidChecks": prepaid_warning,
+            "processingPayments": processing_warning,
+            "requiresProcessingAcknowledgment": requires_processing_ack,
+            "calculationSteps": step_dicts,
+            "calculationSnapshot": snapshot,
+            "previewFingerprint": preview_fp,
+        }
+
+    return _result

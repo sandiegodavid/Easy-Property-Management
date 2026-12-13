@@ -452,3 +452,30 @@ def test_damaged_admin_recovery_db_and_whole_host_control_loss(tmp_path: Path):
     assert "--admin-recovery-db" in option_names
     assert "--bootstrap-authority" in option_names
     assert not any("workspace" in opt for opt in option_names)
+
+
+def test_restore_preserves_preexisting_target(tmp_path: Path):
+    env = _setup_control_fixture(tmp_path)
+    service = env["service"]
+    point_id = service.execute(*_capture_control_cmd("ctrl-collision")).result.point_id
+    actor = AdminRecoveryAuthority(
+        deployment_id=DEPLOYMENT_ID,
+        bootstrap_principal_ref=f"bootstrap:{PRINCIPAL_ID}",
+        current_mfa_proof_ref="mfa:google-totp-1",
+        step_up_at=env["clock"].now,
+        confirmed_request_hash="0" * 64,
+    )
+    preview = service.preview_control_restore(actor, point_id=point_id)
+    target = service.control_root / "admin-incarnation-2"
+    target.mkdir()
+    marker = target / "existing"
+    marker.write_bytes(b"retain")
+    result = service.confirm_control_restore(
+        actor.model_copy(update={"confirmed_request_hash": preview.exact_request_hash}),
+        point_id=point_id,
+        preview_id=preview.preview_id,
+        idempotency_key="restore-collision",
+    )
+    assert result.state == OperationState.FAILED
+    assert marker.read_bytes() == b"retain"
+    assert service.detect_admin_mode().active_admin_resource_ref == "admin-incarnation-1"

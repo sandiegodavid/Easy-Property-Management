@@ -1,24 +1,23 @@
 """Protected registrations resolved against the current inventory and running source."""
 
+import stat
 from dataclasses import dataclass
 from pathlib import Path
-import stat
 from time import time_ns
-
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from typing import Literal
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import Field
 
 from app.modules.host_agent.application.auth_routes import AuthRouteManifest, WorkspaceRouteManifest
 from app.modules.host_agent.application.dispatch import HostAgentDenied
 from app.modules.host_agent.infrastructure.auth_projection import VerifiedAuthEndpoint
 from app.modules.host_agent.infrastructure.network_policy import bridge
+from app.modules.host_agent.infrastructure.operator_networks import OperatorNetworks
 from app.modules.host_agent.infrastructure.shared_identity_registration import (
     SharedIdentityRegistration,
     SharedRegistration,
 )
-from app.modules.host_agent.infrastructure.operator_networks import OperatorNetworks
 from app.modules.host_agent.infrastructure.tunnel_credentials import protected_bytes
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import CanonicalId, Contract, Reference, Revision
@@ -59,18 +58,24 @@ class SourceSocket:
     uid: int
 
 
+@dataclass(frozen=True)
+class SourceNetwork:
+    engine: object
+    firewall: object
+    settings: object
+
+
 class RegisteredSources:
     def __init__(
         self,
         inventory,
-        engine,
-        firewall,
-        settings,
+        network: SourceNetwork,
         registrations,
         socket_root,
         *,
         central_principal=None,
     ):
+        engine, firewall, settings = network.engine, network.firewall, network.settings
         self.inventory, self.engine, self.firewall = inventory, engine, firewall
         self.settings, self.socket_root = settings, socket_root
         if (
@@ -98,15 +103,11 @@ class RegisteredSources:
             raise HostAgentDenied()
 
     @classmethod
-    def load(
-        cls, inventory, engine, firewall, settings, path, socket_root, *, central_principal=None
-    ):
+    def load(cls, inventory, network: SourceNetwork, path, socket_root, *, central_principal=None):
         registrations = AuthRegistration.model_validate_json(protected_bytes(path, limit=131072))
         return cls(
             inventory,
-            engine,
-            firewall,
-            settings,
+            network,
             registrations,
             socket_root,
             central_principal=central_principal,

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from ipaddress import ip_address
 import json
 import logging
 import socket
 import ssl
 import threading
-from typing import Literal, Protocol
+from ipaddress import ip_address
+from typing import Literal, Protocol, TypedDict, Unpack, override
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -16,13 +16,23 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from pydantic import Field
 
 from app.platform.hosted_contracts.values import Contract
+from app.platform.keyword_inputs import validate_keywords
 
 logger = logging.getLogger("epm.hosted_recovery.alerts")
 
 _FORBIDDEN_WEBHOOK_HOSTS = frozenset({"localhost", "metadata.google.internal", "metadata"})
 
 
+class RecoveryNotice(TypedDict):
+    operator_id: str
+    workspace_id: str
+    protection_state: Literal["healthy", "unchanged"]
+    recorded_at: int
+    last_verified_at: int | None
+
+
 class _NoRedirectHandler(HTTPRedirectHandler):
+    @override
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise URLError("HTTP redirects are not allowed for alert webhooks.")
 
@@ -155,17 +165,10 @@ class DeduplicatingAlertEmitter:
         self._deliver(alert)
         return True
 
-    def notify_recovered(
-        self,
-        *,
-        deployment_id: str,
-        operator_id: str,
-        workspace_id: str,
-        protection_state: Literal["healthy", "unchanged"],
-        recorded_at: int,
-        last_verified_at: int | None,
-    ) -> bool:
+    def notify_recovered(self, *, deployment_id: str, **options: Unpack[RecoveryNotice]) -> bool:
         """Emit a single backup_recovered notice if any incident was active for operator_id."""
+        validate_keywords(RecoveryNotice, options)
+        operator_id = options["operator_id"]
         with self._lock:
             active_for_op = self._active.get(operator_id)
             if not active_for_op:
@@ -175,13 +178,13 @@ class DeduplicatingAlertEmitter:
             RecoveryAlert(
                 deployment_id=deployment_id,
                 operator_id=operator_id,
-                workspace_id=workspace_id,
+                workspace_id=options["workspace_id"],
                 alert_kind="backup_recovered",
-                protection_state=protection_state,
-                recorded_at=recorded_at,
+                protection_state=options["protection_state"],
+                recorded_at=options["recorded_at"],
                 consecutive_failures=0,
                 last_error_code=None,
-                last_verified_at=last_verified_at,
+                last_verified_at=options["last_verified_at"],
                 dirty_since=None,
             )
         )

@@ -134,24 +134,7 @@ class CreateLateFeePolicyCommand:
             0,
             MAX_MINOR_AMOUNT,
         )
-        if self.flat_amount_minor is not None:
-            _strict_int(self.flat_amount_minor, "Flat amount", 1, MAX_MINOR_AMOUNT)
-        if self.percentage_bps is not None:
-            _strict_int(self.percentage_bps, "Percentage basis points", 1, 10_000)
-        if self.daily_amount_minor is not None:
-            _strict_int(self.daily_amount_minor, "Daily amount", 1, MAX_MINOR_AMOUNT)
-        if self.max_accrual_days is not None:
-            _strict_int(self.max_accrual_days, "Max accrual days", 1, 365)
-        if self.per_period_cap_minor is not None:
-            _strict_int(self.per_period_cap_minor, "Per-period cap", 1, MAX_MINOR_AMOUNT)
-        if self.per_period_min_minor is not None:
-            _strict_int(self.per_period_min_minor, "Per-period minimum", 1, MAX_MINOR_AMOUNT)
-        if (
-            self.per_period_min_minor is not None
-            and self.per_period_cap_minor is not None
-            and self.per_period_min_minor > self.per_period_cap_minor
-        ):
-            raise FinanceValidationError("Per-period minimum cannot exceed per-period cap.")
+        _validate_policy_amounts(self)
         self._validate_formula_pairing()
 
     def _validate_formula_pairing(self) -> None:
@@ -179,27 +162,9 @@ class CreateLateFeePolicyCommand:
                     "percentage_once does not accept flatAmountMinor, dailyAmountMinor, or maxAccrualDays."
                 )
         elif kind == "daily_flat":
-            if self.daily_amount_minor is None:
-                raise FinanceValidationError("daily_flat requires dailyAmountMinor.")
-            if self.flat_amount_minor is not None or self.percentage_bps is not None:
-                raise FinanceValidationError(
-                    "daily_flat does not accept flatAmountMinor or percentageBps."
-                )
-            if self.per_period_cap_minor is None and self.max_accrual_days is None:
-                raise FinanceValidationError(
-                    "daily_flat requires at least one of perPeriodCapMinor or maxAccrualDays."
-                )
+            _validate_daily_flat(self)
         elif kind == "fixed_plus_daily_flat":
-            if self.flat_amount_minor is None or self.daily_amount_minor is None:
-                raise FinanceValidationError(
-                    "fixed_plus_daily_flat requires both flatAmountMinor and dailyAmountMinor."
-                )
-            if self.percentage_bps is not None:
-                raise FinanceValidationError("fixed_plus_daily_flat does not accept percentageBps.")
-            if self.per_period_cap_minor is None and self.max_accrual_days is None:
-                raise FinanceValidationError(
-                    "fixed_plus_daily_flat requires at least one of perPeriodCapMinor or maxAccrualDays."
-                )
+            _validate_fixed_daily(self)
 
     def command_payload(self) -> dict[str, object]:
         return _camel(asdict(self))
@@ -714,3 +679,48 @@ class LateFeeReceipt:
 
     def to_dict(self) -> dict[str, object]:
         return _camel(asdict(self))
+
+
+def _validate_policy_amounts(self):
+    if self.flat_amount_minor is not None:
+        _strict_int(self.flat_amount_minor, "Flat amount", 1, MAX_MINOR_AMOUNT)
+    if self.percentage_bps is not None:
+        _strict_int(self.percentage_bps, "Percentage basis points", 1, 10_000)
+    if self.daily_amount_minor is not None:
+        _strict_int(self.daily_amount_minor, "Daily amount", 1, MAX_MINOR_AMOUNT)
+    if self.max_accrual_days is not None:
+        _strict_int(self.max_accrual_days, "Max accrual days", 1, 365)
+    if self.per_period_cap_minor is not None:
+        _strict_int(self.per_period_cap_minor, "Per-period cap", 1, MAX_MINOR_AMOUNT)
+    if self.per_period_min_minor is not None:
+        _strict_int(self.per_period_min_minor, "Per-period minimum", 1, MAX_MINOR_AMOUNT)
+    if (
+        self.per_period_min_minor is not None
+        and self.per_period_cap_minor is not None
+        and self.per_period_min_minor > self.per_period_cap_minor
+    ):
+        raise FinanceValidationError("Per-period minimum cannot exceed per-period cap.")
+
+
+def _validate_daily_flat(self):
+    if self.daily_amount_minor is None:
+        raise FinanceValidationError("daily_flat requires dailyAmountMinor.")
+    if self.flat_amount_minor is not None or self.percentage_bps is not None:
+        raise FinanceValidationError("daily_flat does not accept flatAmountMinor or percentageBps.")
+    if self.per_period_cap_minor is None and self.max_accrual_days is None:
+        raise FinanceValidationError(
+            "daily_flat requires at least one of perPeriodCapMinor or maxAccrualDays."
+        )
+
+
+def _validate_fixed_daily(self):
+    if self.flat_amount_minor is None or self.daily_amount_minor is None:
+        raise FinanceValidationError(
+            "fixed_plus_daily_flat requires both flatAmountMinor and dailyAmountMinor."
+        )
+    if self.percentage_bps is not None:
+        raise FinanceValidationError("fixed_plus_daily_flat does not accept percentageBps.")
+    if self.per_period_cap_minor is None and self.max_accrual_days is None:
+        raise FinanceValidationError(
+            "fixed_plus_daily_flat requires at least one of perPeriodCapMinor or maxAccrualDays."
+        )

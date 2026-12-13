@@ -1,7 +1,8 @@
 """Operator-facing session projections and receipt-backed sign-out."""
 
-from hmac import compare_digest
 import json
+from hmac import compare_digest
+from typing import TypedDict, Unpack
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
@@ -25,10 +26,24 @@ from app.modules.hosted_access.infrastructure.source_sessions import (
 from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import CanonicalId
+from app.platform.keyword_inputs import validate_keywords
 
 COMMAND_INTENT = TypeAdapter(SourceCommand.model_fields["intent"].annotation)
 CHECK_WINDOW = 15 * 60 * 1000
 LAST_SEEN_INTERVAL = 60 * 1000
+
+
+class _RequiredLogoutSelection(TypedDict):
+    selection: str
+
+
+class LogoutSelection(_RequiredLogoutSelection, total=False):
+    device: object
+
+
+class SecurityPresentation(TypedDict, total=False):
+    support_contact: str | None
+    business_capabilities: object
 
 
 def _command(binding, operation, key, revision, target):
@@ -53,22 +68,17 @@ def _command(binding, operation, key, revision, target):
 
 class OperatorSecurity:
     def __init__(
-        self,
-        owner,
-        sessions,
-        lifecycle,
-        central,
-        *,
-        support_contact=None,
-        business_capabilities=None,
+        self, owner, sessions, lifecycle, central, **options: Unpack[SecurityPresentation]
     ):
+        validate_keywords(SecurityPresentation, options)
+        business_capabilities = options.get("business_capabilities", None)
         self.owner, self.sessions, self.lifecycle, self.central = (
             owner,
             sessions,
             lifecycle,
             central,
         )
-        self.support = support_contact
+        self.support = options.get("support_contact")
         self.business_capabilities = business_capabilities or (lambda: [])
 
     def session(self, cookie):
@@ -137,7 +147,10 @@ class OperatorSecurity:
                 for row in device_rows(connection, meta, now)
             ]
 
-    def sign_out(self, cookie, csrf, operation, proof, *, selection, device=None):
+    def sign_out(self, cookie, csrf, operation, proof, **options: Unpack[LogoutSelection]):
+        validate_keywords(LogoutSelection, options)
+        selection = options["selection"]
+        device = options.get("device", None)
         operation = TypeAdapter(CanonicalId).validate_python(operation)
         key = session_hash(proof)
         for attempt in range(3):

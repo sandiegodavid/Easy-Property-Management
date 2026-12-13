@@ -6,27 +6,10 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    StrictInt,
-    field_validator,
-    model_validator,
-)
-
-from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
-
-from app.modules.finance.infrastructure.file_link_facts import SQLiteExpenseFileLinkFacts
 from app.modules.files.application.errors import FileError
 from app.modules.files.application.service import FileService
+from app.modules.files.infrastructure.file_link_reader import SQLiteFileLinkReader
 from app.modules.finance.api.conflicts import FinanceConflictDetail
-
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
 from app.modules.finance.application.expense_service import (
     ExpenseService,
     PossibleDuplicateExpenseError,
@@ -46,7 +29,20 @@ from app.modules.finance.domain.models import (
     FinanceNotFoundError,
     VoidCommand,
 )
+from app.modules.finance.infrastructure.file_link_facts import SQLiteExpenseFileLinkFacts
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, Query, status
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 
 class Contract(BaseModel):
@@ -339,6 +335,27 @@ class ExpenseConflictResponse(Contract):
     detail: ExpenseConflictDetail
 
 
+class ExpenseFilters(BaseModel):
+    propertyId: UUID | None = None
+    spaceId: UUID | None = None
+    includePropertyWide: bool = False
+    withoutMaintenanceLink: bool = False
+    exactAmount: str | None = None
+    categoryId: UUID | None = None
+    providerPartyId: UUID | None = None
+    paidByKind: Literal["local_operator", "party"] | None = None
+    paidByPartyId: UUID | None = None
+    paidFrom: date | None = None
+    paidTo: date | None = None
+    hasEvidence: bool | None = None
+    includeVoided: bool = False
+    voidedOnly: bool = False
+    newestFirst: bool = False
+    search: str | None = None
+    cursor: str | None = None
+    pageSize: int = Query(100, ge=1, le=500)
+
+
 def build_router(
     service: ExpenseService, runtime: WorkspaceRuntime, files: FileService
 ) -> APIRouter:
@@ -369,6 +386,36 @@ def build_router(
         except FinanceError as error:
             raise domain_problem(error, status_code=400, code="finance_validation") from error
 
+    _register_duplicate_review(router, service, ready, invoke)
+    _register_categories(router, service, ready, invoke)
+    _register_expenses(router, service, ready, invoke)
+    _register_evidence(router, service, ready, invoke, files)
+    _register_corrections(router, service, ready, invoke)
+    return router
+
+
+def _replacement_evidence(data, expense_id, service):
+    if not data.confirmed:
+        raise FinanceError("Confirm that the supporting file belongs to this replacement.")
+    replacement = service.expense(str(expense_id))
+    original_id = replacement["replacesExpenseId"]
+    if replacement["voidedAt"] or not original_id:
+        raise FinanceConflictError("Choose an active replacement expense.")
+    original = service.expense(original_id)
+    source = next(
+        (
+            entry
+            for entry in original["activeEvidence"]
+            if entry["linkId"] == str(data.sourceLinkId)
+        ),
+        None,
+    )
+    if source is None or not source["available"]:
+        raise FinanceConflictError("The original file is unavailable for linking.")
+    return replacement, original_id, source
+
+
+def _register_duplicate_review(router, service, ready, invoke):
     @router.post(
         "/api/expenses/duplicate-review",
         response_model=ExpenseDuplicateReviewResponse,
@@ -388,6 +435,8 @@ def build_router(
             )
         )
 
+
+def _register_categories(router, service, ready, invoke):
     @router.get(
         "/api/expense-categories",
         response_model=list[CategoryResponse],
@@ -481,6 +530,8 @@ def build_router(
         ready()
         return invoke(lambda: service.category_operation_by_key(str(key)))
 
+
+def _register_expenses(router, service, ready, invoke):
     @router.post(
         "/api/expenses",
         response_model=ExpenseMutationResponse,
@@ -517,48 +568,31 @@ def build_router(
         )
 
     @router.get("/api/expenses", response_model=ExpensePageResponse, operation_id="listExpenses")
-    def expenses(
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        includePropertyWide: bool = False,
-        withoutMaintenanceLink: bool = False,
-        exactAmount: str | None = None,
-        categoryId: UUID | None = None,
-        providerPartyId: UUID | None = None,
-        paidByKind: Literal["local_operator", "party"] | None = None,
-        paidByPartyId: UUID | None = None,
-        paidFrom: date | None = None,
-        paidTo: date | None = None,
-        hasEvidence: bool | None = None,
-        includeVoided: bool = False,
-        voidedOnly: bool = False,
-        newestFirst: bool = False,
-        search: str | None = None,
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-    ):
+    def expenses(filters: ExpenseFilters = Query()):
         ready()
         return invoke(
             lambda: service.list_expenses(
                 ExpenseQueryCommand(
-                    property_id=str(propertyId) if propertyId else None,
-                    space_id=str(spaceId) if spaceId else None,
-                    include_property_wide=includePropertyWide,
-                    without_maintenance_link=withoutMaintenanceLink,
-                    exact_amount=exactAmount,
-                    category_id=str(categoryId) if categoryId else None,
-                    provider_party_id=str(providerPartyId) if providerPartyId else None,
-                    paid_by_kind=paidByKind,
-                    paid_by_party_id=str(paidByPartyId) if paidByPartyId else None,
-                    paid_from=paidFrom.isoformat() if paidFrom else None,
-                    paid_to=paidTo.isoformat() if paidTo else None,
-                    has_evidence=hasEvidence,
-                    include_voided=includeVoided,
-                    voided_only=voidedOnly,
-                    search=search,
-                    cursor=cursor,
-                    newest_first=newestFirst,
-                    page_size=pageSize,
+                    property_id=str(filters.propertyId) if filters.propertyId else None,
+                    space_id=str(filters.spaceId) if filters.spaceId else None,
+                    include_property_wide=filters.includePropertyWide,
+                    without_maintenance_link=filters.withoutMaintenanceLink,
+                    exact_amount=filters.exactAmount,
+                    category_id=str(filters.categoryId) if filters.categoryId else None,
+                    provider_party_id=str(filters.providerPartyId)
+                    if filters.providerPartyId
+                    else None,
+                    paid_by_kind=filters.paidByKind,
+                    paid_by_party_id=str(filters.paidByPartyId) if filters.paidByPartyId else None,
+                    paid_from=filters.paidFrom.isoformat() if filters.paidFrom else None,
+                    paid_to=filters.paidTo.isoformat() if filters.paidTo else None,
+                    has_evidence=filters.hasEvidence,
+                    include_voided=filters.includeVoided,
+                    voided_only=filters.voidedOnly,
+                    search=filters.search,
+                    cursor=filters.cursor,
+                    newest_first=filters.newestFirst,
+                    page_size=filters.pageSize,
                 )
             )
         )
@@ -579,6 +613,8 @@ def build_router(
         ready()
         return invoke(lambda: service.expense_corrections(str(expense_id), offset=offset))
 
+
+def _register_evidence(router, service, ready, invoke, files):
     @router.post(
         "/api/expenses/{expense_id}/retained-evidence",
         response_model=ExpenseResponse,
@@ -588,23 +624,7 @@ def build_router(
         ready(True)
 
         def operation():
-            if not data.confirmed:
-                raise FinanceError("Confirm that the supporting file belongs to this replacement.")
-            replacement = service.expense(str(expense_id))
-            original_id = replacement["replacesExpenseId"]
-            if replacement["voidedAt"] or not original_id:
-                raise FinanceConflictError("Choose an active replacement expense.")
-            original = service.expense(original_id)
-            source = next(
-                (
-                    entry
-                    for entry in original["activeEvidence"]
-                    if entry["linkId"] == str(data.sourceLinkId)
-                ),
-                None,
-            )
-            if source is None or not source["available"]:
-                raise FinanceConflictError("The original file is unavailable for linking.")
+            replacement, original_id, source = _replacement_evidence(data, expense_id, service)
 
             def already_linked(expense):
                 return any(
@@ -645,6 +665,8 @@ def build_router(
 
         return invoke(operation)
 
+
+def _register_corrections(router, service, ready, invoke):
     @router.patch(
         "/api/expenses/{expense_id}",
         response_model=ExpenseMutationResponse,
@@ -730,5 +752,3 @@ def build_router(
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    return router

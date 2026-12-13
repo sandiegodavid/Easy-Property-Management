@@ -1,10 +1,11 @@
 """Central provider orchestration with durable code reservation and safe result inspection."""
 
-from uuid import uuid4
-from secrets import token_urlsafe
 from dataclasses import dataclass, field
-from pydantic import SecretStr
+from secrets import token_urlsafe
+from typing import TypedDict, Unpack
+from uuid import uuid4
 
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
@@ -18,7 +19,16 @@ from app.modules.hosted_access.application.managed_provider import (
 )
 from app.modules.hosted_access.infrastructure.central_attempts import CentralAttempts, digest
 from app.platform.hosted_contracts.operations import OperationReference
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
+
+
+class _RequiredLoginPersistence(TypedDict):
+    remembered: bool
+
+
+class LoginPersistence(_RequiredLoginPersistence, total=False):
+    continuation_id: str | None
 
 
 @dataclass(frozen=True)
@@ -131,7 +141,9 @@ class CentralLogin:
             self.attempts.mark_email_unknown(continuation["continuation_id"])
             raise
 
-    def _persist(self, attempt, context, cookie, proof, *, remembered, continuation_id=None):
+    def _persist(self, attempt, context, cookie, proof, **options: Unpack[LoginPersistence]):
+        validate_keywords(LoginPersistence, options)
+        continuation_id = options.get("continuation_id", None)
         self.attempts.source.current(context)
         if (
             proof.realm != self.attempts.setup.realm.alias
@@ -144,7 +156,7 @@ class CentralLogin:
         now = self.clock()
         session_id = str(uuid4())
         central_cookie = token_urlsafe(32)
-        until = proof.authenticated_at + (30 * DAY if remembered else 8 * 3600000)
+        until = proof.authenticated_at + (30 * DAY if options["remembered"] else 8 * 3600000)
         lineage = context.renewal
         if lineage is not None:
             if (
@@ -166,38 +178,8 @@ class CentralLogin:
                 raise ProviderDenied()
             if not now < min(until, observation.valid_until):
                 raise ProviderDenied()
-            if lineage is not None:
-                prior = (
-                    connection.execute(
-                        text(
-                            "SELECT * FROM main.managed_identity_sessions WHERE managed_session_id=:id"
-                        ),
-                        {"id": lineage.managed_session_id},
-                    )
-                    .mappings()
-                    .one_or_none()
-                )
-                if prior is None or (
-                    prior["revoked_at"] is not None
-                    or prior["operator_id"] != context.operator_id
-                    or prior["purpose"] != "operator"
-                    or prior["issuer"] != proof.realm
-                    or prior["subject"] != proof.subject
-                    or prior["remembered_until"] != until
-                    or proof.authenticated_at <= prior["authenticated_at"]
-                ):
-                    raise ProviderDenied()
-            if continuation_id:
-                continuation = (
-                    connection.execute(
-                        text("SELECT * FROM main.email_continuations WHERE continuation_id=:id"),
-                        {"id": continuation_id},
-                    )
-                    .mappings()
-                    .one()
-                )
-                if continuation["state"] != "verifying" or now >= continuation["expires_at"]:
-                    raise ProviderDenied()
+            _validate_lineage(connection, context, lineage, proof, until)
+            _require_continuation(connection, continuation_id, now)
             connection.execute(
                 text("""
                 INSERT INTO main.managed_identity_sessions (
@@ -273,3 +255,39 @@ class CentralLogin:
             SecretStr(central_cookie),
             operator_id=context.operator_id,
         )
+
+
+def _validate_lineage(connection, context, lineage, proof, until):
+    if lineage is not None:
+        prior = (
+            connection.execute(
+                text("SELECT * FROM main.managed_identity_sessions WHERE managed_session_id=:id"),
+                {"id": lineage.managed_session_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if prior is None or (
+            prior["revoked_at"] is not None
+            or prior["operator_id"] != context.operator_id
+            or prior["purpose"] != "operator"
+            or prior["issuer"] != proof.realm
+            or prior["subject"] != proof.subject
+            or prior["remembered_until"] != until
+            or proof.authenticated_at <= prior["authenticated_at"]
+        ):
+            raise ProviderDenied()
+
+
+def _require_continuation(connection, continuation_id, now):
+    if continuation_id:
+        continuation = (
+            connection.execute(
+                text("SELECT * FROM main.email_continuations WHERE continuation_id=:id"),
+                {"id": continuation_id},
+            )
+            .mappings()
+            .one()
+        )
+        if continuation["state"] != "verifying" or now >= continuation["expires_at"]:
+            raise ProviderDenied()

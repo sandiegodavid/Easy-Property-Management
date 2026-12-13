@@ -4,8 +4,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from json import loads
 
-from sqlalchemy import select, text
-
 from app.modules.finance.application.command_specs import (
     FINANCE_CORE_COMMAND_SPECS,
     FINANCE_RECEIPT_ADAPTER,
@@ -27,10 +25,13 @@ from app.platform.command_history import (
     ChainValidatorConfig,
     ProofContext,
     ValidationInputs,
-    canonical_utc as _utc,
     validate_command_chain,
 )
+from app.platform.command_history import (
+    canonical_utc as _utc,
+)
 from app.platform.migration_errors import MigrationSchemaError
+from sqlalchemy import select, text
 
 _RENT_CORE_ACTIONS = frozenset(
     {
@@ -202,77 +203,14 @@ def _required_roots(connection):
 
 
 def _rent_result(receipt, response, events):
-    from app.modules.finance.api.router import (
-        ApplyCreditMutationResponse,
-        EnsureScheduleResponse,
-        ExpectationMutationResponse,
-        ReceiptMutationResponse,
-        SynchronizeResponse,
-    )
-
-    action = receipt["action"]
-    model = (
-        SynchronizeResponse
-        if action == "synchronize_expectations"
-        else (
-            ApplyCreditMutationResponse
-            if action == "apply_credit"
-            else (
-                ReceiptMutationResponse
-                if action in {"record_receipt", "void_receipt", "return_nsf"}
-                else ExpectationMutationResponse
-            )
-        )
-    )
-    if action == "ensure_rent_schedule":
-        model = EnsureScheduleResponse
-    model.model_validate(response)
+    action = _validate_rent_response(receipt, response)
     if action in {"synchronize_expectations", "ensure_rent_schedule"}:
-        items = response["items"]
-        coverage = response.get("coverageExtensions", [])
-        if bool(items or coverage) != bool(receipt["effective"]) or any(
-            item["leaseId"] != receipt["scope_id"] for item in items
-        ):
-            raise ValueError("Synchronization effect or Lease identity differs.")
-        if action == "ensure_rent_schedule" and (
-            response["leaseId"] != receipt["scope_id"]
-            or response["createdCount"] != len(items)
-            or (response["status"] == "synchronized") != bool(receipt["effective"])
-            or response["needsTrackingStart"] != (response["status"] == "needs_tracking_start")
-        ):
-            raise ValueError("Schedule ensure result is inconsistent.")
-        expected = {("rent_expectation", item["id"], "created") for item in items}
-        expected.update(("rent_coverage_extension", item["id"], "created") for item in coverage)
+        expected = _schedule_events(action, receipt, response)
     else:
         if response["leaseId"] != receipt["scope_id"] or not receipt["effective"]:
             raise ValueError("Financial mutation must belong to its Lease and be effective.")
         if action == "record_receipt":
-            if (
-                response["idempotencyKey"] != receipt["idempotency_key"]
-                or response["voidedAt"] is not None
-            ):
-                raise ValueError("Receipt creation result is invalid.")
-            outcomes = response.get("periodOutcomes", [])
-            if "periodOutcomes" in response and (
-                len(outcomes) != len(response["allocations"])
-                or {item["expectationId"] for item in outcomes}
-                != {item["expectationId"] for item in response["allocations"]}
-                or any(
-                    (item["periodStartsOn"], item["periodEndsOn"])
-                    != (
-                        allocation["expectationPeriodStartsOn"],
-                        allocation["expectationPeriodEndsOn"],
-                    )
-                    for item in outcomes
-                    for allocation in response["allocations"]
-                    if item["expectationId"] == allocation["expectationId"]
-                )
-            ):
-                raise ValueError("Receipt period outcomes differ from its allocations.")
-            expected = {("rent_receipt", response["id"], "recorded")} | {
-                ("rent_receipt_allocation", item["id"], "created")
-                for item in response["allocations"]
-            }
+            expected = _receipt_events(receipt, response)
         elif action in {"void_receipt", "return_nsf", "void_expectation"}:
             if (
                 response["id"] != receipt["target_id"]
@@ -292,68 +230,114 @@ def _rent_result(receipt, response, events):
             if not expected:
                 raise ValueError("Credit application must create at least one allocation.")
         elif action in {"create_adjustment", "void_adjustment"}:
-            expected = {
-                (event["entity_type"], event["entity_id"], event["action"]) for event in events
-            }
-            want_action = "created" if action == "create_adjustment" else "voided"
-            if len(expected) != 1 or next(iter(expected))[::2] != (
-                "rent_expectation_adjustment",
-                want_action,
-            ):
-                raise ValueError("Rent adjustment history is invalid.")
+            expected = _adjustment_events(action, events)
         else:
-            if response["id"] != receipt["target_id"]:
-                raise ValueError("Review target differs from the committed command.")
-            expected = {
-                (event["entity_type"], event["entity_id"], event["action"]) for event in events
-            }
-            if len(expected) != 1 or next(iter(expected))[::2] != (
-                "rent_expectation_timeliness_review",
-                "recorded",
-            ):
-                raise ValueError("Timeliness review history is invalid.")
+            expected = _review_events(events, receipt, response)
     actual = {(event["entity_type"], event["entity_id"], event["action"]) for event in events}
     if actual != expected or len(events) != len(expected):
         raise ValueError("Correlated financial business audit evidence is incomplete.")
+    _validate_rent_history(action, events, receipt, response)
+
+
+def _validate_rent_response(receipt, response):
+    from app.modules.finance.api.router import (
+        ApplyCreditMutationResponse,
+        EnsureScheduleResponse,
+        ExpectationMutationResponse,
+        ReceiptMutationResponse,
+        SynchronizeResponse,
+    )
+
+    action = receipt["action"]
+    model = {
+        "synchronize_expectations": SynchronizeResponse,
+        "ensure_rent_schedule": EnsureScheduleResponse,
+        "apply_credit": ApplyCreditMutationResponse,
+        "record_receipt": ReceiptMutationResponse,
+        "void_receipt": ReceiptMutationResponse,
+        "return_nsf": ReceiptMutationResponse,
+    }.get(action, ExpectationMutationResponse)
+    model.model_validate(response)
+    return action
+
+
+def _schedule_events(action, receipt, response):
+    items = response["items"]
+    coverage = response.get("coverageExtensions", [])
+    if bool(items or coverage) != bool(receipt["effective"]) or any(
+        item["leaseId"] != receipt["scope_id"] for item in items
+    ):
+        raise ValueError("Synchronization effect or Lease identity differs.")
+    if action == "ensure_rent_schedule" and (
+        response["leaseId"] != receipt["scope_id"]
+        or response["createdCount"] != len(items)
+        or (response["status"] == "synchronized") != bool(receipt["effective"])
+        or response["needsTrackingStart"] != (response["status"] == "needs_tracking_start")
+    ):
+        raise ValueError("Schedule ensure result is inconsistent.")
+    expected = {("rent_expectation", item["id"], "created") for item in items}
+    expected.update(("rent_coverage_extension", item["id"], "created") for item in coverage)
+    return expected
+
+
+def _receipt_events(receipt, response):
+    if response["idempotencyKey"] != receipt["idempotency_key"] or response["voidedAt"] is not None:
+        raise ValueError("Receipt creation result is invalid.")
+    outcomes = response.get("periodOutcomes", [])
+    if "periodOutcomes" in response and (
+        len(outcomes) != len(response["allocations"])
+        or {item["expectationId"] for item in outcomes}
+        != {item["expectationId"] for item in response["allocations"]}
+        or any(
+            (item["periodStartsOn"], item["periodEndsOn"])
+            != (
+                allocation["expectationPeriodStartsOn"],
+                allocation["expectationPeriodEndsOn"],
+            )
+            for item in outcomes
+            for allocation in response["allocations"]
+            if item["expectationId"] == allocation["expectationId"]
+        )
+    ):
+        raise ValueError("Receipt period outcomes differ from its allocations.")
+    expected = {("rent_receipt", response["id"], "recorded")} | {
+        ("rent_receipt_allocation", item["id"], "created") for item in response["allocations"]
+    }
+    return expected
+
+
+def _adjustment_events(action, events):
+    expected = {(event["entity_type"], event["entity_id"], event["action"]) for event in events}
+    want_action = "created" if action == "create_adjustment" else "voided"
+    if len(expected) != 1 or next(iter(expected))[::2] != (
+        "rent_expectation_adjustment",
+        want_action,
+    ):
+        raise ValueError("Rent adjustment history is invalid.")
+    return expected
+
+
+def _review_events(events, receipt, response):
+    if response["id"] != receipt["target_id"]:
+        raise ValueError("Review target differs from the committed command.")
+    expected = {(event["entity_type"], event["entity_id"], event["action"]) for event in events}
+    if len(expected) != 1 or next(iter(expected))[::2] != (
+        "rent_expectation_timeliness_review",
+        "recorded",
+    ):
+        raise ValueError("Timeliness review history is invalid.")
+    return expected
+
+
+def _validate_rent_history(action, events, receipt, response):
     for event in events:
         after = loads(event["after_snapshot"])
         if after.get("id") != event["entity_id"]:
             raise ValueError("Financial audit record identity differs.")
         if event["entity_type"] in {"rent_expectation", "rent_receipt"}:
-            if after.get("leaseId") != receipt["scope_id"]:
-                raise ValueError("Financial audit belongs to another Lease.")
-            view = (
-                next(item for item in response["items"] if item["id"] == event["entity_id"])
-                if action in {"synchronize_expectations", "ensure_rent_schedule"}
-                else response
-            )
-            if any(view[field] != value for field, value in after.items() if field in view):
-                raise ValueError("Original financial result differs from its business audit.")
-            if event["action"] in {"created", "recorded"} and event["before_snapshot"] is not None:
-                raise ValueError("Creation audit cannot have an existing before-state.")
-            if event["action"] in {"voided", "returned_nsf"}:
-                before = loads(event["before_snapshot"])
-                if (
-                    before.get("id") != event["entity_id"]
-                    or before.get("voidedAt") is not None
-                    or after.get("voidReason")
-                    != loads(receipt["request_json"])["payload"]["reason"]
-                ):
-                    raise ValueError("Void business audit transition is invalid.")
+            _validate_charge_history(action, after, event, receipt, response)
         elif event["entity_type"] == "rent_expectation_adjustment":
-            if after.get("leaseId") != receipt["scope_id"]:
-                raise ValueError("Adjustment audit belongs to another Lease.")
-            if event["action"] == "created" and event["before_snapshot"] is not None:
-                raise ValueError("Adjustment creation audit cannot have a before-state.")
-            if event["action"] == "voided":
-                before = loads(event["before_snapshot"])
-                if (
-                    before.get("id") != event["entity_id"]
-                    or before.get("voidedAt") is not None
-                    or after.get("voidReason")
-                    != loads(receipt["request_json"])["payload"]["reason"]
-                ):
-                    raise ValueError("Adjustment void business audit transition is invalid.")
+            _validate_adjustment_history(after, event, receipt)
         elif event["entity_type"] == "rent_coverage_extension":
             view = next(
                 item for item in response["coverageExtensions"] if item["id"] == event["entity_id"]
@@ -374,3 +358,40 @@ def _rent_result(receipt, response, events):
             or after.get("createdAt") != receipt["created_at"]
         ):
             raise ValueError("Review result differs from its correlated audit.")
+
+
+def _validate_charge_history(action, after, event, receipt, response):
+    if after.get("leaseId") != receipt["scope_id"]:
+        raise ValueError("Financial audit belongs to another Lease.")
+    view = (
+        next(item for item in response["items"] if item["id"] == event["entity_id"])
+        if action in {"synchronize_expectations", "ensure_rent_schedule"}
+        else response
+    )
+    if any(view[field] != value for field, value in after.items() if field in view):
+        raise ValueError("Original financial result differs from its business audit.")
+    if event["action"] in {"created", "recorded"} and event["before_snapshot"] is not None:
+        raise ValueError("Creation audit cannot have an existing before-state.")
+    if event["action"] in {"voided", "returned_nsf"}:
+        before = loads(event["before_snapshot"])
+        if (
+            before.get("id") != event["entity_id"]
+            or before.get("voidedAt") is not None
+            or after.get("voidReason") != loads(receipt["request_json"])["payload"]["reason"]
+        ):
+            raise ValueError("Void business audit transition is invalid.")
+
+
+def _validate_adjustment_history(after, event, receipt):
+    if after.get("leaseId") != receipt["scope_id"]:
+        raise ValueError("Adjustment audit belongs to another Lease.")
+    if event["action"] == "created" and event["before_snapshot"] is not None:
+        raise ValueError("Adjustment creation audit cannot have a before-state.")
+    if event["action"] == "voided":
+        before = loads(event["before_snapshot"])
+        if (
+            before.get("id") != event["entity_id"]
+            or before.get("voidedAt") is not None
+            or after.get("voidReason") != loads(receipt["request_json"])["payload"]["reason"]
+        ):
+            raise ValueError("Adjustment void business audit transition is invalid.")

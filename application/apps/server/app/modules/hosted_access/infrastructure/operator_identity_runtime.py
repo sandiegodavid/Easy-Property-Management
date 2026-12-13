@@ -1,52 +1,36 @@
 """Protected composition of destination HTTP and private dispatch in the Operator process."""
 
 import asyncio
+import socket
+import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-import socket
-import sqlite3
 from tempfile import TemporaryDirectory
 from threading import RLock
 from time import monotonic
+from typing import TypedDict, Unpack
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI
 from pydantic import TypeAdapter
 from sqlalchemy import Engine, text
-
-from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
-from app.modules.hosted_access.application.handoff_channel import (
-    IntegrityInspection,
-    IntegrityRemediationReply,
-    SourceInspection,
-)
-from app.platform.actor_context import SupportActor
-from app.platform.remediation_registry import (
-    RemediationCommand,
-    RemediationError,
-    execute_remediation,
-    verify_hosted_backup_ready,
-)
-from app.platform.product_migrations import validate_tiered_schema
 from starlette.responses import JSONResponse
 
+from app.modules.finance.application.late_fee_ports import NightlyAssessmentAttempt
 from app.modules.host_agent.infrastructure.identity_relay import SourceIdentityDispatch
 from app.modules.hosted_access.api.destination_identity import destination_router
 from app.modules.hosted_access.api.draft_leases import build_draft_lease_router
 from app.modules.hosted_access.api.managed_business import (
+    BusinessAccess,
     ManagedBusiness,
     ManagedBusinessInputs,
     ManagedSessionLost,
     business_error,
 )
-from app.modules.hosted_access.domain.models import HostedAccessError
-from app.modules.hosted_access.infrastructure.managed_draft_leases import ManagedDraftLeases
-from app.platform.hosted_security_headers import API_SECURITY_HEADERS
-from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 from app.modules.hosted_access.api.operator_recovery import (
     RECOVERY_ROUTE_PREFIX,
     OperatorRecoveryInputs,
@@ -61,13 +45,18 @@ from app.modules.hosted_access.api.operator_settings import (
     OperatorSettingsInputs,
     operator_settings_router,
 )
-from app.modules.hosted_access.infrastructure.operator_security import OperatorSecurity
+from app.modules.hosted_access.application.handoff_channel import (
+    IntegrityInspection,
+    IntegrityRemediationReply,
+    SourceInspection,
+)
 from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.identity_setup import HttpsOrigin
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
+from app.modules.hosted_access.domain.models import HostedAccessError
 from app.modules.hosted_access.infrastructure.destination_identity import DestinationIdentity
 from app.modules.hosted_access.infrastructure.handoff_channel import (
     CentralHandoffClient,
@@ -75,18 +64,38 @@ from app.modules.hosted_access.infrastructure.handoff_channel import (
     own_identity_listener,
 )
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
+from app.modules.hosted_access.infrastructure.managed_draft_leases import ManagedDraftLeases
+from app.modules.hosted_access.infrastructure.operator_security import OperatorSecurity
 from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
 from app.modules.hosted_access.infrastructure.source_sessions import SourceSessions
 from app.modules.hosted_recovery.infrastructure.scheduler import (
     NightlyAssessmentUnavailable,
     WorkspaceBackupScheduler,
 )
-from app.platform.hosted_contracts.authority import ServiceAuthority
-from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
-from app.platform.hosted_writer_lock import HostedWriterLock
+from app.platform.actor_context import SupportActor
 from app.platform.attempt_fences import PreparedEditRequired
+from app.platform.hosted_contracts.authority import ServiceAuthority
+from app.platform.hosted_security_headers import API_SECURITY_HEADERS
+from app.platform.hosted_writer_lock import HostedWriterLock
+from app.platform.keyword_inputs import validate_keywords
+from app.platform.product_migrations import validate_tiered_schema
+from app.platform.remediation_registry import (
+    RemediationCommand,
+    RemediationError,
+    execute_remediation,
+    verify_hosted_backup_ready,
+)
+from app.platform.sqlite_engine import immediate_transaction, workspace_mutation_scope
+from app.platform.web_delivery import PackagedWebMiddleware, accepts_html, browser_route
 
 AUTH_PATHS = frozenset({"/auth/start", "/auth/complete", "/auth/status"})
+
+
+class AssessmentRuntime(TypedDict):
+    database: object
+    access_engine: object
+    maintenance_active: Callable
+    namespaces: object
 
 
 @dataclass(frozen=True)
@@ -115,9 +124,14 @@ class OperatorIdentityInputs:
 
 
 def build_nightly_late_fee_callback(
-    late_fees, runtime, recovery, *, database, access_engine, maintenance_active, namespaces
+    late_fees, runtime, recovery, **options: Unpack[AssessmentRuntime]
 ):
     """Bind internal Finance work to an owned, fenced workspace runtime."""
+    validate_keywords(AssessmentRuntime, options)
+    database = options["database"]
+    access_engine = options["access_engine"]
+    maintenance_active = options["maintenance_active"]
+    namespaces = options["namespaces"]
     scope_params = {
         "deployment_id": recovery.deployment_id,
         "operator_id": recovery.operator_id,
@@ -125,9 +139,7 @@ def build_nightly_late_fee_callback(
     }
 
     def assess(cutoff: datetime, deadline: float) -> None:
-        def check_deadline():
-            if monotonic() >= deadline:
-                raise TimeoutError("Nightly late-fee admission exceeded its deadline.")
+        check_deadline = _deadline_guard(deadline)
 
         def validate_runtime():
             check_deadline()
@@ -292,7 +304,11 @@ def compose_operator_identity(
         operator.recovery_authority = leases
         app.include_router(build_draft_lease_router(leases))
         business = ManagedBusiness(
-            app, sessions, inputs.central, lock, inputs.business, database, leases, namespaces
+            app,
+            BusinessAccess(sessions, inputs.central, lock, leases),
+            inputs.business,
+            database,
+            namespaces,
         )
 
         async def handle_error(_request, error):
@@ -384,36 +400,7 @@ def compose_operator_identity(
 
 
 def _integrity_handlers(app, runtime, inputs, current_binding, lock):
-    def _build_integrity_inspection(binding):
-        backup_ready, last_point_id, last_verified_at, dirty_since = verify_hosted_backup_ready(
-            inputs.recovery_service
-        )
-        degraded = tuple(
-            runtime.degraded_modules[key].to_admin_dict()
-            for key in sorted(getattr(runtime, "degraded_modules", ()))
-        )
-        return IntegrityInspection(
-            binding=binding,
-            status="degraded" if degraded else "ok",
-            degraded_modules=degraded,
-            backup_ready=backup_ready,
-            last_point_id=last_point_id,
-            last_verified_at=last_verified_at,
-            dirty_since=dirty_since,
-            observed_at=inputs.clock(),
-        )
-
-    def inspect_integrity(binding):
-        if binding != current_binding():
-            raise ProviderDenied()
-        return _build_integrity_inspection(binding)
-
-    def recheck_integrity(binding, modules):
-        if binding != current_binding():
-            raise ProviderDenied()
-        if hasattr(runtime, "recheck_degraded_modules"):
-            runtime.recheck_degraded_modules(modules=set(modules) if modules is not None else None)
-        return _build_integrity_inspection(binding)
+    inspect_integrity, recheck_integrity = _inspection_handlers(current_binding, inputs, runtime)
 
     def remediate_integrity(request):
         if request.binding != current_binding():
@@ -705,3 +692,46 @@ def _register_operator_tools(auth, inputs, sessions, source_origin, lifecycle):
                 ),
             )
         )
+
+
+def _deadline_guard(deadline):
+    def check_deadline():
+        if monotonic() >= deadline:
+            raise TimeoutError("Nightly late-fee admission exceeded its deadline.")
+
+    return check_deadline
+
+
+def _inspection_handlers(current_binding, inputs, runtime):
+    def _build_integrity_inspection(binding):
+        backup_ready, last_point_id, last_verified_at, dirty_since = verify_hosted_backup_ready(
+            inputs.recovery_service
+        )
+        degraded = tuple(
+            runtime.degraded_modules[key].to_admin_dict()
+            for key in sorted(getattr(runtime, "degraded_modules", ()))
+        )
+        return IntegrityInspection(
+            binding=binding,
+            status="degraded" if degraded else "ok",
+            degraded_modules=degraded,
+            backup_ready=backup_ready,
+            last_point_id=last_point_id,
+            last_verified_at=last_verified_at,
+            dirty_since=dirty_since,
+            observed_at=inputs.clock(),
+        )
+
+    def inspect_integrity(binding):
+        if binding != current_binding():
+            raise ProviderDenied()
+        return _build_integrity_inspection(binding)
+
+    def recheck_integrity(binding, modules):
+        if binding != current_binding():
+            raise ProviderDenied()
+        if hasattr(runtime, "recheck_degraded_modules"):
+            runtime.recheck_degraded_modules(modules=set(modules) if modules is not None else None)
+        return _build_integrity_inspection(binding)
+
+    return inspect_integrity, recheck_integrity

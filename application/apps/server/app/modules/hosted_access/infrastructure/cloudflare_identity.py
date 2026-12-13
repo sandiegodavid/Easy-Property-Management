@@ -1,13 +1,13 @@
 """Offline RS256 verification with fixed, bounded Cloudflare signing-key discovery."""
 
 import base64
-from datetime import UTC, datetime
-from hashlib import sha256
 import json
 import math
 import threading
 import time
-from typing import Callable
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Callable, override
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -46,6 +46,7 @@ def _json(raw: bytes) -> dict:
 
 
 class _NoRedirect(HTTPRedirectHandler):
+    @override
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("Identity-key redirects are not allowed.")
 

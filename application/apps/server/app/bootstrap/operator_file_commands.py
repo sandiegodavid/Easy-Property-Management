@@ -3,9 +3,9 @@
 from app.bootstrap.file_link_policies import build_file_link_policy_registry
 from app.modules.files.application.commands import (
     FileCommandRecoveryReader,
-    upload_request,
     archive_request,
     command_fingerprint,
+    upload_request,
 )
 from app.modules.files.application.errors import FileError
 from app.modules.files.infrastructure.recovery_reader import SQLiteFileRecoveryReader
@@ -23,9 +23,7 @@ def file_fingerprint(action, source_id, payload, key):
                 payload.get("originalName"),
                 payload.get("mediaType"),
                 payload.get("contentSha256"),
-                payload.get("entityType"),
-                payload.get("entityId"),
-                payload.get("purpose"),
+                (payload.get("entityType"), payload.get("entityId"), payload.get("purpose")),
             )
         else:
             request = archive_request(

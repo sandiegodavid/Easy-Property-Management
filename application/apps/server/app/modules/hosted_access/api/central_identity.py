@@ -1,16 +1,18 @@
 """Central-only identity routes composed with authenticated source and readiness owners."""
 
 import asyncio
+import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import escape
-import json
 from pathlib import Path
 from secrets import token_urlsafe
-from uuid import UUID
+from typing import TypedDict, Unpack
 from urllib.parse import parse_qsl
+from uuid import UUID
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -23,6 +25,21 @@ from app.modules.hosted_access.application.managed_provider import (
 )
 from app.modules.hosted_access.infrastructure.central_login import CentralCompletion
 from app.platform.hosted_security_headers import HSTS_HEADER_VALUE, PERMISSIONS_POLICY_VALUE
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredCentralPortal(TypedDict):
+    web_config: dict
+    network_source: Callable
+
+
+class CentralPortal(_RequiredCentralPortal, total=False):
+    pairing: object
+    handoffs: object
+    session_authority: object
+    resolve_origin: Callable | None
+    email_link_enabled: bool
+    start_limiter: StartRateLimiter | None
 
 
 class Completion(BaseModel):
@@ -41,28 +58,26 @@ class Completion(BaseModel):
 _COOKIES = IdentityCookiePolicy()
 
 
-def build_central_identity_app(
-    service,
-    *,
-    ui_directory: Path,
-    web_config,
-    network_source,
-    pairing=None,
-    handoffs=None,
-    session_authority=None,
-    resolve_origin=None,
-    email_link_enabled=True,
-    start_limiter: StartRateLimiter | None = None,
-):
+def build_central_identity_app(service, *, ui_directory: Path, **options: Unpack[CentralPortal]):
+    validate_keywords(CentralPortal, options)
+    pairing = options.get("pairing", None)
+    handoffs = options.get("handoffs", None)
+    session_authority = options.get("session_authority", None)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.router.redirect_slashes = False
     origin = service.attempts.setup.origins.central
-    limiter = start_limiter or StartRateLimiter()
-    origin_resolver = resolve_origin or getattr(
+    limiter = options.get("start_limiter") or StartRateLimiter()
+    origin_resolver = options.get("resolve_origin") or getattr(
         getattr(service.attempts.source, "registry", None), "by_origin", None
     )
 
-    page = _LoginPage(ui_directory, web_config, email_link_enabled, network_source, limiter)
+    page = _LoginPage(
+        ui_directory,
+        options["web_config"],
+        options.get("email_link_enabled", True),
+        options["network_source"],
+        limiter,
+    )
     _install_boundary(app, origin, pairing)
     _register_start(app, service, page, session_authority, origin_resolver)
     _register_completion(app, service, handoffs, session_authority, origin_resolver)
@@ -302,27 +317,7 @@ def _register_completion(app, service, handoffs, session_authority, origin_resol
 def _register_email(app, service, page, pairing, handoffs):
     origin = service.attempts.setup.origins.central
 
-    @app.post("/auth/email-link")
-    async def email_link(request: Request):
-        if not page.email_link_enabled:
-            raise ProviderDenied()
-        value = await _body(request)
-        if set(value) - {"flowId", "email", "source"} or not isinstance(value.get("email"), str):
-            raise ProviderDenied()
-        network = page.network_source(request)
-        if not network:
-            raise ProviderUnavailable()
-        attempt, challenge = await run_in_threadpool(
-            service.attempts.start,
-            _identifier(value.get("flowId")),
-            method="email_link",
-            email=value["email"],
-            origin_id=_identifier(value["source"]) if "source" in value else None,
-        )
-        await run_in_threadpool(service.send_email, attempt, challenge, network=network)
-        response = JSONResponse({"state": "sent", "attemptId": attempt})
-        _set_cookie(response, _COOKIES.central_challenge, challenge, 900)
-        return response
+    _register_email_request(app, page, service)
 
     @app.get("/auth/email/continue")
     def continue_email(request: Request):
@@ -515,3 +510,27 @@ async def _pair_email(request, pairing, handoffs, origin):
         else None
     )
     return _destination_form(request, handoff)
+
+
+def _register_email_request(app, page, service):
+    @app.post("/auth/email-link")
+    async def email_link(request: Request):
+        if not page.email_link_enabled:
+            raise ProviderDenied()
+        value = await _body(request)
+        if set(value) - {"flowId", "email", "source"} or not isinstance(value.get("email"), str):
+            raise ProviderDenied()
+        network = page.network_source(request)
+        if not network:
+            raise ProviderUnavailable()
+        attempt, challenge = await run_in_threadpool(
+            service.attempts.start,
+            _identifier(value.get("flowId")),
+            method="email_link",
+            email=value["email"],
+            origin_id=_identifier(value["source"]) if "source" in value else None,
+        )
+        await run_in_threadpool(service.send_email, attempt, challenge, network=network)
+        response = JSONResponse({"state": "sent", "attemptId": attempt})
+        _set_cookie(response, _COOKIES.central_challenge, challenge, 900)
+        return response

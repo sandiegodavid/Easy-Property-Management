@@ -1,20 +1,21 @@
 """Deposit work on the caller-owned Home read snapshot."""
 
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, select
-
 from app.modules.finance.application.deposit_service import (
+    DepositBalances,
     DepositService,
+    DepositTotals,
     deposit_queue_step,
     draft_approval_blockers,
     draft_queue_review_reason,
 )
-from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.command_models import FinanceCommandRevisionModel
+from app.modules.finance.infrastructure.deposit_balances import active_transfer_totals
 from app.modules.finance.infrastructure.deposit_unit_of_work import _Transaction
 from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositAccountModel,
@@ -23,8 +24,14 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     SecurityDepositSettlementModel,
     SecurityDepositSettlementReceiptModel,
 )
-from app.platform.attention_reads import AttentionDate, AttentionFact, AttentionKey, AttentionPage
-from app.platform.attention_reads import AttentionReasonFact
+from app.platform.attention_reads import (
+    AttentionDate,
+    AttentionFact,
+    AttentionKey,
+    AttentionPage,
+    AttentionReasonFact,
+)
+from sqlalchemy import and_, func, select
 
 SOURCE = "deposit_account"
 REASON = "deposit_work"
@@ -42,6 +49,20 @@ TITLES = {
     "complete_settlement": "Complete deposit settlement",
     "open_dispute": "Review disputed deposit settlement",
 }
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _QueueReason:
+    stage: str
+    reason: str
+    amount: object
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Deadline:
+    due: object
+    today: object
+    zone: str
 
 
 class SQLiteDepositAttentionReader:
@@ -89,19 +110,20 @@ class SQLiteDepositAttentionReader:
                     settlement,
                     deductions,
                     draft_data["credits"].get(settlement["id"], []),
-                    received,
-                    refunded,
+                    DepositTotals(received=received, refunded=refunded),
                 )
             approved = settlement["refund_due_minor"] if settlement else None
             stage, reason, amount = deposit_queue_step(
                 context,
                 settlement,
                 replacement_id,
-                row["collected"] - row["agreed_amount_minor"],
-                received,
-                refunded,
-                row["unsettled"],
-                approved - refunded if approved is not None else None,
+                DepositBalances(
+                    variance=row["collected"] - row["agreed_amount_minor"],
+                    received=received,
+                    refunded=refunded,
+                    unsettled=row["unsettled"],
+                    remaining=approved - refunded if approved is not None else None,
+                ),
                 draft_queue_review_reason(blockers),
             )
             if reason not in TITLES:
@@ -113,16 +135,9 @@ class SQLiteDepositAttentionReader:
                 else None
             )
             deadline_only = reason == "continue_settlement"
-            if due is not None:
-                # Even with no writes, a property's midnight can change queue membership.
-                boundaries = [due]
-                if due < date.max:
-                    boundaries.append(due + timedelta(days=1))
-                if deadline_only and window.collection == "upcoming":
-                    boundaries.append(
-                        date.fromordinal(max(1, due.toordinal() - window.horizon_days))
-                    )
-                transitions.extend(_midnight(day, zone) for day in boundaries if day > today)
+            _track_deadline(
+                deadline_only, _Deadline(due=due, today=today, zone=zone), transitions, window
+            )
             upcoming = deadline_only and due is not None and due > today
             if window.collection == "upcoming":
                 if not upcoming or due - today > timedelta(days=window.horizon_days):
@@ -136,7 +151,15 @@ class SQLiteDepositAttentionReader:
                 priority, band = 2, "today"
             else:
                 priority, band = 3, "review"
-            facts.append(_fact(row, stage, reason, amount, due, priority, band))
+            facts.append(
+                _fact(
+                    row,
+                    _QueueReason(stage=stage, reason=reason, amount=amount),
+                    due,
+                    priority,
+                    band,
+                )
+            )
         counts = Counter(fact.reasons[0].priority for fact in facts)
         page = AttentionPage(
             matching_total=len(facts),
@@ -158,15 +181,15 @@ def _midnight(day, zone):
     return datetime.combine(day, time.min, tzinfo=ZoneInfo(zone)).astimezone(UTC)
 
 
-def _fact(row, stage, reason, amount, due, priority, band):
+def _fact(row, queue_reason: _QueueReason, due, priority, band):
     zone = row["time_zone"]
     deadline = AttentionDate(zone, on=due) if due else None
     at = datetime.fromisoformat(row["updated_at"])
     target = row["settlement_id"] or row["replacement_id"]
     show_amount = (
-        amount is not None
-        and amount > 0
-        and reason
+        queue_reason.amount is not None
+        and queue_reason.amount > 0
+        and queue_reason.reason
         in {
             "record_refund",
             "additional_receipts",
@@ -180,15 +203,15 @@ def _fact(row, stage, reason, amount, due, priority, band):
             priority, _midnight(due, zone) if priority < 3 and due else at, SOURCE, row["id"]
         ),
         str(row["revision"]),
-        row["settlement_status"] or stage,
-        TITLES[reason],
+        row["settlement_status"] or queue_reason.stage,
+        TITLES[queue_reason.reason],
         (AttentionReasonFact(REASON, band, SOURCE, UUID(row["id"]), deadline),),
         property_id=UUID(row["property_id"]),
         space_id=UUID(row["space_id"]),
         property_archived=row["property_state"] == "archived",
         source_deadline=deadline,
         recorded_at=at,
-        outstanding_minor=amount if show_amount else None,
+        outstanding_minor=queue_reason.amount if show_amount else None,
         currency="USD" if show_amount else None,
         settlement_id=UUID(target) if target else None,
     )
@@ -270,3 +293,18 @@ def _queue_query(location, window):
     if window.collection == "upcoming":
         statement = statement.where(active.c.status == "draft")
     return statement
+
+
+def _track_deadline(deadline_only, deadline: _Deadline, transitions, window):
+    if deadline.due is not None:
+        # Even with no writes, a property's midnight can change queue membership.
+        boundaries = [deadline.due]
+        if deadline.due < date.max:
+            boundaries.append(deadline.due + timedelta(days=1))
+        if deadline_only and window.collection == "upcoming":
+            boundaries.append(
+                date.fromordinal(max(1, deadline.due.toordinal() - window.horizon_days))
+            )
+        transitions.extend(
+            _midnight(day, deadline.zone) for day in boundaries if day > deadline.today
+        )

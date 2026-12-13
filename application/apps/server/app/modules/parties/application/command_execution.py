@@ -63,11 +63,11 @@ def finish_command(
     tx: PartyTransaction,
     identity: PartyCommandIdentity,
     party: Party,
-    now: str,
-    correlation: str,
+    audit: tuple[str, str],
     *,
     contact: PartyContactMethod | None = None,
 ):
+    now, correlation = audit
     operation_id = str(uuid4())
     result = {
         **(contact.to_dict() if contact else party.identity_snapshot()),

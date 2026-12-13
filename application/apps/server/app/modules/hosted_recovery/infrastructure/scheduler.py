@@ -8,14 +8,15 @@ independent.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
-from functools import partial
 import hashlib
 import json
 import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from time import monotonic, sleep
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -25,7 +26,6 @@ from app.modules.finance.application.late_fee_ports import (
     NightlyAssessmentAttempt,
     NightlyAssessmentOutcome,
 )
-
 from app.modules.hosted_admin.application.recovery_contracts import (
     AdminRecoveryCommand,
     CaptureControl,
@@ -38,6 +38,7 @@ from app.platform.hosted_contracts.authority import ServiceAuthority
 from app.platform.hosted_contracts.operations import CommandIntent
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.values import DeploymentScope, WorkspaceScope
+from app.platform.keyword_inputs import validate_keywords
 
 logger = logging.getLogger("epm.hosted_recovery.scheduler")
 
@@ -46,6 +47,25 @@ WATCHDOG_INTERVAL_SECONDS = 3600
 DEFAULT_JITTER_WINDOW_SECONDS = 3600
 NIGHTLY_ASSESSMENT_BUDGET_SECONDS = 30
 ASSESSMENT_CONTENTION_DELAY_SECONDS = 0.25
+
+
+class ControlSchedule(TypedDict, total=False):
+    nightly_interval_ms: int
+    watchdog_interval_seconds: float
+    jitter_window_seconds: int
+
+
+class _RequiredWorkspaceSchedule(TypedDict):
+    operator_id: str
+    workspace_id: str
+
+
+class WorkspaceSchedule(_RequiredWorkspaceSchedule, total=False):
+    nightly_interval_ms: int
+    watchdog_interval_seconds: float
+    jitter_window_seconds: int
+    capture_enabled: bool
+    assessment_publisher: Callable[[NightlyAssessmentAttempt], None] | None
 
 
 class NightlyAssessmentUnavailable(RuntimeError):
@@ -135,26 +155,27 @@ class WorkspaceBackupScheduler:
         recovery_service,
         *,
         deployment_id: str,
-        operator_id: str,
-        workspace_id: str,
         clock: Callable[[], int],
-        nightly_interval_ms: int = NIGHTLY_INTERVAL_MS,
-        watchdog_interval_seconds: float = WATCHDOG_INTERVAL_SECONDS,
-        jitter_window_seconds: int = DEFAULT_JITTER_WINDOW_SECONDS,
-        capture_enabled: bool = True,
-        assessment_publisher: Callable[[NightlyAssessmentAttempt], None] | None = None,
+        **options: Unpack[WorkspaceSchedule],
     ):
+        validate_keywords(WorkspaceSchedule, options)
+        workspace_id = options["workspace_id"]
         self.recovery_service = recovery_service
         self.deployment_id = deployment_id
-        self.operator_id = operator_id
+        self.operator_id = options["operator_id"]
         self.workspace_id = workspace_id
         self.clock = clock
-        self.nightly_interval_ms = nightly_interval_ms
-        self.watchdog_interval_seconds = watchdog_interval_seconds
-        self.capture_enabled = capture_enabled
-        self.assessment_publisher = assessment_publisher
+        self.nightly_interval_ms = options.get("nightly_interval_ms", NIGHTLY_INTERVAL_MS)
+        self.watchdog_interval_seconds = options.get(
+            "watchdog_interval_seconds", WATCHDOG_INTERVAL_SECONDS
+        )
+        self.capture_enabled = options.get("capture_enabled", True)
+        self.assessment_publisher = options.get("assessment_publisher")
         self.jitter_ms = (
-            deterministic_nightly_jitter_seconds(workspace_id, window_seconds=jitter_window_seconds)
+            deterministic_nightly_jitter_seconds(
+                workspace_id,
+                window_seconds=options.get("jitter_window_seconds", DEFAULT_JITTER_WINDOW_SECONDS),
+            )
             * 1000
         )
 
@@ -281,18 +302,20 @@ class AdminControlBackupScheduler:
         *,
         deployment_id: str,
         clock: Callable[[], int],
-        nightly_interval_ms: int = NIGHTLY_INTERVAL_MS,
-        watchdog_interval_seconds: float = WATCHDOG_INTERVAL_SECONDS,
-        jitter_window_seconds: int = DEFAULT_JITTER_WINDOW_SECONDS,
+        **options: Unpack[ControlSchedule],
     ):
+        validate_keywords(ControlSchedule, options)
         self.admin_recovery = admin_recovery
         self.deployment_id = deployment_id
         self.clock = clock
-        self.nightly_interval_ms = nightly_interval_ms
-        self.watchdog_interval_seconds = watchdog_interval_seconds
+        self.nightly_interval_ms = options.get("nightly_interval_ms", NIGHTLY_INTERVAL_MS)
+        self.watchdog_interval_seconds = options.get(
+            "watchdog_interval_seconds", WATCHDOG_INTERVAL_SECONDS
+        )
         self.jitter_ms = (
             deterministic_nightly_jitter_seconds(
-                deployment_id, window_seconds=jitter_window_seconds
+                deployment_id,
+                window_seconds=options.get("jitter_window_seconds", DEFAULT_JITTER_WINDOW_SECONDS),
             )
             * 1000
         )

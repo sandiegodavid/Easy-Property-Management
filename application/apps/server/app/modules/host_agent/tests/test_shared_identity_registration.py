@@ -1,18 +1,13 @@
 """Protected shared endpoint registration and negative native observations."""
 
+import sqlite3
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from cryptography import x509
-from cryptography.hazmat.primitives.serialization import Encoding
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.x509.oid import NameOID
 import pytest
-
 from app.modules.host_agent.application.auth_routes import SharedIdentityManifest
 from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAgentUnavailable
 from app.modules.host_agent.application.ingress import IngressProjection
@@ -20,6 +15,7 @@ from app.modules.host_agent.infrastructure import shared_identity_registration a
 from app.modules.host_agent.infrastructure.auth_registration import (
     AuthRegistration,
     RegisteredSources,
+    SourceNetwork,
 )
 from app.modules.host_agent.infrastructure.gateway import GatewaySettings
 from app.modules.host_agent.infrastructure.host_services import TunnelSettings
@@ -29,6 +25,10 @@ from app.modules.host_agent.infrastructure.network_policy import (
 )
 from app.modules.host_agent.infrastructure.service_runtime import ServiceRuntime
 from app.platform.hosted_contracts.semantic import semantic_hash
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.x509.oid import NameOID
 
 ID = "00000000-0000-4000-8000-000000000001"
 LOGIN = "https://login.example.invalid"
@@ -149,9 +149,7 @@ def shared(tmp_path, monkeypatch):
     firewall = Mock()
     sources = RegisteredSources(
         inventory,
-        engine,
-        firewall,
-        settings,
+        SourceNetwork(engine, firewall, settings),
         AuthRegistration(sources=(), shared=selected),
         Path("/run/epm"),
         central_principal=(uid, uid),

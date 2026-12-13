@@ -198,6 +198,13 @@ def canonical_key(source):
 
 def validate_item(item):
     definition = SOURCE_REGISTRY[item.source.kind]
+    _validate_item_identity(item, definition)
+    _validate_item_reasons(item, definition)
+    _validate_item_children(item)
+    _validate_item_amounts(item)
+
+
+def _validate_item_identity(item, definition):
     if (
         item.provenance.owner != definition.owner
         or item.provenance.source_revision != item.source_revision
@@ -210,6 +217,9 @@ def validate_item(item):
         or item.next_action.target.source != item.source
     ):
         raise ValueError("Unregistered source, action, collection or target pairing.")
+
+
+def _validate_item_reasons(item, definition):
     if any(reason.code not in definition.reasons for reason in item.reasons):
         raise ValueError("Reason is not registered for this source.")
     if any(reason.priority not in REASON_PRIORITIES[reason.code] for reason in item.reasons):
@@ -222,6 +232,15 @@ def validate_item(item):
         reason.priority in COLLECTION_PRIORITIES[Collection.NEEDS_ACTION] for reason in item.reasons
     ):
         raise ValueError("Actionable reasons take precedence over Waiting and Upcoming.")
+    child_ids = {child.id for child in item.children}
+    for reason in item.reasons:
+        if reason.source != item.source and (
+            reason.source.kind != SourceKind.TASK or reason.source.id not in child_ids
+        ):
+            raise ValueError("Foreign reasons require an explicit child relation.")
+
+
+def _validate_item_children(item):
     if item.child_count < len(item.children) or (
         item.child_count and item.child_detail_target is None
     ):
@@ -245,39 +264,39 @@ def validate_item(item):
     child_ids = {child.id for child in item.children}
     if any(link.child_id not in child_ids for link in item.group_links):
         raise ValueError("Grouping links must identify previewed children.")
-    for reason in item.reasons:
-        if reason.source != item.source and (
-            reason.source.kind != SourceKind.TASK or reason.source.id not in child_ids
-        ):
-            raise ValueError("Foreign reasons require an explicit child relation.")
     for child in item.children:
-        relation = (
-            "task_reminder"
-            if child.kind == "reminder"
-            else (
-                "issue_follow_up" if item.source.kind == SourceKind.ISSUE else "concern_follow_up"
-            )
-        )
-        if not any(
-            link.child_id == child.id and link.relation == relation for link in item.group_links
-        ):
-            raise ValueError("Child previews require explicit grouping links.")
-        reminder_link = next(
-            (
-                link
-                for link in item.group_links
-                if link.child_id == child.id and link.relation == "task_reminder"
-            ),
-            None,
-        )
-        expected_target = (
-            reminder_link.parent if child.kind == "reminder" and reminder_link is not None else None
-        )
-        if (expected_target is not None and child.target.source != expected_target) or (
-            child.kind == "task"
-            and (child.target.source.kind != SourceKind.TASK or child.target.source.id != child.id)
-        ):
-            raise ValueError("Child target does not identify its owning action.")
+        _validate_child_preview(item, child)
+
+
+def _validate_child_preview(item, child):
+    relation = (
+        "task_reminder"
+        if child.kind == "reminder"
+        else ("issue_follow_up" if item.source.kind == SourceKind.ISSUE else "concern_follow_up")
+    )
+    if not any(
+        link.child_id == child.id and link.relation == relation for link in item.group_links
+    ):
+        raise ValueError("Child previews require explicit grouping links.")
+    reminder_link = next(
+        (
+            link
+            for link in item.group_links
+            if link.child_id == child.id and link.relation == "task_reminder"
+        ),
+        None,
+    )
+    expected_target = (
+        reminder_link.parent if child.kind == "reminder" and reminder_link is not None else None
+    )
+    if (expected_target is not None and child.target.source != expected_target) or (
+        child.kind == "task"
+        and (child.target.source.kind != SourceKind.TASK or child.target.source.id != child.id)
+    ):
+        raise ValueError("Child target does not identify its owning action.")
+
+
+def _validate_item_amounts(item):
     if item.late_fees is not None and (
         item.source.kind != SourceKind.RENT
         or item.collection != Collection.NEEDS_ACTION

@@ -21,18 +21,8 @@ def validate_consumer_result(connection, receipt, response, events):
         _auto_assess_late_fees(receipt, response, events)
     elif receipt["action"] in {"create_lease_late_fee_waiver", "revoke_lease_late_fee_waiver"}:
         _late_fee_lease_waiver(receipt, response, events)
-    elif receipt["action"] in {
-        "record_late_fee_receipt",
-        "record_combined_receipt",
-        "void_late_fee_receipt",
-    }:
-        _late_fee_receipt(receipt, response, events)
-    elif receipt["action"] == "apply_provider_payment_outcome":
-        _provider_payment_outcome(receipt, response, events)
-    elif receipt["action"] == "deposit_settlement_ledger_change":
-        _deposit_ledger_change(connection, receipt, response, events)
     else:
-        _prepaid(connection, receipt, response, events)
+        _payment_history(connection, events, receipt, response)
 
 
 def _carryover_predecessor(connection, receipt, response, events):
@@ -467,20 +457,7 @@ def _late_fee_assessment(receipt, response, events):
             raise ValueError("Late-fee assessment void audit differs.")
         _primary(receipt, response, events, "late_fee_assessment", "voided")
     else:  # waive_late_fee
-        if response["id"] != receipt["target_id"]:
-            raise ValueError("Late-fee waiver target differs from committed command.")
-        if (
-            len(events) != 1
-            or events[0]["entity_type"] != "late_fee_waiver"
-            or events[0]["action"] != "recorded"
-        ):
-            raise ValueError("Late-fee waiver audit cardinality differs.")
-        after = loads(events[0]["after_snapshot"])
-        if (
-            after.get("assessmentId") != receipt["target_id"]
-            or after.get("waivedAt") != receipt["created_at"]
-        ):
-            raise ValueError("Late-fee waiver audit differs from committed command.")
+        _validate_waiver(events, receipt, response)
 
 
 def _late_fee_receipt(receipt, response, events):
@@ -546,3 +523,35 @@ def _provider_payment_outcome(receipt, response, events):
         return
     if not events:
         raise ValueError("Effective provider payment outcome is missing audit events.")
+
+
+def _payment_history(connection, events, receipt, response):
+    if receipt["action"] in {
+        "record_late_fee_receipt",
+        "record_combined_receipt",
+        "void_late_fee_receipt",
+    }:
+        _late_fee_receipt(receipt, response, events)
+    elif receipt["action"] == "apply_provider_payment_outcome":
+        _provider_payment_outcome(receipt, response, events)
+    elif receipt["action"] == "deposit_settlement_ledger_change":
+        _deposit_ledger_change(connection, receipt, response, events)
+    else:
+        _prepaid(connection, receipt, response, events)
+
+
+def _validate_waiver(events, receipt, response):
+    if response["id"] != receipt["target_id"]:
+        raise ValueError("Late-fee waiver target differs from committed command.")
+    if (
+        len(events) != 1
+        or events[0]["entity_type"] != "late_fee_waiver"
+        or events[0]["action"] != "recorded"
+    ):
+        raise ValueError("Late-fee waiver audit cardinality differs.")
+    after = loads(events[0]["after_snapshot"])
+    if (
+        after.get("assessmentId") != receipt["target_id"]
+        or after.get("waivedAt") != receipt["created_at"]
+    ):
+        raise ValueError("Late-fee waiver audit differs from committed command.")

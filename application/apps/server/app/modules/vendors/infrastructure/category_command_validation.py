@@ -174,59 +174,71 @@ class CategoryHistory:
 
 
 def category_transition(command, previous, category_id, now):
-    fields = command.payload
     if command.action == "create":
-        normalized = ProviderCategoryCommand(idempotency_key=command.idempotency_key, **fields)
-        if {k: v for k, v in asdict(normalized).items() if k != "idempotency_key"} != fields:
-            raise ValueError("Category creation is not normalized.")
-        return {
-            "id": category_id,
-            "displayName": normalized.display_name,
-            "normalizedName": normalize_provider_category_name(normalized.display_name),
-            "description": normalized.description,
-            "displayOrder": normalized.display_order,
-            "createdAt": now,
-            "updatedAt": now,
-            "archivedAt": None,
-            "archiveReason": None,
-            "revision": 1,
-        }
+        return _category_create_state(command, category_id, now)
     expected = dict(previous)
     if command.action == "patch":
-        if previous["archivedAt"] is not None:
-            raise ValueError("Archived category patch.")
-        normalized = ProviderCategoryPatchCommand(**fields)
-        if {k: v for k, v in normalized.__dict__.items() if v is not UNSET} != fields:
-            raise ValueError("Category patch is not normalized.")
-        names = {
-            "display_name": "displayName",
-            "description": "description",
-            "display_order": "displayOrder",
-        }
-        expected.update({names[k]: v for k, v in fields.items()})
-        expected["normalizedName"] = normalize_provider_category_name(expected["displayName"])
+        _apply_category_patch(expected, previous, command.payload)
     elif command.action == "archive":
-        reason = fields.get("reason")
-        if (
-            set(fields) != {"confirmed", "reason"}
-            or fields["confirmed"] is not True
-            or not isinstance(reason, str)
-            or not 1 <= len(reason) <= 1000
-            or reason.strip() != reason
-        ):
-            raise ValueError("Invalid category archive command.")
-        if previous["archivedAt"] is not None:
-            if reason != previous["archiveReason"]:
-                raise ValueError("Changed archive retry.")
-        else:
-            expected.update(archivedAt=now, archiveReason=reason)
+        _apply_category_archive(expected, previous, command.payload, now)
     else:
-        if fields != {"confirmed": True}:
+        if command.payload != {"confirmed": True}:
             raise ValueError("Invalid category restore command.")
         expected.update(archivedAt=None, archiveReason=None)
     if expected != previous:
         expected.update(updatedAt=now, revision=previous["revision"] + 1)
     return expected
+
+
+def _category_create_state(command, category_id, now):
+    fields = command.payload
+    normalized = ProviderCategoryCommand(idempotency_key=command.idempotency_key, **fields)
+    if {k: v for k, v in asdict(normalized).items() if k != "idempotency_key"} != fields:
+        raise ValueError("Category creation is not normalized.")
+    return {
+        "id": category_id,
+        "displayName": normalized.display_name,
+        "normalizedName": normalize_provider_category_name(normalized.display_name),
+        "description": normalized.description,
+        "displayOrder": normalized.display_order,
+        "createdAt": now,
+        "updatedAt": now,
+        "archivedAt": None,
+        "archiveReason": None,
+        "revision": 1,
+    }
+
+
+def _apply_category_patch(expected, previous, fields):
+    if previous["archivedAt"] is not None:
+        raise ValueError("Archived category patch.")
+    normalized = ProviderCategoryPatchCommand(**fields)
+    if {k: v for k, v in normalized.__dict__.items() if v is not UNSET} != fields:
+        raise ValueError("Category patch is not normalized.")
+    names = {
+        "display_name": "displayName",
+        "description": "description",
+        "display_order": "displayOrder",
+    }
+    expected.update({names[k]: v for k, v in fields.items()})
+    expected["normalizedName"] = normalize_provider_category_name(expected["displayName"])
+
+
+def _apply_category_archive(expected, previous, fields, now):
+    reason = fields.get("reason")
+    if (
+        set(fields) != {"confirmed", "reason"}
+        or fields["confirmed"] is not True
+        or not isinstance(reason, str)
+        or not 1 <= len(reason) <= 1000
+        or reason.strip() != reason
+    ):
+        raise ValueError("Invalid category archive command.")
+    if previous["archivedAt"] is not None:
+        if reason != previous["archiveReason"]:
+            raise ValueError("Changed archive retry.")
+    else:
+        expected.update(archivedAt=now, archiveReason=reason)
 
 
 class AssignmentHistory:
@@ -267,10 +279,21 @@ class AssignmentHistory:
             command.payload,
             result["item"],
         )
+        self._validate_assignment_envelope(verb, payload, (row, result, profile))
+        previous = self.tips.get(state["id"])
+        expected = self._expected_assignment_state(verb, payload, (row, state, previous))
+        if expected != state:
+            raise ValueError("Assignment result differs from command.")
+        self._validate_assignment_audit(verb, row, state, previous)
+        self.tips[state["id"]] = state
+        return state != previous
+
+    def _validate_assignment_envelope(self, verb, payload, context):
+        row, result, profile = context
+        state = result["item"]
         if result["kind"] != "assignment" or profile["archivedAt"] is not None:
             raise ValueError("Invalid assignment result/lifecycle.")
         _uuid(state["id"])
-        previous = self.tips.get(state["id"])
         expected_keys = {"assignment_id"} | (
             {"category_id", "expected_category_revision"}
             if verb == "create"
@@ -293,6 +316,9 @@ class AssignmentHistory:
             or category["archivedAt"] is not None
         ):
             raise ValueError("Assignment category revision/lifecycle differs.")
+
+    def _expected_assignment_state(self, verb, payload, context):
+        row, state, previous = context
         if verb == "create":
             if (
                 previous
@@ -300,7 +326,7 @@ class AssignmentHistory:
                 or self.creation_keys[state["id"]] != row["idempotency_key"]
             ):
                 raise ValueError("Assignment identity differs.")
-            expected = {
+            return {
                 "id": state["id"],
                 "providerPartyId": row["party_id"],
                 "categoryId": payload["category_id"],
@@ -309,29 +335,29 @@ class AssignmentHistory:
                 "archivedAt": None,
                 "archiveReason": None,
             }
-        else:
-            if previous is None or payload["confirmed"] is not True:
-                raise ValueError("Assignment lifecycle command differs.")
-            expected = dict(previous)
-            if verb == "archive":
-                reason = payload["reason"]
-                if (
-                    not isinstance(reason, str)
-                    or not 1 <= len(reason) <= 1000
-                    or reason.strip() != reason
-                    or (previous["archivedAt"] is not None and reason != previous["archiveReason"])
-                ):
-                    raise ValueError("Assignment archive reason differs.")
-                if previous["archivedAt"] is None:
-                    expected.update(
-                        archivedAt=row["created_at"],
-                        archiveReason=reason,
-                        updatedAt=row["created_at"],
-                    )
-            elif previous["archivedAt"] is not None:
-                expected.update(archivedAt=None, archiveReason=None, updatedAt=row["created_at"])
-        if expected != state:
-            raise ValueError("Assignment result differs from command.")
+        if previous is None or payload["confirmed"] is not True:
+            raise ValueError("Assignment lifecycle command differs.")
+        expected = dict(previous)
+        if verb == "archive":
+            reason = payload["reason"]
+            if (
+                not isinstance(reason, str)
+                or not 1 <= len(reason) <= 1000
+                or reason.strip() != reason
+                or (previous["archivedAt"] is not None and reason != previous["archiveReason"])
+            ):
+                raise ValueError("Assignment archive reason differs.")
+            if previous["archivedAt"] is None:
+                expected.update(
+                    archivedAt=row["created_at"],
+                    archiveReason=reason,
+                    updatedAt=row["created_at"],
+                )
+        elif previous["archivedAt"] is not None:
+            expected.update(archivedAt=None, archiveReason=None, updatedAt=row["created_at"])
+        return expected
+
+    def _validate_assignment_audit(self, verb, row, state, previous):
         events = [
             a
             for a in self.audits
@@ -356,8 +382,6 @@ class AssignmentHistory:
             self.seen.add(events[0]["id"])
         elif events:
             raise ValueError("Assignment no-op audit differs.")
-        self.tips[state["id"]] = state
-        return state != previous
 
     def finish(self):
         if self.current != self.tips or any(

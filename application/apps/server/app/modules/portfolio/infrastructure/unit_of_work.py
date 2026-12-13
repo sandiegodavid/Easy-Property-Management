@@ -5,9 +5,10 @@ from __future__ import annotations
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import InitVar, dataclass, field
 from datetime import UTC, datetime
 from json import dumps, loads
-from typing import Any, TypeVar
+from typing import Any, TypeVar, Unpack
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, exists, func, or_, select
@@ -18,10 +19,12 @@ from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.parties.application.ports import PartyTransactionOperations
 from app.modules.parties.domain.models import PartyContactMethod
 from app.modules.portfolio.application.ports import (
+    AuditEntry,
     PartyRoleActivityGuard,
     PortfolioConflictError,
     PortfolioTransaction,
     PropertyArchiveGuard,
+    PropertyPageIdsInputs,
     RentalArchiveGuard,
     RentalLabel,
 )
@@ -38,16 +41,17 @@ from app.modules.portfolio.domain.models import (
     SpaceOccupancyPeriod,
 )
 from app.modules.portfolio.infrastructure.attention_reader import SQLitePortfolioAttentionReader
+from app.modules.portfolio.infrastructure.directory_reader import portfolio_status_counts
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
-    PropertyModel,
     PortfolioInventoryOperationModel,
+    PropertyModel,
     PropertyOwnershipModel,
     SpaceAvailabilityModel,
     SpaceModel,
     SpaceOccupancyPeriodModel,
     SpaceStatusOperationModel,
 )
-from app.modules.portfolio.infrastructure.directory_reader import portfolio_status_counts
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
 
 Result = TypeVar("Result")
@@ -118,23 +122,18 @@ _OCCUPANCY_ORDER = (
 )
 
 
+@dataclass(eq=False, repr=False)
 class SQLitePortfolioUnitOfWork:
-    def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        party_role_guards: tuple[PartyRoleActivityGuard, ...] = (),
-        property_archive_guards: tuple[PropertyArchiveGuard, ...] = (),
-        party_operations: PartyTransactionOperations | None = None,
-        *,
-        rental_archive_guard: RentalArchiveGuard | None = None,
-    ) -> None:
+    database: InitVar[Any]
+    recorder: AuditRecorder
+    party_role_guards: tuple[PartyRoleActivityGuard, ...] = ()
+    property_archive_guards: tuple[PropertyArchiveGuard, ...] = ()
+    party_operations: PartyTransactionOperations | None = None
+    rental_archive_guard: RentalArchiveGuard | None = field(default=None, kw_only=True)
+    engine: Any = field(init=False)
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.party_role_guards = party_role_guards
-        self.property_archive_guards = property_archive_guards
-        self.rental_archive_guard = rental_archive_guard
-        self.party_operations = party_operations
 
     def write(self, operation: Callable[[PortfolioTransaction], Result]) -> Result:
         try:
@@ -438,23 +437,14 @@ class SQLitePortfolioLeaseOperations:
             )
 
 
+@dataclass(eq=False, repr=False)
 class _SQLitePortfolioTransaction:
-    def __init__(
-        self,
-        connection: Any,
-        recorder: AuditRecorder,
-        role_guards: tuple[PartyRoleActivityGuard, ...],
-        property_archive_guards: tuple[PropertyArchiveGuard, ...] = (),
-        party_operations: PartyTransactionOperations | None = None,
-        *,
-        rental_archive_guard: RentalArchiveGuard | None = None,
-    ) -> None:
-        self.connection = connection
-        self.recorder = recorder
-        self.role_guards = role_guards
-        self.property_archive_guards = property_archive_guards
-        self.rental_archive_guard = rental_archive_guard
-        self.party_operations = party_operations
+    connection: Any
+    recorder: AuditRecorder
+    role_guards: tuple[PartyRoleActivityGuard, ...]
+    property_archive_guards: tuple[PropertyArchiveGuard, ...] = ()
+    party_operations: PartyTransactionOperations | None = None
+    rental_archive_guard: RentalArchiveGuard | None = field(default=None, kw_only=True)
 
     def get_property(self, property_id: str) -> Property | None:
         row = (
@@ -585,18 +575,16 @@ class _SQLitePortfolioTransaction:
             for item in properties
         ]
 
-    def property_page_ids(
-        self,
-        *,
-        status: str | None,
-        ownership_context: str | None,
-        occupancy: str | None,
-        availability: str | None,
-        needs_attention: bool | None,
-        local_days: dict[str, str],
-        cursor: tuple[str, str] | None,
-        limit: int,
-    ) -> tuple[list[str], int]:
+    def property_page_ids(self, **inputs: Unpack[PropertyPageIdsInputs]) -> tuple[list[str], int]:
+        validate_keywords(PropertyPageIdsInputs, inputs)
+        status = inputs["status"]
+        ownership_context = inputs["ownership_context"]
+        occupancy = inputs["occupancy"]
+        availability = inputs["availability"]
+        needs_attention = inputs["needs_attention"]
+        local_days = inputs["local_days"]
+        cursor = inputs["cursor"]
+        limit = inputs["limit"]
         display_key = PropertyModel.display_name
         default_day = next(iter(local_days.values()))
         local_day = case(local_days, value=PropertyModel.time_zone, else_=default_day)
@@ -962,17 +950,15 @@ class _SQLitePortfolioTransaction:
             .values(**availability.__dict__)
         )
 
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None:
+    def record_change(self, **inputs: Unpack[AuditEntry]) -> None:
+        validate_keywords(AuditEntry, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        action = inputs["action"]
+        before = inputs["before"]
+        after = inputs["after"]
+        reason = inputs["reason"]
+        correlation_id = inputs["correlation_id"]
         self.recorder.record_change(
             self.connection.connection.driver_connection,
             entity_type=entity_type,

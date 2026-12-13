@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.files.application.errors import PublicationCleanupIncomplete
 from app.modules.intake.api.responses import (
     CommandReceiptResponse,
     ConflictResponse,
@@ -30,22 +31,14 @@ from app.modules.intake.api.responses import (
     SourceMutationResponse,
     SourcePageResponse,
 )
-
-from app.platform.api_errors import (
-    api_problem,
-    domain_problem,
-    validation_problem,
-    workspace_unavailable,
-)
-from app.modules.files.application.errors import PublicationCleanupIncomplete
 from app.modules.intake.application.ports import IntakeEvidenceDetailRequest
 from app.modules.intake.application.service import (
-    AttachmentInput,
-    IntakeAdmissionCommand,
-    IntakeService,
     MAX_ATTACHMENT_AGGREGATE_BYTES,
     MAX_ATTACHMENT_BYTES,
     MAX_ATTACHMENT_COUNT,
+    AttachmentInput,
+    IntakeAdmissionCommand,
+    IntakeService,
 )
 from app.modules.intake.domain.models import (
     EvidenceEnvelope,
@@ -56,6 +49,12 @@ from app.modules.intake.domain.models import (
     IntakeRevisionConflictError,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import (
+    api_problem,
+    domain_problem,
+    validation_problem,
+    workspace_unavailable,
+)
 
 
 class Contract(BaseModel):
@@ -128,27 +127,69 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         if not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def call(op):
-        try:
-            return op()
-        except (PublicationCleanupIncomplete, IntakeError) as error:
-            raise _intake_http_error(error) from error
+    _register_admission(router, service, ready)
+    _register_import(router, service, ready)
+    _register_directory(router, service, ready)
+    _register_lifecycle(router, service, ready)
+    return router
 
-    def command(data: SourceInput):
-        envelope = EvidenceEnvelope(
-            data.sourceKind,
-            data.channel,
-            data.body,
-            data.occurredAtUtc.isoformat(),
-            data.subject,
-            tuple(x.model_dump(exclude_none=True) for x in data.participants),
-            data.provider,
-            data.conversationRef,
-            data.externalSourceId,
-            occurred_at_context=data._occurred_at_context,
+
+def _intake_http_error(error: PublicationCleanupIncomplete | IntakeError) -> HTTPException:
+    if isinstance(error, PublicationCleanupIncomplete):
+        # FILE-001 deliberately keeps provider locations and cleanup failures
+        # private. If attention persistence also failed, this response is the
+        # operator's immediate repair signal.
+        return api_problem(
+            503,
+            error.code,
+            str(error),
+            repairRequired=True,
+            attentionRecorded=error.attention_recording_failure is None,
         )
-        return IntakeAdmissionCommand(envelope, data.originSystem, str(data.idempotencyKey))
+    if isinstance(error, IntakeRevisionConflictError):
+        return domain_problem(
+            error,
+            status_code=409,
+            currentRevision=error.current_revision,
+            currentEvidenceRevisionId=error.current_evidence_revision_id,
+            currentAttentionStatus=error.current_attention_status,
+        )
+    status_code = (
+        413
+        if isinstance(error, IntakePayloadTooLargeError)
+        else 404
+        if isinstance(error, IntakeNotFoundError)
+        else 409
+        if isinstance(error, IntakeConflictError)
+        else 422
+    )
+    return domain_problem(error, status_code=status_code)
 
+
+def _call(op):
+    try:
+        return op()
+    except (PublicationCleanupIncomplete, IntakeError) as error:
+        raise _intake_http_error(error) from error
+
+
+def _command(data: SourceInput):
+    envelope = EvidenceEnvelope(
+        data.sourceKind,
+        data.channel,
+        data.body,
+        data.occurredAtUtc.isoformat(),
+        data.subject,
+        tuple(x.model_dump(exclude_none=True) for x in data.participants),
+        data.provider,
+        data.conversationRef,
+        data.externalSourceId,
+        occurred_at_context=data._occurred_at_context,
+    )
+    return IntakeAdmissionCommand(envelope, data.originSystem, str(data.idempotencyKey))
+
+
+def _register_admission(router, service, ready):
     @router.post(
         "",
         dependencies=[Depends(ready)],
@@ -156,8 +197,10 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceMutationResponse,
     )
     def admit(payload: SourceInput):
-        return call(lambda: service.admit(command(payload)))
+        return _call(lambda: service.admit(_command(payload)))
 
+
+def _register_import(router, service, ready):
     @router.post(
         "/import",
         dependencies=[Depends(ready)],
@@ -194,27 +237,10 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         except TypeError, ValueError, json.JSONDecodeError:
             raise api_problem(422, "intake_validation", "Attachment roles are invalid.")
         with TemporaryDirectory(prefix="intake-import-") as temporary:
-            attachments = []
-            total = 0
-            for position, upload in enumerate(files):
-                name = upload.filename or "attachment"
-                destination = Path(temporary) / str(position)
-                size = 0
-                with destination.open("wb") as output:
-                    while chunk := upload.file.read(1024 * 1024):
-                        size += len(chunk)
-                        total += len(chunk)
-                        if size > MAX_ATTACHMENT_BYTES or total > MAX_ATTACHMENT_AGGREGATE_BYTES:
-                            raise _intake_http_error(
-                                IntakePayloadTooLargeError("Attachment byte limits were exceeded.")
-                            )
-                        output.write(chunk)
-                attachments.append(
-                    AttachmentInput(destination, name, upload.content_type, roles[position])
-                )
+            attachments = _copy_attachments(files, roles, temporary)
 
             def admit_import():
-                base = command(data)
+                base = _command(data)
                 payload = IntakeAdmissionCommand(
                     base.envelope,
                     base.origin_system,
@@ -223,8 +249,10 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
                 )
                 return service.admit(payload)
 
-            return call(admit_import)
+            return _call(admit_import)
 
+
+def _register_directory(router, service, ready):
     @router.get(
         "",
         dependencies=[Depends(ready)],
@@ -232,18 +260,13 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourcePageResponse,
     )
     def list_sources(
-        limit: int = Query(50, ge=1, le=200),
-        cursor: str | None = None,
-        sourceKind: str | None = None,
-        technicalStatus: str | None = None,
-        attentionStatus: str | None = None,
-        channel: str | None = None,
-        originSystem: str | None = None,
-        accountIdentityState: str | None = None,
-        receivedFrom: datetime | None = None,
-        receivedTo: datetime | None = None,
-        hasDuplicate: bool | None = None,
+        page=Depends(_page_filters),
+        origin=Depends(_origin_filters),
+        received=Depends(_received_filters),
     ):
+        limit, cursor, sourceKind, technicalStatus, attentionStatus = page
+        channel, originSystem, accountIdentityState = origin
+        receivedFrom, receivedTo, hasDuplicate = received
         parsed = None
         if cursor:
             try:
@@ -251,7 +274,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
                 assert len(parsed) == 2
             except AssertionError, ValueError:
                 raise api_problem(422, "intake_validation", "cursor is invalid.")
-        items, next_cursor = call(
+        items, next_cursor = _call(
             lambda: service.list(
                 limit=limit,
                 cursor=parsed,
@@ -275,7 +298,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=CommandReceiptResponse,
     )
     def receipt_by_key(idempotency_key: UUID):
-        return call(lambda: service.receipt_by_key(str(idempotency_key)))
+        return _call(lambda: service.receipt_by_key(str(idempotency_key)))
 
     @router.get(
         "/{source_id}",
@@ -284,7 +307,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceDetailResponse,
     )
     def get(source_id: UUID):
-        return call(lambda: service.get(str(source_id)))
+        return _call(lambda: service.get(str(source_id)))
 
     @router.get(
         "/{source_id}/revisions/{revision_id}",
@@ -293,7 +316,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=EvidenceDetailResponse,
     )
     def evidence_revision(source_id: UUID, revision_id: UUID):
-        return call(
+        return _call(
             lambda: service.evidence_detail(
                 IntakeEvidenceDetailRequest(
                     source_id=str(source_id),
@@ -306,6 +329,8 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
             )
         )
 
+
+def _register_lifecycle(router, service, ready):
     @router.post(
         "/{source_id}/correct",
         dependencies=[Depends(ready)],
@@ -313,10 +338,10 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=CorrectionResponse,
     )
     def correct(source_id: UUID, payload: CorrectInput):
-        return call(
+        return _call(
             lambda: service.correct(
                 str(source_id),
-                command(payload).envelope,
+                _command(payload).envelope,
                 payload.correctionReason,
                 str(payload.idempotencyKey),
                 expected_source_revision=payload.expectedSourceRevision,
@@ -331,10 +356,10 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceMutationResponse,
     )
     def supersede(source_id: UUID, payload: SupersedeInput):
-        return call(
+        return _call(
             lambda: service.supersede(
                 str(source_id),
-                command(payload),
+                _command(payload),
                 expected_source_revision=payload.expectedSourceRevision,
                 expected_evidence_revision_id=str(payload.expectedEvidenceRevisionId),
             )
@@ -347,7 +372,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceMutationResponse,
     )
     def resolve(source_id: UUID, payload: AttentionInput):
-        return call(
+        return _call(
             lambda: service.attention(
                 str(source_id),
                 target="resolved",
@@ -366,7 +391,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceMutationResponse,
     )
     def dismiss(source_id: UUID, payload: AttentionInput):
-        return call(
+        return _call(
             lambda: service.attention(
                 str(source_id),
                 target="dismissed",
@@ -385,7 +410,7 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
         response_model=SourceMutationResponse,
     )
     def reopen(source_id: UUID, payload: AttentionInput):
-        return call(
+        return _call(
             lambda: service.attention(
                 str(source_id),
                 target="unprocessed",
@@ -397,36 +422,48 @@ def build_router(service: IntakeService, runtime: WorkspaceRuntime) -> APIRouter
             )
         )
 
-    return router
+
+def _page_filters(
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = None,
+    sourceKind: str | None = None,
+    technicalStatus: str | None = None,
+    attentionStatus: str | None = None,
+):
+    return limit, cursor, sourceKind, technicalStatus, attentionStatus
 
 
-def _intake_http_error(error: PublicationCleanupIncomplete | IntakeError) -> HTTPException:
-    if isinstance(error, PublicationCleanupIncomplete):
-        # FILE-001 deliberately keeps provider locations and cleanup failures
-        # private. If attention persistence also failed, this response is the
-        # operator's immediate repair signal.
-        return api_problem(
-            503,
-            error.code,
-            str(error),
-            repairRequired=True,
-            attentionRecorded=error.attention_recording_failure is None,
-        )
-    if isinstance(error, IntakeRevisionConflictError):
-        return domain_problem(
-            error,
-            status_code=409,
-            currentRevision=error.current_revision,
-            currentEvidenceRevisionId=error.current_evidence_revision_id,
-            currentAttentionStatus=error.current_attention_status,
-        )
-    status_code = (
-        413
-        if isinstance(error, IntakePayloadTooLargeError)
-        else 404
-        if isinstance(error, IntakeNotFoundError)
-        else 409
-        if isinstance(error, IntakeConflictError)
-        else 422
-    )
-    return domain_problem(error, status_code=status_code)
+def _origin_filters(
+    channel: str | None = None,
+    originSystem: str | None = None,
+    accountIdentityState: str | None = None,
+):
+    return channel, originSystem, accountIdentityState
+
+
+def _received_filters(
+    receivedFrom: datetime | None = None,
+    receivedTo: datetime | None = None,
+    hasDuplicate: bool | None = None,
+):
+    return receivedFrom, receivedTo, hasDuplicate
+
+
+def _copy_attachments(files, roles, temporary):
+    attachments = []
+    total = 0
+    for position, upload in enumerate(files):
+        name = upload.filename or "attachment"
+        destination = Path(temporary) / str(position)
+        size = 0
+        with destination.open("wb") as output:
+            while chunk := upload.file.read(1024 * 1024):
+                size += len(chunk)
+                total += len(chunk)
+                if size > MAX_ATTACHMENT_BYTES or total > MAX_ATTACHMENT_AGGREGATE_BYTES:
+                    raise _intake_http_error(
+                        IntakePayloadTooLargeError("Attachment byte limits were exceeded.")
+                    )
+                output.write(chunk)
+        attachments.append(AttachmentInput(destination, name, upload.content_type, roles[position]))
+    return attachments

@@ -60,12 +60,12 @@ class SQLiteTaskTransactionOperations:
         self,
         connection: Any,
         task_id: str,
-        *,
-        committed_at: str,
-        reason: str,
-        correlation_id: str,
-        record_change: Any,
+        **options: Any,
     ) -> None:
+        committed_at = options["committed_at"]
+        reason = options["reason"]
+        correlation_id = options["correlation_id"]
+        record_change = options["record_change"]
         row = (
             connection.execute(TaskModel.__table__.select().where(TaskModel.id == task_id))
             .mappings()

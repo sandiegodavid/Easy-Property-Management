@@ -1,8 +1,7 @@
 """SQLite implementation of transaction-aware file-link reads."""
 
 from collections.abc import Sequence
-
-from sqlalchemy import and_, func, or_, select
+from typing import TypedDict, Unpack
 
 from app.modules.files.application.ports import FileLink, FileLinkWithFile
 from app.modules.files.infrastructure.sqlalchemy_models import (
@@ -10,6 +9,8 @@ from app.modules.files.infrastructure.sqlalchemy_models import (
     FileLinkModel,
     FileRecordModel,
 )
+from app.platform.keyword_inputs import validate_keywords
+from sqlalchemy import and_, func, or_, select
 
 
 class SQLiteFileLinkReader:
@@ -298,11 +299,12 @@ class SQLiteFileLinkReader:
         connection,
         entity_type: str,
         entity_ids: Sequence[str],
-        *,
-        active_only: bool,
-        archived_limit: int | None = None,
-        archived_offset: int = 0,
+        **inputs: Unpack[LinksForEntitiesInputs],
     ) -> dict[str, list[FileLinkWithFile]]:
+        validate_keywords(LinksForEntitiesInputs, inputs)
+        active_only = inputs["active_only"]
+        archived_limit = inputs.get("archived_limit", None)
+        archived_offset = inputs.get("archived_offset", 0)
         result = {entity_id: [] for entity_id in entity_ids}
         if not entity_ids:
             return result
@@ -447,3 +449,12 @@ class SQLiteFileLinkReader:
                 )
             ).mappings()
         }
+
+
+class _RequiredLinksForEntitiesInputs(TypedDict):
+    active_only: bool
+
+
+class LinksForEntitiesInputs(_RequiredLinksForEntitiesInputs, total=False):
+    archived_limit: int | None
+    archived_offset: int

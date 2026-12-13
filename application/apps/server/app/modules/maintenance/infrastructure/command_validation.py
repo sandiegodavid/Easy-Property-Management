@@ -126,12 +126,24 @@ def validate_command_receipts(connection) -> None:
 
 
 def _validate_receipt(receipt, audits):
+    _validate_receipt_envelope(receipt)
+    request, response = _validate_receipt_payloads(receipt)
+    _validate_receipt_identity(receipt, request)
+    _validate_receipt_revisions(receipt)
+    _validate_receipt_response(receipt, response)
+    _validate_receipt_audits(receipt, request, response, audits)
+
+
+def _validate_receipt_envelope(receipt):
     for name in ("id", "idempotency_key", "issue_id", "target_id"):
         if receipt[name] is not None and str(UUID(receipt[name])) != receipt[name]:
             raise ValueError("command UUID")
     instant = datetime.fromisoformat(receipt["created_at"])
     if instant.tzinfo is None or instant.utcoffset().total_seconds() != 0:
         raise ValueError("command instant")
+
+
+def _validate_receipt_payloads(receipt):
     request = json.loads(receipt["request_payload"])
     response = json.loads(receipt["response_payload"])
     for prefix, payload in (("request", request), ("response", response)):
@@ -141,6 +153,10 @@ def _validate_receipt(receipt, audits):
             or sha256(encoded.encode()).hexdigest() != receipt[f"{prefix}_fingerprint"]
         ):
             raise ValueError("canonical command evidence")
+    return request, response
+
+
+def _validate_receipt_identity(receipt, request):
     action = receipt["action"]
     if COMMAND_TARGETS.get(action) != receipt["target_kind"]:
         raise ValueError("command identity")
@@ -154,6 +170,9 @@ def _validate_receipt(receipt, audits):
         "payload": request["payload"],
     } or not isinstance(request["payload"], dict):
         raise ValueError("request identity")
+
+
+def _validate_receipt_revisions(receipt):
     expected, revision, effective = (
         receipt["expected_revision"],
         receipt["revision"],
@@ -169,15 +188,19 @@ def _validate_receipt(receipt, audits):
         or revision != expected + effective
     ):
         raise ValueError("command revisions")
-    if action == "create_issue":
+    if receipt["action"] == "create_issue":
         if receipt["target_id"] is not None or expected != 0 or effective != 1:
             raise ValueError("creation revision")
     elif receipt["target_id"] is None or expected < 1:
         raise ValueError("mutation target")
+
+
+def _validate_receipt_response(receipt, response):
+    action = receipt["action"]
     if (
         not isinstance(response, dict)
         or response.get("operationId") != receipt["id"]
-        or response.get("revision") != revision
+        or response.get("revision") != receipt["revision"]
     ):
         raise ValueError("response identity")
     UUID(response["id"])
@@ -194,6 +217,11 @@ def _validate_receipt(receipt, audits):
         raise ValueError("response child ownership")
     if receipt["target_kind"] != "issue" and response["id"] != receipt["target_id"]:
         raise ValueError("response child identity")
+
+
+def _validate_receipt_audits(receipt, request, response, audits):
+    action = receipt["action"]
+    effective = receipt["effective"]
     markers = [e for e in audits if e["action"] == "command_recorded"]
     if len(markers) != 1:
         raise ValueError("command marker")
@@ -201,8 +229,8 @@ def _validate_receipt(receipt, audits):
     snapshot = {
         "operationId": receipt["id"],
         "commandAction": action,
-        "expectedRevision": expected,
-        "revision": revision,
+        "expectedRevision": receipt["expected_revision"],
+        "revision": receipt["revision"],
         "effective": bool(effective),
         "requestFingerprint": receipt["request_fingerprint"],
         "responseFingerprint": receipt["response_fingerprint"],
@@ -219,33 +247,37 @@ def _validate_receipt(receipt, audits):
         raise ValueError("command marker evidence")
     mutations = [e for e in audits if e["action"] != "command_recorded"]
     if action == "patch_issue":
-        values = request["payload"].get("values", {})
-        reporter = values.get("reporter")
-        fields = {
-            "reporterRole": "role",
-            "reporterSubjectKind": "subjectKind",
-            "reporterPartyId": "partyId",
-        }
-        if reporter is not None and any(
-            reporter.get(key) != response["reporter"].get(key) for key in fields.values()
-        ):
-            raise ValueError("edited reporter response")
-        for event in mutations:
-            before = json.loads(event["before_snapshot"]) if event["before_snapshot"] else {}
-            after = json.loads(event["after_snapshot"]) if event["after_snapshot"] else {}
-            if any(before.get(key) != after.get(key) for key in fields):
-                reason = values.get("reporter_correction_reason")
-                if (
-                    event["action"] != "reporter_corrected"
-                    or event["reason"] != "reporter_corrected"
-                    or not isinstance(reason, str)
-                    or not 1 <= len(reason.strip()) <= 1000
-                    or after.get("operatorNarrative") != reason.strip()
-                    or not isinstance(reporter, dict)
-                    or any(after.get(key) != reporter.get(value) for key, value in fields.items())
-                ):
-                    raise ValueError("combined reporter correction evidence")
+        _validate_patch_issue_reporter_audits(request, response, mutations)
     if bool(mutations) != bool(effective):
         raise ValueError("effective command audit")
     if not effective and action not in {"patch_issue", "update_appointment"}:
         raise ValueError("unexpected no-op")
+
+
+def _validate_patch_issue_reporter_audits(request, response, mutations):
+    values = request["payload"].get("values", {})
+    reporter = values.get("reporter")
+    fields = {
+        "reporterRole": "role",
+        "reporterSubjectKind": "subjectKind",
+        "reporterPartyId": "partyId",
+    }
+    if reporter is not None and any(
+        reporter.get(key) != response["reporter"].get(key) for key in fields.values()
+    ):
+        raise ValueError("edited reporter response")
+    for event in mutations:
+        before = json.loads(event["before_snapshot"]) if event["before_snapshot"] else {}
+        after = json.loads(event["after_snapshot"]) if event["after_snapshot"] else {}
+        if any(before.get(key) != after.get(key) for key in fields):
+            reason = values.get("reporter_correction_reason")
+            if (
+                event["action"] != "reporter_corrected"
+                or event["reason"] != "reporter_corrected"
+                or not isinstance(reason, str)
+                or not 1 <= len(reason.strip()) <= 1000
+                or after.get("operatorNarrative") != reason.strip()
+                or not isinstance(reporter, dict)
+                or any(after.get(key) != reporter.get(value) for key, value in fields.items())
+            ):
+                raise ValueError("combined reporter correction evidence")

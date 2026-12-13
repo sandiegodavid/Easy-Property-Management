@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 from app.modules.workspace.application.backup_models import BackupError, BackupResult, PackageType
 from app.modules.workspace.application.backup_policy import secure_directory, secure_file
@@ -34,9 +35,15 @@ from app.modules.workspace.infrastructure.encrypted_archive import (
     write_encrypted_archive,
 )
 from app.platform.config import LocalConfig
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.product_migrations import current_revision
 
 RemoteMaterializer = Callable[[str, str, str | None, Path, str, int], None]
+
+
+class ArchiveValidation(TypedDict, total=False):
+    allow_degraded: bool
+    degraded_modules: tuple[str, ...]
 
 
 class WorkspaceArchiveService:
@@ -76,9 +83,11 @@ class WorkspaceArchiveService:
         output_path: Path,
         *,
         validated_manifest: WorkspaceManifest | None = None,
-        allow_degraded: bool = False,
-        degraded_modules: tuple[str, ...] = (),
+        **options: Unpack[ArchiveValidation],
     ) -> BackupResult:
+        validate_keywords(ArchiveValidation, options)
+        allow_degraded = options.get("allow_degraded", False)
+        degraded_modules = options.get("degraded_modules", ())
         if validated_manifest is None:
             manifest, detected = self.validate_workspace_tiered(allow_degraded=allow_degraded)
             degraded_modules = detected
@@ -186,22 +195,7 @@ class WorkspaceArchiveService:
 
     def _validate_managed_file_records(self, workspace_root: Path, *, allow_remote: bool) -> None:
         database = WorkspacePaths(workspace_root).database
-        with closing(
-            sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
-        ) as connection:
-            table = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_records'"
-            ).fetchone()
-            if not table:
-                raise BackupError("Archive database is missing the required file_records table.")
-            records = connection.execute(
-                "SELECT l.storage_provider, l.storage_state, l.local_relative_path, l.s3_bucket, l.s3_object_key, "
-                "l.s3_version_id, r.content_sha256, r.size_bytes "
-                "FROM file_records r JOIN file_content_locations l ON l.file_id = r.id"
-            ).fetchall()
-            record_count = connection.execute("SELECT count(*) FROM file_records").fetchone()[0]
-            if len(records) != record_count:
-                raise BackupError("A managed file is missing its content location.")
+        records = _managed_file_rows(database)
         files_root = WorkspacePaths(workspace_root).files.resolve()
         expected_paths: set[Path] = set()
         for (
@@ -250,16 +244,7 @@ class WorkspaceArchiveService:
             if path.is_symlink() or not path.is_file():
                 raise BackupError("A file record points outside the managed workspace file store.")
             expected_paths.add(path)
-            digest = hashlib.sha256()
-            size = 0
-            with path.open("rb") as content:
-                while chunk := content.read(1024 * 1024):
-                    size += len(chunk)
-                    digest.update(chunk)
-            if size != expected_size or digest.hexdigest() != expected_hash:
-                raise BackupError(
-                    "A managed file does not match its recorded size or content hash."
-                )
+            _verify_file_digest(expected_hash, expected_size, path)
         actual_paths = {path.resolve() for path in files_root.rglob("*") if path.is_file()}
         if actual_paths != expected_paths:
             raise BackupError("Workspace file storage contains temporary or unreferenced content.")
@@ -372,3 +357,32 @@ class WorkspaceArchiveService:
             "databaseSchemaRevision": current_revision(),
             "sourceWorkspaceId": manifest.workspace_id,
         }
+
+
+def _managed_file_rows(database):
+    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_records'"
+        ).fetchone()
+        if not table:
+            raise BackupError("Archive database is missing the required file_records table.")
+        records = connection.execute(
+            "SELECT l.storage_provider, l.storage_state, l.local_relative_path, l.s3_bucket, l.s3_object_key, "
+            "l.s3_version_id, r.content_sha256, r.size_bytes "
+            "FROM file_records r JOIN file_content_locations l ON l.file_id = r.id"
+        ).fetchall()
+        record_count = connection.execute("SELECT count(*) FROM file_records").fetchone()[0]
+        if len(records) != record_count:
+            raise BackupError("A managed file is missing its content location.")
+    return records
+
+
+def _verify_file_digest(expected_hash, expected_size, path):
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as content:
+        while chunk := content.read(1024 * 1024):
+            size += len(chunk)
+            digest.update(chunk)
+    if size != expected_size or digest.hexdigest() != expected_hash:
+        raise BackupError("A managed file does not match its recorded size or content hash.")

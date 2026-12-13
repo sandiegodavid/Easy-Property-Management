@@ -120,16 +120,7 @@ class AiReviewOperations(Protocol):
 
     def draft(self, draft_id: str) -> Mapping[str, Any] | None: ...
     def approval_replay(self, context: AiApprovalContext) -> Mapping[str, Any] | None: ...
-    def complete_approval(
-        self,
-        *,
-        draft_id: str,
-        expected_version: int,
-        result_entity_type: str | None,
-        result_entity_id: str | None,
-        operator_note: str | None,
-        command: AiCommand,
-    ) -> Mapping[str, Any]: ...
+    def complete_approval(self, **options: Any) -> Mapping[str, Any]: ...
 
 
 Result = TypeVar("Result")
@@ -173,19 +164,7 @@ class AiGovernanceTransactionOperations(Protocol):
     def update_draft(self, draft_id: str, values: Mapping[str, Any]) -> None: ...
     def insert_decision(self, values: Mapping[str, Any]) -> None: ...
     def interrupted_runs(self) -> list[Mapping[str, Any]]: ...
-    def record_audit(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: Mapping[str, Any] | None,
-        after: Mapping[str, Any] | None,
-        correlation_id: str,
-        actor: str,
-        reason: str,
-        event_id: str | None = None,
-    ) -> None: ...
+    def record_audit(self, **audit: Any) -> None: ...
 
 
 class AiGovernanceUnitOfWork(Protocol):
@@ -204,18 +183,7 @@ class AiGovernanceUnitOfWork(Protocol):
     def action_limit_row(self, action_type: str) -> Mapping[str, Any] | None: ...
     def action_limit_rows(self) -> list[Mapping[str, Any]]: ...
     def run_row(self, run_id: str) -> Mapping[str, Any] | None: ...
-    def page_draft_rows(
-        self,
-        *,
-        status: str | None,
-        owning_module: str | None,
-        entity_kind: str | None,
-        action_type: str | None,
-        source_type: str | None,
-        source_id: str | None,
-        limit: int,
-        cursor: tuple[str, str] | None,
-    ) -> list[Mapping[str, Any]]: ...
+    def page_draft_rows(self, **filters: Any) -> list[Mapping[str, Any]]: ...
     def draft_detail_row(self, draft_id: str) -> Mapping[str, Any] | None: ...
     def draft_decision_rows(self, draft_id: str) -> list[Mapping[str, Any]]: ...
     def approval_context_row(self, draft_id: str) -> Mapping[str, Any] | None: ...

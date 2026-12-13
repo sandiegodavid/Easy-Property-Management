@@ -46,6 +46,13 @@ class _AuditFileLinkValidator:
 
 
 class AuditLedgerTests(unittest.TestCase):
+    def test_event_change_rejects_missing_and_unknown_keywords(self):
+        fields = dict(entity_type="lease", entity_id="id", action="create", before_snapshot=None)
+        with self.assertRaisesRegex(TypeError, "after_snapshot"):
+            AuditEvent.change(**fields)
+        with self.assertRaisesRegex(TypeError, "unknown_field"):
+            AuditEvent.change(**fields, after_snapshot={}, unknown_field="unrecognized")
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

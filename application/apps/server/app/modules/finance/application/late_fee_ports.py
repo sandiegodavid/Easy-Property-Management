@@ -5,10 +5,22 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypedDict, Unpack
 
 LateFeeReadScope = Literal["operator", "tenant", "owner"]
 NightlyAssessmentOutcome = Literal["completed", "failed", "timed_out", "unavailable"]
+
+
+class _RequiredAssessedFeeFilters(TypedDict):
+    lease_id: str
+    scope: LateFeeReadScope
+    as_of: datetime
+
+
+class AssessedFeeFilters(_RequiredAssessedFeeFilters, total=False):
+    include_voided: bool
+    cursor: str | None
+    limit: int
 
 
 @dataclass(frozen=True)
@@ -65,15 +77,7 @@ class LateFeeReadPort(Protocol):
     """Transaction-aware scoped read contract shared by Operator, PORTAL-001, and PORTAL-002."""
 
     def list_assessed_late_fees_for_lease(
-        self,
-        connection: Any,
-        *,
-        lease_id: str,
-        scope: LateFeeReadScope,
-        as_of: datetime,
-        include_voided: bool = False,
-        cursor: str | None = None,
-        limit: int = 50,
+        self, connection: Any, **options: Unpack[AssessedFeeFilters]
     ) -> dict[str, object]: ...
 
     def get_assessed_late_fee(

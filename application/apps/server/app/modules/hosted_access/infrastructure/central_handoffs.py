@@ -1,8 +1,10 @@
 """Central one-use handoff issuance, reservation and source-receipt reconciliation."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hmac import compare_digest
 from secrets import token_urlsafe
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import SecretStr
@@ -11,6 +13,7 @@ from sqlalchemy import text
 from app.modules.hosted_access.application.handoff_channel import ContinuationTarget
 from app.modules.hosted_access.application.identity_evidence import (
     HandoffEvidence,
+    IdentityBinding,
     IdentityCommandResult,
     ManagedObservation,
     SourceBindingAssertion,
@@ -20,7 +23,27 @@ from app.modules.hosted_access.application.managed_provider import ProviderDenie
 from app.modules.hosted_access.infrastructure.central_attempts import digest
 from app.modules.hosted_access.infrastructure.handoff_signing import verify_evidence
 from app.platform.hosted_contracts.semantic import semantic_hash
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
+
+
+class _RequiredHandoffCommand(TypedDict):
+    operation_id: str
+    key: str
+    state: str
+
+
+class HandoffCommand(_RequiredHandoffCommand, total=False):
+    result: object
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _Issuance:
+    attempt: Mapping
+    source: SourceBindingAssertion
+    managed: Mapping
+    binding: IdentityBinding
+    renewal: object
 
 
 @dataclass(frozen=True)
@@ -202,7 +225,14 @@ class CentralHandoffs:
             if not compare_digest(managed["cookie_hash"], digest(cookie.get_secret_value())):
                 raise ProviderDenied()
             continuation = self._issuing_attempt(
-                connection, attempt, source_attempt, managed, binding, renewal
+                connection,
+                _Issuance(
+                    attempt=attempt,
+                    source=source_attempt,
+                    managed=managed,
+                    binding=binding,
+                    renewal=renewal,
+                ),
             )
             self._current(connection, binding)
             now = self.clock()
@@ -244,63 +274,68 @@ class CentralHandoffs:
         return IssuedHandoff(binding.target_origin, token)
 
     @staticmethod
-    def _issuing_attempt(connection, attempt, source, managed, binding, renewal):
+    def _issuing_attempt(connection, context: _Issuance):
+
         if (
-            (attempt["purpose"] == "renewal") != (renewal is not None)
-            or attempt["operator_id"] != binding.scope.operator_id
-            or attempt["source_attempt_id"] != source.attempt_id
-            or attempt["source_browser_hash"] != source.browser_challenge_hash
-            or attempt["target_origin"] != binding.target_origin
-            or attempt["method"] != managed["method"]
-            or source.state != "pending"
-            or source.access_epoch != binding.access_epoch
-            or source.resource_generation != binding.resource_generation
+            (context.attempt["purpose"] == "renewal") != (context.renewal is not None)
+            or context.attempt["operator_id"] != context.binding.scope.operator_id
+            or context.attempt["source_attempt_id"] != context.source.attempt_id
+            or context.attempt["source_browser_hash"] != context.source.browser_challenge_hash
+            or context.attempt["target_origin"] != context.binding.target_origin
+            or context.attempt["method"] != context.managed["method"]
+            or context.source.state != "pending"
+            or context.source.access_epoch != context.binding.access_epoch
+            or context.source.resource_generation != context.binding.resource_generation
             or (
-                source.continuation_id is not None
-                and source.remembered
+                context.source.continuation_id is not None
+                and context.source.remembered
                 != (
-                    renewal.remembered
-                    if renewal is not None
-                    else managed["remembered_until"] == managed["authenticated_at"] + 30 * DAY
+                    context.renewal.remembered
+                    if context.renewal is not None
+                    else context.managed["remembered_until"]
+                    == context.managed["authenticated_at"] + 30 * DAY
                 )
             )
             or (
-                renewal is not None
+                context.renewal is not None
                 and (
-                    attempt["parent_managed_session_id"] != renewal.managed_session_id
-                    or managed["remembered_until"] != renewal.remembered_until
+                    context.attempt["parent_managed_session_id"]
+                    != context.renewal.managed_session_id
+                    or context.managed["remembered_until"] != context.renewal.remembered_until
                     or (
-                        managed["authenticated_at"] < source.created_at
-                        and source.continuation_id is None
+                        context.managed["authenticated_at"] < context.source.created_at
+                        and context.source.continuation_id is None
                     )
                 )
             )
         ):
             raise ProviderDenied()
-        if attempt["method"] == "google":
+        if context.attempt["method"] == "google":
             if (
-                attempt["state"] != "completed"
-                or attempt["completed_managed_session_id"] != managed["managed_session_id"]
-                or source.continuation_id is not None
+                context.attempt["state"] != "completed"
+                or context.attempt["completed_managed_session_id"]
+                != context.managed["managed_session_id"]
+                or context.source.continuation_id is not None
             ):
                 raise ProviderDenied()
             return None
         continuation = _one(
             connection,
             "SELECT * FROM main.email_continuations WHERE replacement_attempt_id=:id",
-            attempt["attempt_id"],
+            context.attempt["attempt_id"],
         )
         if (
-            attempt["state"] != "verified"
+            context.attempt["state"] != "verified"
             or (
-                renewal is None
-                and attempt["parent_managed_session_id"] != managed["managed_session_id"]
+                context.renewal is None
+                and context.attempt["parent_managed_session_id"]
+                != context.managed["managed_session_id"]
             )
             or continuation["state"] != "paired"
-            or continuation["managed_session_id"] != managed["managed_session_id"]
-            or continuation["source_attempt_id"] != source.attempt_id
-            or continuation["source_binding_hash"] != source.binding_assertion_hash
-            or continuation["continuation_id"] != source.continuation_id
+            or continuation["managed_session_id"] != context.managed["managed_session_id"]
+            or continuation["source_attempt_id"] != context.source.attempt_id
+            or continuation["source_binding_hash"] != context.source.binding_assertion_hash
+            or continuation["continuation_id"] != context.source.continuation_id
             or continuation["handoff_id"] is not None
         ):
             raise ProviderDenied()
@@ -324,7 +359,9 @@ class CentralHandoffs:
             raise ProviderDenied()
 
     @staticmethod
-    def _command(connection, grant, *, kind, operation_id, key, state, result=None, now):
+    def _command(connection, grant, *, kind, now, **options: Unpack[HandoffCommand]):
+        validate_keywords(HandoffCommand, options)
+        result = options.get("result", None)
         connection.execute(
             text("""
             INSERT INTO main.identity_commands (
@@ -335,15 +372,15 @@ class CentralHandoffs:
                       :state, :result, :now, :now, 1)
         """),
             {
-                "id": operation_id,
+                "id": options["operation_id"],
                 "kind": kind,
-                "key": key,
+                "key": options["key"],
                 "hash": semantic_hash(grant),
                 "operator": grant.binding.scope.operator_id,
                 "managed": grant.managed.managed_session_id,
                 "attempt": grant.attempt_id,
                 "epoch": grant.binding.access_epoch,
-                "state": state,
+                "state": options["state"],
                 "result": result.model_dump_json() if result else None,
                 "now": now,
             },

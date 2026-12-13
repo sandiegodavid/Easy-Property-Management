@@ -4,12 +4,10 @@ All financial tables are owned here. Location joins are supplied through
 source-owned relations; child totals are aggregated before joining accounts.
 """
 
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-from sqlalchemy import and_, case, event, func, literal, or_, select, union_all
-from sqlalchemy.exc import DBAPIError
 
 from app.modules.audit.application.read_marker import AuditReadMarker
 from app.modules.finance.application.money_models import (
@@ -41,6 +39,8 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
 from app.modules.leases.application.location_ports import LeaseLocationRelation
 from app.modules.portfolio.application.location_ports import PortfolioLocationRelations
 from app.platform.sqlite_engine import create_sqlite_engine
+from sqlalchemy import and_, case, event, func, literal, or_, select, union_all
+from sqlalchemy.exc import DBAPIError
 
 
 class SQLiteMoneySummaryUnitOfWork:
@@ -80,16 +80,19 @@ class SQLiteMoneySummaryUnitOfWork:
             raise MoneyUnavailable("Recorded money could not be read safely.") from error
 
 
+@dataclass(eq=False, repr=False)
 class SQLiteMoneyReadTransaction:
-    def __init__(
-        self, connection, portfolio, leases, marker, property_scope=None, *, owner_scope=None
-    ):
-        self.connection, self.marker = connection, marker
-        self.properties = portfolio.properties()
-        self.spaces = portfolio.spaces()
-        self.locations = leases.locations()
-        self.property_scope = property_scope
-        self.owner_scope = owner_scope
+    connection: object
+    portfolio: object
+    leases: object
+    marker: object
+    property_scope: object = None
+    owner_scope: object = field(kw_only=True, default=None)
+
+    def __post_init__(self):
+        self.properties = self.portfolio.properties()
+        self.spaces = self.portfolio.spaces()
+        self.locations = self.leases.locations()
 
     def bind_owner_scope(self, owner_id, instant):
         if self.owner_scope is None:

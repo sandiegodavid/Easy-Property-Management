@@ -98,9 +98,30 @@ class ChildHistory:
     def validate(self, command, row, result, profile):
         kind, verb = command.action.rsplit("_", 1)
         entity, definition, _, command_type = SPECS[kind]
+        payload, state = command.payload, result["item"]
+        key = kind, state["id"]
+        previous = self.tips.get(key)
+        self._validate_child_envelope((kind, verb), (row, result, profile), (payload, previous))
+        current = _rehydrate_child(kind, definition, previous)
+        expected = _expected_child_state(
+            (kind, verb, command_type),
+            (row, state, current),
+            payload["fields"],
+        )
+        if expected.to_dict() != state:
+            raise ValueError("Child result does not match its command.")
+        changed = self._validate_child_audit((entity, verb), row, state, previous)
+        self.tips[key] = state
+        return changed
+
+    @staticmethod
+    def _validate_child_envelope(action_parts, context, request_state):
+        kind, verb = action_parts
+        row, result, profile = context
+        payload, previous = request_state
+        state = result["item"]
         if profile is None or profile["archivedAt"] is not None:
             raise ValueError("Child command requires an active Provider.")
-        payload, state = command.payload, result["item"]
         if set(payload) != {"item_id", "fields"} or result["kind"] != kind:
             raise ValueError("Child request shape differs.")
         _uuid(state["id"])
@@ -108,71 +129,13 @@ class ChildHistory:
         _utc(state["updatedAt"])
         if state["partyId"] != row["party_id"]:
             raise ValueError("Child attribution differs.")
-        key = kind, state["id"]
-        previous = self.tips.get(key)
         if (verb == "create" and (payload["item_id"] is not None or previous is not None)) or (
             verb != "create" and (payload["item_id"] != state["id"] or previous is None)
         ):
             raise ValueError("Child identity/lineage differs.")
-        # Rehydrate the exact portable snapshot without relying on current mutable rows.
-        names = {field: _camel(field) for field in definition.__dataclass_fields__}
-        if kind == "area":
-            names["country_code"] = "countryCode"
-        current = (
-            definition(
-                **{
-                    field: previous[name] if field != "country_code" else previous[name] or ""
-                    for field, name in names.items()
-                }
-            )
-            if previous
-            else None
-        )
-        fields = payload["fields"]
-        now, facts = row["created_at"], _RetainedProperties()
-        if verb in {"create", "update"}:
-            if current and current.archived_at is not None:
-                raise ValueError("Cannot edit archived child.")
-            requested = (
-                ReputationLinkPatchCommand
-                if verb == "update" and kind == "reputation"
-                else command_type
-            )(
-                **{
-                    k: v
-                    for k, v in fields.items()
-                    if k not in {"normalized_url", "normalized_source_key"}
-                }
-            )
-            normalized = {k: v for k, v in requested.__dict__.items() if k in fields}
-            if normalized != fields or (verb == "create" and asdict(requested) != fields):
-                raise ValueError("Child fields are not canonical.")
-            if kind == "reputation":
-                expected = (
-                    _new_reputation_link(row["party_id"], requested, now)
-                    if verb == "create"
-                    else _update_reputation(current, requested, now)
-                )
-            else:
-                expected = (
-                    _new_child(kind, row["party_id"], requested, now, facts)
-                    if verb == "create"
-                    else _update_child(current, requested, now, facts)
-                )
-            expected = replace(expected, id=state["id"])
-            if current and replace(expected, updated_at=current.updated_at) == current:
-                expected = current
-        else:
-            if verb == "archive":
-                if fields != {"confirmed": True} or current.archived_at is not None:
-                    raise ValueError("Invalid child archival.")
-            elif fields or current.archived_at is None:
-                raise ValueError("Invalid child restore.")
-            expected = replace(
-                current, updated_at=now, archived_at=now if verb == "archive" else None
-            )
-        if expected.to_dict() != state:
-            raise ValueError("Child result does not match its command.")
+
+    def _validate_child_audit(self, action_parts, row, state, previous):
+        entity, verb = action_parts
         events = [
             a
             for a in self.audits
@@ -203,7 +166,6 @@ class ChildHistory:
             self.seen.add(events[0]["id"])
         elif events or verb != "update":
             raise ValueError("No-op child audit differs.")
-        self.tips[key] = state
         return changed
 
     def finish(self):
@@ -212,6 +174,67 @@ class ChildHistory:
             a["entity_type"] in entities and a["id"] not in self.seen for a in self.audits
         ):
             raise ValueError("Retained child differs from command history.")
+
+
+def _rehydrate_child(kind, definition, previous):
+    if not previous:
+        return None
+    # Rehydrate the exact portable snapshot without relying on current mutable rows.
+    names = {field: _camel(field) for field in definition.__dataclass_fields__}
+    if kind == "area":
+        names["country_code"] = "countryCode"
+    return definition(
+        **{
+            field: previous[name] if field != "country_code" else previous[name] or ""
+            for field, name in names.items()
+        }
+    )
+
+
+def _expected_child_state(spec, context, fields):
+    kind, verb, command_type = spec
+    row, state, current = context
+    now = row["created_at"]
+    if verb in {"create", "update"}:
+        if current and current.archived_at is not None:
+            raise ValueError("Cannot edit archived child.")
+        requested = (
+            ReputationLinkPatchCommand
+            if verb == "update" and kind == "reputation"
+            else command_type
+        )(
+            **{
+                k: v
+                for k, v in fields.items()
+                if k not in {"normalized_url", "normalized_source_key"}
+            }
+        )
+        normalized = {k: v for k, v in requested.__dict__.items() if k in fields}
+        if normalized != fields or (verb == "create" and asdict(requested) != fields):
+            raise ValueError("Child fields are not canonical.")
+        facts = _RetainedProperties()
+        if kind == "reputation":
+            expected = (
+                _new_reputation_link(row["party_id"], requested, now)
+                if verb == "create"
+                else _update_reputation(current, requested, now)
+            )
+        else:
+            expected = (
+                _new_child(kind, row["party_id"], requested, now, facts)
+                if verb == "create"
+                else _update_child(current, requested, now, facts)
+            )
+        expected = replace(expected, id=state["id"])
+        if current and replace(expected, updated_at=current.updated_at) == current:
+            return current
+        return expected
+    if verb == "archive":
+        if fields != {"confirmed": True} or current.archived_at is not None:
+            raise ValueError("Invalid child archival.")
+    elif fields or current.archived_at is None:
+        raise ValueError("Invalid child restore.")
+    return replace(current, updated_at=now, archived_at=now if verb == "archive" else None)
 
 
 def _camel(name):

@@ -1,7 +1,7 @@
 """Application ports for provider workflows."""
 
 from collections.abc import Callable, Collection, Mapping
-from typing import Any, Protocol, TypeVar
+from typing import Any, NotRequired, Protocol, TypedDict, TypeVar, Unpack
 
 from app.modules.parties.application.ports import PartyTransactionOperations
 from app.modules.parties.domain.models import Party, PartyContactMethod
@@ -15,6 +15,31 @@ from app.modules.vendors.domain.models import (
     ProviderServiceArea,
     ProviderWorkHistory,
 )
+
+
+class AuditChangeInputs(TypedDict):
+    entity_type: str
+    entity_id: str
+    action: str
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+    reason: str
+    correlation_id: str
+
+
+class ProviderListFilters(TypedDict):
+    archive_state: str
+    search: str | None
+    service: str | None
+    service_area: str | None
+    selection_status: str | None
+    property_id: str | None
+    has_reference: bool | None
+    category_id: NotRequired[str | None]
+    category_state: NotRequired[str | None]
+    limit: NotRequired[int | None]
+    cursor: NotRequired[tuple[str, str] | None]
+
 
 Result = TypeVar("Result")
 
@@ -83,17 +108,7 @@ class ProviderTransaction(Protocol):
     def replace_reference(self, item: ProviderReference) -> None: ...
     def insert_reputation_link(self, item: ProviderReputationLink) -> None: ...
     def replace_reputation_link(self, item: ProviderReputationLink) -> None: ...
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None: ...
+    def record_change(self, **change: Unpack[AuditChangeInputs]) -> None: ...
 
 
 class ProviderUnitOfWork(Protocol):
@@ -125,19 +140,7 @@ class ProviderUnitOfWork(Protocol):
     ) -> list[ProviderCategory]: ...
     def effective_assignment_counts(self, category_ids: Collection[str]) -> Mapping[str, int]: ...
     def list(
-        self,
-        *,
-        archive_state: str,
-        search: str | None,
-        service: str | None,
-        service_area: str | None,
-        selection_status: str | None,
-        property_id: str | None,
-        has_reference: bool | None,
-        category_id: str | None = None,
-        category_state: str | None = None,
-        limit: int | None = None,
-        cursor: tuple[str, str] | None = None,
+        self, **filters: Unpack[ProviderListFilters]
     ) -> list[
         tuple[
             Party,

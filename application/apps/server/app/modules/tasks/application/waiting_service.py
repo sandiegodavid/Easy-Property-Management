@@ -81,39 +81,7 @@ class TaskWaitingService:
                     "Only active tasks may change waiting context.", task.revision
                 )
             stamp = now.isoformat()
-            if command.action == "set":
-                business = (command.kind, command.label, command.follow_up_at, command.timezone)
-                existing = (
-                    task.waiting_for_kind,
-                    task.waiting_for_label,
-                    task.follow_up_at_utc,
-                    task.follow_up_timezone,
-                )
-                updated = (
-                    task
-                    if business == existing
-                    else replace(
-                        task,
-                        waiting_for_kind=command.kind,
-                        waiting_for_label=command.label,
-                        follow_up_at_utc=command.follow_up_at,
-                        follow_up_timezone=command.timezone,
-                        waiting_set_at_utc=stamp,
-                        waiting_cleared_at_utc=None,
-                    )
-                )
-                action, reason = "task_waiting_set", "waiting_context_set"
-            elif command.action == "clear":
-                updated = clear_waiting(task, stamp) if task.waiting_for_kind else task
-                action, reason = "task_waiting_cleared", "waiting_cleared"
-            else:
-                if not task.waiting_for_kind:
-                    raise WaitingConflict("Task is not waiting.", task.revision)
-                updated = replace(
-                    task, follow_up_at_utc=command.follow_up_at, follow_up_timezone=command.timezone
-                )
-                action = "task_follow_up_rescheduled"
-                reason = "follow_up_removed" if command.clear_follow_up else "follow_up_rescheduled"
+            updated, action, reason = _apply_waiting_action(task, command, stamp)
             correlation, operation_id = str(uuid4()), str(uuid4())
             if updated != task:
                 updated = replace(updated, revision=task.revision + 1, updated_at_utc=stamp)
@@ -238,3 +206,38 @@ class TaskWaitingService:
             }
 
         return self.unit_of_work.read_follow_ups(read)
+
+
+def _apply_waiting_action(task, command: WaitingCommand, stamp: str):
+    if command.action == "set":
+        business = (command.kind, command.label, command.follow_up_at, command.timezone)
+        existing = (
+            task.waiting_for_kind,
+            task.waiting_for_label,
+            task.follow_up_at_utc,
+            task.follow_up_timezone,
+        )
+        updated = (
+            task
+            if business == existing
+            else replace(
+                task,
+                waiting_for_kind=command.kind,
+                waiting_for_label=command.label,
+                follow_up_at_utc=command.follow_up_at,
+                follow_up_timezone=command.timezone,
+                waiting_set_at_utc=stamp,
+                waiting_cleared_at_utc=None,
+            )
+        )
+        return updated, "task_waiting_set", "waiting_context_set"
+    if command.action == "clear":
+        updated = clear_waiting(task, stamp) if task.waiting_for_kind else task
+        return updated, "task_waiting_cleared", "waiting_cleared"
+    if not task.waiting_for_kind:
+        raise WaitingConflict("Task is not waiting.", task.revision)
+    updated = replace(
+        task, follow_up_at_utc=command.follow_up_at, follow_up_timezone=command.timezone
+    )
+    reason = "follow_up_removed" if command.clear_follow_up else "follow_up_rescheduled"
+    return updated, "task_follow_up_rescheduled", reason

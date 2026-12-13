@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
 import json
 import os
 import ssl
+from collections.abc import Callable
+from typing import override
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
@@ -46,6 +47,7 @@ def fetch_gcp_metadata_token(*, timeout_seconds: float = 5.0) -> str:
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
+    @override
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise URLError("HTTP redirects are not allowed for Cloud KMS requests.")
 

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import hashlib
 import os
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -15,14 +16,14 @@ from app.modules.hosted_recovery.application.ports import BackupTransport
 from app.modules.hosted_recovery.domain.models import (
     AES_GCM_NONCE_BYTES,
     AES_KEY_BYTES,
-    BackupPointResult,
     CHUNK_FORMAT_VERSION,
     CHUNK_MAGIC,
-    ChunkRef,
     DEFAULT_CHUNK_SIZE,
+    MANIFEST_FORMAT_VERSION,
+    BackupPointResult,
+    ChunkRef,
     DatabaseSnapshotManifest,
     EnvelopeContext,
-    MANIFEST_FORMAT_VERSION,
     ManifestEnvelope,
     PruneResult,
     RecoveryCryptoError,
@@ -35,6 +36,62 @@ from app.modules.hosted_recovery.domain.models import (
     validate_relative_object_key,
     validate_sha256_hex,
 )
+from app.platform.keyword_inputs import validate_keywords
+
+
+class ChunkRestore(TypedDict):
+    expected_sha256: str
+    expected_size: int
+    dek: bytes
+
+
+class _RequiredRestoreVerification(TypedDict):
+    expected_scope_kind: str
+
+
+class RestoreVerification(_RequiredRestoreVerification, total=False):
+    expected_operator_id: str | None
+    expected_workspace_id: str | None
+    expected_point_id: str | None
+    expected_manifest_sha256: str | None
+
+
+class ManifestVerification(RestoreVerification, total=False):
+    expected_key_ref: str | None
+
+
+class _RequiredPointCapture(TypedDict):
+    captured_at: int
+    business_revision: str
+    files_generation: str
+    source_generation: int
+    release_ref: str
+    databases: list[DatabaseInput]
+
+
+class PointCapture(_RequiredPointCapture, total=False):
+    files: list[RetainedFileInput] | None
+    existing_wrapped_dek_b64: str | None
+    existing_key_ref: str | None
+    full_readback: bool
+
+
+class ChunkUpload(TypedDict):
+    dek: bytes
+    key_fp: str
+    dek_fp: str
+    stats: dict[str, int]
+    new_chunk_refs: list[ChunkRef]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _EnvelopeExpectations:
+    expected_deployment_id: str
+    expected_key_ref: str | None
+    expected_operator_id: str | None
+    expected_point_id: str | None
+    expected_scope_kind: str
+    expected_workspace_id: str | None
 
 
 @dataclass(frozen=True)
@@ -145,16 +202,10 @@ class ChunkedAeadBackupEngine:
         return envelope.wrapped_dek_b64
 
     def _upload_file_chunks(
-        self,
-        path: Path,
-        *,
-        context: EnvelopeContext,
-        dek: bytes,
-        key_fp: str,
-        dek_fp: str,
-        stats: dict[str, int],
-        new_chunk_refs: list[ChunkRef],
+        self, path: Path, *, context: EnvelopeContext, **options: Unpack[ChunkUpload]
     ) -> tuple[str, int, list[ChunkRef]]:
+        validate_keywords(ChunkUpload, options)
+        stats = options["stats"]
         _require_regular_no_symlink(path)
         whole_hasher = hashlib.sha256()
         total_plaintext = 0
@@ -162,13 +213,13 @@ class ChunkedAeadBackupEngine:
         with path.open("rb") as stream:
             while True:
                 chunk = stream.read(self.chunk_size)
-                if not chunk:
+                if not chunk and refs:
                     break
                 whole_hasher.update(chunk)
                 total_plaintext += len(chunk)
                 chunk_sha256 = hashlib.sha256(chunk).hexdigest()
                 object_key = validate_relative_object_key(
-                    f"chunks/{key_fp}/{dek_fp}/{chunk_sha256}.enc"
+                    f"chunks/{options['key_fp']}/{options['dek_fp']}/{chunk_sha256}.enc"
                 )
                 head = self.transport.head_object(object_key)
                 if head.exists and head.sha256 is not None and head.size is not None:
@@ -182,11 +233,15 @@ class ChunkedAeadBackupEngine:
                     stats["deduplicated_chunks"] += 1
                     stats["stored_bytes"] += head.size
                 else:
-                    framed = _seal_chunk(dek, chunk, aad=context.chunk_aad(chunk_sha256))
+                    framed = _seal_chunk(options["dek"], chunk, aad=context.chunk_aad(chunk_sha256))
                     meta = self.transport.put_object(object_key, framed)
                     actual_sha = hashlib.sha256(framed).hexdigest()
                     if meta.sha256 != actual_sha or meta.size != len(framed):
-                        raise RecoveryIntegrityError("Uploaded chunk metadata mismatch.")
+                        raise RecoveryIntegrityError(
+                            "Uploaded chunk metadata mismatch."
+                            if chunk
+                            else "Uploaded empty chunk metadata mismatch."
+                        )
                     ref = ChunkRef(
                         chunk_sha256=chunk_sha256,
                         object_key=object_key,
@@ -197,64 +252,26 @@ class ChunkedAeadBackupEngine:
                     stats["uploaded_chunks"] += 1
                     stats["uploaded_bytes"] += len(framed)
                     stats["stored_bytes"] += len(framed)
-                    new_chunk_refs.append(ref)
+                    options["new_chunk_refs"].append(ref)
                 refs.append(ref)
-        if not refs:
-            empty_sha = hashlib.sha256(b"").hexdigest()
-            object_key = validate_relative_object_key(f"chunks/{key_fp}/{dek_fp}/{empty_sha}.enc")
-            head = self.transport.head_object(object_key)
-            if head.exists and head.sha256 is not None and head.size is not None:
-                ref = ChunkRef(
-                    chunk_sha256=empty_sha,
-                    object_key=object_key,
-                    ciphertext_sha256=head.sha256,
-                    plaintext_size=0,
-                    ciphertext_size=head.size,
-                )
-                stats["deduplicated_chunks"] += 1
-                stats["stored_bytes"] += head.size
-            else:
-                framed = _seal_chunk(dek, b"", aad=context.chunk_aad(empty_sha))
-                meta = self.transport.put_object(object_key, framed)
-                actual_sha = hashlib.sha256(framed).hexdigest()
-                if meta.sha256 != actual_sha or meta.size != len(framed):
-                    raise RecoveryIntegrityError("Uploaded empty chunk metadata mismatch.")
-                ref = ChunkRef(
-                    chunk_sha256=empty_sha,
-                    object_key=object_key,
-                    ciphertext_sha256=actual_sha,
-                    plaintext_size=0,
-                    ciphertext_size=len(framed),
-                )
-                stats["uploaded_chunks"] += 1
-                stats["uploaded_bytes"] += len(framed)
-                stats["stored_bytes"] += len(framed)
-                new_chunk_refs.append(ref)
-            refs.append(ref)
+                if not chunk:
+                    # An empty file still has one authenticated, deduplicated chunk.
+                    break
         return whole_hasher.hexdigest(), total_plaintext, refs
 
     def create_point(
-        self,
-        *,
-        context: EnvelopeContext,
-        captured_at: int,
-        business_revision: str,
-        files_generation: str,
-        source_generation: int,
-        release_ref: str,
-        databases: list[DatabaseInput],
-        files: list[RetainedFileInput] | None = None,
-        existing_wrapped_dek_b64: str | None = None,
-        existing_key_ref: str | None = None,
-        full_readback: bool = False,
+        self, *, context: EnvelopeContext, **options: Unpack[PointCapture]
     ) -> BackupPointResult:
         """Upload deduplicated encrypted chunks, publish manifest last, and verify readback."""
+        validate_keywords(PointCapture, options)
+        databases = options["databases"]
+        files = options.get("files", None)
         if not databases:
             raise ValueError("At least one database snapshot is required.")
         dek, wrapped_dek_b64 = self._obtain_dek(
             context,
-            existing_wrapped_dek_b64=existing_wrapped_dek_b64,
-            existing_key_ref=existing_key_ref,
+            existing_wrapped_dek_b64=options.get("existing_wrapped_dek_b64"),
+            existing_key_ref=options.get("existing_key_ref"),
         )
         key_fp = key_fingerprint(context.key_ref)
         dek_fp = _dek_fingerprint(dek)
@@ -321,11 +338,11 @@ class ChunkedAeadBackupEngine:
             operator_id=context.operator_id,
             workspace_id=context.workspace_id,
             point_id=context.point_id,
-            captured_at=captured_at,
-            business_revision=business_revision,
-            files_generation=files_generation,
-            source_generation=source_generation,
-            release_ref=release_ref,
+            captured_at=options["captured_at"],
+            business_revision=options["business_revision"],
+            files_generation=options["files_generation"],
+            source_generation=options["source_generation"],
+            release_ref=options["release_ref"],
             schema_revisions=context.schema_revisions,
             key_ref=context.key_ref,
             databases=db_manifests,
@@ -357,7 +374,11 @@ class ChunkedAeadBackupEngine:
         stats["uploaded_bytes"] += len(envelope_bytes)
         stats["stored_bytes"] += len(envelope_bytes)
 
-        verify_keys = None if full_readback else {ref.object_key for ref in new_chunk_refs}
+        verify_keys = (
+            None
+            if options.get("full_readback", False)
+            else {ref.object_key for ref in new_chunk_refs}
+        )
         verified_chunks = self.verify_point(
             manifest_ref=manifest_ref,
             expected_context=context,
@@ -383,14 +404,11 @@ class ChunkedAeadBackupEngine:
         *,
         manifest_ref: str,
         expected_deployment_id: str,
-        expected_scope_kind: str,
-        expected_operator_id: str | None = None,
-        expected_workspace_id: str | None = None,
-        expected_point_id: str | None = None,
-        expected_key_ref: str | None = None,
-        expected_manifest_sha256: str | None = None,
+        **options: Unpack[ManifestVerification],
     ) -> tuple[RecoveryPointManifest, EnvelopeContext, bytes, str]:
         """Download, verify digest/scope/AAD, unwrap DEK, and decrypt a point manifest."""
+        validate_keywords(ManifestVerification, options)
+        expected_manifest_sha256 = options.get("expected_manifest_sha256", None)
         validated_ref = validate_relative_object_key(manifest_ref)
         raw_bytes, meta = self.transport.get_object(validated_ref)
         actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
@@ -407,27 +425,20 @@ class ChunkedAeadBackupEngine:
         except Exception as error:
             raise RecoveryIntegrityError("Manifest envelope is malformed.") from error
 
-        if (
-            envelope.deployment_id != expected_deployment_id
-            or envelope.scope_kind != expected_scope_kind
-            or envelope.operator_id != expected_operator_id
-            or envelope.workspace_id != expected_workspace_id
-        ):
-            raise RecoveryIntegrityError("Manifest scope does not match caller workspace.")
-        if expected_point_id is not None and envelope.point_id != expected_point_id:
-            raise RecoveryIntegrityError("Manifest point_id mismatch.")
-        if expected_key_ref is not None and envelope.key_ref != expected_key_ref:
-            raise RecoveryIntegrityError("Manifest key_ref mismatch.")
+        _check_envelope(
+            envelope,
+            _EnvelopeExpectations(
+                expected_deployment_id=expected_deployment_id,
+                expected_key_ref=options.get("expected_key_ref"),
+                expected_operator_id=options.get("expected_operator_id"),
+                expected_point_id=options.get("expected_point_id"),
+                expected_scope_kind=options["expected_scope_kind"],
+                expected_workspace_id=options.get("expected_workspace_id"),
+            ),
+        )
 
         context = envelope.to_envelope_context()
-        try:
-            wrapped_dek = base64.b64decode(envelope.wrapped_dek_b64.encode("ascii"), validate=True)
-            nonce = base64.b64decode(envelope.nonce_b64.encode("ascii"), validate=True)
-            ciphertext = base64.b64decode(envelope.ciphertext_b64.encode("ascii"), validate=True)
-        except ValueError as error:
-            raise RecoveryCryptoError("Manifest envelope contains invalid base64.") from error
-        if len(nonce) != AES_GCM_NONCE_BYTES:
-            raise RecoveryIntegrityError("Manifest envelope nonce length is invalid.")
+        wrapped_dek, nonce, ciphertext = _decode_envelope(envelope)
 
         dek = self.transport.kms_unwrap(context.key_ref, wrapped_dek, aad=context.kms_aad())
         if len(dek) != AES_KEY_BYTES:
@@ -525,14 +536,11 @@ class ChunkedAeadBackupEngine:
         *,
         manifest_ref: str,
         expected_deployment_id: str,
-        expected_scope_kind: str,
         destination_dir: Path,
-        expected_operator_id: str | None = None,
-        expected_workspace_id: str | None = None,
-        expected_point_id: str | None = None,
-        expected_manifest_sha256: str | None = None,
+        **options: Unpack[RestoreVerification],
     ) -> RestorePointResult:
         """Download, verify, decrypt, and materialize a verified point into an empty directory."""
+        validate_keywords(RestoreVerification, options)
         if destination_dir.is_symlink() or not destination_dir.is_dir():
             raise RecoveryIntegrityError(
                 "Restore destination must be an existing non-symlink directory."
@@ -543,11 +551,11 @@ class ChunkedAeadBackupEngine:
         manifest, context, dek, manifest_sha256 = self.load_manifest(
             manifest_ref=manifest_ref,
             expected_deployment_id=expected_deployment_id,
-            expected_scope_kind=expected_scope_kind,
-            expected_operator_id=expected_operator_id,
-            expected_workspace_id=expected_workspace_id,
-            expected_point_id=expected_point_id,
-            expected_manifest_sha256=expected_manifest_sha256,
+            expected_scope_kind=options["expected_scope_kind"],
+            expected_operator_id=options.get("expected_operator_id"),
+            expected_workspace_id=options.get("expected_workspace_id"),
+            expected_point_id=options.get("expected_point_id"),
+            expected_manifest_sha256=options.get("expected_manifest_sha256"),
         )
 
         verified_chunks = 0
@@ -594,17 +602,16 @@ class ChunkedAeadBackupEngine:
         chunks: list[ChunkRef],
         *,
         target: Path,
-        expected_sha256: str,
-        expected_size: int,
         context: EnvelopeContext,
-        dek: bytes,
+        **options: Unpack[ChunkRestore],
     ) -> int:
+        validate_keywords(ChunkRestore, options)
         hasher = hashlib.sha256()
         written = 0
         count = 0
         with target.open("wb") as stream:
             for ref in chunks:
-                plaintext = self._read_and_verify_chunk(ref, context=context, dek=dek)
+                plaintext = self._read_and_verify_chunk(ref, context=context, dek=options["dek"])
                 stream.write(plaintext)
                 hasher.update(plaintext)
                 written += len(plaintext)
@@ -612,7 +619,7 @@ class ChunkedAeadBackupEngine:
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(target, 0o600)
-        if written != expected_size or hasher.hexdigest() != expected_sha256:
+        if written != options["expected_size"] or hasher.hexdigest() != options["expected_sha256"]:
             raise RecoveryIntegrityError("Restored file digest/size mismatch.")
         return count
 
@@ -664,3 +671,30 @@ class ChunkedAeadBackupEngine:
                 self.transport.delete_object(key)
                 deleted.append(key)
         return PruneResult(retained_chunks=len(referenced), deleted_chunks=sorted(deleted))
+
+
+def _check_envelope(envelope, context: _EnvelopeExpectations):
+
+    if (
+        envelope.deployment_id != context.expected_deployment_id
+        or envelope.scope_kind != context.expected_scope_kind
+        or envelope.operator_id != context.expected_operator_id
+        or envelope.workspace_id != context.expected_workspace_id
+    ):
+        raise RecoveryIntegrityError("Manifest scope does not match caller workspace.")
+    if context.expected_point_id is not None and envelope.point_id != context.expected_point_id:
+        raise RecoveryIntegrityError("Manifest point_id mismatch.")
+    if context.expected_key_ref is not None and envelope.key_ref != context.expected_key_ref:
+        raise RecoveryIntegrityError("Manifest key_ref mismatch.")
+
+
+def _decode_envelope(envelope):
+    try:
+        wrapped_dek = base64.b64decode(envelope.wrapped_dek_b64.encode("ascii"), validate=True)
+        nonce = base64.b64decode(envelope.nonce_b64.encode("ascii"), validate=True)
+        ciphertext = base64.b64decode(envelope.ciphertext_b64.encode("ascii"), validate=True)
+    except ValueError as error:
+        raise RecoveryCryptoError("Manifest envelope contains invalid base64.") from error
+    if len(nonce) != AES_GCM_NONCE_BYTES:
+        raise RecoveryIntegrityError("Manifest envelope nonce length is invalid.")
+    return wrapped_dek, nonce, ciphertext

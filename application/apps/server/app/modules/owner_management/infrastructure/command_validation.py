@@ -171,11 +171,8 @@ def _validate_history(connection):
                 _follow_up(
                     row,
                     state,
-                    follow_up,
-                    payload_follow_up,
-                    ctx.correlated_events,
-                    follow_ups,
-                    tasks,
+                    (follow_up, payload_follow_up),
+                    (ctx.correlated_events, follow_ups, tasks),
                 )
             )
 
@@ -204,115 +201,128 @@ def _is_digest(value):
 
 
 def _transition(command, state, previous, now):
-    payload = command.payload
     if command.action == "create":
-        fields = dict(payload)
-        if fields.get("follow_up") is not None:
-            fields["follow_up"] = FollowUpInput(**fields["follow_up"])
-        fields["idempotency_key"] = command.idempotency_key
-        historical_correction = bool(
-            fields.get("replaces_concern_id") and "correction_reason" not in fields
-        )
-        if historical_correction:
-            fields["correction_reason"] = "Previously recorded correction"
-        normalized = asdict(ConcernCreateCommand(**fields))
-        if historical_correction:
-            normalized["correction_reason"] = None
-        normalized.pop("idempotency_key")
-        for field in ("duplicate_review_token", "correction_reason"):
-            if normalized[field] is None:
-                normalized.pop(field)
-        if normalized != payload:
-            raise ValueError("Creation payload is not normalized.")
-        if normalized["raised_at_utc"] is None:
-            normalized["raised_at_utc"] = state["recordedAtUtc"]
-        for name in (
-            "owner_party_id",
-            "property_id",
-            "concern_type",
-            "summary",
-            "description",
-            "raised_at_utc",
-            "space_id",
-            "lease_id",
-            "tenant_party_id",
-            "originating_communication_id",
-            "priority",
-            "replaces_concern_id",
-        ):
-            key = name.split("_")[0] + "".join(part.title() for part in name.split("_")[1:])
-            if state[key] != normalized[name]:
-                raise ValueError("Creation result differs from request.")
-        if (
-            state["revision"] != 1
-            or state["status"] != "open"
-            or state["recordedAtUtc"] != now
-            or state["updatedAtUtc"] != now
-            or any(
-                state[k] is not None
-                for k in (
-                    "resolvedAtUtc",
-                    "resolutionSummary",
-                    "dismissedAtUtc",
-                    "dismissalReason",
-                )
-            )
-        ):
-            raise ValueError("Initial Concern state differs.")
+        _validate_create_transition(command, state, now)
         return
     expected = dict(previous)
     if command.action == "patch":
-        if not set(payload) <= {"summary", "description", "priority"} or previous["status"] not in {
-            "open",
-            "in_progress",
-        }:
-            raise ValueError("Invalid Concern patch.")
-        expected.update(
-            {
-                key: concern_text(value, key, 240 if key == "summary" else 10_000, required=True)
-                if key in {"summary", "description"}
-                else value
-                for key, value in payload.items()
-            }
-        )
+        _apply_patch_transition(expected, previous, command.payload)
     elif command.action == "follow_up":
-        if asdict(FollowUpInput(**payload)) != payload:
+        if asdict(FollowUpInput(**command.payload)) != command.payload:
             raise ValueError("Follow-up request is not normalized.")
     else:
-        allowed = {
-            "open": {"in_progress", "resolved", "dismissed"},
-            "in_progress": {"open", "resolved", "dismissed"},
-            "resolved": {"open"},
-            "dismissed": {"open"},
-        }
-        required = {"confirmed", "narrative"}
-        allowed_fields = required | (
-            {"task_review_token"} if command.action in {"resolved", "dismissed"} else set()
-        )
-        if (
-            not required <= set(payload) <= allowed_fields
-            or ("task_review_token" in payload and not _is_digest(payload["task_review_token"]))
-            or payload["confirmed"] is not True
-            or command.action not in allowed[previous["status"]]
-        ):
-            raise ValueError("Invalid Concern lifecycle request.")
-        narrative = payload["narrative"]
-        if command.action in {"resolved", "dismissed"} or previous["status"] in {
-            "resolved",
-            "dismissed",
-        }:
-            narrative = concern_text(narrative, "Lifecycle narrative", 4000, required=True)
-        expected.update(
-            status=command.action,
-            resolvedAtUtc=now if command.action == "resolved" else None,
-            resolutionSummary=narrative if command.action == "resolved" else None,
-            dismissedAtUtc=now if command.action == "dismissed" else None,
-            dismissalReason=narrative if command.action == "dismissed" else None,
-        )
+        _apply_lifecycle_transition(expected, previous, command, now)
     if expected != previous or command.action == "follow_up":
         expected.update(updatedAtUtc=now, revision=previous["revision"] + 1)
     if state != expected:
         raise ValueError("Concern result differs from requested transition.")
+
+
+def _validate_create_transition(command, state, now):
+    normalized = _normalize_create_payload(command, state)
+    for name in (
+        "owner_party_id",
+        "property_id",
+        "concern_type",
+        "summary",
+        "description",
+        "raised_at_utc",
+        "space_id",
+        "lease_id",
+        "tenant_party_id",
+        "originating_communication_id",
+        "priority",
+        "replaces_concern_id",
+    ):
+        key = name.split("_")[0] + "".join(part.title() for part in name.split("_")[1:])
+        if state[key] != normalized[name]:
+            raise ValueError("Creation result differs from request.")
+    if (
+        state["revision"] != 1
+        or state["status"] != "open"
+        or state["recordedAtUtc"] != now
+        or state["updatedAtUtc"] != now
+        or any(
+            state[k] is not None
+            for k in ("resolvedAtUtc", "resolutionSummary", "dismissedAtUtc", "dismissalReason")
+        )
+    ):
+        raise ValueError("Initial Concern state differs.")
+
+
+def _normalize_create_payload(command, state):
+    payload = command.payload
+    fields = dict(payload)
+    if fields.get("follow_up") is not None:
+        fields["follow_up"] = FollowUpInput(**fields["follow_up"])
+    fields["idempotency_key"] = command.idempotency_key
+    historical_correction = bool(
+        fields.get("replaces_concern_id") and "correction_reason" not in fields
+    )
+    if historical_correction:
+        fields["correction_reason"] = "Previously recorded correction"
+    normalized = asdict(ConcernCreateCommand(**fields))
+    if historical_correction:
+        normalized["correction_reason"] = None
+    normalized.pop("idempotency_key")
+    for field in ("duplicate_review_token", "correction_reason"):
+        if normalized[field] is None:
+            normalized.pop(field)
+    if normalized != payload:
+        raise ValueError("Creation payload is not normalized.")
+    if normalized["raised_at_utc"] is None:
+        normalized["raised_at_utc"] = state["recordedAtUtc"]
+    return normalized
+
+
+def _apply_patch_transition(expected, previous, payload):
+    if not set(payload) <= {"summary", "description", "priority"} or previous["status"] not in {
+        "open",
+        "in_progress",
+    }:
+        raise ValueError("Invalid Concern patch.")
+    expected.update(
+        {
+            key: concern_text(value, key, 240 if key == "summary" else 10_000, required=True)
+            if key in {"summary", "description"}
+            else value
+            for key, value in payload.items()
+        }
+    )
+
+
+def _apply_lifecycle_transition(expected, previous, command, now):
+    payload = command.payload
+    allowed = {
+        "open": {"in_progress", "resolved", "dismissed"},
+        "in_progress": {"open", "resolved", "dismissed"},
+        "resolved": {"open"},
+        "dismissed": {"open"},
+    }
+    required = {"confirmed", "narrative"}
+    allowed_fields = required | (
+        {"task_review_token"} if command.action in {"resolved", "dismissed"} else set()
+    )
+    if (
+        not required <= set(payload) <= allowed_fields
+        or ("task_review_token" in payload and not _is_digest(payload["task_review_token"]))
+        or payload["confirmed"] is not True
+        or command.action not in allowed[previous["status"]]
+    ):
+        raise ValueError("Invalid Concern lifecycle request.")
+    narrative = payload["narrative"]
+    if command.action in {"resolved", "dismissed"} or previous["status"] in {
+        "resolved",
+        "dismissed",
+    }:
+        narrative = concern_text(narrative, "Lifecycle narrative", 4000, required=True)
+    expected.update(
+        status=command.action,
+        resolvedAtUtc=now if command.action == "resolved" else None,
+        resolutionSummary=narrative if command.action == "resolved" else None,
+        dismissedAtUtc=now if command.action == "dismissed" else None,
+        dismissalReason=narrative if command.action == "dismissed" else None,
+    )
 
 
 def _object(value, fields):
@@ -345,6 +355,25 @@ def _validate_view(result):
     count = result["linkedCommunicationCount"]
     if type(count) is not int or count < 0:
         raise ValueError("Invalid retained communication count.")
+    _validate_view_summaries(result)
+    for field in ("predecessor", "successor"):
+        item = result[field]
+        if item is not None:
+            _object(item, {"id", "status", "summary"})
+            _uuid(item["id"])
+            _enum(item["status"], {"open", "in_progress", "resolved", "dismissed"})
+            _text(item["summary"], 240)
+    source = result["originatingCommunicationState"]
+    if source is not None:
+        _object(source, {"id", "status", "supersededByCommunicationId"})
+        _uuid(source["id"])
+        _enum(source["status"], {"recorded", "superseded"})
+        if source["supersededByCommunicationId"] is not None:
+            _uuid(source["supersededByCommunicationId"])
+    _source_state(result["currentSourceState"])
+
+
+def _validate_view_summaries(result):
     for field, keys in (
         ("followUpTasks", {"id", "status", "title", "dueAtUtc"}),
         ("recentCommunications", {"id", "subject", "status", "occurredAtUtc"}),
@@ -368,21 +397,6 @@ def _validate_view(result):
                 _enum(item["status"], {"draft", "recorded", "superseded"})
                 _text(item["subject"], 240)
                 _utc(item["occurredAtUtc"])
-    for field in ("predecessor", "successor"):
-        item = result[field]
-        if item is not None:
-            _object(item, {"id", "status", "summary"})
-            _uuid(item["id"])
-            _enum(item["status"], {"open", "in_progress", "resolved", "dismissed"})
-            _text(item["summary"], 240)
-    source = result["originatingCommunicationState"]
-    if source is not None:
-        _object(source, {"id", "status", "supersededByCommunicationId"})
-        _uuid(source["id"])
-        _enum(source["status"], {"recorded", "superseded"})
-        if source["supersededByCommunicationId"] is not None:
-            _uuid(source["supersededByCommunicationId"])
-    _source_state(result["currentSourceState"])
 
 
 def _source_state(state):
@@ -458,7 +472,9 @@ def _check_business_context(command, state, previous, after, events):
             raise ValueError("Initial follow-up must preserve the creation revision.")
 
 
-def _follow_up(row, state, task, payload, events, operations, tasks):
+def _follow_up(row, state, task_pair, history):
+    task, payload = task_pair
+    events, operations, tasks = history
     if not isinstance(task, dict):
         raise ValueError("Invalid Task result.")
     _uuid(task["id"])

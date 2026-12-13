@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from json import loads
-from typing import Any
+from typing import Any, TypedDict, Unpack
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
-
-from sqlalchemy import func, select
 
 from app.modules.finance.application.commands import (
     FinanceScope,
@@ -57,18 +55,58 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     RentReceiptAllocationModel,
     RentReceiptModel,
 )
+from app.platform.keyword_inputs import validate_keywords
+from sqlalchemy import func, select
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _FeePosting:
+    batch_id: str
+    correlation_id: str
+    fee_receipt_key: str
+    instant: object
+
+
+class _RequiredAllocationPreview(TypedDict):
+    lease_id: str
+
+
+class AllocationPreview(_RequiredAllocationPreview, total=False):
+    payment_amount_minor: int | None
+    include_late_fees: bool
+    rent_due_on_or_before: str | None
+    pending_payment_reader: PendingPaymentReader | None
+
+
+class _RequiredAutopayPlan(TypedDict):
+    lease_id: str
+    mandate_scope: AutopayMandateScope
+    max_amount_minor: int
+    scheduled_on: str | date
+
+
+class AutopayPlan(_RequiredAutopayPlan, total=False):
+    pending_payment_reader: PendingPaymentReader | None
+
+
+class ProviderReturn(TypedDict):
+    rent_receipt_id: str | None
+    late_fee_receipt_id: str | None
+    reason: str
+    now: datetime
+    correlation_id: str
 
 
 def build_charge_allocation_preview(
-    connection: Any,
-    *,
-    lease_id: str,
-    payment_amount_minor: int | None = None,
-    include_late_fees: bool = True,
-    rent_due_on_or_before: str | None = None,
-    pending_payment_reader: PendingPaymentReader | None = None,
+    connection: Any, **options: Unpack[AllocationPreview]
 ) -> ChargeAllocationPreview:
     """Allocate oldest eligible unpaid rent first, then oldest eligible unpaid assessed late fees."""
+    validate_keywords(AllocationPreview, options)
+    lease_id = options["lease_id"]
+    payment_amount_minor = options.get("payment_amount_minor", None)
+    include_late_fees = options.get("include_late_fees", True)
+    rent_due_on_or_before = options.get("rent_due_on_or_before", None)
+    pending_payment_reader = options.get("pending_payment_reader", None)
     lease_id = canonical_uuid(lease_id)
     reader = pending_payment_reader or NoOpPendingPaymentReader()
     if payment_amount_minor is not None and (
@@ -135,69 +173,7 @@ def build_charge_allocation_preview(
             ordered_open.append(("rent_expectation", exp_id, eligible))
 
     # 2. Load active late-fee assessments ordered by (as_of_date, assessed_at, id).
-    if include_late_fees:
-        ass_rows = (
-            connection.execute(
-                select(
-                    LateFeeAssessmentModel.id,
-                    LateFeeAssessmentModel.assessed_amount_minor,
-                )
-                .where(
-                    LateFeeAssessmentModel.lease_id == lease_id,
-                    LateFeeAssessmentModel.voided_at.is_(None),
-                )
-                .order_by(
-                    LateFeeAssessmentModel.as_of_date,
-                    LateFeeAssessmentModel.assessed_at,
-                    LateFeeAssessmentModel.id,
-                )
-            )
-            .mappings()
-            .all()
-        )
-        ass_ids = [row["id"] for row in ass_rows]
-        waived_map: dict[str, int] = {}
-        paid_map: dict[str, int] = {}
-        if ass_ids:
-            for aid, total in connection.execute(
-                select(
-                    LateFeeWaiverModel.assessment_id,
-                    func.sum(LateFeeWaiverModel.waived_amount_minor),
-                )
-                .where(LateFeeWaiverModel.assessment_id.in_(ass_ids))
-                .group_by(LateFeeWaiverModel.assessment_id)
-            ).all():
-                waived_map[aid] = int(total)
-            for aid, total in connection.execute(
-                select(
-                    LateFeeReceiptAllocationModel.assessment_id,
-                    func.sum(LateFeeReceiptAllocationModel.amount_minor),
-                )
-                .join(
-                    LateFeeReceiptModel,
-                    LateFeeReceiptModel.id == LateFeeReceiptAllocationModel.receipt_id,
-                )
-                .where(
-                    LateFeeReceiptAllocationModel.assessment_id.in_(ass_ids),
-                    LateFeeReceiptModel.voided_at.is_(None),
-                )
-                .group_by(LateFeeReceiptAllocationModel.assessment_id)
-            ).all():
-                paid_map[aid] = int(total)
-        fee_pending = reader.processing_for_assessments(connection, ass_ids) if ass_ids else {}
-        for row in ass_rows:
-            aid = row["id"]
-            reserved = fee_pending.get(aid, EMPTY_PENDING_PAYMENTS).total_minor
-            eligible = max(
-                0,
-                int(row["assessed_amount_minor"])
-                - waived_map.get(aid, 0)
-                - paid_map.get(aid, 0)
-                - reserved,
-            )
-            if eligible > 0:
-                ordered_open.append(("late_fee_assessment", aid, eligible))
-
+    _append_open_fees(connection, include_late_fees, lease_id, ordered_open, reader)
     total_eligible = sum(amount for _, _, amount in ordered_open)
     if payment_amount_minor is not None and payment_amount_minor > total_eligible:
         raise FinanceConflictError(
@@ -205,42 +181,19 @@ def build_charge_allocation_preview(
             code="payment_exceeds_eligible_balance",
         )
 
-    remaining_to_allocate = total_eligible if payment_amount_minor is None else payment_amount_minor
-    allocations: list[ChargeAllocationTarget] = []
-    rent_total = 0
-    fee_total = 0
-    for kind, target_id, eligible in ordered_open:
-        if remaining_to_allocate <= 0:
-            break
-        take = min(eligible, remaining_to_allocate)
-        allocations.append(ChargeAllocationTarget(kind, target_id, take))  # type: ignore[arg-type]
-        if kind == "rent_expectation":
-            rent_total += take
-        else:
-            fee_total += take
-        remaining_to_allocate -= take
-
-    return ChargeAllocationPreview(
-        lease_id=lease_id,
-        rent_total_minor=rent_total,
-        late_fee_total_minor=fee_total,
-        gross_total_minor=rent_total + fee_total,
-        allocations=tuple(allocations),
-        allocation_order_explanation=ALLOCATION_ORDER_EXPLANATION,
-        rent_ledger_revision=int(revision),
-    )
+    return _allocate_charge(lease_id, ordered_open, payment_amount_minor, revision, total_eligible)
 
 
 def plan_autopay_occurrence(
-    connection: Any,
-    *,
-    lease_id: str,
-    mandate_scope: AutopayMandateScope,
-    max_amount_minor: int,
-    scheduled_on: str | date,
-    pending_payment_reader: PendingPaymentReader | None = None,
+    connection: Any, **options: Unpack[AutopayPlan]
 ) -> AutopayOccurrencePlan:
     """Plan one autopay occurrence honoring mandate_scope (D10), scheduled_on due cutoff, and cap."""
+    validate_keywords(AutopayPlan, options)
+    lease_id = options["lease_id"]
+    mandate_scope = options["mandate_scope"]
+    max_amount_minor = options["max_amount_minor"]
+    scheduled_on = options["scheduled_on"]
+    pending_payment_reader = options.get("pending_payment_reader", None)
     if mandate_scope not in VALID_AUTOPAY_MANDATE_SCOPES:
         raise FinanceValidationError(
             "mandateScope must be rent_only or rent_and_assessed_late_fees."
@@ -356,6 +309,241 @@ def apply_provider_payment_outcome_in_transaction(
     fee_receipt_key = str(
         uuid5(NAMESPACE_URL, f"epm:pay001:fee_receipt:{command.payment_attempt_id}")
     )
+    rent_allocs, fee_allocs, unapplied = _classify_provider_allocations(command, instant, tx)
+    rent_receipt_id: str | None = None
+    late_fee_receipt_id: str | None = None
+
+    if rent_allocs:
+        rent_total = sum(item.amount_minor for item in rent_allocs)
+        rent_receipt = record_receipt_in_transaction(
+            tx,
+            RecordReceiptCommand(
+                lease_id=command.lease_id,
+                idempotency_key=rent_receipt_key,
+                received_on=command.received_on,
+                amount_minor=rent_total,
+                currency_code="USD",
+                allocations=tuple(rent_allocs),
+                payment_method_kind=command.payment_method_kind,
+                payment_method_label=command.payment_method_label,
+                masked_reference=command.masked_reference,
+                other_payment_method_note=command.other_payment_method_note,
+                received_by_party_id=command.received_by_party_id,
+                notes=command.notes,
+            ),
+            now=lambda: instant,
+            correlation_id=correlation_id,
+            audit_reason="provider_payment_settled",
+            payment_batch_id=batch_id,
+            skip_duplicate_check=True,
+        )
+        rent_receipt_id = rent_receipt.id
+
+    if fee_allocs:
+        late_fee_receipt_id = _post_provider_fees(
+            _FeePosting(
+                batch_id=batch_id,
+                correlation_id=correlation_id,
+                fee_receipt_key=fee_receipt_key,
+                instant=instant,
+            ),
+            command,
+            fee_allocs,
+            tx,
+        )
+
+    scope = FinanceScope("rent_ledger", command.lease_id)
+    current_revision = tx.commands.command_revision(scope)
+    effective = int(bool(rent_allocs or fee_allocs))
+    result_revision = current_revision + effective
+    operation_id = str(uuid4())
+    response: dict[str, object] = {
+        "paymentAttemptId": command.payment_attempt_id,
+        "paymentBatchId": batch_id,
+        "leaseId": command.lease_id,
+        "rentReceiptId": rent_receipt_id,
+        "lateFeeReceiptId": late_fee_receipt_id,
+        "appliedRentMinor": sum(item.amount_minor for item in rent_allocs),
+        "appliedLateFeeMinor": sum(item.amount_minor for item in fee_allocs),
+        "unappliedProcessorFundsMinor": sum(item.excess_amount_minor for item in unapplied),
+        "unappliedProcessorFunds": [item.to_dict() for item in unapplied],
+        "rentLedgerRevision": result_revision,
+        "operationId": operation_id,
+    }
+    response_json = canonical_json(response)
+    tx.commands.store_command(
+        {
+            "id": operation_id,
+            "scope_kind": scope.kind,
+            "scope_id": scope.id,
+            "idempotency_key": attempt_op_key,
+            "action": "apply_provider_payment_outcome",
+            "target_id": command.payment_attempt_id,
+            "expected_revision": current_revision,
+            "result_revision": result_revision,
+            "effective": effective,
+            "request_json": request_json,
+            "request_fingerprint": request_hash,
+            "response_json": response_json,
+            "response_fingerprint": fingerprint(response_json),
+            "correlation_id": correlation_id,
+            "created_at": instant.isoformat(),
+        }
+    )
+    return response
+
+
+def apply_provider_return_in_transaction(
+    tx, **options: Unpack[ProviderReturn]
+) -> dict[str, object]:
+    """Atomically reverse linked rent and/or late-fee receipts on bank return; never auto-assess."""
+    validate_keywords(ProviderReturn, options)
+    rent_receipt_id = options["rent_receipt_id"]
+    late_fee_receipt_id = options["late_fee_receipt_id"]
+    reason = options["reason"]
+    now = options["now"]
+    correlation_id = options["correlation_id"]
+    instant = now.astimezone(UTC)
+    if rent_receipt_id is None and late_fee_receipt_id is None:
+        raise FinanceValidationError("At least one receipt ID is required to apply a bank return.")
+    reversed_rent_id: str | None = None
+    reversed_fee_id: str | None = None
+    if rent_receipt_id is not None:
+        rent_receipt = tx.receipt(rent_receipt_id)
+        if rent_receipt is None:
+            raise FinanceConflictError("Linked rent receipt was not found.")
+        void_receipt_in_transaction(
+            tx, rent_receipt, now=lambda: instant, reason=reason, correlation_id=correlation_id
+        )
+        reversed_rent_id = rent_receipt.id
+    if late_fee_receipt_id is not None:
+        fee_receipt = tx.late_fee_receipt(late_fee_receipt_id)
+        if fee_receipt is None:
+            raise FinanceConflictError("Linked late-fee receipt was not found.")
+        if fee_receipt.voided_at is not None:
+            raise FinanceConflictError("Linked late-fee receipt is already voided.")
+        voided = replace(fee_receipt, voided_at=instant.isoformat(), void_reason=reason)
+        tx.void_late_fee_receipt(voided)
+        tx.record_change(
+            entity_type="late_fee_receipt",
+            entity_id=voided.id,
+            action="voided",
+            before=fee_receipt.to_dict(),
+            after=voided.to_dict(),
+            reason=reason,
+            correlation_id=correlation_id,
+        )
+        reversed_fee_id = voided.id
+    return {
+        "reversedRentReceiptId": reversed_rent_id,
+        "reversedLateFeeReceiptId": reversed_fee_id,
+        "autoAssessedLateFee": False,
+    }
+
+
+# Keep FinanceScope exported for callers coordinating on rent_ledger revision.
+__all__ = [
+    "FinanceScope",
+    "apply_provider_payment_outcome_in_transaction",
+    "apply_provider_return_in_transaction",
+    "build_charge_allocation_preview",
+    "plan_autopay_occurrence",
+]
+
+
+def _append_open_fees(connection, include_late_fees, lease_id, ordered_open, reader):
+    if include_late_fees:
+        ass_rows = (
+            connection.execute(
+                select(
+                    LateFeeAssessmentModel.id,
+                    LateFeeAssessmentModel.assessed_amount_minor,
+                )
+                .where(
+                    LateFeeAssessmentModel.lease_id == lease_id,
+                    LateFeeAssessmentModel.voided_at.is_(None),
+                )
+                .order_by(
+                    LateFeeAssessmentModel.as_of_date,
+                    LateFeeAssessmentModel.assessed_at,
+                    LateFeeAssessmentModel.id,
+                )
+            )
+            .mappings()
+            .all()
+        )
+        ass_ids = [row["id"] for row in ass_rows]
+        waived_map: dict[str, int] = {}
+        paid_map: dict[str, int] = {}
+        if ass_ids:
+            for aid, total in connection.execute(
+                select(
+                    LateFeeWaiverModel.assessment_id,
+                    func.sum(LateFeeWaiverModel.waived_amount_minor),
+                )
+                .where(LateFeeWaiverModel.assessment_id.in_(ass_ids))
+                .group_by(LateFeeWaiverModel.assessment_id)
+            ).all():
+                waived_map[aid] = int(total)
+            for aid, total in connection.execute(
+                select(
+                    LateFeeReceiptAllocationModel.assessment_id,
+                    func.sum(LateFeeReceiptAllocationModel.amount_minor),
+                )
+                .join(
+                    LateFeeReceiptModel,
+                    LateFeeReceiptModel.id == LateFeeReceiptAllocationModel.receipt_id,
+                )
+                .where(
+                    LateFeeReceiptAllocationModel.assessment_id.in_(ass_ids),
+                    LateFeeReceiptModel.voided_at.is_(None),
+                )
+                .group_by(LateFeeReceiptAllocationModel.assessment_id)
+            ).all():
+                paid_map[aid] = int(total)
+        fee_pending = reader.processing_for_assessments(connection, ass_ids) if ass_ids else {}
+        for row in ass_rows:
+            aid = row["id"]
+            reserved = fee_pending.get(aid, EMPTY_PENDING_PAYMENTS).total_minor
+            eligible = max(
+                0,
+                int(row["assessed_amount_minor"])
+                - waived_map.get(aid, 0)
+                - paid_map.get(aid, 0)
+                - reserved,
+            )
+            if eligible > 0:
+                ordered_open.append(("late_fee_assessment", aid, eligible))
+
+
+def _allocate_charge(lease_id, ordered_open, payment_amount_minor, revision, total_eligible):
+    remaining_to_allocate = total_eligible if payment_amount_minor is None else payment_amount_minor
+    allocations: list[ChargeAllocationTarget] = []
+    rent_total = 0
+    fee_total = 0
+    for kind, target_id, eligible in ordered_open:
+        if remaining_to_allocate <= 0:
+            break
+        take = min(eligible, remaining_to_allocate)
+        allocations.append(ChargeAllocationTarget(kind, target_id, take))  # type: ignore[arg-type]
+        if kind == "rent_expectation":
+            rent_total += take
+        else:
+            fee_total += take
+        remaining_to_allocate -= take
+
+    return ChargeAllocationPreview(
+        lease_id=lease_id,
+        rent_total_minor=rent_total,
+        late_fee_total_minor=fee_total,
+        gross_total_minor=rent_total + fee_total,
+        allocations=tuple(allocations),
+        allocation_order_explanation=ALLOCATION_ORDER_EXPLANATION,
+        rent_ledger_revision=int(revision),
+    )
+
+
+def _classify_provider_allocations(command, instant, tx):
     rent_allocs: list[ReceiptAllocationCommand] = []
     fee_allocs: list[LateFeeReceiptAllocationCommand] = []
     unapplied: list[UnappliedProcessorFundsException] = []
@@ -431,200 +619,76 @@ def apply_provider_payment_outcome_in_transaction(
                         "late_fee_waived_or_paid_before_settlement",
                     )
                 )
+    return rent_allocs, fee_allocs, unapplied
 
-    rent_receipt_id: str | None = None
-    late_fee_receipt_id: str | None = None
 
-    if rent_allocs:
-        rent_total = sum(item.amount_minor for item in rent_allocs)
-        rent_receipt = record_receipt_in_transaction(
-            tx,
-            RecordReceiptCommand(
-                lease_id=command.lease_id,
-                idempotency_key=rent_receipt_key,
-                received_on=command.received_on,
-                amount_minor=rent_total,
-                currency_code="USD",
-                allocations=tuple(rent_allocs),
-                payment_method_kind=command.payment_method_kind,
-                payment_method_label=command.payment_method_label,
-                masked_reference=command.masked_reference,
-                other_payment_method_note=command.other_payment_method_note,
-                received_by_party_id=command.received_by_party_id,
-                notes=command.notes,
-            ),
-            now=lambda: instant,
-            correlation_id=correlation_id,
-            audit_reason="provider_payment_settled",
-            payment_batch_id=batch_id,
-            skip_duplicate_check=True,
-        )
-        rent_receipt_id = rent_receipt.id
-
-    if fee_allocs:
-        fee_total = sum(item.amount_minor for item in fee_allocs)
-        fee_cmd = RecordLateFeeReceiptCommand(
-            received_on=command.received_on,
-            amount_minor=fee_total,
-            currency_code="USD",
-            allocations=tuple(fee_allocs),
-            payment_method_kind=command.payment_method_kind,
-            payment_method_label=command.payment_method_label,
-            masked_reference=command.masked_reference,
-            other_payment_method_note=command.other_payment_method_note,
-            received_by_party_id=command.received_by_party_id,
-            notes=command.notes,
-        )
-        created_at = instant.isoformat()
-        fee_receipt = LateFeeReceipt(
-            id=str(uuid4()),
-            lease_id=command.lease_id,
-            idempotency_key=fee_receipt_key,
-            payment_batch_id=batch_id,
-            received_on=fee_cmd.received_on,
-            amount_minor=fee_cmd.amount_minor,
-            currency_code="USD",
-            payment_method_kind=fee_cmd.payment_method_kind,
-            payment_method_label=fee_cmd.payment_method_label,
-            masked_reference=fee_cmd.masked_reference,
-            other_payment_method_note=fee_cmd.other_payment_method_note,
-            received_by_party_id=fee_cmd.received_by_party_id,
-            replaces_receipt_id=None,
-            notes=fee_cmd.notes,
-            voided_at=None,
-            void_reason=None,
-            created_at=created_at,
-        )
-        tx.insert_late_fee_receipt(fee_receipt)
-        tx.record_change(
-            entity_type="late_fee_receipt",
-            entity_id=fee_receipt.id,
-            action="recorded",
-            before=None,
-            after=fee_receipt.to_dict(),
-            reason="provider_payment_settled",
-            correlation_id=correlation_id,
-        )
-        for item in fee_allocs:
-            row = {
-                "id": str(uuid4()),
-                "receipt_id": fee_receipt.id,
-                "assessment_id": item.assessment_id,
-                "amount_minor": item.amount_minor,
-                "created_at": created_at,
-            }
-            tx.insert_late_fee_receipt_allocation(row)
-            tx.record_change(
-                entity_type="late_fee_receipt_allocation",
-                entity_id=row["id"],
-                action="created",
-                before=None,
-                after={
-                    "id": row["id"],
-                    "receiptId": fee_receipt.id,
-                    "assessmentId": item.assessment_id,
-                    "amountMinor": item.amount_minor,
-                    "createdAt": created_at,
-                },
-                reason="provider_payment_settled",
-                correlation_id=correlation_id,
-            )
-        late_fee_receipt_id = fee_receipt.id
-
-    scope = FinanceScope("rent_ledger", command.lease_id)
-    current_revision = tx.commands.command_revision(scope)
-    effective = int(bool(rent_allocs or fee_allocs))
-    result_revision = current_revision + effective
-    operation_id = str(uuid4())
-    response: dict[str, object] = {
-        "paymentAttemptId": command.payment_attempt_id,
-        "paymentBatchId": batch_id,
-        "leaseId": command.lease_id,
-        "rentReceiptId": rent_receipt_id,
-        "lateFeeReceiptId": late_fee_receipt_id,
-        "appliedRentMinor": sum(item.amount_minor for item in rent_allocs),
-        "appliedLateFeeMinor": sum(item.amount_minor for item in fee_allocs),
-        "unappliedProcessorFundsMinor": sum(item.excess_amount_minor for item in unapplied),
-        "unappliedProcessorFunds": [item.to_dict() for item in unapplied],
-        "rentLedgerRevision": result_revision,
-        "operationId": operation_id,
-    }
-    response_json = canonical_json(response)
-    tx.commands.store_command(
-        {
-            "id": operation_id,
-            "scope_kind": scope.kind,
-            "scope_id": scope.id,
-            "idempotency_key": attempt_op_key,
-            "action": "apply_provider_payment_outcome",
-            "target_id": command.payment_attempt_id,
-            "expected_revision": current_revision,
-            "result_revision": result_revision,
-            "effective": effective,
-            "request_json": request_json,
-            "request_fingerprint": request_hash,
-            "response_json": response_json,
-            "response_fingerprint": fingerprint(response_json),
-            "correlation_id": correlation_id,
-            "created_at": instant.isoformat(),
-        }
+def _post_provider_fees(fee_posting: _FeePosting, command, fee_allocs, tx):
+    fee_total = sum(item.amount_minor for item in fee_allocs)
+    fee_cmd = RecordLateFeeReceiptCommand(
+        received_on=command.received_on,
+        amount_minor=fee_total,
+        currency_code="USD",
+        allocations=tuple(fee_allocs),
+        payment_method_kind=command.payment_method_kind,
+        payment_method_label=command.payment_method_label,
+        masked_reference=command.masked_reference,
+        other_payment_method_note=command.other_payment_method_note,
+        received_by_party_id=command.received_by_party_id,
+        notes=command.notes,
     )
-    return response
-
-
-def apply_provider_return_in_transaction(
-    tx,
-    *,
-    rent_receipt_id: str | None,
-    late_fee_receipt_id: str | None,
-    reason: str,
-    now: datetime,
-    correlation_id: str,
-) -> dict[str, object]:
-    """Atomically reverse linked rent and/or late-fee receipts on bank return; never auto-assess."""
-    instant = now.astimezone(UTC)
-    if rent_receipt_id is None and late_fee_receipt_id is None:
-        raise FinanceValidationError("At least one receipt ID is required to apply a bank return.")
-    reversed_rent_id: str | None = None
-    reversed_fee_id: str | None = None
-    if rent_receipt_id is not None:
-        rent_receipt = tx.receipt(rent_receipt_id)
-        if rent_receipt is None:
-            raise FinanceConflictError("Linked rent receipt was not found.")
-        void_receipt_in_transaction(
-            tx, rent_receipt, now=lambda: instant, reason=reason, correlation_id=correlation_id
-        )
-        reversed_rent_id = rent_receipt.id
-    if late_fee_receipt_id is not None:
-        fee_receipt = tx.late_fee_receipt(late_fee_receipt_id)
-        if fee_receipt is None:
-            raise FinanceConflictError("Linked late-fee receipt was not found.")
-        if fee_receipt.voided_at is not None:
-            raise FinanceConflictError("Linked late-fee receipt is already voided.")
-        voided = replace(fee_receipt, voided_at=instant.isoformat(), void_reason=reason)
-        tx.void_late_fee_receipt(voided)
+    created_at = fee_posting.instant.isoformat()
+    fee_receipt = LateFeeReceipt(
+        id=str(uuid4()),
+        lease_id=command.lease_id,
+        idempotency_key=fee_posting.fee_receipt_key,
+        payment_batch_id=fee_posting.batch_id,
+        received_on=fee_cmd.received_on,
+        amount_minor=fee_cmd.amount_minor,
+        currency_code="USD",
+        payment_method_kind=fee_cmd.payment_method_kind,
+        payment_method_label=fee_cmd.payment_method_label,
+        masked_reference=fee_cmd.masked_reference,
+        other_payment_method_note=fee_cmd.other_payment_method_note,
+        received_by_party_id=fee_cmd.received_by_party_id,
+        replaces_receipt_id=None,
+        notes=fee_cmd.notes,
+        voided_at=None,
+        void_reason=None,
+        created_at=created_at,
+    )
+    tx.insert_late_fee_receipt(fee_receipt)
+    tx.record_change(
+        entity_type="late_fee_receipt",
+        entity_id=fee_receipt.id,
+        action="recorded",
+        before=None,
+        after=fee_receipt.to_dict(),
+        reason="provider_payment_settled",
+        correlation_id=fee_posting.correlation_id,
+    )
+    for item in fee_allocs:
+        row = {
+            "id": str(uuid4()),
+            "receipt_id": fee_receipt.id,
+            "assessment_id": item.assessment_id,
+            "amount_minor": item.amount_minor,
+            "created_at": created_at,
+        }
+        tx.insert_late_fee_receipt_allocation(row)
         tx.record_change(
-            entity_type="late_fee_receipt",
-            entity_id=voided.id,
-            action="voided",
-            before=fee_receipt.to_dict(),
-            after=voided.to_dict(),
-            reason=reason,
-            correlation_id=correlation_id,
+            entity_type="late_fee_receipt_allocation",
+            entity_id=row["id"],
+            action="created",
+            before=None,
+            after={
+                "id": row["id"],
+                "receiptId": fee_receipt.id,
+                "assessmentId": item.assessment_id,
+                "amountMinor": item.amount_minor,
+                "createdAt": created_at,
+            },
+            reason="provider_payment_settled",
+            correlation_id=fee_posting.correlation_id,
         )
-        reversed_fee_id = voided.id
-    return {
-        "reversedRentReceiptId": reversed_rent_id,
-        "reversedLateFeeReceiptId": reversed_fee_id,
-        "autoAssessedLateFee": False,
-    }
-
-
-# Keep FinanceScope exported for callers coordinating on rent_ledger revision.
-__all__ = [
-    "FinanceScope",
-    "apply_provider_payment_outcome_in_transaction",
-    "apply_provider_return_in_transaction",
-    "build_charge_allocation_preview",
-    "plan_autopay_occurrence",
-]
+    late_fee_receipt_id = fee_receipt.id
+    return late_fee_receipt_id

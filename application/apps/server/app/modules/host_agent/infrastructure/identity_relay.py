@@ -1,12 +1,12 @@
 """Bounded, peer-authenticated transport for the owning source identity API."""
 
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import socket
 import stat
 import struct
+from contextlib import contextmanager
+from pathlib import Path
 from time import monotonic
 from typing import Literal
 
@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter, model_validator
 from app.modules.host_agent.application.dispatch import HostAgentDenied, HostAgentUnavailable
 from app.modules.host_agent.infrastructure.unix_transport import MAX_FRAME, _unique_object, peer_uid
 from app.modules.hosted_access.application.handoff_channel import (
+    AcknowledgeIssuance,
     ContinuationTarget,
     DestinationObservation,
     ExecuteIntegrityRemediation,
@@ -24,18 +25,17 @@ from app.modules.hosted_access.application.handoff_channel import (
     InspectSource,
     IntegrityInspection,
     IntegrityRemediationReply,
-    RecheckIntegrity,
-    SourceInspection,
     LookupIssuance,
     ObserveDestination,
     ObserveRecent,
-    RecentChallengeObservation,
-    RefreshStatus,
-    SignedStatus,
     ReadContinuation,
+    RecentChallengeObservation,
+    RecheckIntegrity,
     ReconcileRevocation,
-    AcknowledgeIssuance,
+    RefreshStatus,
     ReserveHandoff,
+    SignedStatus,
+    SourceInspection,
     check_reply,
 )
 from app.modules.hosted_access.application.identity_evidence import SessionReceipt
@@ -82,26 +82,7 @@ def _valid_result(call, result):
 def _decode_result(call, raw):
     if raw is None:
         return None
-    if isinstance(call, IdentityRelayCall):
-        model = OperationOutcome[SourceResult]
-    elif isinstance(call, InspectSource):
-        model = SourceInspection
-    elif isinstance(call, (InspectIntegrity, RecheckIntegrity)):
-        model = IntegrityInspection
-    elif isinstance(call, ExecuteIntegrityRemediation):
-        model = IntegrityRemediationReply
-    elif isinstance(call, ObserveDestination):
-        model = DestinationObservation
-    elif isinstance(call, LookupIssuance):
-        model = SessionReceipt
-    elif isinstance(call, ReadContinuation):
-        model = ContinuationTarget
-    elif isinstance(call, ObserveRecent):
-        model = RecentChallengeObservation
-    elif isinstance(call, RefreshStatus):
-        model = SignedStatus
-    else:
-        model = HandoffAccepted
+    model = _reply_model(call)
     return model.model_validate_json(json.dumps(raw))
 
 
@@ -360,3 +341,27 @@ class SourceIdentityDispatch:
         if call.method == "original":
             return self.source.original(authority, call.command.reference())
         return self.source.execute(authority, call.command)
+
+
+def _reply_model(call):
+    if isinstance(call, IdentityRelayCall):
+        model = OperationOutcome[SourceResult]
+    elif isinstance(call, InspectSource):
+        model = SourceInspection
+    elif isinstance(call, (InspectIntegrity, RecheckIntegrity)):
+        model = IntegrityInspection
+    elif isinstance(call, ExecuteIntegrityRemediation):
+        model = IntegrityRemediationReply
+    elif isinstance(call, ObserveDestination):
+        model = DestinationObservation
+    elif isinstance(call, LookupIssuance):
+        model = SessionReceipt
+    elif isinstance(call, ReadContinuation):
+        model = ContinuationTarget
+    elif isinstance(call, ObserveRecent):
+        model = RecentChallengeObservation
+    elif isinstance(call, RefreshStatus):
+        model = SignedStatus
+    else:
+        model = HandoffAccepted
+    return model

@@ -2,9 +2,21 @@
 
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, TypedDict, Unpack
 from uuid import UUID, uuid4
 
+from app.modules.parties.application.command_execution import (
+    command_identity,
+    finish_command,
+    recover_command,
+    start_command,
+)
+from app.modules.parties.application.errors import (
+    PartyConflictError,
+    PartyNotFoundError,
+    PartyValidationError,
+)
+from app.modules.parties.application.identity_commands import identifier
 from app.modules.parties.application.ports import (
     PartyReadOperations,
     PartyRoleSummaryReader,
@@ -13,18 +25,7 @@ from app.modules.parties.application.ports import (
 )
 from app.modules.parties.domain.contact_values import normalize_contact_value
 from app.modules.parties.domain.models import Party, PartyContactMethod
-from app.modules.parties.application.identity_commands import identifier
-from app.modules.parties.application.errors import (
-    PartyValidationError,
-    PartyConflictError,
-    PartyNotFoundError,
-)
-from app.modules.parties.application.command_execution import (
-    command_identity,
-    start_command,
-    finish_command,
-    recover_command,
-)
+from app.platform.keyword_inputs import validate_keywords
 
 
 class PossibleDuplicatePartyError(PartyConflictError):
@@ -167,7 +168,9 @@ class PartyContactService:
             _unique(proposed)
             _demote_primary(tx, methods, proposed, now, correlation)
             tx.insert_method(item)
-            return self._finish(tx, identity, party, None, item, now, correlation)
+            return self._finish(
+                tx, identity, party, before=None, contact=item, now=now, correlation=correlation
+            )
 
         return self._write(write)
 
@@ -220,7 +223,15 @@ class PartyContactService:
             if updated != current:
                 updated = replace(updated, updated_at=now)
                 tx.replace_method(updated)
-            return self._finish(tx, identity, party, current, updated, now, correlation)
+            return self._finish(
+                tx,
+                identity,
+                party,
+                before=current,
+                contact=updated,
+                now=now,
+                correlation=correlation,
+            )
 
         return self._write(write)
 
@@ -229,31 +240,16 @@ class PartyContactService:
         party_id: str,
         method_id: str,
         *,
-        confirmed: bool,
         expected_revision: int,
         idempotency_key: str,
-        reference_resolutions: tuple[ContactReferenceResolution, ...] = (),
+        **inputs: Unpack[ArchiveInputs],
     ) -> dict[str, object]:
+        validate_keywords(ArchiveInputs, inputs)
+        confirmed = inputs["confirmed"]
+        reference_resolutions = inputs.get("reference_resolutions", ())
         if confirmed is not True:
             raise PartyValidationError("Archiving a contact method requires explicit confirmation.")
-        if (
-            not isinstance(reference_resolutions, tuple)
-            or len(reference_resolutions) > 20
-            or not all(
-                isinstance(item, ContactReferenceResolution) for item in reference_resolutions
-            )
-        ):
-            raise PartyValidationError(
-                "Reference resolutions must be at most twenty valid commands."
-            )
-        keys = [(item.role, item.role_record_id) for item in reference_resolutions]
-        if len(keys) != len(set(keys)):
-            raise PartyValidationError("Reference resolutions must not repeat a role record.")
-        _contact_identifier(method_id)
-        for resolution in reference_resolutions:
-            _contact_identifier(resolution.role_record_id)
-            if resolution.replacement_contact_method_id is not None:
-                _contact_identifier(resolution.replacement_contact_method_id)
+        _validate_resolutions(method_id, reference_resolutions)
         identity = command_identity(
             "contact_archive",
             party_id,
@@ -302,7 +298,15 @@ class PartyContactService:
                 current, status="archived", archived_at=now, updated_at=now, is_primary=False
             )
             tx.replace_method(updated)
-            return self._finish(tx, identity, party, current, updated, now, correlation)
+            return self._finish(
+                tx,
+                identity,
+                party,
+                before=current,
+                contact=updated,
+                now=now,
+                correlation=correlation,
+            )
 
         return self._write(write)
 
@@ -329,12 +333,25 @@ class PartyContactService:
             updated = _primary_selection(updated, methods, None)
             _unique(_with_primary(methods, updated))
             tx.replace_method(updated)
-            return self._finish(tx, identity, party, current, updated, now, correlation)
+            return self._finish(
+                tx,
+                identity,
+                party,
+                before=current,
+                contact=updated,
+                now=now,
+                correlation=correlation,
+            )
 
         return self._write(write)
 
     @staticmethod
-    def _finish(tx, identity, party, before, contact, now, correlation):
+    def _finish(tx, identity, party, **inputs: Unpack[ContactChange]):
+        validate_keywords(ContactChange, inputs)
+        before = inputs["before"]
+        contact = inputs["contact"]
+        now = inputs["now"]
+        correlation = inputs["correlation"]
         if before != contact:
             revised = replace(party, revision=party.revision + 1, updated_at=now)
             tx.replace_party(revised)
@@ -363,7 +380,7 @@ class PartyContactService:
                 correlation_id=correlation,
             )
             party = revised
-        return finish_command(tx, identity, party, now, correlation, contact=contact)
+        return finish_command(tx, identity, party, (now, correlation), contact=contact)
 
     def _write(self, operation):
         try:
@@ -469,7 +486,7 @@ class PartyIdentityService:
                     reason="party_contact_created",
                     correlation_id=correlation,
                 )
-            return finish_command(tx, identity, item, now, correlation)
+            return finish_command(tx, identity, item, (now, correlation))
 
         return self.unit_of_work.write(write)
 
@@ -568,7 +585,7 @@ class PartyIdentityService:
                     reason="party_updated",
                     correlation_id=correlation,
                 )
-            return finish_command(tx, identity, updated, now, correlation)
+            return finish_command(tx, identity, updated, (now, correlation))
 
         return self._write(write)
 
@@ -605,7 +622,7 @@ class PartyIdentityService:
                 reason="party_archived",
                 correlation_id=correlation,
             )
-            return finish_command(tx, identity, updated, now, correlation)
+            return finish_command(tx, identity, updated, (now, correlation))
 
         return self._write(write)
 
@@ -636,7 +653,7 @@ class PartyIdentityService:
                 reason="party_restored",
                 correlation_id=correlation,
             )
-            return finish_command(tx, identity, updated, now, correlation)
+            return finish_command(tx, identity, updated, (now, correlation))
 
         return self._write(write)
 
@@ -798,3 +815,35 @@ def _optional(value: object, label: str, limit: int) -> str | None:
     if value is None:
         return None
     return _required(value, label, limit)
+
+
+def _validate_resolutions(method_id, reference_resolutions):
+    if (
+        not isinstance(reference_resolutions, tuple)
+        or len(reference_resolutions) > 20
+        or not all(isinstance(item, ContactReferenceResolution) for item in reference_resolutions)
+    ):
+        raise PartyValidationError("Reference resolutions must be at most twenty valid commands.")
+    keys = [(item.role, item.role_record_id) for item in reference_resolutions]
+    if len(keys) != len(set(keys)):
+        raise PartyValidationError("Reference resolutions must not repeat a role record.")
+    _contact_identifier(method_id)
+    for resolution in reference_resolutions:
+        _contact_identifier(resolution.role_record_id)
+        if resolution.replacement_contact_method_id is not None:
+            _contact_identifier(resolution.replacement_contact_method_id)
+
+
+class _RequiredArchiveInputs(TypedDict):
+    confirmed: bool
+
+
+class ArchiveInputs(_RequiredArchiveInputs, total=False):
+    reference_resolutions: tuple[ContactReferenceResolution, ...]
+
+
+class ContactChange(TypedDict):
+    before: PartyContactMethod | None
+    contact: PartyContactMethod
+    now: str
+    correlation: str

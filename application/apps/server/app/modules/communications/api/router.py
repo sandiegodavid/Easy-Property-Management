@@ -236,67 +236,125 @@ class CommunicationConflictResponse(Contract):
     ) = Field(discriminator="code")
 
 
-def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> APIRouter:
-    router = APIRouter(prefix="/api/communications", tags=["communications"])
-
-    def ready() -> None:
-        if not runtime.ready or runtime.error:
-            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
-        if not runtime.can_write:
-            raise workspace_unavailable("Workspace writer lock is unavailable.")
-
-    def invoke(operation):
-        try:
-            return operation()
-        except CommunicationNotFoundError as error:
-            raise domain_problem(error, status_code=404) from error
-        except CommunicationConflictError as error:
-            details = (
-                {"currentRevision": error.current_revision}
-                if isinstance(error, CommunicationStaleRevisionError)
-                else {}
-            )
-            raise domain_problem(error, status_code=409, **details) from error
-        except CommunicationError as error:
-            raise domain_problem(error, status_code=422) from error
-        except (KeyError, ValueError) as error:
-            raise api_problem(422, "communication_validation", str(error)) from error
-
-    def command(
-        data: CommunicationInput | CorrectionInput, *, record: bool | None = None
-    ) -> CommunicationCommand:
-        return CommunicationCommand(
-            data.direction,
-            data.channel,
-            data.subject,
-            data.body,
-            data.occurredAtUtc.isoformat() if data.occurredAtUtc else None,
-            data.occurredTimezone,
-            tuple(
-                ParticipantInput(
-                    str(x.partyId),
-                    x.role,
-                    str(x.partyContactMethodId) if x.partyContactMethodId else None,
-                )
-                for x in data.participants
-            ),
-            tuple(LinkInput(x.entityType, str(x.entityId)) for x in data.links),
-            follow_up(data.followUp),
-            data.record if record is None else record,
+def _comm_invoke(operation):
+    try:
+        return operation()
+    except CommunicationNotFoundError as error:
+        raise domain_problem(error, status_code=404) from error
+    except CommunicationConflictError as error:
+        details = (
+            {"currentRevision": error.current_revision}
+            if isinstance(error, CommunicationStaleRevisionError)
+            else {}
         )
+        raise domain_problem(error, status_code=409, **details) from error
+    except CommunicationError as error:
+        raise domain_problem(error, status_code=422) from error
+    except (KeyError, ValueError) as error:
+        raise api_problem(422, "communication_validation", str(error)) from error
 
-    def follow_up(value: FollowUpInputModel | None) -> FollowUpInput | None:
-        return (
-            None
-            if value is None
-            else FollowUpInput(
-                value.title,
-                value.notes,
-                value.dueAtUtc.isoformat() if value.dueAtUtc else None,
-                value.dueTimezone,
-            )
+
+def _comm_follow_up(value: FollowUpInputModel | None) -> FollowUpInput | None:
+    return (
+        None
+        if value is None
+        else FollowUpInput(
+            value.title,
+            value.notes,
+            value.dueAtUtc.isoformat() if value.dueAtUtc else None,
+            value.dueTimezone,
         )
+    )
 
+
+def _comm_command(
+    data: CommunicationInput | CorrectionInput, *, record: bool | None = None
+) -> CommunicationCommand:
+    return CommunicationCommand(
+        data.direction,
+        data.channel,
+        data.subject,
+        data.body,
+        data.occurredAtUtc.isoformat() if data.occurredAtUtc else None,
+        data.occurredTimezone,
+        tuple(
+            ParticipantInput(
+                str(x.partyId),
+                x.role,
+                str(x.partyContactMethodId) if x.partyContactMethodId else None,
+            )
+            for x in data.participants
+        ),
+        tuple(LinkInput(x.entityType, str(x.entityId)) for x in data.links),
+        _comm_follow_up(data.followUp),
+        data.record if record is None else record,
+    )
+
+
+def _comm_identity_filters(
+    status: Literal["draft", "recorded", "superseded", "discarded"] | None = Query(default=None),
+    direction: Literal["inbound", "outbound", "internal"] | None = Query(default=None),
+    channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = Query(
+        default=None
+    ),
+    partyId: UUID | None = Query(default=None),
+) -> dict[str, object]:
+    return {
+        "status": status,
+        "direction": direction,
+        "channel": channel,
+        "party_id": str(partyId) if partyId else None,
+    }
+
+
+def _comm_context_filters(
+    propertyId: UUID | None = Query(default=None),
+    spaceId: UUID | None = Query(default=None),
+    leaseId: UUID | None = Query(default=None),
+    entityType: str | None = Query(default=None),
+    entityId: UUID | None = Query(default=None),
+) -> dict[str, object]:
+    contextual = [
+        ("property", propertyId),
+        ("space", spaceId),
+        ("lease", leaseId),
+        (entityType, entityId),
+    ]
+    if (entityType is None) != (entityId is None):
+        raise api_problem(
+            422,
+            "communication_validation",
+            "entityType and entityId must be provided together.",
+        )
+    supplied = [(kind, value) for kind, value in contextual if value is not None]
+    if len(supplied) > 1:
+        raise api_problem(422, "communication_validation", "Use one context-link filter.")
+    link_type, link_id = supplied[0] if supplied else (None, None)
+    return {
+        "entity_type": link_type,
+        "entity_id": str(link_id) if link_id else None,
+    }
+
+
+def _comm_window_filters(
+    occurredOnOrAfter: date | None = Query(default=None),
+    occurredOnOrBefore: date | None = Query(default=None),
+    linkedTaskStatus: Literal["open", "in_progress", "completed", "cancelled"] | None = Query(
+        default=None
+    ),
+    pageSize: int = Query(default=100, ge=1, le=100),
+    cursor: str | None = Query(default=None),
+) -> dict[str, object]:
+    return {
+        "occurred_on_or_after": occurredOnOrAfter.isoformat() if occurredOnOrAfter else None,
+        "occurred_on_or_before": occurredOnOrBefore.isoformat() if occurredOnOrBefore else None,
+        "linked_task_status": linkedTaskStatus,
+        "limit": pageSize,
+        "cursor": cursor,
+    }
+
+
+def _register_collection_routes(router, service, ready) -> None:
     @router.post(
         "",
         response_model=CommunicationReceiptResponse,
@@ -305,9 +363,9 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="createCommunication",
     )
     def create(payload: CommunicationInput):
-        return invoke(
+        return _comm_invoke(
             lambda: service.create(
-                command(payload), str(payload.idempotencyKey), payload.expectedRevision
+                _comm_command(payload), str(payload.idempotencyKey), payload.expectedRevision
             )
         )
 
@@ -318,7 +376,7 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="getCommunicationOperation",
     )
     def receipt(operation_id: UUID):
-        return invoke(lambda: service.receipt(str(operation_id)))
+        return _comm_invoke(lambda: service.receipt(str(operation_id)))
 
     @router.get(
         "",
@@ -327,62 +385,15 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="listCommunications",
     )
     def list_communications(
-        status: Literal["draft", "recorded", "superseded", "discarded"] | None = Query(
-            default=None
-        ),
-        direction: Literal["inbound", "outbound", "internal"] | None = Query(default=None),
-        channel: Literal["phone", "email", "sms", "in_person", "letter", "other"] | None = Query(
-            default=None
-        ),
-        partyId: UUID | None = Query(default=None),
-        propertyId: UUID | None = Query(default=None),
-        spaceId: UUID | None = Query(default=None),
-        leaseId: UUID | None = Query(default=None),
-        entityType: str | None = Query(default=None),
-        entityId: UUID | None = Query(default=None),
-        occurredOnOrAfter: date | None = Query(default=None),
-        occurredOnOrBefore: date | None = Query(default=None),
-        linkedTaskStatus: Literal["open", "in_progress", "completed", "cancelled"] | None = Query(
-            default=None
-        ),
-        pageSize: int = Query(default=100, ge=1, le=100),
-        cursor: str | None = Query(default=None),
+        identity=Depends(_comm_identity_filters),
+        context=Depends(_comm_context_filters),
+        window=Depends(_comm_window_filters),
     ):
-        contextual = [
-            ("property", propertyId),
-            ("space", spaceId),
-            ("lease", leaseId),
-            (entityType, entityId),
-        ]
-        if (entityType is None) != (entityId is None):
-            raise api_problem(
-                422,
-                "communication_validation",
-                "entityType and entityId must be provided together.",
-            )
-        supplied = [(kind, value) for kind, value in contextual if value is not None]
-        if len(supplied) > 1:
-            raise api_problem(422, "communication_validation", "Use one context-link filter.")
-        link_type, link_id = supplied[0] if supplied else (None, None)
-        items, next_cursor = invoke(
-            lambda: service.list(
-                status=status,
-                direction=direction,
-                channel=channel,
-                party_id=str(partyId) if partyId else None,
-                entity_type=link_type,
-                entity_id=str(link_id) if link_id else None,
-                limit=pageSize,
-                cursor=cursor,
-                occurred_on_or_after=occurredOnOrAfter.isoformat() if occurredOnOrAfter else None,
-                occurred_on_or_before=occurredOnOrBefore.isoformat()
-                if occurredOnOrBefore
-                else None,
-                linked_task_status=linkedTaskStatus,
-            )
-        )
+        items, next_cursor = _comm_invoke(lambda: service.list(**identity, **context, **window))
         return {"items": items, "nextCursor": next_cursor}
 
+
+def _register_item_routes(router, service, ready) -> None:
     @router.get(
         "/{communication_id}",
         response_model=CommunicationDetailResponse,
@@ -390,7 +401,7 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="getCommunication",
     )
     def get(communication_id: UUID, earlierOffset: int = Query(0, ge=0, le=2**63 - 1)):
-        return invoke(lambda: service.get(str(communication_id), earlierOffset))
+        return _comm_invoke(lambda: service.get(str(communication_id), earlierOffset))
 
     @router.patch(
         "/{communication_id}",
@@ -400,7 +411,7 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="patchCommunication",
     )
     def patch(communication_id: UUID, payload: PatchInput):
-        return invoke(
+        return _comm_invoke(
             lambda: service.patch(
                 str(communication_id),
                 PatchCommand(
@@ -442,10 +453,10 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="recordCommunication",
     )
     def record(communication_id: UUID, payload: RecordInput):
-        return invoke(
+        return _comm_invoke(
             lambda: service.record(
                 str(communication_id),
-                follow_up(payload.followUp),
+                _comm_follow_up(payload.followUp),
                 str(payload.idempotencyKey),
                 payload.expectedRevision,
             )
@@ -459,7 +470,7 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="discardCommunicationDraft",
     )
     def discard(communication_id: UUID, payload: DiscardInput):
-        return invoke(
+        return _comm_invoke(
             lambda: service.discard(
                 str(communication_id), str(payload.idempotencyKey), payload.expectedRevision
             )
@@ -473,14 +484,26 @@ def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> AP
         operation_id="correctCommunication",
     )
     def correct(communication_id: UUID, payload: CorrectionInput):
-        return invoke(
+        return _comm_invoke(
             lambda: service.correct(
                 str(communication_id),
-                command(payload, record=True),
+                _comm_command(payload, record=True),
                 payload.correctionReason,
                 str(payload.idempotencyKey),
                 payload.expectedRevision,
             )
         )
 
+
+def build_router(service: CommunicationService, runtime: WorkspaceRuntime) -> APIRouter:
+    router = APIRouter(prefix="/api/communications", tags=["communications"])
+
+    def ready() -> None:
+        if not runtime.ready or runtime.error:
+            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
+        if not runtime.can_write:
+            raise workspace_unavailable("Workspace writer lock is unavailable.")
+
+    _register_collection_routes(router, service, ready)
+    _register_item_routes(router, service, ready)
     return router

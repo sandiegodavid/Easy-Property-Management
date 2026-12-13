@@ -2,12 +2,12 @@ from sqlalchemy import CheckConstraint, ForeignKeyConstraint, UniqueConstraint, 
 
 from app.platform.migration_errors import MigrationSchemaError
 
+from .command_validation import validate_owner_commands
 from .sqlalchemy_models import (
+    OWNER_OPERATION_NO_REPLACE,
     OwnerRentReportModel,
     OwnerRentReportOperationModel,
-    OWNER_OPERATION_NO_REPLACE,
 )
-from .command_validation import validate_owner_commands
 
 MODELS = (OwnerRentReportModel, OwnerRentReportOperationModel)
 
@@ -17,19 +17,7 @@ def validate_owner_accounting_structure(connection):
     inspector = inspect(connection)
     for model in MODELS:
         table = model.__table__
-        if not inspector.has_table(table.name):
-            raise MigrationSchemaError("Owner-accounting schema is missing.")
-        columns = {item["name"]: item for item in inspector.get_columns(table.name)}
-        if set(columns) != {column.name for column in table.columns}:
-            raise MigrationSchemaError("Owner-accounting columns are incompatible.")
-        if any(
-            str(columns[column.name]["type"]).upper() != str(column.type).upper()
-            or bool(columns[column.name]["nullable"]) != bool(column.nullable)
-            for column in table.columns
-        ) or tuple(inspector.get_pk_constraint(table.name)["constrained_columns"]) != tuple(
-            column.name for column in table.primary_key.columns
-        ):
-            raise MigrationSchemaError("Owner-accounting stored types or primary key differ.")
+        _validate_owner_columns(inspector, table)
         expected_fks = {
             (
                 tuple(element.parent.name for element in item.elements),
@@ -90,23 +78,7 @@ def validate_owner_accounting_structure(connection):
         }
         if expected_checks != actual_checks:
             raise MigrationSchemaError("Owner-accounting checks are incompatible.")
-    triggers = {
-        name: _normalise(sql)
-        for name, sql in connection.exec_driver_sql(
-            "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name='owner_rent_report_operations'"
-        )
-    }
-    expected = {
-        "owner_rent_report_operations_no_replace": _normalise(OWNER_OPERATION_NO_REPLACE),
-        "owner_rent_report_operations_no_update": _normalise(
-            "CREATE TRIGGER owner_rent_report_operations_no_update BEFORE UPDATE ON owner_rent_report_operations BEGIN SELECT RAISE(ABORT, 'owner rent report operations are immutable'); END"
-        ),
-        "owner_rent_report_operations_no_delete": _normalise(
-            "CREATE TRIGGER owner_rent_report_operations_no_delete BEFORE DELETE ON owner_rent_report_operations BEGIN SELECT RAISE(ABORT, 'owner rent report operations are immutable'); END"
-        ),
-    }
-    if triggers != expected:
-        raise MigrationSchemaError("Owner-accounting operation triggers are incompatible.")
+    _validate_owner_triggers(connection)
 
 
 def validate_owner_accounting_data(connection):
@@ -221,3 +193,39 @@ def validate_owner_accounting_schema(connection):
 
 def _normalise(value):
     return " ".join(str(value).replace('"', "").replace("`", "").lower().split())
+
+
+def _validate_owner_columns(inspector, table):
+    if not inspector.has_table(table.name):
+        raise MigrationSchemaError("Owner-accounting schema is missing.")
+    columns = {item["name"]: item for item in inspector.get_columns(table.name)}
+    if set(columns) != {column.name for column in table.columns}:
+        raise MigrationSchemaError("Owner-accounting columns are incompatible.")
+    if any(
+        str(columns[column.name]["type"]).upper() != str(column.type).upper()
+        or bool(columns[column.name]["nullable"]) != bool(column.nullable)
+        for column in table.columns
+    ) or tuple(inspector.get_pk_constraint(table.name)["constrained_columns"]) != tuple(
+        column.name for column in table.primary_key.columns
+    ):
+        raise MigrationSchemaError("Owner-accounting stored types or primary key differ.")
+
+
+def _validate_owner_triggers(connection):
+    triggers = {
+        name: _normalise(sql)
+        for name, sql in connection.exec_driver_sql(
+            "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name='owner_rent_report_operations'"
+        )
+    }
+    expected = {
+        "owner_rent_report_operations_no_replace": _normalise(OWNER_OPERATION_NO_REPLACE),
+        "owner_rent_report_operations_no_update": _normalise(
+            "CREATE TRIGGER owner_rent_report_operations_no_update BEFORE UPDATE ON owner_rent_report_operations BEGIN SELECT RAISE(ABORT, 'owner rent report operations are immutable'); END"
+        ),
+        "owner_rent_report_operations_no_delete": _normalise(
+            "CREATE TRIGGER owner_rent_report_operations_no_delete BEFORE DELETE ON owner_rent_report_operations BEGIN SELECT RAISE(ABORT, 'owner rent report operations are immutable'); END"
+        ),
+    }
+    if triggers != expected:
+        raise MigrationSchemaError("Owner-accounting operation triggers are incompatible.")

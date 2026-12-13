@@ -1,14 +1,17 @@
 """Serialize takeover with owning recovery commits, without storing business payloads."""
 
-from contextlib import contextmanager
 import hmac
+from contextlib import contextmanager
+from typing import Unpack
 
 from sqlalchemy import MetaData, Table, delete, func, select, update
 from sqlalchemy.exc import DBAPIError
 
+from app.modules.hosted_access.application.draft_leases import LeaseClaimConditions
 from app.modules.hosted_access.application.service import token_hash
 from app.modules.hosted_access.domain.models import HostedAccessError
 from app.platform.actor_context import current_operator_actor
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
 
 LEASE_SECONDS = 300
@@ -70,12 +73,14 @@ class SQLiteDraftLeaseStore:
             )
         return row
 
-    def claim(self, record_id, actor, proof, *, now, takeover, renew, check_revision):
+    def claim(self, record_id, actor, proof, *, now, **options: Unpack[LeaseClaimConditions]):
+        validate_keywords(LeaseClaimConditions, options)
+        takeover = options["takeover"]
         tick = now.timestamp()
         table = self.table
         with self.transaction() as connection:
             session = self._session(connection, actor.session_reference, tick)
-            check_revision()
+            options["check_revision"]()
             row = (
                 connection.execute(select(table).where(table.c.record_id == record_id))
                 .mappings()
@@ -92,7 +97,7 @@ class SQLiteDraftLeaseStore:
                     self._session(connection, row["session_reference"], tick)
                 except HostedAccessError:
                     live = False
-            if renew:
+            if options["renew"]:
                 if not owns or not live or takeover:
                     raise conflict()
                 if tick - row["renewed_at"] < RENEW_SECONDS:

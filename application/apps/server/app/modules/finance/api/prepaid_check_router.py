@@ -16,7 +16,7 @@ from app.modules.finance.domain.models import (
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
 from app.platform.api_errors import domain_problem, workspace_unavailable
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 
@@ -150,6 +150,21 @@ class PrepaidCheckMutationResponse(PrepaidCheckResponse):
     operationId: UUID
 
 
+class CheckFilters(BaseModel):
+    leaseId: UUID | None = None
+    propertyId: UUID | None = None
+    spaceId: UUID | None = None
+    payerPartyId: UUID | None = None
+    expectationId: UUID | None = None
+    status: Literal["scheduled", "deposited", "returned", "voided", "replaced"] | None = None
+    eligibility: Literal["not_yet_eligible", "eligible", "not_applicable"] | None = None
+    includeActionContext: bool = False
+    workQueue: bool = False
+    newestFirst: bool = False
+    cursor: str | None = None
+    pageSize: int = 100
+
+
 def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> APIRouter:
     router = APIRouter(
         prefix="/api/prepaid-checks",
@@ -175,32 +190,42 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
                 error, status_code=422, code="prepaid_check_validation_error"
             ) from error
 
-    def create_command(data: CreateInput) -> PrepaidCheckCommand:
-        return PrepaidCheckCommand(
-            str(data.expectationId),
-            str(data.payerPartyId),
-            data.receivedOn.isoformat(),
-            data.checkDatedOn.isoformat(),
-            data.maskedReference,
-            str(data.idempotencyKey),
-        )
+    _register_checks(router, service, ready, invoke)
+    _register_transitions(router, service, ready, invoke)
+    return router
 
-    def deposit_command(data: DepositInput) -> PrepaidCheckTransitionCommand:
-        return PrepaidCheckTransitionCommand(
-            str(data.idempotencyKey),
-            data.confirmed,
-            occurred_on=data.occurredOn.isoformat() if data.occurredOn else None,
-            existing_receipt_id=str(data.existingReceiptId) if data.existingReceiptId else None,
-        )
 
-    def return_command(data: ReturnInput) -> PrepaidCheckTransitionCommand:
-        return PrepaidCheckTransitionCommand(
-            str(data.idempotencyKey), data.confirmed, data.reason, data.returnedOn.isoformat()
-        )
+def create_command(data: CreateInput) -> PrepaidCheckCommand:
+    return PrepaidCheckCommand(
+        str(data.expectationId),
+        str(data.payerPartyId),
+        data.receivedOn.isoformat(),
+        data.checkDatedOn.isoformat(),
+        data.maskedReference,
+        str(data.idempotencyKey),
+    )
 
-    def void_command(data: VoidInput) -> PrepaidCheckTransitionCommand:
-        return PrepaidCheckTransitionCommand(str(data.idempotencyKey), data.confirmed, data.reason)
 
+def deposit_command(data: DepositInput) -> PrepaidCheckTransitionCommand:
+    return PrepaidCheckTransitionCommand(
+        str(data.idempotencyKey),
+        data.confirmed,
+        occurred_on=data.occurredOn.isoformat() if data.occurredOn else None,
+        existing_receipt_id=str(data.existingReceiptId) if data.existingReceiptId else None,
+    )
+
+
+def return_command(data: ReturnInput) -> PrepaidCheckTransitionCommand:
+    return PrepaidCheckTransitionCommand(
+        str(data.idempotencyKey), data.confirmed, data.reason, data.returnedOn.isoformat()
+    )
+
+
+def void_command(data: VoidInput) -> PrepaidCheckTransitionCommand:
+    return PrepaidCheckTransitionCommand(str(data.idempotencyKey), data.confirmed, data.reason)
+
+
+def _register_checks(router, service, ready, invoke):
     @router.post(
         "",
         response_model=PrepaidCheckMutationResponse,
@@ -214,35 +239,22 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
         )
 
     @router.get("", response_model=PrepaidCheckPageResponse, operation_id="listPrepaidChecks")
-    def list_checks(
-        leaseId: UUID | None = None,
-        propertyId: UUID | None = None,
-        spaceId: UUID | None = None,
-        payerPartyId: UUID | None = None,
-        expectationId: UUID | None = None,
-        status: Literal["scheduled", "deposited", "returned", "voided", "replaced"] | None = None,
-        eligibility: Literal["not_yet_eligible", "eligible", "not_applicable"] | None = None,
-        includeActionContext: bool = False,
-        workQueue: bool = False,
-        newestFirst: bool = False,
-        cursor: str | None = None,
-        pageSize: int = 100,
-    ):
+    def list_checks(filters: CheckFilters = Query()):
         ready()
         return invoke(
             lambda: service.list(
-                lease_id=str(leaseId) if leaseId else None,
-                property_id=str(propertyId) if propertyId else None,
-                space_id=str(spaceId) if spaceId else None,
-                payer_party_id=str(payerPartyId) if payerPartyId else None,
-                expectation_id=str(expectationId) if expectationId else None,
-                status=status,
-                eligibility=eligibility,
-                include_action_context=includeActionContext,
-                work_queue=workQueue,
-                cursor=cursor,
-                newest_first=newestFirst,
-                page_size=pageSize,
+                lease_id=str(filters.leaseId) if filters.leaseId else None,
+                property_id=str(filters.propertyId) if filters.propertyId else None,
+                space_id=str(filters.spaceId) if filters.spaceId else None,
+                payer_party_id=str(filters.payerPartyId) if filters.payerPartyId else None,
+                expectation_id=str(filters.expectationId) if filters.expectationId else None,
+                status=filters.status,
+                eligibility=filters.eligibility,
+                include_action_context=filters.includeActionContext,
+                work_queue=filters.workQueue,
+                cursor=filters.cursor,
+                newest_first=filters.newestFirst,
+                page_size=filters.pageSize,
             )
         )
 
@@ -253,6 +265,8 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
         ready()
         return invoke(lambda: service.get(str(check_id)))
 
+
+def _register_transitions(router, service, ready, invoke):
     @router.post(
         "/{check_id}/deposit",
         response_model=PrepaidCheckMutationResponse,
@@ -309,5 +323,3 @@ def build_router(service: PrepaidCheckService, runtime: WorkspaceRuntime) -> API
                 expected_revision=data.expectedRevision,
             )
         )
-
-    return router

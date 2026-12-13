@@ -7,8 +7,10 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, Mapping, Protocol, Sequence
+from typing import Any, Literal, Mapping, Protocol, Sequence, TypedDict, Unpack
 from uuid import UUID, uuid4
+
+from app.platform.keyword_inputs import validate_keywords
 
 ActorKind = Literal["local_operator", "hosted_operator", "system", "connector", "ai_assistant"]
 ACTOR_KINDS = frozenset(
@@ -20,6 +22,19 @@ _SENSITIVE_FIELD = re.compile(
     re.I,
 )
 _MISSING = object()
+
+
+class _RequiredEventChange(TypedDict):
+    before_snapshot: dict[str, Any] | None
+    after_snapshot: dict[str, Any] | None
+
+
+class EventChange(_RequiredEventChange, total=False):
+    reason: str | None
+    actor_reference: str | None
+    event_id: str | None
+    occurred_at: datetime | None
+    snapshot_policy: AuditSnapshotPolicy
 
 
 class AuditSnapshotPolicy(Protocol):
@@ -128,23 +143,23 @@ class AuditEvent:
         entity_type: str,
         entity_id: str,
         action: str,
-        before_snapshot: dict[str, Any] | None,
-        after_snapshot: dict[str, Any] | None,
         actor_kind: ActorKind = "local_operator",
-        reason: str | None = None,
-        actor_reference: str | None = None,
         correlation_id: str | None = None,
-        event_id: str | None = None,
-        occurred_at: datetime | None = None,
-        snapshot_policy: AuditSnapshotPolicy = DEFAULT_SNAPSHOT_POLICY,
+        **options: Unpack[EventChange],
     ) -> "AuditEvent":
+        validate_keywords(EventChange, options)
+        before_snapshot = options["before_snapshot"]
+        after_snapshot = options["after_snapshot"]
+        actor_reference = options.get("actor_reference", None)
+        occurred_at = options.get("occurred_at", None)
+        snapshot_policy = options.get("snapshot_policy", DEFAULT_SNAPSHOT_POLICY)
         _validate_classification(entity_type, entity_id, action, actor_kind)
         validate_actor_reference(actor_kind, actor_reference)
         snapshot_policy.validate(before_snapshot)
         snapshot_policy.validate(after_snapshot)
         event_time = datetime.now(UTC) if occurred_at is None else _utc_datetime(occurred_at)
         return cls(
-            _canonical_event_id(event_id),
+            _canonical_event_id(options.get("event_id")),
             event_time,
             entity_type,
             entity_id,
@@ -152,7 +167,7 @@ class AuditEvent:
             before_snapshot,
             after_snapshot,
             changed_paths(before_snapshot, after_snapshot),
-            reason,
+            options.get("reason"),
             actor_kind,
             actor_reference,
             correlation_id or str(uuid4()),

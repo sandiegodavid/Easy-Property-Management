@@ -1,16 +1,18 @@
 """Fenced source access commands and immutable, scoped original outcomes."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 from sqlalchemy import text
 
+from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.managed_provider import (
     ProviderDenied,
     ProviderUnavailable,
 )
-from app.modules.hosted_access.application.identity_evidence import IdentityBinding
 from app.modules.hosted_access.application.source_contracts import (
     SourceResult,
     SourceRevocation,
@@ -27,6 +29,7 @@ from app.platform.hosted_contracts.operations import (
     SemanticConflict,
 )
 from app.platform.hosted_contracts.values import CanonicalId
+from app.platform.keyword_inputs import validate_keywords
 
 RECEIPT_KINDS = {
     "initialize_disabled": "initialize_binding",
@@ -41,6 +44,28 @@ RECEIPT_KINDS = {
     "verify_restore_binding": "restore_binding",
 }
 FREE_V1_USABLE_BYTES = 50_000_000
+
+
+class LifecycleAuthorization(TypedDict, total=False):
+    cookie: str | None
+    csrf: str | None
+    other_device: bool
+    email_key: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _LogoutProof:
+    cookie: str | None
+    csrf: str | None
+    previous: object
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _LifecycleCommit:
+    ref: object
+    meta: Mapping
+    mutation: dict
+    now: int
 
 
 @dataclass(frozen=True)
@@ -141,16 +166,8 @@ class SourceLifecycle:
             self._scope(source_meta(connection), actor, reference)
             return self._retained(connection, reference)
 
-    def execute(
-        self,
-        actor,
-        command,
-        *,
-        cookie=None,
-        csrf=None,
-        other_device=False,
-        email_key=None,
-    ):
+    def execute(self, actor, command, **options: Unpack[LifecycleAuthorization]):
+        validate_keywords(LifecycleAuthorization, options)
         require_invocation(actor, command)
         ref = command.reference()
         intent = command.intent
@@ -166,39 +183,27 @@ class SourceLifecycle:
             return previous
         binding = self.binding()
         if intent.kind == "initialize_disabled":
-            return self._initialize_disabled(actor, command, binding, email_key=email_key)
-        proof = None
-        if intent.kind in {"claim", "enable", "rebind"}:
-            # The protected owner independently verifies identity, readiness,
-            # off-host evidence and the exact command before entering SQLite.
-            if self.proof_owner is None:
-                raise ProviderUnavailable()
-            proof = self.proof_owner.verify(command, binding)
-            if not isinstance(proof, LifecycleProof):
-                raise ProviderDenied()
+            return self._initialize_disabled(
+                actor, command, binding, email_key=options.get("email_key")
+            )
+        proof = self._lifecycle_proof(binding, command, intent)
         with self.mutation() as connection:
             meta = source_meta(connection)
             self._scope(meta, actor, ref)
             previous = self._retained(connection, ref)
             if actor.service == "source" and intent.kind == "revoke":
                 self._logout_actor(
-                    connection, meta, command, cookie, csrf, previous, other_device=other_device
+                    connection,
+                    meta,
+                    command,
+                    _LogoutProof(
+                        cookie=options.get("cookie"), csrf=options.get("csrf"), previous=previous
+                    ),
+                    other_device=options.get("other_device", False),
                 )
             if previous is not None:
                 return previous
-            epoch_mismatch = (
-                intent.access_epoch < binding.access_epoch
-                if intent.kind == "verify_restore_binding"
-                else intent.access_epoch != binding.access_epoch
-            )
-            if (
-                self.binding() != binding
-                or intent.expected_revision != meta["revision"]
-                or epoch_mismatch
-                or binding.deployment_id != intent.deployment_id
-                or binding.scope != intent.scope
-            ):
-                raise ProviderDenied()
+            self._require_current_binding(binding, intent, meta)
             now = self.clock()
             if proof is not None and (
                 proof.binding != binding
@@ -210,18 +215,7 @@ class SourceLifecycle:
             ):
                 raise ProviderDenied()
             if intent.kind == "revoke":
-                if intent.access_epoch != meta["access_epoch"] or (
-                    binding.binding_id,
-                    binding.resource_generation,
-                    binding.issuer,
-                    binding.subject,
-                ) != (
-                    meta["binding_id"],
-                    meta["resource_generation"],
-                    meta["issuer"],
-                    meta["subject"],
-                ):
-                    raise ProviderDenied()
+                _require_revoke_binding(binding, intent, meta)
                 mutation, revocation = self._revoke(connection, meta, intent.payload, now)
             elif intent.kind == "drain":
                 mutation, revocation = self._drain(connection, meta, intent, binding, now)
@@ -233,7 +227,11 @@ class SourceLifecycle:
                 mutation, revocation = self._changes(meta, intent, binding, now), None
                 if intent.kind == "rebind":
                     mutation["email_key"] = proof.email_key
-            return self._commit(connection, ref, meta, mutation, now, revocation=revocation)
+            return self._commit(
+                connection,
+                _LifecycleCommit(ref=ref, meta=meta, mutation=mutation, now=now),
+                revocation=revocation,
+            )
 
     def _initialize_disabled(self, actor, command, binding, *, email_key):
         ref = command.reference()
@@ -347,21 +345,24 @@ class SourceLifecycle:
                 result=result,
             )
 
-    def _logout_actor(self, connection, meta, command, cookie, csrf, previous, *, other_device):
-        if previous is None:
-            row = session_row(connection, cookie, meta, self.clock(), lineage=not other_device)
+    def _logout_actor(self, connection, meta, command, context: _LogoutProof, *, other_device):
+
+        if context.previous is None:
+            row = session_row(
+                connection, context.cookie, meta, self.clock(), lineage=not other_device
+            )
         else:
             row = (
                 connection.execute(
                     text("SELECT * FROM main.access_sessions WHERE session_hash=:hash"),
-                    {"hash": session_hash(cookie)},
+                    {"hash": session_hash(context.cookie)},
                 )
                 .mappings()
                 .one_or_none()
             )
             if row is None or row["access_epoch"] != command.intent.access_epoch:
                 raise ProviderDenied()
-        check_csrf(row, csrf)
+        check_csrf(row, context.csrf)
         payload = command.intent.payload
         if other_device and (payload.all_devices or payload.session_reference == row["session_id"]):
             raise ProviderDenied()
@@ -413,22 +414,7 @@ class SourceLifecycle:
                 "issuer": binding.issuer,
                 "subject": binding.subject,
             }
-        if kind in {"claim", "enable"}:
-            if (
-                meta["maintenance_operation_id"] is not None
-                or meta["effective_access"] != "disabled"
-            ):
-                raise ProviderDenied()
-            if kind == "claim" and meta["subject"] is None:
-                return {"subject": binding.subject}
-            if meta["subject"] != binding.subject:
-                raise ProviderDenied()
-            return {"effective_access": "enabled"} if kind == "enable" else {}
-        if kind == "maintenance_fence":
-            if epoch != current or meta["maintenance_operation_id"] is not None:
-                raise ProviderDenied()
-            return {"maintenance_operation_id": change.maintenance_id}
-        raise ProviderDenied()
+        return _activation_changes(binding, intent, meta)
 
     @staticmethod
     def _fence(meta, now, epoch):
@@ -515,19 +501,22 @@ class SourceLifecycle:
             session_id=session_id, managed_session_id=managed, not_before=None
         )
 
-    def _commit(self, connection, ref, meta, mutation, now, *, revocation=None):
-        revision = meta["revision"] + 1
-        values = mutation | {"revision": revision}
+    def _commit(self, connection, context: _LifecycleCommit, *, revocation=None):
+
+        revision = context.meta["revision"] + 1
+        values = context.mutation | {"revision": revision}
         assignments = ", ".join(f"{key}=:{key}" for key in values)
         connection.execute(text(f"UPDATE main.access_meta SET {assignments} WHERE id=1"), values)
         result = SourceResult(
-            access_epoch=mutation.get("access_epoch", meta["access_epoch"]),
-            effective_enabled=mutation.get("effective_access", meta["effective_access"])
+            access_epoch=context.mutation.get("access_epoch", context.meta["access_epoch"]),
+            effective_enabled=context.mutation.get(
+                "effective_access", context.meta["effective_access"]
+            )
             == "enabled",
-            receipt_ref="source-receipt:" + ref.operation_id,
+            receipt_ref="source-receipt:" + context.ref.operation_id,
             revocation=revocation,
         )
-        kind = RECEIPT_KINDS[ref.kind]
+        kind = RECEIPT_KINDS[context.ref.kind]
         connection.execute(
             text("""
             INSERT INTO main.access_receipts
@@ -535,14 +524,14 @@ class SourceLifecycle:
             VALUES (:id,:key,:hash,:kind,:epoch,:revision,:result,:now)
         """),
             {
-                "id": ref.operation_id,
-                "key": ref.idempotency_key,
-                "hash": ref.request_hash,
+                "id": context.ref.operation_id,
+                "key": context.ref.idempotency_key,
+                "hash": context.ref.request_hash,
                 "kind": kind,
                 "epoch": result.access_epoch,
                 "revision": revision,
                 "result": result.model_dump_json(),
-                "now": now,
+                "now": context.now,
             },
         )
         connection.execute(
@@ -550,12 +539,77 @@ class SourceLifecycle:
             INSERT INTO main.access_audit (audit_id,operation_id,action,actor_ref,recorded_at,safe_facts_json)
             VALUES (:audit,:id,:kind,'identity-control',:now,'{}')
         """),
-            {"audit": str(uuid4()), "id": ref.operation_id, "kind": kind, "now": now},
+            {
+                "audit": str(uuid4()),
+                "id": context.ref.operation_id,
+                "kind": kind,
+                "now": context.now,
+            },
         )
         return OperationOutcome[SourceResult](
-            operation=ref,
+            operation=context.ref,
             state=OperationState.SUCCEEDED,
             revision=revision,
-            observed_at=now,
+            observed_at=context.now,
             result=result,
         )
+
+    def _lifecycle_proof(self, binding, command, intent):
+        proof = None
+        if intent.kind in {"claim", "enable", "rebind"}:
+            # The protected owner independently verifies identity, readiness,
+            # off-host evidence and the exact command before entering SQLite.
+            if self.proof_owner is None:
+                raise ProviderUnavailable()
+            proof = self.proof_owner.verify(command, binding)
+            if not isinstance(proof, LifecycleProof):
+                raise ProviderDenied()
+        return proof
+
+    def _require_current_binding(self, binding, intent, meta):
+        epoch_mismatch = (
+            intent.access_epoch < binding.access_epoch
+            if intent.kind == "verify_restore_binding"
+            else intent.access_epoch != binding.access_epoch
+        )
+        if (
+            self.binding() != binding
+            or intent.expected_revision != meta["revision"]
+            or epoch_mismatch
+            or binding.deployment_id != intent.deployment_id
+            or binding.scope != intent.scope
+        ):
+            raise ProviderDenied()
+
+
+def _require_revoke_binding(binding, intent, meta):
+    if intent.access_epoch != meta["access_epoch"] or (
+        binding.binding_id,
+        binding.resource_generation,
+        binding.issuer,
+        binding.subject,
+    ) != (
+        meta["binding_id"],
+        meta["resource_generation"],
+        meta["issuer"],
+        meta["subject"],
+    ):
+        raise ProviderDenied()
+
+
+def _activation_changes(binding, intent, meta):
+    kind, epoch, change = intent.kind, intent.access_epoch, intent.payload
+    current = meta["access_epoch"]
+    if kind in {"claim", "enable"}:
+        if meta["maintenance_operation_id"] is not None or meta["effective_access"] != "disabled":
+            raise ProviderDenied()
+        if kind == "claim" and meta["subject"] is None:
+            return {"subject": binding.subject}
+        if meta["subject"] != binding.subject:
+            raise ProviderDenied()
+        return {"effective_access": "enabled"} if kind == "enable" else {}
+    if kind == "maintenance_fence":
+        if epoch != current or meta["maintenance_operation_id"] is not None:
+            raise ProviderDenied()
+        return {"maintenance_operation_id": change.maintenance_id}
+    raise ProviderDenied()

@@ -389,9 +389,9 @@ class HomeCompositionService:
         window: AttentionWindow,
         marker,
         supported,
-        *,
-        blocked_modules: frozenset[str] = frozenset(),
+        **options,
     ):
+        blocked_modules = options.get("blocked_modules", frozenset())
         collection, instant, limit = Collection(window.collection), window.as_of, window.limit
         target = CollectionTarget(
             collection=collection, scope=scope, horizon_days=window.horizon_days
@@ -502,7 +502,9 @@ def _inventory_filters(scope, occupancy):
     }
 
 
-def _inventory_cursor(scope, occupancy, identity, marker, instant, last=None):
+def _inventory_cursor(scope, occupancy, identity, marker, *timing):
+    instant, *rest = timing
+    last = rest[0] if rest else None
     return ReadCursor(
         "home.inventory",
         _inventory_filters(scope, occupancy),

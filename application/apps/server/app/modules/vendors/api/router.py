@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -492,47 +492,101 @@ class ProviderPageResponse(Contract):
     nextCursor: str | None
 
 
-def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -> APIRouter:
-    router = APIRouter(prefix="/api/providers", tags=["providers"])
+def _provider_list_scope_filters(
+    archiveState: Literal["active", "archived", "all"] = "active",
+    search: str | None = Query(None, max_length=240),
+    service: str | None = Query(None, max_length=160),
+    serviceArea: str | None = Query(None, max_length=160),
+) -> dict[str, object]:
+    return {
+        "archive_state": archiveState,
+        "search": search,
+        "service": service,
+        "service_area": serviceArea,
+    }
 
+
+def _provider_list_relation_filters(
+    selectionStatus: Literal["neutral", "preferred", "avoid"] | None = None,
+    propertyId: UUID | None = None,
+    hasReference: bool | None = None,
+    categoryId: UUID | None = None,
+) -> dict[str, object]:
+    return {
+        "selection_status": selectionStatus,
+        "property_id": str(propertyId) if propertyId else None,
+        "has_reference": hasReference,
+        "category_id": str(categoryId) if categoryId else None,
+    }
+
+
+def _provider_list_page_filters(
+    categoryState: Literal["categorized", "uncategorized"] | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    cursor: str | None = None,
+) -> dict[str, object]:
+    return {"category_state": categoryState, "limit": limit, "cursor": cursor}
+
+
+def _provider_ready(runtime: WorkspaceRuntime):
     def ready(write=False):
         if not runtime.ready or runtime.error:
             raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
         if write and not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(operation):
-        try:
-            return operation()
-        except ProviderNotFoundError as error:
-            raise domain_problem(error, status_code=404, code="provider_not_found") from error
-        except PossibleDuplicateParty as error:
-            raise domain_problem(
-                error,
-                status_code=409,
-                code="possible_duplicate_party",
-                candidatePartyIds=error.candidate_party_ids,
-            ) from error
-        except ProviderCategoryIdempotencyConflict as error:
-            raise domain_problem(
-                error, status_code=409, code="provider_category_idempotency_conflict"
-            ) from error
-        except ProviderLifecycleConflict as error:
-            raise domain_problem(
-                error,
-                status_code=409,
-                code=error.code,
-                current=(
-                    ProfileResponse if "partyId" in error.current else CategorySnapshotResponse
-                )
-                .model_validate(error.current)
-                .model_dump(mode="json")
-                if error.current
-                else None,
-            ) from error
-        except (ProviderError, PartyValidationError) as error:
-            raise domain_problem(error, status_code=400, code="provider_validation") from error
+    return ready
 
+
+def _provider_invoke(operation):
+    try:
+        return operation()
+    except ProviderNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="provider_not_found") from error
+    except PossibleDuplicateParty as error:
+        raise domain_problem(
+            error,
+            status_code=409,
+            code="possible_duplicate_party",
+            candidatePartyIds=error.candidate_party_ids,
+        ) from error
+    except ProviderCategoryIdempotencyConflict as error:
+        raise domain_problem(
+            error, status_code=409, code="provider_category_idempotency_conflict"
+        ) from error
+    except ProviderLifecycleConflict as error:
+        raise domain_problem(
+            error,
+            status_code=409,
+            code=error.code,
+            current=(ProfileResponse if "partyId" in error.current else CategorySnapshotResponse)
+            .model_validate(error.current)
+            .model_dump(mode="json")
+            if error.current
+            else None,
+        ) from error
+    except (ProviderError, PartyValidationError) as error:
+        raise domain_problem(error, status_code=400, code="provider_validation") from error
+
+
+def _category_invoke(operation):
+    try:
+        return operation()
+    except ProviderNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="provider_category_not_found") from error
+    except ProviderCategoryIdempotencyConflict as error:
+        raise domain_problem(
+            error, status_code=409, code="provider_category_idempotency_conflict"
+        ) from error
+    except ProviderLifecycleConflict as error:
+        raise domain_problem(
+            error, status_code=409, code=error.code, current=error.current
+        ) from error
+    except ProviderError as error:
+        raise domain_problem(error, status_code=400, code="provider_category_validation") from error
+
+
+def _register_provider_collection_routes(router, provider_service, ready, invoke):
     @router.post(
         "",
         operation_id="create_provider",
@@ -589,35 +643,13 @@ def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -
 
     @router.get("", operation_id="list_providers", response_model=ProviderPageResponse)
     def list_providers(
-        archiveState: Literal["active", "archived", "all"] = "active",
-        search: str | None = Query(None, max_length=240),
-        service: str | None = Query(None, max_length=160),
-        serviceArea: str | None = Query(None, max_length=160),
-        selectionStatus: Literal["neutral", "preferred", "avoid"] | None = None,
-        propertyId: UUID | None = None,
-        hasReference: bool | None = None,
-        categoryId: UUID | None = None,
-        categoryState: Literal["categorized", "uncategorized"] | None = None,
-        limit: int = Query(100, ge=1, le=200),
-        cursor: str | None = None,
+        scope=Depends(_provider_list_scope_filters),
+        relations=Depends(_provider_list_relation_filters),
+        paging=Depends(_provider_list_page_filters),
     ):
         ready()
         return invoke(
-            lambda: provider_service.page(
-                ProviderSearchCommand(
-                    archive_state=archiveState,
-                    search=search,
-                    service=service,
-                    service_area=serviceArea,
-                    selection_status=selectionStatus,
-                    property_id=str(propertyId) if propertyId else None,
-                    has_reference=hasReference,
-                    category_id=str(categoryId) if categoryId else None,
-                    category_state=categoryState,
-                    limit=limit,
-                    cursor=cursor,
-                )
-            )
+            lambda: provider_service.page(ProviderSearchCommand(**scope, **relations, **paging))
         )
 
     @router.get(
@@ -638,6 +670,8 @@ def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -
         ready()
         return invoke(lambda: provider_service.recover(operation_id=str(operation_id)))
 
+
+def _register_provider_profile_routes(router, provider_service, ready, invoke):
     @router.get("/{party_id}", operation_id="get_provider", response_model=ProviderResponse)
     def detail(party_id: UUID, includeArchived: bool = False):
         ready()
@@ -695,6 +729,8 @@ def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -
             )
         )
 
+
+def _register_provider_assignment_routes(router, provider_service, ready, invoke):
     @router.post(
         "/{party_id}/category-assignments",
         operation_id="assign_provider_category",
@@ -753,6 +789,8 @@ def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -
             )
         )
 
+
+def _register_provider_reputation_routes(router, provider_service, ready, invoke):
     @router.post(
         "/{party_id}/reputation-links",
         operation_id="add_provider_reputation_link",
@@ -810,42 +848,19 @@ def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -
             )
         )
 
-    _children(router, provider_service, ready, invoke)
+
+def build_router(provider_service: ProviderService, runtime: WorkspaceRuntime) -> APIRouter:
+    router = APIRouter(prefix="/api/providers", tags=["providers"])
+    ready = _provider_ready(runtime)
+    _register_provider_collection_routes(router, provider_service, ready, _provider_invoke)
+    _register_provider_profile_routes(router, provider_service, ready, _provider_invoke)
+    _register_provider_assignment_routes(router, provider_service, ready, _provider_invoke)
+    _register_provider_reputation_routes(router, provider_service, ready, _provider_invoke)
+    _children(router, provider_service, ready, _provider_invoke)
     return router
 
 
-def build_category_router(
-    provider_service: ProviderService, runtime: WorkspaceRuntime
-) -> APIRouter:
-    """Settings-owned provider category catalog contract."""
-    router = APIRouter(prefix="/api/provider-categories", tags=["provider-categories"])
-
-    def ready(write=False):
-        if not runtime.ready or runtime.error:
-            raise workspace_unavailable(str(runtime.error or "Workspace is not ready."))
-        if write and not runtime.can_write:
-            raise workspace_unavailable("Workspace writer lock is unavailable.")
-
-    def invoke(operation):
-        try:
-            return operation()
-        except ProviderNotFoundError as error:
-            raise domain_problem(
-                error, status_code=404, code="provider_category_not_found"
-            ) from error
-        except ProviderCategoryIdempotencyConflict as error:
-            raise domain_problem(
-                error, status_code=409, code="provider_category_idempotency_conflict"
-            ) from error
-        except ProviderLifecycleConflict as error:
-            raise domain_problem(
-                error, status_code=409, code=error.code, current=error.current
-            ) from error
-        except ProviderError as error:
-            raise domain_problem(
-                error, status_code=400, code="provider_category_validation"
-            ) from error
-
+def _register_category_collection_routes(router, provider_service, ready, invoke):
     @router.get("", operation_id="list_provider_categories", response_model=list[CategoryResponse])
     def categories(
         archiveState: Literal["active", "archived", "all"] = "active",
@@ -892,6 +907,8 @@ def build_category_router(
         ready()
         return invoke(lambda: provider_service.recover_category(operation_id=str(operation_id)))
 
+
+def _register_category_item_routes(router, provider_service, ready, invoke):
     @router.patch(
         "/{category_id}",
         operation_id="update_provider_category",
@@ -941,6 +958,15 @@ def build_category_router(
             )
         )
 
+
+def build_category_router(
+    provider_service: ProviderService, runtime: WorkspaceRuntime
+) -> APIRouter:
+    """Settings-owned provider category catalog contract."""
+    router = APIRouter(prefix="/api/provider-categories", tags=["provider-categories"])
+    ready = _provider_ready(runtime)
+    _register_category_collection_routes(router, provider_service, ready, _category_invoke)
+    _register_category_item_routes(router, provider_service, ready, _category_invoke)
     return router
 
 

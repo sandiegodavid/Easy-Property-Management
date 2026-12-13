@@ -487,6 +487,17 @@ def test_restore_preparation_rollback_keeps_preview_available(tmp_path, monkeypa
     assert service.confirm_restore(confirm_actor, **kwargs).operation == result.operation
 
 
+def _enable_source_fence(env):
+    service = env["service"]
+    clock = env["clock"]
+    from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
+
+    engine = env["acc_engine"]
+    service.source_lifecycle = SourceLifecycle(
+        engine, mutation=engine.begin, binding=lambda: _make_binding(engine), clock=clock
+    )
+
+
 def test_process_loss_before_switch_remains_fenced(tmp_path: Path):
     env = _setup_workspace_fixture(tmp_path)
     service: HostedWorkspaceRecoveryService = env["service"]
@@ -523,12 +534,7 @@ def test_process_loss_before_switch_remains_fenced(tmp_path: Path):
     )
 
     def interrupt():
-        from app.modules.hosted_access.infrastructure.source_lifecycle import SourceLifecycle
-
-        engine = env["acc_engine"]
-        service.source_lifecycle = SourceLifecycle(
-            engine, mutation=engine.begin, binding=lambda: _make_binding(engine), clock=clock
-        )
+        _enable_source_fence(env)
         service.confirm_restore(
             restore_actor_fail,
             point_id=point_v1,
@@ -748,3 +754,40 @@ def test_no_offline_workspace_bypass():
         "hosted-recovery-status",
     }
     assert commands.isdisjoint(forbidden)
+
+
+def test_binding_failure_after_switch_preserves_both_trees_and_fence(tmp_path, monkeypatch):
+    env, _, actor, kwargs = _prepare_restore_retry(tmp_path)
+    service = env["service"]
+
+    _enable_source_fence(env)
+
+    def unavailable(*, point_id, op_id):
+        raise RuntimeError("Binding service unavailable")
+
+    monkeypatch.setattr(service, "_run_verify_restore_binding", unavailable)
+    result = service.confirm_restore(actor, **kwargs)
+    assert result.state == OperationState.FAILED
+    operation_id = result.operation.operation_id
+    assert service.restore_operation_detail(operation_id).phase == "switched"
+    assert env["biz_db"].is_file()
+    assert (service.workspace_root / "incarnation-2/database/property-management.sqlite").is_file()
+    with env["rec_engine"].connect() as connection:
+        assert (
+            connection.scalar(text("SELECT active_business_ref FROM recovery_meta WHERE id=1"))
+            == "incarnation-2"
+        )
+        assert (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM recovery_audit WHERE operation_id=:id AND action='restore_failed'"
+                ),
+                {"id": operation_id},
+            )
+            == 1
+        )
+    with env["acc_engine"].connect() as connection:
+        assert (
+            connection.scalar(text("SELECT maintenance_operation_id FROM access_meta WHERE id=1"))
+            == operation_id
+        )

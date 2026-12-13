@@ -1,7 +1,7 @@
 """Read Admin admission from the owning store without provisioning on sign-in."""
 
 import json
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -9,6 +9,15 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.modules.hosted_access.application.admin_admission import AdminPrincipal
 from app.modules.hosted_access.application.identity_setup import IdentityRealm
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredPrincipalChange(TypedDict):
+    subject: str
+
+
+class PrincipalChange(_RequiredPrincipalChange, total=False):
+    expected_revision: int | None
 
 
 class SQLiteAdminPrincipalReader:
@@ -33,12 +42,14 @@ def change_admin_principal(
     connection: Connection,
     *,
     realm: IdentityRealm,
-    subject: str,
     action: Literal["bootstrap", "suspend", "restore"],
     now: int,
-    expected_revision: int | None = None,
+    **options: Unpack[PrincipalChange],
 ) -> str:
     """Apply one explicit platform-owner decision inside the store's write reservation."""
+    validate_keywords(PrincipalChange, options)
+    subject = options["subject"]
+    expected_revision = options.get("expected_revision", None)
     if not 1 <= len(subject) <= 128 or any(ord(char) < 33 for char in subject):
         raise ValueError("A valid provider subject is required.")
     identity = {"issuer": realm.alias, "subject": subject}

@@ -90,17 +90,14 @@ class SQLiteTaskUnitOfWork:
                 query = query.where(TaskModel.status == status)
             return [_task(row) for row in session.execute(query).scalars()]
 
-    def page(
-        self,
-        *,
-        statuses: tuple[str, ...],
-        priorities: tuple[str, ...] | None,
-        related_entity_type: str | None,
-        related_entity_id: str | None,
-        limit: int,
-        cursor: tuple[int, str | None, str, str] | None,
-        history: bool = False,
-    ) -> list[Task]:
+    def page(self, **options: Any) -> list[Task]:
+        statuses = options["statuses"]
+        priorities = options["priorities"]
+        related_entity_type = options["related_entity_type"]
+        related_entity_id = options["related_entity_id"]
+        limit = options["limit"]
+        cursor = options["cursor"]
+        history = options.get("history", False)
         with Session(self.engine) as session:
             stamp = (
                 func.coalesce(TaskModel.completed_at_utc, TaskModel.cancelled_at_utc)
@@ -154,9 +151,14 @@ class SQLiteTaskUnitOfWork:
                 query = query.limit(limit)
             return [_reminder(row) for row in session.execute(query).scalars()]
 
-    def reminder_queue(
-        self, *, now, limit, after=None, task_id=None, anchor=None, view="all", scope=None
-    ):
+    def reminder_queue(self, **options: Any):
+        now = options["now"]
+        limit = options["limit"]
+        after = options.get("after")
+        task_id = options.get("task_id")
+        anchor = options.get("anchor")
+        view = options.get("view", "all")
+        scope = options.get("scope")
         reminders = TaskReminderModel
         query = (
             select(reminders.__table__, TaskModel.title.label("taskTitle"))
@@ -535,26 +537,10 @@ class _SQLiteTaskTransaction:
             .values(**reminder.__dict__)
         )
 
-    def record_change(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        reason: str,
-        correlation_id: str,
-    ) -> None:
+    def record_change(self, **change: Any) -> None:
         self.recorder.record_change(
             self.connection.connection.driver_connection,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            before=before,
-            after=after,
-            reason=reason,
-            correlation_id=correlation_id,
+            **change,
         )
 
 

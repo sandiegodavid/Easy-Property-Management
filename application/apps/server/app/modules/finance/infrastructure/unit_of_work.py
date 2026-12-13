@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import InitVar, dataclass, field
+from datetime import datetime
 from functools import cache
-from typing import TypeVar
+from typing import TypedDict, TypeVar, Unpack
 from uuid import uuid4
 
 from app.modules.audit.application.recorder import AuditRecorder
@@ -14,10 +16,13 @@ from app.modules.finance.application.late_fee_ports import (
     PendingPaymentReader,
 )
 from app.modules.finance.application.ports import (
+    ChainPage,
+    ExpectationPage,
     FinanceTransaction,
     LeaseTermFinanceSnapshot,
     LeaseTermRecurringChargeSnapshot,
     PartyFinanceOperations,
+    ReceiptPage,
 )
 from app.modules.finance.domain.late_fee_calculator import (
     PriorAssessmentFact,
@@ -42,9 +47,6 @@ from app.modules.finance.infrastructure.lease_exit_reader import read_lease_exit
 from app.modules.finance.infrastructure.money_unit_of_work import _local_date
 from app.modules.finance.infrastructure.rent_balances import adjusted_rent
 from app.modules.finance.infrastructure.sqlalchemy_models import (
-    SecurityDepositDeductionSourceModel,
-    SecurityDepositDeductionModel,
-    SecurityDepositSettlementModel,
     LateFeeAssessmentModel,
     LateFeeLeaseWaiverModel,
     LateFeePolicyVersionModel,
@@ -53,12 +55,15 @@ from app.modules.finance.infrastructure.sqlalchemy_models import (
     LateFeeWaiverModel,
     PrepaidCheckModel,
     PrepaidCheckOperationModel,
+    RentCoverageExtensionModel,
     RentExpectationAdjustmentModel,
     RentExpectationModel,
-    RentCoverageExtensionModel,
     RentExpectationTimelinessReviewModel,
     RentReceiptAllocationModel,
     RentReceiptModel,
+    SecurityDepositDeductionModel,
+    SecurityDepositDeductionSourceModel,
+    SecurityDepositSettlementModel,
 )
 from app.modules.leases.application.location_ports import LeaseLocationRelation
 from app.modules.leases.application.ports import LeaseContextReader
@@ -67,6 +72,7 @@ from app.modules.portfolio.application.ports import PortfolioContextReader
 from app.modules.portfolio.infrastructure.location_relations import SQLitePortfolioLocationRelations
 from app.modules.tasks.application.ports import TaskTransactionOperations
 from app.modules.tasks.domain.models import Task, TaskReminder, dismiss
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction, sqlite_deadline
 from sqlalchemy import and_, case, func, literal, or_, select, text, tuple_, union_all
 
@@ -74,27 +80,77 @@ Result = TypeVar("Result")
 _PORTFOLIO_CONTEXT_UNSET = object()
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _ChainFilters:
+    amount_minor: int | None
+    lease_id: str | None
+    received_by_party_id: str | None
+    received_from: str | None
+    received_to: str | None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _QueueTiming:
+    as_of: datetime | None
+    eligibility: str | None
+    work_queue: bool
+    rank: object
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CheckFilters:
+    expectation_id: str | None
+    lease_id: str | None
+    payer_party_id: str | None
+    property_id: str | None
+    space_id: str | None
+    status: str | None
+
+
+class CheckPageOptions(TypedDict, total=False):
+    lease_id: str | None
+    property_id: str | None
+    space_id: str | None
+    payer_party_id: str | None
+    expectation_id: str | None
+    status: str | None
+    eligibility: str | None
+    work_queue: bool
+    as_of: datetime | None
+    newest_first: bool
+    cursor: tuple[int, str, str] | None
+    limit: int
+
+
+class _RequiredAssessmentPage(TypedDict):
+    lease_id: str | None
+    lease_ids: list[str] | None
+    include_voided: bool
+    cursor: tuple[str, str, str] | None
+    limit: int
+
+
+class AssessmentPage(_RequiredAssessmentPage, total=False):
+    rent_expectation_id: str | None
+    policy_version_id: str | None
+    settlement_status: str | None
+
+
+@dataclass(eq=False, repr=False)
 class SQLiteFinanceUnitOfWork:
-    def __init__(
-        self,
-        database,
-        recorder: AuditRecorder,
-        lease_operations: LeaseContextReader,
-        portfolio_operations: PortfolioContextReader,
-        party_operations: PartyFinanceOperations,
-        task_operations: TaskTransactionOperations | None = None,
-        pending_payment_reader: PendingPaymentReader | None = None,
-        *,
-        lease_locations: LeaseLocationRelation | None = None,
-    ):
+    database: InitVar[object]
+    recorder: AuditRecorder
+    lease_operations: LeaseContextReader
+    portfolio_operations: PortfolioContextReader
+    party_operations: PartyFinanceOperations
+    task_operations: TaskTransactionOperations | None = None
+    pending_payment_reader: PendingPaymentReader | None = None
+    lease_locations: LeaseLocationRelation | None = field(kw_only=True, default=None)
+
+    def __post_init__(self, database):
         self.engine = create_sqlite_engine(database)
-        self.recorder = recorder
-        self.lease_operations = lease_operations
-        self.portfolio_operations = portfolio_operations
-        self.party_operations = party_operations
-        self.task_operations = task_operations
-        self.pending_payment_reader = pending_payment_reader or NoOpPendingPaymentReader()
-        self.lease_locations = lease_locations or SQLiteLeaseLocationRelation(
+        self.pending_payment_reader = self.pending_payment_reader or NoOpPendingPaymentReader()
+        self.lease_locations = self.lease_locations or SQLiteLeaseLocationRelation(
             SQLitePortfolioLocationRelations()
         )
 
@@ -145,27 +201,20 @@ class SQLiteFinanceUnitOfWork:
             )
 
 
+@dataclass(eq=False, repr=False)
 class _Tx:
-    def __init__(
-        self,
-        connection,
-        recorder,
-        lease_operations,
-        portfolio_operations,
-        party_operations,
-        task_operations,
-        pending_payment_reader=None,
-        lease_locations=None,
-    ):
-        self.connection = connection
-        self.commands = SQLiteFinanceCommandTransaction(connection, recorder)
-        self.recorder = recorder
-        self.lease_operations = lease_operations
-        self.portfolio_operations = portfolio_operations
-        self.party_operations = party_operations
-        self.task_operations = task_operations
-        self.pending_payment_reader = pending_payment_reader or NoOpPendingPaymentReader()
-        self.lease_locations = lease_locations
+    connection: object
+    recorder: object
+    lease_operations: object
+    portfolio_operations: object
+    party_operations: object
+    task_operations: object
+    pending_payment_reader: object = None
+    lease_locations: object = None
+
+    def __post_init__(self):
+        self.commands = SQLiteFinanceCommandTransaction(self.connection, self.recorder)
+        self.pending_payment_reader = self.pending_payment_reader or NoOpPendingPaymentReader()
 
     def _leases_in_rental_scope(self, property_id, space_id=None):
         locations = self.lease_locations.locations()
@@ -407,21 +456,19 @@ class _Tx:
             )
         return list(self.connection.execute(query).mappings())
 
-    def expectation_page(
-        self,
-        *,
-        lease_id,
-        property_id=None,
-        space_id=None,
-        due_from,
-        due_to,
-        include_voided,
-        voided_only,
-        open_as_of=None,
-        cursor,
-        limit,
-        newest_first=False,
-    ):
+    def expectation_page(self, **options: Unpack[ExpectationPage]):
+        validate_keywords(ExpectationPage, options)
+        lease_id = options["lease_id"]
+        property_id = options.get("property_id", None)
+        space_id = options.get("space_id", None)
+        due_from = options["due_from"]
+        due_to = options["due_to"]
+        include_voided = options["include_voided"]
+        voided_only = options["voided_only"]
+        open_as_of = options.get("open_as_of", None)
+        cursor = options["cursor"]
+        limit = options["limit"]
+        newest_first = options.get("newest_first", False)
         query = RentExpectationModel.__table__.select()
         if lease_id is not None:
             query = query.where(RentExpectationModel.lease_id == lease_id)
@@ -631,20 +678,18 @@ class _Tx:
             "hasRelatedLateFeeAssessments": has_assessments,
         }
 
-    def receipt_page(
-        self,
-        *,
-        lease_id,
-        property_id=None,
-        amount_minor=None,
-        received_from,
-        received_to,
-        received_by_party_id,
-        voided,
-        newest_first=False,
-        cursor,
-        limit,
-    ):
+    def receipt_page(self, **options: Unpack[ReceiptPage]):
+        validate_keywords(ReceiptPage, options)
+        lease_id = options["lease_id"]
+        property_id = options.get("property_id", None)
+        amount_minor = options.get("amount_minor", None)
+        received_from = options["received_from"]
+        received_to = options["received_to"]
+        received_by_party_id = options["received_by_party_id"]
+        voided = options["voided"]
+        newest_first = options.get("newest_first", False)
+        cursor = options["cursor"]
+        limit = options["limit"]
         query = RentReceiptModel.__table__.select()
         if lease_id is not None:
             query = query.where(RentReceiptModel.lease_id == lease_id)
@@ -683,21 +728,19 @@ class _Tx:
         ).limit(limit)
         return [RentReceipt(**dict(row)) for row in self.connection.execute(query).mappings()]
 
-    def receipt_chain_page(
-        self,
-        *,
-        receipt_id,
-        lease_id,
-        property_id=None,
-        amount_minor=None,
-        received_from,
-        received_to,
-        received_by_party_id,
-        voided,
-        newest_first=False,
-        cursor,
-        limit,
-    ):
+    def receipt_chain_page(self, **options: Unpack[ChainPage]):
+        validate_keywords(ChainPage, options)
+        receipt_id = options["receipt_id"]
+        lease_id = options["lease_id"]
+        property_id = options.get("property_id", None)
+        amount_minor = options.get("amount_minor", None)
+        received_from = options["received_from"]
+        received_to = options["received_to"]
+        received_by_party_id = options["received_by_party_id"]
+        voided = options["voided"]
+        newest_first = options.get("newest_first", False)
+        cursor = options["cursor"]
+        limit = options["limit"]
         selected = self.receipt(receipt_id)
         if selected is None:
             raise LookupError(receipt_id)
@@ -711,33 +754,20 @@ class _Tx:
                 )
             ):
                 return []
-        root = selected
-        seen = set()
-        while root.replaces_receipt_id:
-            if root.id in seen:
-                raise ValueError("Receipt replacement chain is cyclic.")
-            seen.add(root.id)
-            parent = self.receipt(root.replaces_receipt_id)
-            if parent is None:
-                raise ValueError("Receipt replacement chain is incomplete.")
-            root = parent
+        root = self._chain_root(selected)
         clauses = ["r.id IN (SELECT id FROM chain)"]
         params = {"root_id": root.id, "limit": limit}
-        if lease_id is not None:
-            clauses.append("r.lease_id = :lease_id")
-            params["lease_id"] = lease_id
-        if amount_minor is not None:
-            clauses.append("r.amount_minor = :amount_minor")
-            params["amount_minor"] = amount_minor
-        if received_from is not None:
-            clauses.append("r.received_on >= :received_from")
-            params["received_from"] = received_from
-        if received_to is not None:
-            clauses.append("r.received_on <= :received_to")
-            params["received_to"] = received_to
-        if received_by_party_id is not None:
-            clauses.append("r.received_by_party_id = :received_by_party_id")
-            params["received_by_party_id"] = received_by_party_id
+        _filter_chain(
+            _ChainFilters(
+                amount_minor=amount_minor,
+                lease_id=lease_id,
+                received_by_party_id=received_by_party_id,
+                received_from=received_from,
+                received_to=received_to,
+            ),
+            clauses,
+            params,
+        )
         if voided is True:
             clauses.append("r.voided_at IS NOT NULL")
         elif voided is False:
@@ -766,6 +796,19 @@ class _Tx:
             RentReceipt(**dict(row))
             for row in self.connection.execute(statement, params).mappings()
         ]
+
+    def _chain_root(self, selected):
+        root = selected
+        seen = set()
+        while root.replaces_receipt_id:
+            if root.id in seen:
+                raise ValueError("Receipt replacement chain is cyclic.")
+            seen.add(root.id)
+            parent = self.receipt(root.replaces_receipt_id)
+            if parent is None:
+                raise ValueError("Receipt replacement chain is incomplete.")
+            root = parent
+        return root
 
     def receipt_allocations(self, receipt_id):
         return [
@@ -1223,59 +1266,54 @@ class _Tx:
             ).mappings()
         ]
 
-    def prepaid_check_page(
-        self,
-        *,
-        lease_id=None,
-        property_id=None,
-        space_id=None,
-        payer_party_id=None,
-        expectation_id=None,
-        status=None,
-        eligibility=None,
-        work_queue=False,
-        as_of=None,
-        newest_first=False,
-        cursor=None,
-        limit=101,
-    ):
+    def prepaid_check_page(self, **options: Unpack[CheckPageOptions]):
+        validate_keywords(CheckPageOptions, options)
+        lease_id = options.get("lease_id", None)
+        property_id = options.get("property_id", None)
+        space_id = options.get("space_id", None)
+        payer_party_id = options.get("payer_party_id", None)
+        expectation_id = options.get("expectation_id", None)
+        status = options.get("status", None)
+        eligibility = options.get("eligibility", None)
+        work_queue = options.get("work_queue", False)
+        as_of = options.get("as_of", None)
+        newest_first = options.get("newest_first", False)
+        cursor = options.get("cursor", None)
+        limit = options.get("limit", 101)
         check = PrepaidCheckModel.__table__
         dated_on, check_id = check.c.check_dated_on, check.c.id
         rank = literal(0)
         rental_name = literal(None)
         source = check
+        locations = None
         if property_id is not None or space_id is not None or eligibility is not None or work_queue:
             locations = self.lease_locations.locations()
             source = check.join(locations, check.c.lease_id == locations.c.lease_id)
             rental_name = locations.c.rental_name
-            if eligibility in {"eligible", "not_yet_eligible"} or work_queue:
-                instant = as_of.isoformat()
-
-                @cache
-                def local_day(zone):
-                    return _local_date(instant, zone) if zone else None
-
-                self.connection.connection.driver_connection.create_function(
-                    "prepaid_check_local_day", 1, local_day, deterministic=True
-                )
-                due = dated_on <= func.prepaid_check_local_day(locations.c.time_zone)
-            if work_queue:
-                rank = case((check.c.status != "scheduled", 2), (due, 0), else_=1)
+            rank, due = self._check_scope(
+                _QueueTiming(
+                    as_of=as_of, eligibility=eligibility, work_queue=work_queue, rank=rank
+                ),
+                check,
+                dated_on,
+                locations,
+            )
         query = select(
             check, rank.label("queue_rank"), rental_name.label("rental_name")
         ).select_from(source)
-        if lease_id is not None:
-            query = query.where(check.c.lease_id == lease_id)
-        if property_id is not None:
-            query = query.where(locations.c.property_id == property_id)
-        if space_id is not None:
-            query = query.where(locations.c.space_id == space_id)
-        if payer_party_id is not None:
-            query = query.where(check.c.payer_party_id == payer_party_id)
-        if expectation_id is not None:
-            query = query.where(check.c.expectation_id == expectation_id)
-        if status is not None:
-            query = query.where(check.c.status == status)
+        query = _filter_checks(
+            check,
+            _CheckFilters(
+                expectation_id=expectation_id,
+                lease_id=lease_id,
+                payer_party_id=payer_party_id,
+                property_id=property_id,
+                space_id=space_id,
+                status=status,
+            ),
+            locations,
+            query,
+        )
         if eligibility == "not_applicable":
             query = query.where(check.c.status != "scheduled")
         elif eligibility in {"eligible", "not_yet_eligible"}:
@@ -1304,6 +1342,24 @@ class _Tx:
             rental = fields.pop("rental_name")
             result.append((PrepaidCheck(**fields), queue_rank, rental))
         return result
+
+    def _check_scope(self, queue_timing: _QueueTiming, check, dated_on, locations):
+        due = None
+        if queue_timing.eligibility in {"eligible", "not_yet_eligible"} or queue_timing.work_queue:
+            instant = queue_timing.as_of.isoformat()
+
+            @cache
+            def local_day(zone):
+                return _local_date(instant, zone) if zone else None
+
+            self.connection.connection.driver_connection.create_function(
+                "prepaid_check_local_day", 1, local_day, deterministic=True
+            )
+            due = dated_on <= func.prepaid_check_local_day(locations.c.time_zone)
+        rank = queue_timing.rank
+        if queue_timing.work_queue:
+            rank = case((check.c.status != "scheduled", 2), (due, 0), else_=1)
+        return rank, due
 
     def prepaid_check_by_operation_key(self, key):
         row = (
@@ -2160,17 +2216,17 @@ class _Tx:
         return grouped
 
     def late_fee_assessment_page(
-        self,
-        *,
-        lease_id: str | None,
-        lease_ids: list[str] | None,
-        rent_expectation_id: str | None = None,
-        policy_version_id: str | None = None,
-        settlement_status: str | None = None,
-        include_voided: bool,
-        cursor: tuple[str, str, str] | None,
-        limit: int,
+        self, **options: Unpack[AssessmentPage]
     ) -> list[tuple[LateFeeAssessment, str, str]]:
+        validate_keywords(AssessmentPage, options)
+        lease_id = options["lease_id"]
+        lease_ids = options["lease_ids"]
+        rent_expectation_id = options.get("rent_expectation_id", None)
+        policy_version_id = options.get("policy_version_id", None)
+        settlement_status = options.get("settlement_status", None)
+        include_voided = options["include_voided"]
+        cursor = options["cursor"]
+        limit = options["limit"]
         order_columns = (
             RentExpectationModel.period_starts_on,
             LateFeeAssessmentModel.as_of_date,
@@ -2194,23 +2250,7 @@ class _Tx:
             query = query.where(LateFeeAssessmentModel.rent_expectation_id == rent_expectation_id)
         if policy_version_id is not None:
             query = query.where(LateFeeAssessmentModel.policy_version_id == policy_version_id)
-        if settlement_status == "voided":
-            query = query.where(LateFeeAssessmentModel.voided_at.is_not(None))
-        elif settlement_status is not None:
-            query, waived_expr, paid_expr, remaining_expr = with_late_fee_balance(query)
-            query = query.where(LateFeeAssessmentModel.voided_at.is_(None))
-            if settlement_status == "open":
-                query = query.where(remaining_expr > 0)
-            elif settlement_status == "waived":
-                query = query.where(remaining_expr <= 0, paid_expr == 0, waived_expr > 0)
-            elif settlement_status == "paid":
-                query = query.where(remaining_expr <= 0, paid_expr > 0)
-            elif settlement_status == "partially_paid":
-                query = query.where(remaining_expr > 0, or_(paid_expr > 0, waived_expr > 0))
-            elif settlement_status == "unpaid":
-                query = query.where(remaining_expr > 0, paid_expr == 0, waived_expr == 0)
-        elif not include_voided:
-            query = query.where(LateFeeAssessmentModel.voided_at.is_(None))
+        query = _filter_fee_balance(include_voided, settlement_status, query)
         if cursor is not None:
             query = query.where(tuple_(*order_columns) < tuple_(*cursor))
         query = query.order_by(*(column.desc() for column in order_columns)).limit(limit)
@@ -2280,3 +2320,58 @@ class _Tx:
 
     def record_change(self, **change):
         self.recorder.record_change(self.connection.connection.driver_connection, **change)
+
+
+def _filter_chain(chain_filters: _ChainFilters, clauses, params):
+    if chain_filters.lease_id is not None:
+        clauses.append("r.lease_id = :lease_id")
+        params["lease_id"] = chain_filters.lease_id
+    if chain_filters.amount_minor is not None:
+        clauses.append("r.amount_minor = :amount_minor")
+        params["amount_minor"] = chain_filters.amount_minor
+    if chain_filters.received_from is not None:
+        clauses.append("r.received_on >= :received_from")
+        params["received_from"] = chain_filters.received_from
+    if chain_filters.received_to is not None:
+        clauses.append("r.received_on <= :received_to")
+        params["received_to"] = chain_filters.received_to
+    if chain_filters.received_by_party_id is not None:
+        clauses.append("r.received_by_party_id = :received_by_party_id")
+        params["received_by_party_id"] = chain_filters.received_by_party_id
+
+
+def _filter_checks(check, check_filters: _CheckFilters, locations, query):
+    if check_filters.lease_id is not None:
+        query = query.where(check.c.lease_id == check_filters.lease_id)
+    if check_filters.property_id is not None:
+        query = query.where(locations.c.property_id == check_filters.property_id)
+    if check_filters.space_id is not None:
+        query = query.where(locations.c.space_id == check_filters.space_id)
+    if check_filters.payer_party_id is not None:
+        query = query.where(check.c.payer_party_id == check_filters.payer_party_id)
+    if check_filters.expectation_id is not None:
+        query = query.where(check.c.expectation_id == check_filters.expectation_id)
+    if check_filters.status is not None:
+        query = query.where(check.c.status == check_filters.status)
+    return query
+
+
+def _filter_fee_balance(include_voided, settlement_status, query):
+    if settlement_status == "voided":
+        query = query.where(LateFeeAssessmentModel.voided_at.is_not(None))
+    elif settlement_status is not None:
+        query, waived_expr, paid_expr, remaining_expr = with_late_fee_balance(query)
+        query = query.where(LateFeeAssessmentModel.voided_at.is_(None))
+        if settlement_status == "open":
+            query = query.where(remaining_expr > 0)
+        elif settlement_status == "waived":
+            query = query.where(remaining_expr <= 0, paid_expr == 0, waived_expr > 0)
+        elif settlement_status == "paid":
+            query = query.where(remaining_expr <= 0, paid_expr > 0)
+        elif settlement_status == "partially_paid":
+            query = query.where(remaining_expr > 0, or_(paid_expr > 0, waived_expr > 0))
+        elif settlement_status == "unpaid":
+            query = query.where(remaining_expr > 0, paid_expr == 0, waived_expr == 0)
+    elif not include_voided:
+        query = query.where(LateFeeAssessmentModel.voided_at.is_(None))
+    return query

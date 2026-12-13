@@ -4,22 +4,21 @@ from datetime import date
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Query, Response, status
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    StrictBool,
-    StrictInt,
-    field_validator,
-)
-
 from app.modules.finance.api.conflicts import FinanceConflictDetail, FinanceConflictResponse
-
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
-from app.modules.finance.application.service import FinanceService, SCHEDULE_BLOCKER_RECORD_LIMIT
+from app.modules.finance.api.deposit_router import (
+    CreditMutationResponse,
+    DeductionLineMutationResponse,
+    DeductionSourceMutationResponse,
+    DeletedMutationResponse,
+    DepositMutationResponse,
+    SettlementMutationResult,
+)
+from app.modules.finance.api.deposit_router import (
+    ReceiptMutationResponse as DepositReceiptMutationResponse,
+)
+from app.modules.finance.api.deposit_router import (
+    RefundMutationResponse as DepositRefundMutationResponse,
+)
 from app.modules.finance.api.expense_router import ExpenseMutationResponse, RefundMutationResponse
 from app.modules.finance.api.late_fee_router import (
     CombinedReceiptMutationResponse,
@@ -28,16 +27,7 @@ from app.modules.finance.api.late_fee_router import (
     LateFeeReceiptMutationResponse,
 )
 from app.modules.finance.api.prepaid_check_router import PrepaidCheckMutationResponse
-from app.modules.finance.api.deposit_router import (
-    DepositMutationResponse,
-    ReceiptMutationResponse as DepositReceiptMutationResponse,
-    SettlementMutationResult,
-    DeductionLineMutationResponse,
-    CreditMutationResponse,
-    DeductionSourceMutationResponse,
-    RefundMutationResponse as DepositRefundMutationResponse,
-    DeletedMutationResponse,
-)
+from app.modules.finance.application.service import SCHEDULE_BLOCKER_RECORD_LIMIT, FinanceService
 from app.modules.finance.domain.models import (
     SAFE_MASKED_REFERENCE_PATTERN,
     ApplyCreditCommand,
@@ -54,6 +44,17 @@ from app.modules.finance.domain.models import (
     VoidCommand,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, Query, Response, status
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
 
 
 class Contract(BaseModel):
@@ -633,6 +634,38 @@ class MoneyPropertyContextsResponse(Contract):
     leaseProperties: dict[str, UUID]
 
 
+class ReceiptFilters(BaseModel):
+    leaseId: str | None = None
+    propertyId: UUID | None = None
+    amountMinor: int | None = Query(None, ge=1, le=9007199254740991)
+    receivedFrom: date | None = None
+    receivedTo: date | None = None
+    receivedByPartyId: str | None = None
+    replacesReceiptId: str | None = None
+    includeVoided: bool = False
+    voidedOnly: bool = False
+    newestFirst: bool = False
+    cursor: str | None = None
+    pageSize: int = Query(100, ge=1, le=500)
+
+
+class ExpectationFilters(BaseModel):
+    leaseId: str | None = None
+    propertyId: str | None = None
+    spaceId: UUID | None = None
+    status: Literal["unpaid", "partial", "paid", "voided", "open"] | None = None
+    dueBand: Literal["today", "overdue"] | None = None
+    dueFrom: date | None = None
+    dueTo: date | None = None
+    timelinessStatus: (
+        Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"] | None
+    ) = None
+    includeVoided: bool = False
+    newestFirst: bool = False
+    cursor: str | None = None
+    pageSize: int = Query(100, ge=1, le=500)
+
+
 def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     router = APIRouter(tags=["finance"], responses={409: {"model": FinanceConflictResponse}})
 
@@ -654,6 +687,17 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
         except FinanceError as e:
             raise domain_problem(e, status_code=400, code="finance_validation") from e
 
+    _register_schedule(router, service, ready, invoke)
+    _register_expectations(router, service, ready, invoke)
+    _register_receipts(router, service, ready, invoke)
+    _register_adjustments(router, service, ready, invoke)
+    _register_credits(router, service, ready, invoke)
+    _register_receipt_directory(router, service, ready, invoke)
+    _register_lease_summary(router, service, ready, invoke)
+    return router
+
+
+def _register_schedule(router, service, ready, invoke):
     @router.get(
         "/api/rent-expectation-properties",
         response_model=RentPropertyPageResponse,
@@ -739,41 +783,29 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_expectations(router, service, ready, invoke):
     @router.get(
         "/api/rent-expectations",
         response_model=ExpectationPageResponse,
         operation_id="listRentExpectations",
     )
-    def expectations(
-        leaseId: str | None = None,
-        propertyId: str | None = None,
-        spaceId: UUID | None = None,
-        status: Literal["unpaid", "partial", "paid", "voided", "open"] | None = None,
-        dueBand: Literal["today", "overdue"] | None = None,
-        dueFrom: date | None = None,
-        dueTo: date | None = None,
-        timelinessStatus: Literal["upcoming", "due", "late", "missed", "paid_on_time", "paid_late"]
-        | None = None,
-        includeVoided: bool = False,
-        newestFirst: bool = False,
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-    ):
+    def expectations(filters: ExpectationFilters = Query()):
         ready()
         return invoke(
             lambda: service.list_expectations(
-                lease_id=leaseId,
-                property_id=propertyId,
-                space_id=str(spaceId) if spaceId else None,
-                status=status,
-                due_band=dueBand,
-                due_from=dueFrom.isoformat() if dueFrom else None,
-                due_to=dueTo.isoformat() if dueTo else None,
-                timeliness=timelinessStatus,
-                include_voided=includeVoided,
-                cursor=cursor,
-                newest_first=newestFirst,
-                page_size=pageSize,
+                lease_id=filters.leaseId,
+                property_id=filters.propertyId,
+                space_id=str(filters.spaceId) if filters.spaceId else None,
+                status=filters.status,
+                due_band=filters.dueBand,
+                due_from=filters.dueFrom.isoformat() if filters.dueFrom else None,
+                due_to=filters.dueTo.isoformat() if filters.dueTo else None,
+                timeliness=filters.timelinessStatus,
+                include_voided=filters.includeVoided,
+                cursor=filters.cursor,
+                newest_first=filters.newestFirst,
+                page_size=filters.pageSize,
             )
         )
 
@@ -818,6 +850,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_receipts(router, service, ready, invoke):
     @router.post(
         "/api/rent-receipts",
         response_model=ReceiptMutationResponse,
@@ -857,6 +891,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_adjustments(router, service, ready, invoke):
     @router.post(
         "/api/rent-expectations/{expectation_id}/adjustments",
         response_model=ExpectationMutationResponse,
@@ -906,6 +942,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_credits(router, service, ready, invoke):
     @router.post(
         "/api/leases/{lease_id}/rent-credits/preview",
         response_model=CreditPlanResponse,
@@ -963,6 +1001,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_receipt_directory(router, service, ready, invoke):
     @router.get(
         "/api/leases/{lease_id}/rent-receipts/payment-method-suggestion",
         response_model=PaymentMethodSuggestionResponse,
@@ -976,35 +1016,22 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     @router.get(
         "/api/rent-receipts", response_model=ReceiptPageResponse, operation_id="listRentReceipts"
     )
-    def receipts(
-        leaseId: str | None = None,
-        propertyId: UUID | None = None,
-        amountMinor: int | None = Query(None, ge=1, le=9_007_199_254_740_991),
-        receivedFrom: date | None = None,
-        receivedTo: date | None = None,
-        receivedByPartyId: str | None = None,
-        replacesReceiptId: str | None = None,
-        includeVoided: bool = False,
-        voidedOnly: bool = False,
-        newestFirst: bool = False,
-        cursor: str | None = None,
-        pageSize: int = Query(100, ge=1, le=500),
-    ):
+    def receipts(filters: ReceiptFilters = Query()):
         ready()
         return invoke(
             lambda: service.list_receipts(
-                lease_id=leaseId,
-                property_id=str(propertyId) if propertyId else None,
-                amount_minor=amountMinor,
-                received_from=receivedFrom.isoformat() if receivedFrom else None,
-                received_to=receivedTo.isoformat() if receivedTo else None,
-                received_by_party_id=receivedByPartyId,
-                replaces_receipt_id=replacesReceiptId,
-                include_voided=includeVoided,
-                voided_only=voidedOnly,
-                cursor=cursor,
-                newest_first=newestFirst,
-                page_size=pageSize,
+                lease_id=filters.leaseId,
+                property_id=str(filters.propertyId) if filters.propertyId else None,
+                amount_minor=filters.amountMinor,
+                received_from=filters.receivedFrom.isoformat() if filters.receivedFrom else None,
+                received_to=filters.receivedTo.isoformat() if filters.receivedTo else None,
+                received_by_party_id=filters.receivedByPartyId,
+                replaces_receipt_id=filters.replacesReceiptId,
+                include_voided=filters.includeVoided,
+                voided_only=filters.voidedOnly,
+                cursor=filters.cursor,
+                newest_first=filters.newestFirst,
+                page_size=filters.pageSize,
             )
         )
 
@@ -1053,6 +1080,8 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
             )
         )
 
+
+def _register_lease_summary(router, service, ready, invoke):
     @router.get(
         "/api/leases/{lease_id}/exit-review",
         response_model=LeaseExitReview,
@@ -1109,5 +1138,3 @@ def build_router(service: FinanceService, runtime: WorkspaceRuntime):
     def command_recovery(idempotency_key: UUID):
         ready()
         return invoke(lambda: service.command_operation(str(idempotency_key)))
-
-    return router

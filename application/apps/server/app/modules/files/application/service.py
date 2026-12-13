@@ -6,11 +6,24 @@ import hashlib
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, Unpack
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
+from app.modules.files.application.command_specs import FILE_COMMAND_SPECS
+from app.modules.files.application.commands import (
+    FileCommandReceipt,
+    FileRevisionConflict,
+    archive_request,
+    command_fingerprint,
+    command_json,
+    command_key,
+    upload_request,
+)
+from app.modules.files.application.commands import (
+    link_fields as _link_fields,
+)
 from app.modules.files.application.errors import (
     MAX_FILE_BYTES,
     FileError,
@@ -18,29 +31,19 @@ from app.modules.files.application.errors import (
     normalize_filename,
     normalize_media_type,
 )
-from app.modules.files.application.command_specs import FILE_COMMAND_SPECS
-from app.modules.files.application.commands import (
-    FileCommandReceipt,
-    FileRevisionConflict,
-    command_key,
-    command_json,
-    command_fingerprint,
-    upload_request,
-    archive_request,
-    link_fields as _link_fields,
-)
-from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
 from app.modules.files.application.ports import (
     FileAuditChange,
+    FileCommandTransaction,
     FileContentStore,
     FileLink,
     FileLinkPolicyRegistry,
     FileLinkValidator,
     FileUnitOfWork,
-    FileCommandTransaction,
 )
 from app.modules.files.domain.models import StoredFile
 from app.modules.workspace.application.service import WorkspaceService
+from app.platform.command_history import EmittedAudit, SpecAuditScope, VariantContext
+from app.platform.keyword_inputs import validate_keywords
 
 
 def _now() -> str:
@@ -89,13 +92,14 @@ class FileAttachmentBatch:
         source: Path,
         original_name: str,
         media_type: str | None,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        correlation_id: str,
-        owning_workflow: bool = False,
+        **inputs: Unpack[AttachmentInputs],
     ) -> StoredFile:
+        validate_keywords(AttachmentInputs, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        purpose = inputs["purpose"]
+        correlation_id = inputs["correlation_id"]
+        owning_workflow = inputs.get("owning_workflow", False)
         if self._closed is not None:
             raise FileError("The attachment batch is already complete.")
         self._correlation_id = self._correlation_id or correlation_id
@@ -203,8 +207,69 @@ class FileService:
         self.policy_registry = FileLinkPolicyRegistry(link_validators)
         self.link_validators = self.policy_registry.as_mapping()
 
+    def _cleanup_failed_upload(self, content, committed, error, correlation):
+        if content is not None:
+            try:
+                if not committed:
+                    content.rollback()
+                else:
+                    # Metadata committed: release failures must never cause re-publication.
+                    raise error
+            except BaseException as cleanup_error:
+                incomplete = PublicationCleanupIncomplete(
+                    content.publication_id, content.storage_provider, error, cleanup_error
+                )
+                self._try_record_cleanup_attention(incomplete, correlation)
+                raise incomplete from error
+
+    def _discard_replayed_upload(self, staged, correlation):
+        try:
+            staged.rollback()
+        except BaseException as cleanup_error:
+            incomplete = PublicationCleanupIncomplete(
+                staged.publication_id, staged.storage_provider, cleanup_error, cleanup_error
+            )
+            self._try_record_cleanup_attention(incomplete, correlation)
+
     def register_archive_handler(self, entity_type, handler):
         self._archive_handlers[entity_type] = handler
+
+    def _persist_upload(self, tx, item, linked, upload):
+        key, request, correlation, validator = upload
+        changes = self._audit_changes(item, linked, correlation)
+        spec = FILE_COMMAND_SPECS["upload"]
+        scope = SpecAuditScope(
+            spec=spec,
+            correlation_id=correlation,
+            record_change=lambda **_kw: None,
+        )
+        for change in changes:
+            scope.observe(EmittedAudit(change.entity_type, change.entity_id, change.action))
+        tx.write_file(
+            item,
+            linked,
+            changes,
+            validator.validate_create,
+        )
+        result = replace(
+            item, links=(_link_snapshot(linked) | {"id": linked.id, "revision": 1},)
+        ).to_dict()
+        receipt = self._receipt(
+            key,
+            "upload",
+            request,
+            file_id=item.id,
+            link_id=linked.id,
+            result=result,
+            correlation=correlation,
+        )
+        scope.verify_before_commit(
+            effective=True,
+            aggregate_entity_id=linked.id,
+            ctx=VariantContext(row=asdict(receipt), request=request, response=result),
+        )
+        tx.record_operation(receipt)
+        return receipt.result()
 
     def _archive_handler(self, link):
         handler = self._archive_handlers.get(link.entity_type)
@@ -222,18 +287,19 @@ class FileService:
         source: Path,
         original_name: str,
         media_type: str | None,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        idempotency_key: str,
+        **inputs: Unpack[UploadInputs],
     ) -> dict[str, object]:
         """Recoverable public upload; publication stays outside SQLite's writer lock."""
+        validate_keywords(UploadInputs, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        purpose = inputs["purpose"]
+        idempotency_key = inputs["idempotency_key"]
         key = command_key(idempotency_key)
         name, mime = normalize_filename(original_name), normalize_media_type(media_type)
         entity_type, entity_id, purpose = _link_fields(entity_type, entity_id, purpose)
         request = upload_request(
-            name, mime, _source_digest(source), entity_type, entity_id, purpose
+            name, mime, _source_digest(source), (entity_type, entity_id, purpose)
         )
         prior = self.unit_of_work.command_receipt(key=key)
         if prior is not None:
@@ -262,64 +328,21 @@ class FileService:
                     result = existing.replay("upload", request)
                     replayed = True
                     return result
-                changes = self._audit_changes(item, linked, correlation)
-                spec = FILE_COMMAND_SPECS["upload"]
-                scope = SpecAuditScope(
-                    spec=spec,
-                    correlation_id=correlation,
-                    record_change=lambda **_kw: None,
+                return self._persist_upload(
+                    tx, item, linked, (key, request, correlation, validator)
                 )
-                for change in changes:
-                    scope.observe(EmittedAudit(change.entity_type, change.entity_id, change.action))
-                tx.write_file(
-                    item,
-                    linked,
-                    changes,
-                    validator.validate_create,
-                )
-                result = replace(
-                    item, links=(_link_snapshot(linked) | {"id": linked.id, "revision": 1},)
-                ).to_dict()
-                receipt = self._receipt(
-                    key, "upload", request, item.id, linked.id, result, correlation
-                )
-                scope.verify_before_commit(
-                    effective=True,
-                    aggregate_entity_id=linked.id,
-                    ctx=VariantContext(row=asdict(receipt), request=request, response=result),
-                )
-                tx.record_operation(receipt)
-                return receipt.result()
 
             result = self.unit_of_work.command(persist)
             committed = not replayed
             if replayed:
                 staged = content
                 content = None
-                try:
-                    staged.rollback()
-                except BaseException as cleanup_error:
-                    incomplete = PublicationCleanupIncomplete(
-                        staged.publication_id, staged.storage_provider, cleanup_error, cleanup_error
-                    )
-                    self._try_record_cleanup_attention(incomplete, correlation)
+                self._discard_replayed_upload(staged, correlation)
             else:
                 content.commit()
             return result
         except BaseException as error:
-            if content is not None:
-                try:
-                    if not committed:
-                        content.rollback()
-                    else:
-                        # Metadata committed: release failures must never cause re-publication.
-                        raise error
-                except BaseException as cleanup_error:
-                    incomplete = PublicationCleanupIncomplete(
-                        content.publication_id, content.storage_provider, error, cleanup_error
-                    )
-                    self._try_record_cleanup_attention(incomplete, correlation)
-                    raise incomplete from error
+            self._cleanup_failed_upload(content, committed, error, correlation)
             if isinstance(error, PublicationCleanupIncomplete):
                 self._try_record_cleanup_attention(error, correlation)
             if isinstance(error, ValueError):
@@ -382,7 +405,13 @@ class FileService:
                 "updatedAt": archived.archived_at,
             }
             receipt = self._receipt(
-                key, "archive_link", request, current.file_id, link_id, result, correlation
+                key,
+                "archive_link",
+                request,
+                file_id=current.file_id,
+                link_id=link_id,
+                result=result,
+                correlation=correlation,
             )
             scope.verify_before_commit(
                 effective=True,
@@ -409,7 +438,12 @@ class FileService:
         return receipt.result()
 
     @staticmethod
-    def _receipt(key, action, request, file_id, link_id, result, correlation):
+    def _receipt(key, action, request, **inputs: Unpack[ReceiptInputs]):
+        validate_keywords(ReceiptInputs, inputs)
+        file_id = inputs["file_id"]
+        link_id = inputs["link_id"]
+        result = inputs["result"]
+        correlation = inputs["correlation"]
         operation_id = str(uuid4())
         now = _now()
         result = result | {"operationId": operation_id}
@@ -427,20 +461,17 @@ class FileService:
         )
 
     def add(
-        self,
-        source: Path,
-        original_name: str,
-        media_type: str | None,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        correlation_id: str | None = None,
+        self, source: Path, original_name: str, media_type: str | None, **inputs: Unpack[AddInputs]
     ) -> StoredFile:
         """Create one logical file and one validated association using the primary store."""
         # Runtime opens and validates the workspace before exposing this
         # command.  Do not reopen it here: an in-process caller may be in the
         # middle of constructing a single transaction-scoped attachment batch.
+        validate_keywords(AddInputs, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        purpose = inputs["purpose"]
+        correlation_id = inputs.get("correlation_id", None)
         link = self._new_link(entity_type, entity_id, purpose)
         validator = self._validator(link.entity_type, generic_upload=True)
         content = None
@@ -491,15 +522,16 @@ class FileService:
         source: Path,
         original_name: str,
         media_type: str | None,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        correlation_id: str,
-        batch: FileAttachmentBatch | None = None,
-        owning_workflow: bool = True,
+        **inputs: Unpack[AddInTransactionInputs],
     ) -> tuple[StoredFile, FileAttachmentBatch]:
         """Prepare an owning-workflow attachment on its caller's transaction."""
+        validate_keywords(AddInTransactionInputs, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        purpose = inputs["purpose"]
+        correlation_id = inputs["correlation_id"]
+        batch = inputs.get("batch", None)
+        owning_workflow = inputs.get("owning_workflow", True)
         current = batch or self.attachment_batch(connection)
         try:
             return current.add(
@@ -523,16 +555,15 @@ class FileService:
             raise
 
     def link_existing_file(
-        self,
-        file_id: str,
-        *,
-        entity_type: str,
-        entity_id: str,
-        purpose: str,
-        correlation_id: str | None = None,
-        validate_source=None,
+        self, file_id: str, **inputs: Unpack[LinkExistingFileInputs]
     ) -> FileLink:
         """Internal-only association command; it never creates another file row."""
+        validate_keywords(LinkExistingFileInputs, inputs)
+        entity_type = inputs["entity_type"]
+        entity_id = inputs["entity_id"]
+        purpose = inputs["purpose"]
+        correlation_id = inputs.get("correlation_id", None)
+        validate_source = inputs.get("validate_source", None)
         link = self._new_link(entity_type, entity_id, purpose)
         validator = self._validator(link.entity_type, generic_upload=False)
         correlation = correlation_id or str(uuid4())
@@ -773,3 +804,40 @@ def _link_for_file(link: FileLink, file_id: str) -> FileLink:
         link.archived_at,
         link.archive_reason,
     )
+
+
+class LinkTarget(TypedDict):
+    entity_type: str
+    entity_id: str
+    purpose: str
+
+
+class _AttachmentTarget(LinkTarget):
+    correlation_id: str
+
+
+class AttachmentInputs(_AttachmentTarget, total=False):
+    owning_workflow: bool
+
+
+class UploadInputs(LinkTarget):
+    idempotency_key: str
+
+
+class ReceiptInputs(TypedDict):
+    file_id: str
+    link_id: str
+    result: dict[str, object]
+    correlation: str
+
+
+class AddInputs(LinkTarget, total=False):
+    correlation_id: str | None
+
+
+class AddInTransactionInputs(AttachmentInputs, total=False):
+    batch: FileAttachmentBatch | None
+
+
+class LinkExistingFileInputs(AddInputs, total=False):
+    validate_source: Any

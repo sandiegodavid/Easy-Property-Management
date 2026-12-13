@@ -478,46 +478,31 @@ class AiGovernanceTransaction:
     def insert_decision(self, values: dict[str, Any]) -> None:
         self.connection.execute(AiReviewDecisionModel.__table__.insert().values(**values))
 
-    def record_audit(
-        self,
-        *,
-        entity_type: str,
-        entity_id: str,
-        action: str,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
-        correlation_id: str,
-        actor: str,
-        reason: str,
-        event_id: str | None = None,
-    ) -> None:
+    def record_audit(self, **audit: Any) -> None:
         self.recorder.record_change(
             self.connection.connection.driver_connection,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            before=before,
-            after=after,
-            actor_kind=actor,
-            reason=reason,
-            correlation_id=correlation_id,
-            event_id=event_id,
+            entity_type=audit["entity_type"],
+            entity_id=audit["entity_id"],
+            action=audit["action"],
+            before=audit["before"],
+            after=audit["after"],
+            actor_kind=audit["actor"],
+            reason=audit["reason"],
+            correlation_id=audit["correlation_id"],
+            event_id=audit.get("event_id"),
         )
 
     def review_operations(self) -> "SQLiteAiReviewOperations":
         return SQLiteAiReviewOperations(self)
 
-    def complete_approval(
-        self,
-        *,
-        draft_id: str,
-        expected_version: int,
-        result_entity_type: str | None,
-        result_entity_id: str | None,
-        operator_note: str | None,
-        command,
-    ) -> dict[str, Any]:
+    def complete_approval(self, **options: Any) -> dict[str, Any]:
         """Low-level atomic terminal write; policy remains in the service."""
+        draft_id = options["draft_id"]
+        expected_version = options["expected_version"]
+        result_entity_type = options["result_entity_type"]
+        result_entity_id = options["result_entity_id"]
+        operator_note = options["operator_note"]
+        command = options["command"]
         if (
             command.action != "approved"
             or command.target_id != draft_id
@@ -593,18 +578,15 @@ class AiGovernanceTransaction:
             ).mappings()
         ]
 
-    def page_drafts(
-        self,
-        *,
-        status: str | None,
-        owning_module: str | None,
-        entity_kind: str | None,
-        action_type: str | None,
-        source_type: str | None,
-        source_id: str | None,
-        limit: int,
-        cursor: tuple[str, str] | None,
-    ) -> list[dict[str, Any]]:
+    def page_drafts(self, **filters: Any) -> list[dict[str, Any]]:
+        status = filters["status"]
+        owning_module = filters["owning_module"]
+        entity_kind = filters["entity_kind"]
+        action_type = filters["action_type"]
+        source_type = filters["source_type"]
+        source_id = filters["source_id"]
+        limit = filters["limit"]
+        cursor = filters["cursor"]
         query = select(
             *AiDraftModel.__table__.c,
             AiRunModel.action_type,

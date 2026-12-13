@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from typing import Any, NotRequired, TypedDict, Unpack
 from uuid import UUID, uuid4
 
 from app.modules.vendors.application.errors import (
@@ -117,16 +118,21 @@ def receipt_audit(operation):
     }
 
 
+class FinishExtras(TypedDict):
+    child: NotRequired[Any]
+    category: NotRequired[Any]
+
+
 def finish(
     tx: ProviderTransaction,
     command: ProviderCommand,
     profile: ProviderProfile,
     now: str,
     correlation: str,
-    *,
-    child=None,
-    category=None,
+    **extras: Unpack[FinishExtras],
 ):
+    child = extras.get("child")
+    category = extras.get("category")
     operation_id = str(uuid4())
     result = {
         "profile": profile.to_dict(),

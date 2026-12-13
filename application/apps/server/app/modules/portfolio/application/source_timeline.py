@@ -137,19 +137,7 @@ class PortfolioSourceTimelineService:
             )
         self._validate_changes(current, changes)
 
-        inserted_ids = {item.id for item in changes.inserts}
-        linked = tuple(
-            item for item in changes.replacements if item.superseded_by_id in inserted_ids
-        )
-        for item in linked:
-            store.replace_occupancy_period(connection, replace(item, superseded_by_id=None))
-        for item in changes.replacements:
-            if item not in linked:
-                store.replace_occupancy_period(connection, item)
-        for item in changes.inserts:
-            store.insert_occupancy_period(connection, item)
-        for item in linked:
-            store.replace_occupancy_period(connection, item)
+        _write_period_changes(store, connection, changes)
 
         revised = replace(
             space, status_revision=space.status_revision + 1, updated_at=changes.committed_at
@@ -261,3 +249,17 @@ class PortfolioSourceTimelineService:
                 previous_end = None
             else:
                 previous_end = item.ends_on
+
+
+def _write_period_changes(store, connection, changes):
+    inserted_ids = {item.id for item in changes.inserts}
+    linked = tuple(item for item in changes.replacements if item.superseded_by_id in inserted_ids)
+    for item in linked:
+        store.replace_occupancy_period(connection, replace(item, superseded_by_id=None))
+    for item in changes.replacements:
+        if item not in linked:
+            store.replace_occupancy_period(connection, item)
+    for item in changes.inserts:
+        store.insert_occupancy_period(connection, item)
+    for item in linked:
+        store.replace_occupancy_period(connection, item)

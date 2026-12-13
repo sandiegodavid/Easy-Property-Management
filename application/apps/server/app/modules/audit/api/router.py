@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.modules.audit.application.recorder import AuditHistoryRepository
 from app.modules.audit.domain.models import (
@@ -13,6 +13,15 @@ from app.modules.audit.domain.models import (
     AuditSnapshotPolicyRegistry,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
+
+
+def _activity_window(
+    occurred_after: datetime | None = None,
+    occurred_before: datetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    return occurred_after, occurred_before, limit, offset
 
 
 def build_router(
@@ -59,12 +68,10 @@ def build_router(
         correlation_id: str | None = None,
         action: str | None = None,
         actor_kind: str | None = None,
-        occurred_after: datetime | None = None,
-        occurred_before: datetime | None = None,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        window: tuple = Depends(_activity_window),
     ) -> dict[str, object]:
         _open()
+        occurred_after, occurred_before, limit, offset = window
         if any(
             value is not None and (value.tzinfo is None or value.utcoffset() is None)
             for value in (occurred_after, occurred_before)

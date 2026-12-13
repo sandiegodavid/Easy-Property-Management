@@ -158,7 +158,8 @@ class SQLiteInspectionAttentionReader:
         pre_draft = report_id("pre_move_in", "draft")
         post_draft = report_id("post_move_out", "draft")
 
-        def base_query(kind: str, action, draft_col, due_col, collection_col, priority_col):
+        def base_query(kind: str, action, draft_col, due_col, ranking):
+            collection_col, priority_col = ranking
             effective_due = func.coalesce(due_col, local_day)
             query = (
                 select(
@@ -245,8 +246,10 @@ class SQLiteInspectionAttentionReader:
             pre_action,
             pre_draft,
             lease.c.occupancy_starts_on,
-            pre_collection,
-            pre_priority,
+            (
+                pre_collection,
+                pre_priority,
+            ),
         ).where(or_(pre_needs_action, pre_upcoming))
 
         # 2. Post-move-out inspection work
@@ -283,8 +286,10 @@ class SQLiteInspectionAttentionReader:
             post_action,
             post_draft,
             lease.c.actual_move_out_on,
-            literal("needs_action"),
-            post_priority,
+            (
+                literal("needs_action"),
+                post_priority,
+            ),
         ).where(post_needs_action)
 
         # 3. Move-out condition comparison review
@@ -311,8 +316,10 @@ class SQLiteInspectionAttentionReader:
             literal("review"),
             literal(None),
             lease.c.actual_move_out_on,
-            literal("needs_action"),
-            literal(3),
+            (
+                literal("needs_action"),
+                literal(3),
+            ),
         ).where(pre_final.is_not(None), post_final.is_not(None), ~reviewed)
 
         return pre_query.union_all(post_query, review_query).subquery("inspection_attention_facts")
@@ -355,14 +362,7 @@ class SQLiteInspectionAttentionReader:
 
         if window.after is None and len(rows) <= window.limit:
             total = len(rows)
-            for row in rows:
-                if row["next_transition"] is not None and (
-                    next_transition is None or row["next_transition"] < next_transition
-                ):
-                    next_transition = row["next_transition"]
-                code, priority = _reason_code(row)
-                priority_totals[priority] = priority_totals.get(priority, 0) + 1
-                reason_totals[code] = reason_totals.get(code, 0) + 1
+            next_transition = _count_page(rows, priority_totals, reason_totals)
         else:
             is_overdue = and_(f.due_on.is_not(None), f.due_on < f.local_day)
             is_today = and_(f.due_on.is_not(None), f.due_on == f.local_day)
@@ -392,18 +392,7 @@ class SQLiteInspectionAttentionReader:
                     continue
                 cnt = int(g["cnt"])
                 total += cnt
-                if g["collection"] == "upcoming":
-                    code, priority = "scheduled", "future"
-                elif g["work_action"] == "review":
-                    code, priority = "inspection_review", "review"
-                elif g["work_action"] in ("continue", "correct", "await_move_out"):
-                    code, priority = "inspection_draft", "review"
-                elif g["is_overdue"]:
-                    code, priority = "overdue", "overdue"
-                elif g["is_today"]:
-                    code, priority = "due_today", "today"
-                else:
-                    code, priority = "inspection_due", "review"
+                code, priority = _group_reason(g)
                 priority_totals[priority] = priority_totals.get(priority, 0) + cnt
                 reason_totals[code] = reason_totals.get(code, 0) + cnt
 
@@ -416,3 +405,32 @@ class SQLiteInspectionAttentionReader:
         )
         result.validate_window(window)
         return result
+
+
+def _group_reason(g):
+    if g["collection"] == "upcoming":
+        code, priority = "scheduled", "future"
+    elif g["work_action"] == "review":
+        code, priority = "inspection_review", "review"
+    elif g["work_action"] in ("continue", "correct", "await_move_out"):
+        code, priority = "inspection_draft", "review"
+    elif g["is_overdue"]:
+        code, priority = "overdue", "overdue"
+    elif g["is_today"]:
+        code, priority = "due_today", "today"
+    else:
+        code, priority = "inspection_due", "review"
+    return code, priority
+
+
+def _count_page(rows, priority_totals, reason_totals):
+    next_transition = None
+    for row in rows:
+        if row["next_transition"] is not None and (
+            next_transition is None or row["next_transition"] < next_transition
+        ):
+            next_transition = row["next_transition"]
+        code, priority = _reason_code(row)
+        priority_totals[priority] = priority_totals.get(priority, 0) + 1
+        reason_totals[code] = reason_totals.get(code, 0) + 1
+    return next_transition

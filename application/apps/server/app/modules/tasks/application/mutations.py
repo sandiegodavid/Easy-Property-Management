@@ -41,6 +41,11 @@ class TaskMutationCommand:
     confirmed: bool = False
 
     def __post_init__(self):
+        self._validate_identifiers_and_action()
+        self._validate_payload_fields()
+        self._validate_reminder_fields()
+
+    def _validate_identifiers_and_action(self):
         for field in ("task_id", "idempotency_key", "reminder_id"):
             value = getattr(self, field)
             if field == "reminder_id" and value is None:
@@ -71,6 +76,8 @@ class TaskMutationCommand:
         }
         if type(self.confirmed) is not bool or self.confirmed != confirmation_required:
             raise WaitingError("This Task action requires the appropriate explicit confirmation.")
+
+    def _validate_payload_fields(self):
         if self.action == "edit":
             object.__setattr__(self, "changes", normalize_changes(self.changes))
         elif self.changes:
@@ -83,6 +90,8 @@ class TaskMutationCommand:
             raise WaitingError("Outcome notes require complete/cancel and 1–4000 characters.")
         if self.outcome_note is not None:
             object.__setattr__(self, "outcome_note", self.outcome_note.strip())
+
+    def _validate_reminder_fields(self):
         if (self.reminder_id is not None) != (self.action in {"acknowledge", "dismiss"}):
             raise WaitingError("Reminder identity is required only for reminder transitions.")
         if (self.remind_at_utc is not None) != (self.action == "add_reminder"):
@@ -161,46 +170,7 @@ class TaskMutationService:
             if task.revision != command.expected_revision:
                 raise WaitingConflict("Task changed. Refresh before retrying.", task.revision)
             stamp, correlation = instant.isoformat(), str(uuid4())
-            reminder = None
-            try:
-                if command.action in STATUSES:
-                    updated = transition(
-                        task, STATUSES[command.action], command.outcome_note, stamp
-                    )
-                elif command.action == "edit":
-                    updated = edit_task(task, command.changes, stamp)
-                    if (task.related_entity_type, task.related_entity_id) != (
-                        updated.related_entity_type,
-                        updated.related_entity_id,
-                    ):
-                        if tx.is_source_follow_up(task):
-                            raise WaitingConflict(
-                                "Keep this follow-up linked to its original record.", task.revision
-                            )
-                        if (
-                            updated.related_entity_type == "communication"
-                            and not tx.conversation_exists(updated.related_entity_id)
-                        ):
-                            raise WaitingError("Choose an existing conversation.")
-                elif command.action == "delete":
-                    if task.status != "open" or tx.has_non_dismissed_reminders(task.id):
-                        raise WaitingConflict(
-                            "Only open Tasks without non-dismissed reminders can be deleted.",
-                            task.revision,
-                        )
-                    updated = replace(
-                        clear_waiting(task, stamp) if task.waiting_for_kind else task,
-                        deleted_at_utc=stamp,
-                        updated_at_utc=stamp,
-                        revision=task.revision + 1,
-                    )
-                else:
-                    reminder = self._reminder_change(tx, task, command, stamp, correlation)
-                    updated = replace(task, revision=task.revision + 1, updated_at_utc=stamp)
-            except WaitingError:
-                raise
-            except ValueError as error:
-                raise WaitingConflict(str(error), task.revision) from error
+            updated, reminder = self._apply_mutation(tx, task, command, (stamp, correlation))
             if updated != task:
                 tx.replace_task(updated)
                 tx.record_change(
@@ -315,6 +285,56 @@ class TaskMutationService:
                 reason="task_updated",
                 correlation_id=correlation,
             )
+
+    def _apply_mutation(self, tx, task, command: TaskMutationCommand, meta):
+        stamp, correlation = meta
+        reminder = None
+        try:
+            if command.action in STATUSES:
+                updated = transition(task, STATUSES[command.action], command.outcome_note, stamp)
+            elif command.action == "edit":
+                updated = _apply_task_edit(tx, task, command.changes, stamp)
+            elif command.action == "delete":
+                updated = _apply_task_delete(tx, task, stamp)
+            else:
+                reminder = self._reminder_change(tx, task, command, stamp, correlation)
+                updated = replace(task, revision=task.revision + 1, updated_at_utc=stamp)
+        except WaitingError:
+            raise
+        except ValueError as error:
+            raise WaitingConflict(str(error), task.revision) from error
+        return updated, reminder
+
+
+def _apply_task_edit(tx, task, changes, stamp):
+    updated = edit_task(task, changes, stamp)
+    if (task.related_entity_type, task.related_entity_id) != (
+        updated.related_entity_type,
+        updated.related_entity_id,
+    ):
+        if tx.is_source_follow_up(task):
+            raise WaitingConflict(
+                "Keep this follow-up linked to its original record.", task.revision
+            )
+        if updated.related_entity_type == "communication" and not tx.conversation_exists(
+            updated.related_entity_id
+        ):
+            raise WaitingError("Choose an existing conversation.")
+    return updated
+
+
+def _apply_task_delete(tx, task, stamp):
+    if task.status != "open" or tx.has_non_dismissed_reminders(task.id):
+        raise WaitingConflict(
+            "Only open Tasks without non-dismissed reminders can be deleted.",
+            task.revision,
+        )
+    return replace(
+        clear_waiting(task, stamp) if task.waiting_for_kind else task,
+        deleted_at_utc=stamp,
+        updated_at_utc=stamp,
+        revision=task.revision + 1,
+    )
 
 
 def mutation_action(action):

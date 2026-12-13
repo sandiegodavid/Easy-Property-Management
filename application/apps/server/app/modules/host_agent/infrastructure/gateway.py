@@ -1,12 +1,14 @@
 """Caddy deny projection and verified external containment; no enable route in H02."""
 
+import json
+import socket
+import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from http.client import HTTPConnection
-import json
 from pathlib import Path
-import socket
-import stat
+from typing import TypedDict, Unpack
 
 from app.modules.host_agent.application.dispatch import (
     EffectObservation,
@@ -14,8 +16,14 @@ from app.modules.host_agent.application.dispatch import (
     HostAgentUnavailable,
 )
 from app.platform.hosted_contracts.semantic import semantic_hash
+from app.platform.keyword_inputs import validate_keywords
 
 MAX_CONFIG = 8 * 1024 * 1024
+
+
+class GatewayAdmission(TypedDict, total=False):
+    auth_endpoints: object
+    eligible_proof_verifier: Callable | None
 
 
 def workspace_route(sources, row):
@@ -168,16 +176,8 @@ class CaddyAdmin:
 
 
 class Gateway:
-    def __init__(
-        self,
-        inventory,
-        admin,
-        settings,
-        contain,
-        *,
-        auth_endpoints=None,
-        eligible_proof_verifier=None,
-    ):
+    def __init__(self, inventory, admin, settings, contain, **options: Unpack[GatewayAdmission]):
+        validate_keywords(GatewayAdmission, options)
         self.inventory, self.admin, self.settings, self.contain = (
             inventory,
             admin,
@@ -185,8 +185,8 @@ class Gateway:
             contain,
         )
 
-        self.auth_endpoints = auth_endpoints
-        self.eligible_proof_verifier = eligible_proof_verifier
+        self.auth_endpoints = options.get("auth_endpoints")
+        self.eligible_proof_verifier = options.get("eligible_proof_verifier")
 
     def _snapshot(self, proposed=None):
         snapshot = self.inventory.ingress_projection()
@@ -373,17 +373,7 @@ class Gateway:
                 or allocation.ingress_projection_revision is None
             ):
                 raise HostAgentDenied()
-            try:
-                self.admin.load(config)
-                if self.admin.inspect() != config:
-                    raise HostAgentUnavailable()
-            except Exception:
-                if previous is not None:
-                    try:
-                        self.admin.load(previous)
-                    except Exception:
-                        pass
-                raise
+            self._install_eligible_config(config, previous)
             return EffectObservation(
                 request_hash=semantic_hash(command),
                 binding_id=allocation.binding_id,
@@ -467,6 +457,19 @@ class Gateway:
             ingress_revision=allocation.ingress_projection_revision,
         )
 
+    def _install_eligible_config(self, config, previous):
+        try:
+            self.admin.load(config)
+            if self.admin.inspect() != config:
+                raise HostAgentUnavailable()
+        except Exception:
+            if previous is not None:
+                try:
+                    self.admin.load(previous)
+                except Exception:
+                    pass
+            raise
+
 
 class IngressContainment:
     """Stop under the same gate used to publish stop identity before any start.
@@ -497,14 +500,7 @@ class IngressContainment:
         failures = []
         stopped = set()
         with self.registry.lock("gate.lock", wait=True):
-            for name in self.registry.targets():
-                try:
-                    target = self.registry.target(name)
-                    if self.matches(target.command, command):
-                        self.registry.contain(self.engine, target)
-                        stopped.add(target.container_id)
-                except Exception as error:
-                    failures.append(error)
+            self._stop_registered_targets(command, failures, stopped)
             identity = allocation.container_ref
             if identity is not None and identity not in stopped:
                 try:
@@ -522,6 +518,16 @@ class IngressContainment:
                     failures.append(error)
         if failures:
             raise ExceptionGroup("Ingress runtime containment requires attention.", failures)
+
+    def _stop_registered_targets(self, command, failures, stopped):
+        for name in self.registry.targets():
+            try:
+                target = self.registry.target(name)
+                if self.matches(target.command, command):
+                    self.registry.contain(self.engine, target)
+                    stopped.add(target.container_id)
+            except Exception as error:
+                failures.append(error)
 
 
 class HostEffects:

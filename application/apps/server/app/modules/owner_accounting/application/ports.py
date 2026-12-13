@@ -1,9 +1,20 @@
 from collections.abc import Callable
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypedDict, TypeVar, Unpack
 
 from app.modules.owner_accounting.domain.models import OwnerRentReport
 
 Result = TypeVar("Result")
+
+
+class _RequiredReportReceipt(TypedDict):
+    expected_revision: int
+    now: Callable[[], Any]
+    correlation_id: str
+    audit_reason: str
+
+
+class ReportReceipt(_RequiredReportReceipt, total=False):
+    duplicate_conflict: Callable[[list[Any]], Exception] | None
 
 
 class OwnerRentReportTransaction(Protocol):
@@ -33,16 +44,7 @@ class OwnerRentReportTransaction(Protocol):
     def receipt_allocations(self, receipt_id: str) -> list[dict[str, Any]]: ...
     def receipt_projections(self, receipt_ids: list[str]) -> dict[str, list[dict[str, Any]]]: ...
     def replacement_receipt(self, receipt_id: str) -> Any | None: ...
-    def record_receipt(
-        self,
-        command: Any,
-        *,
-        expected_revision: int,
-        now: Callable[[], Any],
-        correlation_id: str,
-        audit_reason: str,
-        duplicate_conflict: Callable[[list[Any]], Exception] | None = None,
-    ) -> Any: ...
+    def record_receipt(self, command: Any, **options: Unpack[ReportReceipt]) -> Any: ...
 
 
 class OwnerRentReportUnitOfWork(Protocol):

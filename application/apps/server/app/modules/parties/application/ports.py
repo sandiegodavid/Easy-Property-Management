@@ -27,8 +27,7 @@ class ContactReferenceGuard(Protocol):
         party_id: str,
         contact_method_id: str,
         resolutions: tuple[ContactReferenceResolution, ...],
-        timestamp: str,
-        correlation_id: str,
+        audit: tuple[str, str],
     ) -> tuple[ContactReferenceResolution, ...]: ...
 
 
@@ -81,8 +80,7 @@ class PartyTransaction(Protocol):
         party_id: str,
         method_id: str,
         resolutions: tuple[ContactReferenceResolution, ...],
-        timestamp: str,
-        correlation_id: str,
+        audit: tuple[str, str],
     ) -> tuple[ContactReferenceResolution, ...]: ...
     def record_change(self, **change: Any) -> None: ...
 

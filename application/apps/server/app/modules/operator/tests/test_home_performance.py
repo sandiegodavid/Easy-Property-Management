@@ -15,6 +15,7 @@ from sqlalchemy import event, select, update
 
 from app.modules.finance.infrastructure.sqlalchemy_models import RentExpectationModel
 from app.modules.finance.tests import test_attention_reader as rent
+from app.modules.inspections.infrastructure.sqlalchemy_models import ConditionReportModel
 from app.modules.leases.infrastructure.sqlalchemy_models import LeaseModel, LeaseTermModel
 from app.modules.operator.api.router import build_router
 from app.modules.operator.application.home_contracts import HomeResponse
@@ -54,6 +55,7 @@ def seed_portfolio(context, count):
             .one()
         )
         existing = set(connection.execute(select(PropertyModel.id)).scalars())
+        connection.execute(ConditionReportModel.__table__.delete())
         connection.execute(RentExpectationModel.__table__.delete())
         connection.execute(LeaseTermModel.__table__.delete())
         connection.execute(LeaseModel.__table__.delete())
@@ -105,6 +107,22 @@ def seed_portfolio(context, count):
                     payment_due_day=None,
                     agreed_security_deposit_minor=0,
                     created_at=fixtures.NOW.isoformat(),
+                ),
+            )
+            connection.execute(
+                ConditionReportModel.__table__.insert(),
+                dict(
+                    id=rent.identity(120200 + index),
+                    lease_id=lease_id,
+                    space_id=space_id,
+                    report_kind="pre_move_in",
+                    status="finalized",
+                    walkthrough_on="2000-01-01",
+                    conducted_by="Operator",
+                    tenant_presence="present",
+                    finalized_at=fixtures.NOW.isoformat(),
+                    created_at=fixtures.NOW.isoformat(),
+                    updated_at=fixtures.NOW.isoformat(),
                 ),
             )
         connection.execute(

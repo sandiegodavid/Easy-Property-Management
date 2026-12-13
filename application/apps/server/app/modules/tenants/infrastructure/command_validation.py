@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, replace
 import json
-
-from sqlalchemy import text
+from dataclasses import asdict, replace
 
 from app.modules.parties.application.identity_commands import canonical
 from app.modules.parties.application.service import ContactMethodCommand
@@ -27,13 +25,18 @@ from app.platform.command_history import (
     ChainValidatorConfig,
     ProofContext,
     ValidationInputs,
-    canonical_utc as _utc,
-    canonical_uuid as _uuid,
     profile_timestamps,
     validate_command_chain,
     validate_receipt_schema,
 )
+from app.platform.command_history import (
+    canonical_utc as _utc,
+)
+from app.platform.command_history import (
+    canonical_uuid as _uuid,
+)
 from app.platform.migration_errors import MigrationSchemaError
+from sqlalchemy import text
 
 
 class _TenantReceiptStorage:
@@ -202,45 +205,7 @@ def _creation_audits(row, result, events):
 def _transition(command, result, state, previous, now):
     payload = command.payload
     if command.action == "create":
-        fields = dict(payload)
-        fields["contacts"] = tuple(
-            ContactMethodCommand(**{k: v for k, v in item.items() if k != "normalized_value"})
-            for item in fields["contacts"]
-        )
-        normalized = asdict(TenantCreateCommand(**fields))
-        if canonical(normalized) != canonical(payload):
-            raise ValueError("Creation command is not normalized.")
-        expected = {
-            "partyId": state["partyId"],
-            "preferredContactMethodId": None,
-            "notes": payload["notes"],
-            "doNotContact": payload["do_not_contact"],
-            "createdAt": now,
-            "updatedAt": now,
-            "archivedAt": None,
-            "revision": 1,
-            "officialIds": [item.to_dict() for item in official_ids(payload["official_ids"])],
-        }
-        if (
-            result["displayName"] != payload["display_name"]
-            or result["partyKind"] != payload["party_kind"]
-            or result["partyRevision"] != 1
-        ):
-            raise ValueError("Creation identity differs.")
-        contacts = result["contactMethods"]
-        if len(contacts) != len(payload["contacts"]) or any(
-            c["displayValue"] != request["value"]
-            or c["methodKind"] != request["method_kind"]
-            or c["extension"] != request["extension"]
-            or c["label"] != request["label"]
-            or c["partyId"] != state["partyId"]
-            or c["status"] != "active"
-            or c["archivedAt"] is not None
-            or c["createdAt"] != now
-            or c["updatedAt"] != now
-            for c, request in zip(contacts, payload["contacts"], strict=True)
-        ):
-            raise ValueError("Initial contacts differ.")
+        expected = _created_profile(payload, state, result, now)
     elif command.action == "designate":
         if set(payload) != {"notes"}:
             raise ValueError("Designation command differs.")
@@ -256,71 +221,123 @@ def _transition(command, result, state, previous, now):
             "officialIds": [],
         }
     else:
-        if previous is None:
-            raise ValueError("Missing initial receipt.")
-        expected = dict(previous)
-        if command.action in {"patch", "resolve_contact"}:
-            if (
-                not set(payload)
-                <= {"notes", "do_not_contact", "preferred_contact_method_id", "official_ids"}
-                or not payload
-            ):
-                raise ValueError("Profile command fields differ.")
-            TenantProfilePatchCommand(**payload)
-            if previous["archivedAt"] is not None:
-                raise ValueError("Archived Tenant was edited.")
-            names = {
-                "notes": "notes",
-                "do_not_contact": "doNotContact",
-                "preferred_contact_method_id": "preferredContactMethodId",
-                "official_ids": "officialIds",
-            }
-            expected.update({names[k]: v for k, v in payload.items()})
-            if "official_ids" in payload:
-                expected["officialIds"] = [
-                    item.to_dict() for item in official_ids(payload["official_ids"])
-                ]
-            if command.action == "resolve_contact" and set(payload) != {
-                "preferred_contact_method_id"
-            }:
-                raise ValueError("Resolution fields differ.")
-        elif command.action == "archive":
-            if payload != {"confirmed": True} or previous["archivedAt"] is not None:
-                raise ValueError("Archival command differs.")
-            expected["archivedAt"] = now
-        else:
-            if payload or previous["archivedAt"] is None:
-                raise ValueError("Restore command differs.")
-            expected["archivedAt"] = None
-        if expected != previous:
-            expected.update(updatedAt=now, revision=previous["revision"] + 1)
+        expected = _changed_profile(previous, command, payload, now)
     if state != expected:
         raise ValueError("Profile does not match the requested transition.")
     if command.action != "resolve_contact":
-        if (
-            set(result)
-            != {
-                "id",
-                "partyKind",
-                "displayName",
-                "createdAt",
-                "updatedAt",
-                "archivedAt",
-                "revision",
-                "partyRevision",
-                "profile",
-                "contactMethods",
-                "operationId",
-            }
-            or result["id"] != state["partyId"]
-            or type(result["partyRevision"]) is not int
-            or result["partyRevision"] < 1
-        ):
-            raise ValueError("Tenant result fields differ.")
-        for field in ("createdAt", "updatedAt"):
-            _utc(result[field])
-        if result["archivedAt"] is not None:
-            _utc(result["archivedAt"])
-        for contact in result["contactMethods"]:
-            _uuid(contact["id"])
-            _uuid(contact["partyId"])
+        _validate_tenant_result(result, state)
+
+
+def _created_profile(payload, state, result, now):
+    fields = dict(payload)
+    fields["contacts"] = tuple(
+        ContactMethodCommand(**{k: v for k, v in item.items() if k != "normalized_value"})
+        for item in fields["contacts"]
+    )
+    normalized = asdict(TenantCreateCommand(**fields))
+    if canonical(normalized) != canonical(payload):
+        raise ValueError("Creation command is not normalized.")
+    expected = {
+        "partyId": state["partyId"],
+        "preferredContactMethodId": None,
+        "notes": payload["notes"],
+        "doNotContact": payload["do_not_contact"],
+        "createdAt": now,
+        "updatedAt": now,
+        "archivedAt": None,
+        "revision": 1,
+        "officialIds": [item.to_dict() for item in official_ids(payload["official_ids"])],
+    }
+    if (
+        result["displayName"] != payload["display_name"]
+        or result["partyKind"] != payload["party_kind"]
+        or result["partyRevision"] != 1
+    ):
+        raise ValueError("Creation identity differs.")
+    contacts = result["contactMethods"]
+    if len(contacts) != len(payload["contacts"]) or any(
+        c["displayValue"] != request["value"]
+        or c["methodKind"] != request["method_kind"]
+        or c["extension"] != request["extension"]
+        or c["label"] != request["label"]
+        or c["partyId"] != state["partyId"]
+        or c["status"] != "active"
+        or c["archivedAt"] is not None
+        or c["createdAt"] != now
+        or c["updatedAt"] != now
+        for c, request in zip(contacts, payload["contacts"], strict=True)
+    ):
+        raise ValueError("Initial contacts differ.")
+    return expected
+
+
+def _apply_profile_patch(command, payload, previous, expected):
+    if (
+        not set(payload)
+        <= {"notes", "do_not_contact", "preferred_contact_method_id", "official_ids"}
+        or not payload
+    ):
+        raise ValueError("Profile command fields differ.")
+    TenantProfilePatchCommand(**payload)
+    if previous["archivedAt"] is not None:
+        raise ValueError("Archived Tenant was edited.")
+    names = {
+        "notes": "notes",
+        "do_not_contact": "doNotContact",
+        "preferred_contact_method_id": "preferredContactMethodId",
+        "official_ids": "officialIds",
+    }
+    expected.update({names[k]: v for k, v in payload.items()})
+    if "official_ids" in payload:
+        expected["officialIds"] = [item.to_dict() for item in official_ids(payload["official_ids"])]
+    if command.action == "resolve_contact" and set(payload) != {"preferred_contact_method_id"}:
+        raise ValueError("Resolution fields differ.")
+
+
+def _changed_profile(previous, command, payload, now):
+    if previous is None:
+        raise ValueError("Missing initial receipt.")
+    expected = dict(previous)
+    if command.action in {"patch", "resolve_contact"}:
+        _apply_profile_patch(command, payload, previous, expected)
+    elif command.action == "archive":
+        if payload != {"confirmed": True} or previous["archivedAt"] is not None:
+            raise ValueError("Archival command differs.")
+        expected["archivedAt"] = now
+    else:
+        if payload or previous["archivedAt"] is None:
+            raise ValueError("Restore command differs.")
+        expected["archivedAt"] = None
+    if expected != previous:
+        expected.update(updatedAt=now, revision=previous["revision"] + 1)
+    return expected
+
+
+def _validate_tenant_result(result, state):
+    if (
+        set(result)
+        != {
+            "id",
+            "partyKind",
+            "displayName",
+            "createdAt",
+            "updatedAt",
+            "archivedAt",
+            "revision",
+            "partyRevision",
+            "profile",
+            "contactMethods",
+            "operationId",
+        }
+        or result["id"] != state["partyId"]
+        or type(result["partyRevision"]) is not int
+        or result["partyRevision"] < 1
+    ):
+        raise ValueError("Tenant result fields differ.")
+    for field in ("createdAt", "updatedAt"):
+        _utc(result[field])
+    if result["archivedAt"] is not None:
+        _utc(result["archivedAt"])
+    for contact in result["contactMethods"]:
+        _uuid(contact["id"])
+        _uuid(contact["partyId"])

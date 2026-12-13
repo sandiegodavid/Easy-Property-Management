@@ -1,9 +1,10 @@
 """Set-based DASH portfolio facts on the composing caller's connection."""
 
 from datetime import date, datetime
+from typing import Unpack
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, or_, select, literal, union_all
+from sqlalchemy import and_, case, func, literal, or_, select, union_all
 
 from app.modules.portfolio.application.attention_calendar import (
     attention_instant,
@@ -13,11 +14,12 @@ from app.modules.portfolio.application.attention_calendar import (
 )
 from app.modules.portfolio.application.attention_ports import (
     MAX_CALENDAR_PROPERTIES,
-    PortfolioAttentionError,
-    PortfolioAttentionNotFound,
+    AttentionLocationLabels,
+    InventoryPaging,
     InventorySpace,
     InventorySpacePage,
-    AttentionLocationLabels,
+    PortfolioAttentionError,
+    PortfolioAttentionNotFound,
 )
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PropertyModel,
@@ -26,6 +28,7 @@ from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     SpaceOccupancyPeriodModel,
 )
 from app.platform.attention_reads import InventoryFacts, PropertyCalendar
+from app.platform.keyword_inputs import validate_keywords
 
 
 class SQLitePortfolioAttentionReader:
@@ -174,7 +177,12 @@ class SQLitePortfolioAttentionReader:
             datetime.fromisoformat(row["next_transition"]) if row["next_transition"] else None,
         )
 
-    def inventory_spaces(self, connection, property_id, as_of, occupancy, *, limit=50, after=None):
+    def inventory_spaces(
+        self, connection, property_id, as_of, occupancy, **inputs: Unpack[InventoryPaging]
+    ):
+        validate_keywords(InventoryPaging, inputs)
+        limit = inputs.get("limit", 50)
+        after = inputs.get("after", None)
         if (
             occupancy not in ("vacant", "unknown", "scheduled", "opening")
             or type(limit) is not int
@@ -182,19 +190,7 @@ class SQLitePortfolioAttentionReader:
         ):
             raise PortfolioAttentionError("Inventory selection or page bounds are invalid.")
         if after is not None:
-            try:
-                if not isinstance(after, tuple) or len(after) != 2:
-                    raise ValueError()
-                first_key, space_key = after[0], str(UUID(after[1]))
-                if occupancy == "opening":
-                    if date.fromisoformat(first_key).isoformat() != first_key:
-                        raise ValueError()
-                else:
-                    first_key = str(UUID(first_key))
-            except (TypeError, ValueError, AttributeError) as error:
-                raise PortfolioAttentionError(
-                    "Inventory continuation requires property and space identities."
-                ) from error
+            first_key, space_key = _inventory_cursor(after, occupancy)
         captured, _, current = self._inventory_scope(connection, property_id, as_of)
         day = func.attention_local_day(current.c.time_zone, captured)
         vacancy_on = literal(None)
@@ -332,3 +328,20 @@ class SQLitePortfolioAttentionReader:
             .subquery("attention_current_occupancy")
         )
         return captured, properties, current
+
+
+def _inventory_cursor(after, occupancy):
+    try:
+        if not isinstance(after, tuple) or len(after) != 2:
+            raise ValueError()
+        first_key, space_key = after[0], str(UUID(after[1]))
+        if occupancy == "opening":
+            if date.fromisoformat(first_key).isoformat() != first_key:
+                raise ValueError()
+        else:
+            first_key = str(UUID(first_key))
+    except (TypeError, ValueError, AttributeError) as error:
+        raise PortfolioAttentionError(
+            "Inventory continuation requires property and space identities."
+        ) from error
+    return first_key, space_key

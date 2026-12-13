@@ -4,6 +4,7 @@ import json
 import unicodedata
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, timezone
+from typing import NotRequired, TypedDict, Unpack
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -314,6 +315,32 @@ class ReputationLinkPatchCommand:
             object.__setattr__(self, "last_checked_on", _reputation_date(self.last_checked_on))
 
 
+class ProviderCreateOptions(TypedDict):
+    expected_revision: int
+    idempotency_key: str
+    contacts: NotRequired[tuple[ContactMethodCommand, ...]]
+    services: NotRequired[tuple[ServiceCommand, ...]]
+    areas: NotRequired[tuple[ServiceAreaCommand, ...]]
+    work_history: NotRequired[tuple[WorkHistoryCommand, ...]]
+    references: NotRequired[tuple[ReferenceCommand, ...]]
+    category_ids: NotRequired[tuple[str, ...]]
+    confirmed_new_party: NotRequired[bool]
+
+
+class ArchiveAssignmentOptions(TypedDict):
+    confirmed: bool
+    reason: str
+    expected_revision: int
+    idempotency_key: str
+
+
+class RestoreAssignmentOptions(TypedDict):
+    confirmed: bool
+    expected_revision: int
+    expected_category_revision: int
+    idempotency_key: str
+
+
 class ProviderService:
     def __init__(
         self, unit_of_work: ProviderUnitOfWork, party_factory: PartyFactory | None = None
@@ -325,150 +352,84 @@ class ProviderService:
         self,
         party_command: PartyCreateCommand,
         profile: ProviderProfileCommand,
-        *,
-        expected_revision: int,
-        idempotency_key: str,
-        contacts: tuple[ContactMethodCommand, ...] = (),
-        services: tuple[ServiceCommand, ...] = (),
-        areas: tuple[ServiceAreaCommand, ...] = (),
-        work_history: tuple[WorkHistoryCommand, ...] = (),
-        references: tuple[ReferenceCommand, ...] = (),
-        category_ids: tuple[str, ...] = (),
-        confirmed_new_party: bool = False,
+        **options: Unpack[ProviderCreateOptions],
     ) -> dict[str, object]:
-        if not isinstance(party_command, PartyCreateCommand) or not isinstance(
-            profile, ProviderProfileCommand
-        ):
-            raise ProviderError("A valid party and provider profile command are required.")
-        if not isinstance(contacts, tuple) or not all(
-            isinstance(item, ContactMethodCommand) for item in contacts
-        ):
-            raise ProviderError("Provider contacts are invalid.")
-        if type(confirmed_new_party) is not bool:
-            raise ProviderError("confirmedNewParty must be a boolean.")
-        initial = (
-            ("service", services),
-            ("area", areas),
-            ("work", work_history),
-            ("reference", references),
-        )
-        for kind, items in initial:
-            if not isinstance(items, tuple):
-                raise ProviderError("Initial provider records are invalid.")
-            for item in items:
-                _check_command(item, kind)
-        if not isinstance(category_ids, tuple):
-            raise ProviderError("Initial provider categories are invalid.")
-        category_ids = tuple(_uuid(value, "Category ID") for value in category_ids)
-        if len(category_ids) != len(set(category_ids)):
-            raise ProviderLifecycleConflict("A category can be assigned only once.")
+        validated = _validate_provider_create(party_command, profile, options)
         identity = ProviderCommand(
             "create",
             None,
-            expected_revision,
-            idempotency_key,
+            options["expected_revision"],
+            options["idempotency_key"],
             {
                 "party": asdict(party_command),
                 "profile": asdict(profile),
-                "contacts": [asdict(c) for c in contacts],
-                "services": [asdict(c) for c in services],
-                "areas": [asdict(c) for c in areas],
-                "work_history": [asdict(c) for c in work_history],
-                "references": [asdict(c) for c in references],
-                "category_ids": sorted(category_ids),
-                "confirmed_new_party": confirmed_new_party,
+                "contacts": [asdict(c) for c in validated["contacts"]],
+                "services": [asdict(c) for c in validated["services"]],
+                "areas": [asdict(c) for c in validated["areas"]],
+                "work_history": [asdict(c) for c in validated["work_history"]],
+                "references": [asdict(c) for c in validated["references"]],
+                "category_ids": sorted(validated["category_ids"]),
+                "confirmed_new_party": validated["confirmed_new_party"],
             },
         )
         correlation = str(uuid4())
 
         def write(tx: ProviderTransaction):
-            if replay := start(tx, identity):
-                return replay
-            now = _now()
-            try:
-                methods = prepare_contact_methods("", contacts, now)
-            except PartyConflictError as error:
-                raise ProviderLifecycleConflict(str(error)) from error
-            candidates = tx.duplicate_party_ids(methods, 10)
-            if candidates and confirmed_new_party is not True:
-                raise PossibleDuplicateParty(candidates)
-            party = self.party_factory.create(party_command, now)
-            tx.insert_party(party)
-            tx.record_change(
-                entity_type="party",
-                entity_id=party.id,
-                action="created",
-                before=None,
-                after=party.identity_snapshot(),
-                reason="provider_party_created",
-                correlation_id=correlation,
+            return self._persist_new_provider(
+                tx, identity, (party_command, profile, validated), correlation
             )
-            for method in methods:
-                item = replace(method, party_id=party.id)
-                tx.insert_method(item)
-                tx.record_change(
-                    entity_type="party_contact_method",
-                    entity_id=item.id,
-                    action="created",
-                    before=None,
-                    after=item.to_audit_dict(),
-                    reason="provider_contact_created",
-                    correlation_id=correlation,
-                )
-            provider = _profile(party.id, profile, now)
-            tx.insert_profile(provider)
-            tx.record_change(
-                entity_type="provider_profile",
-                entity_id=party.id,
-                action="created",
-                before=None,
-                after=provider.to_dict(),
-                reason="provider_created",
-                correlation_id=correlation,
-            )
-            for category_id in category_ids:
-                category = tx.category(category_id)
-                if category is None:
-                    raise KeyError
-                if category.archived_at is not None:
-                    raise ProviderLifecycleConflict("An archived category cannot be assigned.")
-                assignment = _assignment(
-                    party.id,
-                    category_id,
-                    now,
-                    str(
-                        uuid5(NAMESPACE_URL, f"provider-initial-category:{party.id}:{category_id}")
-                    ),
-                )
-                tx.insert_assignment(assignment)
-                tx.record_change(
-                    entity_type="provider_category_assignment",
-                    entity_id=assignment.id,
-                    action="created",
-                    before=None,
-                    after=assignment.to_dict(),
-                    reason="provider_category_assigned",
-                    correlation_id=correlation,
-                )
-            for kind, items in initial:
-                created = []
-                for command in items:
-                    child = _new_child(kind, party.id, command, now, tx)
-                    _unique_child([*created, *_children(tx, kind, party.id)], child, kind)
-                    _insert(tx, kind, child)
-                    created.append(child)
-                    tx.record_change(
-                        entity_type=_entity(kind),
-                        entity_id=child.id,
-                        action="created",
-                        before=None,
-                        after=child.to_dict(),
-                        reason=f"provider_{kind}_created",
-                        correlation_id=correlation,
-                    )
-            return finish(tx, identity, provider, now, correlation)
 
         return self._command_write(write)
+
+    def _persist_new_provider(self, tx: ProviderTransaction, identity, bundle, correlation: str):
+        party_command, profile, validated = bundle
+        if replay := start(tx, identity):
+            return replay
+        now = _now()
+        try:
+            methods = prepare_contact_methods("", validated["contacts"], now)
+        except PartyConflictError as error:
+            raise ProviderLifecycleConflict(str(error)) from error
+        candidates = tx.duplicate_party_ids(methods, 10)
+        if candidates and validated["confirmed_new_party"] is not True:
+            raise PossibleDuplicateParty(candidates)
+        party = self.party_factory.create(party_command, now)
+        tx.insert_party(party)
+        tx.record_change(
+            entity_type="party",
+            entity_id=party.id,
+            action="created",
+            before=None,
+            after=party.identity_snapshot(),
+            reason="provider_party_created",
+            correlation_id=correlation,
+        )
+        for method in methods:
+            item = replace(method, party_id=party.id)
+            tx.insert_method(item)
+            tx.record_change(
+                entity_type="party_contact_method",
+                entity_id=item.id,
+                action="created",
+                before=None,
+                after=item.to_audit_dict(),
+                reason="provider_contact_created",
+                correlation_id=correlation,
+            )
+        provider = _profile(party.id, profile, now)
+        tx.insert_profile(provider)
+        tx.record_change(
+            entity_type="provider_profile",
+            entity_id=party.id,
+            action="created",
+            before=None,
+            after=provider.to_dict(),
+            reason="provider_created",
+            correlation_id=correlation,
+        )
+        _persist_initial_categories(tx, party.id, validated["category_ids"], (now, correlation))
+        _persist_initial_children(tx, party.id, validated["initial"], (now, correlation))
+        return finish(tx, identity, provider, now, correlation)
 
     def designate(
         self,
@@ -801,8 +762,7 @@ class ProviderService:
             party_id,
             None,
             "create",
-            expected_revision,
-            command.idempotency_key,
+            (expected_revision, command.idempotency_key),
             {
                 "category_id": command.category_id,
                 "expected_category_revision": expected_category_revision,
@@ -813,12 +773,10 @@ class ProviderService:
         self,
         party_id: str,
         assignment_id: str,
-        *,
-        confirmed: bool,
-        reason: str,
-        expected_revision: int,
-        idempotency_key: str,
+        **options: Unpack[ArchiveAssignmentOptions],
     ):
+        confirmed = options["confirmed"]
+        reason = options["reason"]
         if confirmed is not True:
             raise ProviderError("Archiving a category assignment requires explicit confirmation.")
         reason = _required(reason, "Archive reason", 1000)
@@ -826,8 +784,7 @@ class ProviderService:
             party_id,
             assignment_id,
             "archive",
-            expected_revision,
-            idempotency_key,
+            (options["expected_revision"], options["idempotency_key"]),
             {"confirmed": confirmed, "reason": reason},
         )
 
@@ -835,24 +792,24 @@ class ProviderService:
         self,
         party_id: str,
         assignment_id: str,
-        *,
-        confirmed: bool,
-        expected_revision: int,
-        expected_category_revision: int,
-        idempotency_key: str,
+        **options: Unpack[RestoreAssignmentOptions],
     ):
+        confirmed = options["confirmed"]
         if confirmed is not True:
             raise ProviderError("Restoring a category assignment requires explicit confirmation.")
         return self._assignment_mutate(
             party_id,
             assignment_id,
             "restore",
-            expected_revision,
-            idempotency_key,
-            {"confirmed": confirmed, "expected_category_revision": expected_category_revision},
+            (options["expected_revision"], options["idempotency_key"]),
+            {
+                "confirmed": confirmed,
+                "expected_category_revision": options["expected_category_revision"],
+            },
         )
 
-    def _assignment_mutate(self, party_id, assignment_id, verb, expected_revision, key, fields):
+    def _assignment_mutate(self, party_id, assignment_id, verb, concurrency, fields):
+        expected_revision, key = concurrency
         if assignment_id is not None:
             identifier(assignment_id)
         if verb in {"create", "restore"} and (
@@ -870,76 +827,12 @@ class ProviderService:
         now, correlation = _now(), str(uuid4())
 
         def write(tx):
-            replay = start(tx, identity)
-            if replay is not None:
-                return replay
-            profile = _available_provider(tx, party_id)
-            current = tx.assignment(assignment_id) if assignment_id else None
-            if verb != "create" and (current is None or current.provider_party_id != party_id):
-                raise ProviderNotFoundError("Provider category assignment was not found.")
-            category = tx.category(
-                fields["category_id"] if verb == "create" else current.category_id
+            return _execute_assignment_write(
+                tx,
+                identity,
+                (party_id, assignment_id, verb, key),
+                (fields, now, correlation),
             )
-            if category is None:
-                raise ProviderNotFoundError("Provider category was not found.")
-            if verb in {"create", "restore"}:
-                check_category_revision(category, fields["expected_category_revision"])
-                if category.archived_at is not None:
-                    raise ProviderLifecycleConflict("Restore the category before assigning it.")
-            if verb == "archive" and current.archived_at is not None:
-                if current.archive_reason != fields["reason"]:
-                    raise ProviderLifecycleConflict("Archive reason differs.")
-                return finish(
-                    tx, identity, profile, now, correlation, child=current, category=category
-                )
-            if verb == "restore" and current.archived_at is None:
-                return finish(
-                    tx, identity, profile, now, correlation, child=current, category=category
-                )
-            if verb in {"create", "restore"} and any(
-                item.archived_at is None
-                and item.category_id == category.id
-                and (current is None or item.id != current.id)
-                for item in tx.assignments(party_id)
-            ):
-                raise ProviderLifecycleConflict(
-                    "This category is already assigned to the provider."
-                )
-            if verb == "create":
-                updated = _assignment(
-                    party_id, category.id, now, key, _fingerprint(party_id, category.id)
-                )
-                tx.insert_assignment(updated)
-            else:
-                updated = replace(
-                    current,
-                    updated_at=now,
-                    archived_at=now if verb == "archive" else None,
-                    archive_reason=fields["reason"] if verb == "archive" else None,
-                )
-                tx.replace_assignment(updated)
-            action = {"create": "created", "archive": "archived", "restore": "restored"}[verb]
-            tx.record_change(
-                entity_type="provider_category_assignment",
-                entity_id=updated.id,
-                action=action,
-                before=current.to_dict() if current else None,
-                after=updated.to_dict(),
-                reason=f"provider_category_assignment_{action}",
-                correlation_id=correlation,
-            )
-            revised = replace(profile, revision=profile.revision + 1, updated_at=now)
-            tx.replace_profile(revised)
-            tx.record_change(
-                entity_type="provider_profile",
-                entity_id=party_id,
-                action="updated",
-                before=profile.to_dict(),
-                after=revised.to_dict(),
-                reason=f"provider_category_assignment_{action}",
-                correlation_id=correlation,
-            )
-            return finish(tx, identity, revised, now, correlation, child=updated, category=category)
 
         return self._command_write(write)
 
@@ -1226,23 +1119,9 @@ class ProviderService:
             party_id, item_id, {}, "reputation", "restore", expected_revision, idempotency_key
         )
 
-    def _child_mutate(
-        self, party_id, item_id, command, kind, verb, expected_revision, idempotency_key
-    ):
-        if verb in {"create", "update"}:
-            if kind == "reputation":
-                definition = (
-                    ReputationLinkCommand if verb == "create" else ReputationLinkPatchCommand
-                )
-                if not isinstance(command, definition):
-                    raise ProviderError("Reputation-link command is invalid.")
-            else:
-                _check_command(command, kind)
-            fields = {name: value for name, value in command.__dict__.items() if value is not UNSET}
-        else:
-            fields = command
-            if verb == "archive" and fields["confirmed"] is not True:
-                raise ProviderError("Archiving a provider record requires explicit confirmation.")
+    def _child_mutate(self, party_id, item_id, command, *meta):
+        kind, verb, expected_revision, idempotency_key = meta
+        fields = _validate_child_command(command, kind, verb)
         if item_id is not None:
             identifier(item_id)
         identity = ProviderCommand(
@@ -1255,78 +1134,9 @@ class ProviderService:
         now, correlation = _now(), str(uuid4())
 
         def write(tx):
-            replay = start(tx, identity)
-            if replay is not None:
-                return replay
-            profile = _available_provider(tx, party_id)
-            current = None
-            children = (
-                tx.reputation_links(party_id)
-                if kind == "reputation"
-                else _children(tx, kind, party_id)
+            return _execute_child_write(
+                tx, identity, (party_id, item_id, command), (kind, verb, now, correlation)
             )
-            if verb == "create":
-                updated = (
-                    _new_reputation_link(party_id, command, now)
-                    if kind == "reputation"
-                    else _new_child(kind, party_id, command, now, tx)
-                )
-            else:
-                current = _required_child(children, item_id)
-                if verb in {"update", "archive"} and current.archived_at is not None:
-                    raise ProviderLifecycleConflict(
-                        "An archived provider record cannot be edited or archived."
-                    )
-                if verb == "restore" and current.archived_at is None:
-                    raise ProviderLifecycleConflict("Provider record is already active.")
-                if verb == "update":
-                    updated = (
-                        _update_reputation(current, command, now)
-                        if kind == "reputation"
-                        else _update_child(current, command, now, tx)
-                    )
-                    if replace(updated, updated_at=current.updated_at) == current:
-                        return finish(tx, identity, profile, now, correlation, child=current)
-                else:
-                    updated = replace(
-                        current, archived_at=now if verb == "archive" else None, updated_at=now
-                    )
-            siblings = [item for item in children if current is None or item.id != current.id]
-            if kind == "reputation":
-                _unique_reputation_link(siblings, updated)
-                (tx.insert_reputation_link if verb == "create" else tx.replace_reputation_link)(
-                    updated
-                )
-            else:
-                _unique_child(siblings, updated, kind)
-                (_insert if verb == "create" else _replace)(tx, kind, updated)
-            action = {
-                "create": "created",
-                "update": "updated",
-                "archive": "archived",
-                "restore": "restored",
-            }[verb]
-            tx.record_change(
-                entity_type="provider_reputation_link" if kind == "reputation" else _entity(kind),
-                entity_id=updated.id,
-                action=action,
-                before=current.to_dict() if current else None,
-                after=updated.to_dict(),
-                reason=f"provider_{kind}_{action}",
-                correlation_id=correlation,
-            )
-            revised = replace(profile, revision=profile.revision + 1, updated_at=now)
-            tx.replace_profile(revised)
-            tx.record_change(
-                entity_type="provider_profile",
-                entity_id=party_id,
-                action="updated",
-                before=profile.to_dict(),
-                after=revised.to_dict(),
-                reason=f"provider_{kind}_{action}",
-                correlation_id=correlation,
-            )
-            return finish(tx, identity, revised, now, correlation, child=updated)
 
         return self._command_write(write)
 
@@ -1759,6 +1569,296 @@ def _unique_reputation_link(items, candidate):
             raise ProviderLifecycleConflict("An active reputation link already uses this source.")
         if item.normalized_url == candidate.normalized_url:
             raise ProviderLifecycleConflict("An active reputation link already uses this URL.")
+
+
+def _validate_provider_create(
+    party_command: PartyCreateCommand,
+    profile: ProviderProfileCommand,
+    options: ProviderCreateOptions,
+):
+    contacts = options.get("contacts", ())
+    services = options.get("services", ())
+    areas = options.get("areas", ())
+    work_history = options.get("work_history", ())
+    references = options.get("references", ())
+    category_ids = options.get("category_ids", ())
+    confirmed_new_party = options.get("confirmed_new_party", False)
+    if not isinstance(party_command, PartyCreateCommand) or not isinstance(
+        profile, ProviderProfileCommand
+    ):
+        raise ProviderError("A valid party and provider profile command are required.")
+    if not isinstance(contacts, tuple) or not all(
+        isinstance(item, ContactMethodCommand) for item in contacts
+    ):
+        raise ProviderError("Provider contacts are invalid.")
+    if type(confirmed_new_party) is not bool:
+        raise ProviderError("confirmedNewParty must be a boolean.")
+    initial = (
+        ("service", services),
+        ("area", areas),
+        ("work", work_history),
+        ("reference", references),
+    )
+    for kind, items in initial:
+        if not isinstance(items, tuple):
+            raise ProviderError("Initial provider records are invalid.")
+        for item in items:
+            _check_command(item, kind)
+    if not isinstance(category_ids, tuple):
+        raise ProviderError("Initial provider categories are invalid.")
+    category_ids = tuple(_uuid(value, "Category ID") for value in category_ids)
+    if len(category_ids) != len(set(category_ids)):
+        raise ProviderLifecycleConflict("A category can be assigned only once.")
+    return {
+        "contacts": contacts,
+        "services": services,
+        "areas": areas,
+        "work_history": work_history,
+        "references": references,
+        "category_ids": category_ids,
+        "confirmed_new_party": confirmed_new_party,
+        "initial": initial,
+    }
+
+
+def _persist_initial_categories(tx, party_id: str, category_ids, meta) -> None:
+    now, correlation = meta
+    for category_id in category_ids:
+        category = tx.category(category_id)
+        if category is None:
+            raise KeyError
+        if category.archived_at is not None:
+            raise ProviderLifecycleConflict("An archived category cannot be assigned.")
+        assignment = _assignment(
+            party_id,
+            category_id,
+            now,
+            str(uuid5(NAMESPACE_URL, f"provider-initial-category:{party_id}:{category_id}")),
+        )
+        tx.insert_assignment(assignment)
+        tx.record_change(
+            entity_type="provider_category_assignment",
+            entity_id=assignment.id,
+            action="created",
+            before=None,
+            after=assignment.to_dict(),
+            reason="provider_category_assigned",
+            correlation_id=correlation,
+        )
+
+
+def _persist_initial_children(tx, party_id: str, initial, meta) -> None:
+    now, correlation = meta
+    for kind, items in initial:
+        created = []
+        for command in items:
+            child = _new_child(kind, party_id, command, now, tx)
+            _unique_child([*created, *_children(tx, kind, party_id)], child, kind)
+            _insert(tx, kind, child)
+            created.append(child)
+            tx.record_change(
+                entity_type=_entity(kind),
+                entity_id=child.id,
+                action="created",
+                before=None,
+                after=child.to_dict(),
+                reason=f"provider_{kind}_created",
+                correlation_id=correlation,
+            )
+
+
+def _execute_assignment_write(tx, identity, target, meta):
+    party_id, assignment_id, verb, key = target
+    fields, now, correlation = meta
+    replay = start(tx, identity)
+    if replay is not None:
+        return replay
+    profile = _available_provider(tx, party_id)
+    current, category = _resolve_assignment_target(tx, party_id, assignment_id, (verb, fields))
+    noop = _assignment_noop_result(
+        tx, identity, (profile, current, category), (verb, fields, now, correlation)
+    )
+    if noop is not None:
+        return noop
+    _ensure_no_duplicate_assignment(tx, party_id, category.id, (verb, current))
+    updated = _save_assignment_record(
+        tx, (party_id, category.id, verb, key), (current, fields, now)
+    )
+    action = {"create": "created", "archive": "archived", "restore": "restored"}[verb]
+    tx.record_change(
+        entity_type="provider_category_assignment",
+        entity_id=updated.id,
+        action=action,
+        before=current.to_dict() if current else None,
+        after=updated.to_dict(),
+        reason=f"provider_category_assignment_{action}",
+        correlation_id=correlation,
+    )
+    revised = replace(profile, revision=profile.revision + 1, updated_at=now)
+    tx.replace_profile(revised)
+    tx.record_change(
+        entity_type="provider_profile",
+        entity_id=party_id,
+        action="updated",
+        before=profile.to_dict(),
+        after=revised.to_dict(),
+        reason=f"provider_category_assignment_{action}",
+        correlation_id=correlation,
+    )
+    return finish(tx, identity, revised, now, correlation, child=updated, category=category)
+
+
+def _resolve_assignment_target(tx, party_id, assignment_id, request):
+    verb, fields = request
+    current = tx.assignment(assignment_id) if assignment_id else None
+    if verb != "create" and (current is None or current.provider_party_id != party_id):
+        raise ProviderNotFoundError("Provider category assignment was not found.")
+    category = tx.category(fields["category_id"] if verb == "create" else current.category_id)
+    if category is None:
+        raise ProviderNotFoundError("Provider category was not found.")
+    if verb in {"create", "restore"}:
+        check_category_revision(category, fields["expected_category_revision"])
+        if category.archived_at is not None:
+            raise ProviderLifecycleConflict("Restore the category before assigning it.")
+    return current, category
+
+
+def _assignment_noop_result(tx, identity, state, meta):
+    profile, current, category = state
+    verb, fields, now, correlation = meta
+    if verb == "archive" and current.archived_at is not None:
+        if current.archive_reason != fields["reason"]:
+            raise ProviderLifecycleConflict("Archive reason differs.")
+        return finish(tx, identity, profile, now, correlation, child=current, category=category)
+    if verb == "restore" and current.archived_at is None:
+        return finish(tx, identity, profile, now, correlation, child=current, category=category)
+    return None
+
+
+def _ensure_no_duplicate_assignment(tx, party_id, category_id, state) -> None:
+    verb, current = state
+    if verb in {"create", "restore"} and any(
+        item.archived_at is None
+        and item.category_id == category_id
+        and (current is None or item.id != current.id)
+        for item in tx.assignments(party_id)
+    ):
+        raise ProviderLifecycleConflict("This category is already assigned to the provider.")
+
+
+def _save_assignment_record(tx, target, state):
+    party_id, category_id, verb, key = target
+    current, fields, now = state
+    if verb == "create":
+        updated = _assignment(party_id, category_id, now, key, _fingerprint(party_id, category_id))
+        tx.insert_assignment(updated)
+        return updated
+    updated = replace(
+        current,
+        updated_at=now,
+        archived_at=now if verb == "archive" else None,
+        archive_reason=fields["reason"] if verb == "archive" else None,
+    )
+    tx.replace_assignment(updated)
+    return updated
+
+
+def _validate_child_command(command, kind: str, verb: str):
+    if verb in {"create", "update"}:
+        if kind == "reputation":
+            definition = ReputationLinkCommand if verb == "create" else ReputationLinkPatchCommand
+            if not isinstance(command, definition):
+                raise ProviderError("Reputation-link command is invalid.")
+        else:
+            _check_command(command, kind)
+        return {name: value for name, value in command.__dict__.items() if value is not UNSET}
+    if verb == "archive" and command["confirmed"] is not True:
+        raise ProviderError("Archiving a provider record requires explicit confirmation.")
+    return command
+
+
+def _execute_child_write(tx, identity, target, meta):
+    party_id, item_id, command = target
+    kind, verb, now, correlation = meta
+    replay = start(tx, identity)
+    if replay is not None:
+        return replay
+    profile = _available_provider(tx, party_id)
+    children = (
+        tx.reputation_links(party_id) if kind == "reputation" else _children(tx, kind, party_id)
+    )
+    current, updated, unchanged = _build_child_mutation(
+        tx, children, (party_id, item_id, command), (kind, verb, now)
+    )
+    if unchanged:
+        return finish(tx, identity, profile, now, correlation, child=current)
+    siblings = [item for item in children if current is None or item.id != current.id]
+    _persist_child_record(tx, siblings, updated, (kind, verb))
+    action = {
+        "create": "created",
+        "update": "updated",
+        "archive": "archived",
+        "restore": "restored",
+    }[verb]
+    tx.record_change(
+        entity_type="provider_reputation_link" if kind == "reputation" else _entity(kind),
+        entity_id=updated.id,
+        action=action,
+        before=current.to_dict() if current else None,
+        after=updated.to_dict(),
+        reason=f"provider_{kind}_{action}",
+        correlation_id=correlation,
+    )
+    revised = replace(profile, revision=profile.revision + 1, updated_at=now)
+    tx.replace_profile(revised)
+    tx.record_change(
+        entity_type="provider_profile",
+        entity_id=party_id,
+        action="updated",
+        before=profile.to_dict(),
+        after=revised.to_dict(),
+        reason=f"provider_{kind}_{action}",
+        correlation_id=correlation,
+    )
+    return finish(tx, identity, revised, now, correlation, child=updated)
+
+
+def _build_child_mutation(tx, children, target, meta):
+    party_id, item_id, command = target
+    kind, verb, now = meta
+    if verb == "create":
+        updated = (
+            _new_reputation_link(party_id, command, now)
+            if kind == "reputation"
+            else _new_child(kind, party_id, command, now, tx)
+        )
+        return None, updated, False
+    current = _required_child(children, item_id)
+    if verb in {"update", "archive"} and current.archived_at is not None:
+        raise ProviderLifecycleConflict("An archived provider record cannot be edited or archived.")
+    if verb == "restore" and current.archived_at is None:
+        raise ProviderLifecycleConflict("Provider record is already active.")
+    if verb == "update":
+        updated = (
+            _update_reputation(current, command, now)
+            if kind == "reputation"
+            else _update_child(current, command, now, tx)
+        )
+        if replace(updated, updated_at=current.updated_at) == current:
+            return current, current, True
+        return current, updated, False
+    updated = replace(current, archived_at=now if verb == "archive" else None, updated_at=now)
+    return current, updated, False
+
+
+def _persist_child_record(tx, siblings, updated, meta) -> None:
+    kind, verb = meta
+    if kind == "reputation":
+        _unique_reputation_link(siblings, updated)
+        (tx.insert_reputation_link if verb == "create" else tx.replace_reputation_link)(updated)
+        return
+    _unique_child(siblings, updated, kind)
+    (_insert if verb == "create" else _replace)(tx, kind, updated)
 
 
 def _now():

@@ -44,7 +44,7 @@ On each turn, continue through checkpoints until complete. Save checkpoint and s
 
 ## Implementation lint validation
 
-- Before completing Python implementation changes, run `ruff check` and `ruff format --check` on every changed Python file using the configuration in `application/pyproject.toml`.
+- Before completing Python implementation changes, run `ruff check` and `ruff format --check` on every changed Python file using the configuration in `application/pyproject.toml`. For changes under `application/apps/server/app/modules/`, also run `.venv/bin/python scripts/check_module_complexity.py` from `application/` to enforce zero `C901`, `PLR0912`, `PLR0913`, and `PLR0915` findings independent of broader module ignores.
 - Before completing React, TypeScript, JavaScript, or frontend tooling changes, run `npm run lint`, `npm run format:check`, and `npm run typecheck` from `application/`. Type checking covers the complete frontend project, including generated contracts; a no-source skip does not validate an implemented feature.
 - Fix lint, formatting, and type errors in changed code, rerun the applicable checks until they pass, and report the results. If validation cannot run, report the blocker and mark that check as incomplete.
 - Preserve the configured lint rules. Do not add ignores, suppressions, or relaxed thresholds to make checks pass unless the user explicitly requests that policy change.

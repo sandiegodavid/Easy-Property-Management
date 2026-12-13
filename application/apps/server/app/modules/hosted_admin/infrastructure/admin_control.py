@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from pathlib import Path
 from secrets import token_urlsafe
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import SecretStr
@@ -71,6 +72,7 @@ from app.platform.hosted_contracts.ui_states import (
     UIAction,
 )
 from app.platform.hosted_contracts.values import DeploymentScope, WorkspaceScope
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
 
 RECENT_MFA_WINDOW_MS = 900_000
@@ -80,6 +82,15 @@ MAX_SQLITE_INT = (1 << 63) - 1
 RESERVED_SLUGS = frozenset(
     {"admin", "login", "api", "www", "mail", "static", "assets", "support", "status"}
 )
+
+
+class _RequiredControlRuntime(TypedDict):
+    application_directory: Path
+
+
+class ControlRuntime(_RequiredControlRuntime, total=False):
+    source_inspector: SourceInspector | None
+    integrity_relay: object | None
 
 
 @dataclass(frozen=True)
@@ -330,16 +341,15 @@ class AdminControlService:
         *,
         clock: Callable[[], int],
         issuer: str,
-        application_directory: Path,
-        source_inspector: SourceInspector | None = None,
-        integrity_relay: object | None = None,
+        **options: Unpack[ControlRuntime],
     ) -> None:
+        validate_keywords(ControlRuntime, options)
         self.engine = engine
         self.clock = clock
         self.issuer = issuer
-        self.application_directory = application_directory
-        self.source_inspector = source_inspector
-        self.integrity_relay = integrity_relay
+        self.application_directory = options["application_directory"]
+        self.source_inspector = options.get("source_inspector")
+        self.integrity_relay = options.get("integrity_relay")
 
     def record_integrity_audit(
         self,

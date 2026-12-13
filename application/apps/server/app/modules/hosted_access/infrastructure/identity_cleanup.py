@@ -1,18 +1,25 @@
 """Dependency-aware H03 expiry cleanup; no cross-store calls or implied remote absence."""
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
+from typing import TypedDict, Unpack
 
+from pydantic import TypeAdapter
 from sqlalchemy import Connection
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.hosted_access.application.identity_setup import DAY
 from app.platform.hosted_contracts.values import CanonicalId, EpochMillis
 from app.platform.hosted_schema import HostedSchemaError
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.schema_resources import HostedStore
-from pydantic import TypeAdapter
 
 MAX_CANDIDATES = 100
+
+
+class CleanupScope(TypedDict, total=False):
+    reconciled_handoffs: tuple[str, ...]
+    reconciled_continuations: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -77,8 +84,7 @@ def cleanup_identity(
     *,
     now: int,
     limit: int = MAX_CANDIDATES,
-    reconciled_handoffs: tuple[str, ...] = (),
-    reconciled_continuations: tuple[str, ...] = (),
+    **options: Unpack[CleanupScope],
 ) -> CleanupResult:
     """At most 100 candidates total, with dependency recheck in the same write.
 
@@ -90,15 +96,10 @@ def cleanup_identity(
     It may repeat passes as local children retire; unavailable remote results cannot
     be converted to terminal state here. Caller owns commit/rollback.
     """
-    TypeAdapter(EpochMillis).validate_python(now)
-    for identities in (reconciled_handoffs, reconciled_continuations):
-        TypeAdapter(tuple[CanonicalId, ...]).validate_python(identities)
-        if len(identities) > MAX_CANDIDATES or len(set(identities)) != len(identities):
-            raise ValueError("Reconciliation observations must be bounded and unique.")
-    if type(limit) is not int or not 1 <= limit <= MAX_CANDIDATES:
-        raise ValueError("Cleanup requires a bounded candidate limit.")
-    if store not in {HostedStore.ADMIN, HostedStore.HOSTED_ACCESS}:
-        raise ValueError("Cleanup requires its exact identity store owner.")
+    validate_keywords(CleanupScope, options)
+    reconciled_handoffs = options.get("reconciled_handoffs", ())
+    reconciled_continuations = options.get("reconciled_continuations", ())
+    _validate_cleanup(limit, now, reconciled_continuations, reconciled_handoffs, store)
     raw = connection.connection.driver_connection
     if (
         not connection.in_transaction()
@@ -150,3 +151,15 @@ def cleanup_identity(
                 # A still-referenced row remains evidence; it does not abort others.
                 continue
     return CleanupResult(examined, deleted)
+
+
+def _validate_cleanup(limit, now, reconciled_continuations, reconciled_handoffs, store):
+    TypeAdapter(EpochMillis).validate_python(now)
+    for identities in (reconciled_handoffs, reconciled_continuations):
+        TypeAdapter(tuple[CanonicalId, ...]).validate_python(identities)
+        if len(identities) > MAX_CANDIDATES or len(set(identities)) != len(identities):
+            raise ValueError("Reconciliation observations must be bounded and unique.")
+    if type(limit) is not int or not 1 <= limit <= MAX_CANDIDATES:
+        raise ValueError("Cleanup requires a bounded candidate limit.")
+    if store not in {HostedStore.ADMIN, HostedStore.HOSTED_ACCESS}:
+        raise ValueError("Cleanup requires its exact identity store owner.")

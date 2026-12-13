@@ -178,21 +178,7 @@ class RecordReceiptCommand:
             raise FinanceError("Receipt amount must be a positive integer.")
         if type(self.allow_unapplied_credit) is not bool:
             raise FinanceValidationError("Allow unapplied credit must be boolean.")
-        if (
-            not isinstance(self.allocations, tuple)
-            or (not self.allow_unapplied_credit and not self.allocations)
-            or len(self.allocations) > 100
-            or any(not isinstance(item, ReceiptAllocationCommand) for item in self.allocations)
-        ):
-            raise FinanceError("A receipt requires one to 100 valid allocations.")
-        if len({item.expectation_id for item in self.allocations}) != len(self.allocations):
-            raise FinanceError("A receipt cannot allocate an expectation twice.")
-        allocated = sum(item.amount_minor for item in self.allocations)
-        if self.allow_unapplied_credit:
-            if allocated > self.amount_minor:
-                raise FinanceError("Allocations cannot exceed the receipt amount.")
-        elif allocated != self.amount_minor:
-            raise FinanceError("Allocations must equal the receipt amount.")
+        _validate_receipt_allocations(self)
         if self.received_by_party_id is not None:
             object.__setattr__(
                 self, "received_by_party_id", _uuid(self.received_by_party_id, "Recipient party ID")
@@ -204,29 +190,7 @@ class RecordReceiptCommand:
                 _uuid(self.replaces_receipt_id, "Replacement receipt ID"),
             )
         object.__setattr__(self, "notes", _text(self.notes, "Receipt notes", 4000))
-        if (
-            not isinstance(self.payment_method_kind, str)
-            or self.payment_method_kind not in PAYMENT_METHOD_KINDS
-        ):
-            raise FinanceValidationError("Payment method kind is invalid.")
-        try:
-            label = _text(self.payment_method_label, "Payment method label", 100)
-        except FinanceError as error:
-            raise FinanceValidationError(str(error)) from error
-        object.__setattr__(self, "payment_method_label", label)
-        object.__setattr__(self, "masked_reference", _masked_reference(self.masked_reference))
-        if self.payment_method_kind == "other":
-            try:
-                note = _text(
-                    self.other_payment_method_note, "Other payment method note", 200, required=True
-                )
-            except FinanceError as error:
-                raise FinanceValidationError(str(error)) from error
-            object.__setattr__(self, "other_payment_method_note", note)
-        elif self.other_payment_method_note is not None:
-            raise FinanceValidationError(
-                "Other payment method note is allowed only for other payment methods."
-            )
+        _normalize_payment(self)
         if type(self.duplicate_confirmed) is not bool:
             raise FinanceValidationError("Duplicate confirmation must be boolean.")
         if self.duplicate_confirmed:
@@ -527,3 +491,47 @@ def _masked_reference(value: str | None) -> str | None:
 def validate_masked_reference(value: str | None) -> str | None:
     """Public validation boundary used by schema/data integrity checks."""
     return _masked_reference(value)
+
+
+def _validate_receipt_allocations(self):
+    if (
+        not isinstance(self.allocations, tuple)
+        or (not self.allow_unapplied_credit and not self.allocations)
+        or len(self.allocations) > 100
+        or any(not isinstance(item, ReceiptAllocationCommand) for item in self.allocations)
+    ):
+        raise FinanceError("A receipt requires one to 100 valid allocations.")
+    if len({item.expectation_id for item in self.allocations}) != len(self.allocations):
+        raise FinanceError("A receipt cannot allocate an expectation twice.")
+    allocated = sum(item.amount_minor for item in self.allocations)
+    if self.allow_unapplied_credit:
+        if allocated > self.amount_minor:
+            raise FinanceError("Allocations cannot exceed the receipt amount.")
+    elif allocated != self.amount_minor:
+        raise FinanceError("Allocations must equal the receipt amount.")
+
+
+def _normalize_payment(self):
+    if (
+        not isinstance(self.payment_method_kind, str)
+        or self.payment_method_kind not in PAYMENT_METHOD_KINDS
+    ):
+        raise FinanceValidationError("Payment method kind is invalid.")
+    try:
+        label = _text(self.payment_method_label, "Payment method label", 100)
+    except FinanceError as error:
+        raise FinanceValidationError(str(error)) from error
+    object.__setattr__(self, "payment_method_label", label)
+    object.__setattr__(self, "masked_reference", _masked_reference(self.masked_reference))
+    if self.payment_method_kind == "other":
+        try:
+            note = _text(
+                self.other_payment_method_note, "Other payment method note", 200, required=True
+            )
+        except FinanceError as error:
+            raise FinanceValidationError(str(error)) from error
+        object.__setattr__(self, "other_payment_method_note", note)
+    elif self.other_payment_method_note is not None:
+        raise FinanceValidationError(
+            "Other payment method note is allowed only for other payment methods."
+        )

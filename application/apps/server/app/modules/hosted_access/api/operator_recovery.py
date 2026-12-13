@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import asyncio
-from hashlib import sha256
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import sha256
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -18,7 +19,7 @@ from app.modules.hosted_access.application.managed_provider import (
     ProviderUnavailable,
 )
 from app.modules.hosted_access.application.ui_contracts import Recovery
-from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired
+from app.modules.hosted_access.infrastructure.source_sessions import SessionExpired, SourceSessions
 from app.modules.hosted_recovery.domain.models import HostedRecoveryError
 from app.modules.workspace.infrastructure.hosted_recovery import (
     HostedWorkspaceRecoveryService,
@@ -38,11 +39,20 @@ from app.platform.hosted_contracts.ui_states import (
     UIAction,
 )
 from app.platform.hosted_contracts.values import CanonicalId, Contract, IdempotencyKey
-
 from app.platform.hosted_security_headers import API_SECURITY_HEADERS
 
 RECOVERY_ROUTE_PREFIX = "/api/hosted/recovery/"
 HEADERS = API_SECURITY_HEADERS
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _RestorePreviews:
+    cookie_name: str
+    inputs: OperatorRecoveryInputs
+    preview_response: Callable
+    recovery: HostedWorkspaceRecoveryService
+    resumable: dict[str, tuple[str, str, int]]
+    sessions: SourceSessions
 
 
 class PreviewRequest(Contract):
@@ -159,6 +169,56 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
     cookie_name = IdentityCookiePolicy().operator
     recovery = inputs.recovery
 
+    _register_status(cookie_name, inputs, recovery, router, sessions)
+
+    _register_points(cookie_name, inputs, recovery, router, sessions)
+
+    # Match the in-memory lifetime of the restore preview. Retain no cookie or grant.
+    resumable: dict[str, tuple[str, str, int]] = {}
+
+    def preview_response(preview, challenge_id, challenge_deadline):
+        return JSONResponse(
+            {
+                "previewId": preview.preview_id,
+                "pointId": preview.point_id,
+                "workspaceId": preview.workspace_id,
+                "sourceEpoch": preview.source_epoch,
+                "sourceGeneration": preview.source_generation,
+                "currentBusinessRevision": preview.current_business_revision,
+                "selectedCapturedAt": preview.selected_captured_at,
+                "selectedVerifiedAt": preview.selected_verified_at,
+                "exactRequestHash": preview.exact_request_hash,
+                "expiresAt": preview.expires_at,
+                "recoveryMode": preview.recovery_mode,
+                "stepUpChallengeId": challenge_id,
+                "stepUpExpiresAt": challenge_deadline,
+            },
+            headers=HEADERS,
+        )
+
+    routes = _RestorePreviews(
+        cookie_name=cookie_name,
+        inputs=inputs,
+        preview_response=preview_response,
+        recovery=recovery,
+        resumable=resumable,
+        sessions=sessions,
+    )
+    _register_resume(router, routes)
+
+    _register_preview(router, routes)
+
+    _register_confirm(cookie_name, inputs, recovery, router, sessions)
+
+    _register_operations(cookie_name, inputs, recovery, router, sessions)
+    _register_accept(cookie_name, inputs, recovery, router, sessions)
+
+    _register_catalog(cookie_name, inputs, recovery, router, sessions)
+
+    return router
+
+
+def _register_status(cookie_name, inputs, recovery, router, sessions):
     @router.get("/api/hosted/recovery/status")
     def recovery_status(request: Request) -> JSONResponse:
         try:
@@ -238,6 +298,8 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
         }
         return JSONResponse(payload, headers=HEADERS)
 
+
+def _register_points(cookie_name, inputs, recovery, router, sessions):
     @router.get("/api/hosted/recovery/points")
     def list_points(request: Request) -> JSONResponse:
         try:
@@ -259,39 +321,48 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
         )
         return JSONResponse(page.model_dump(mode="json"), headers=HEADERS)
 
-    # Match the in-memory lifetime of the restore preview. Retain no cookie or grant.
-    resumable: dict[str, tuple[str, str, int]] = {}
+
+def _register_resume(router, context: _RestorePreviews):
 
     @router.post("/api/hosted/recovery/resume")
     async def resume_preview(request: Request) -> JSONResponse:
         try:
             cookie, csrf = _read_cookie_and_origin(
-                request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
+                request,
+                origin=context.inputs.origin,
+                cookie_name=context.cookie_name,
+                require_csrf=True,
             )
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            context.sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
             challenge_id = (await _read_bounded_json(request))["challenge_id"]
-            owner, preview_id, deadline = resumable[challenge_id]
-            preview = recovery.get_preview(preview_id)
+            owner, preview_id, deadline = context.resumable[challenge_id]
+            preview = context.recovery.get_preview(preview_id)
             if (
                 owner != sha256(cookie.encode()).hexdigest()
                 or not preview
-                or deadline <= recovery.clock()
+                or deadline <= context.recovery.clock()
             ):
                 raise ProviderDenied()
-            return preview_response(preview, challenge_id, deadline)
+            return context.preview_response(preview, challenge_id, deadline)
         except Exception:
             return JSONResponse(
                 {"error": {"code": "preview_unavailable"}}, status_code=403, headers=HEADERS
             )
 
+
+def _register_preview(router, context: _RestorePreviews):
+
     @router.post("/api/hosted/recovery/preview")
     async def preview_restore(request: Request) -> JSONResponse:
         try:
             cookie, csrf = _read_cookie_and_origin(
-                request, origin=inputs.origin, cookie_name=cookie_name, require_csrf=True
+                request,
+                origin=context.inputs.origin,
+                cookie_name=context.cookie_name,
+                require_csrf=True,
             )
-            sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
-            actor = _operator_authority(sessions)
+            context.sessions.authorize_with_restore(cookie, csrf=csrf, write=True)
+            actor = _operator_authority(context.sessions)
         except Exception as error:
             return _auth_error_response(error)
 
@@ -304,45 +375,27 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
             )
 
         try:
-            preview = recovery.preview_restore(actor, point_id=body.point_id)
-            challenge_id, challenge_deadline = sessions.begin_recent(
+            preview = context.recovery.preview_restore(actor, point_id=body.point_id)
+            challenge_id, challenge_deadline = context.sessions.begin_recent(
                 cookie, csrf, preview.exact_request_hash
             )
         except Exception as error:
             return _auth_error_response(error)
 
-        now = recovery.clock()
+        now = context.recovery.clock()
         owner = sha256(cookie.encode()).hexdigest()
-        for key, (identity, _, deadline) in list(resumable.items()):
+        for key, (identity, _, deadline) in list(context.resumable.items()):
             if deadline <= now or identity == owner:
-                del resumable[key]
-        resumable[challenge_id] = (
+                del context.resumable[key]
+        context.resumable[challenge_id] = (
             owner,
             preview.preview_id,
             min(preview.expires_at, challenge_deadline),
         )
-        return preview_response(preview, challenge_id, challenge_deadline)
+        return context.preview_response(preview, challenge_id, challenge_deadline)
 
-    def preview_response(preview, challenge_id, challenge_deadline):
-        return JSONResponse(
-            {
-                "previewId": preview.preview_id,
-                "pointId": preview.point_id,
-                "workspaceId": preview.workspace_id,
-                "sourceEpoch": preview.source_epoch,
-                "sourceGeneration": preview.source_generation,
-                "currentBusinessRevision": preview.current_business_revision,
-                "selectedCapturedAt": preview.selected_captured_at,
-                "selectedVerifiedAt": preview.selected_verified_at,
-                "exactRequestHash": preview.exact_request_hash,
-                "expiresAt": preview.expires_at,
-                "recoveryMode": preview.recovery_mode,
-                "stepUpChallengeId": challenge_id,
-                "stepUpExpiresAt": challenge_deadline,
-            },
-            headers=HEADERS,
-        )
 
+def _register_confirm(cookie_name, inputs, recovery, router, sessions):
     @router.post("/api/hosted/recovery/confirm")
     async def confirm_restore(request: Request) -> JSONResponse:
         try:
@@ -416,6 +469,8 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
             outcome.model_dump(mode="json"), status_code=status_code, headers=HEADERS
         )
 
+
+def _register_operations(cookie_name, inputs, recovery, router, sessions):
     @router.get("/api/hosted/recovery/operations/{operation_id}")
     def read_operation(operation_id: str, request: Request) -> JSONResponse:
         try:
@@ -451,6 +506,8 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
             headers=HEADERS,
         )
 
+
+def _register_accept(cookie_name, inputs, recovery, router, sessions):
     @router.post("/api/hosted/recovery/accept")
     async def accept_restore(request: Request) -> JSONResponse:
         try:
@@ -484,6 +541,8 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
             headers=HEADERS,
         )
 
+
+def _register_catalog(cookie_name, inputs, recovery, router, sessions):
     @router.post("/api/hosted/recovery/reconstruct")
     def reconstruct_catalog(request: Request) -> JSONResponse:
         try:
@@ -504,5 +563,3 @@ def operator_recovery_router(sessions, inputs: OperatorRecoveryInputs) -> APIRou
             },
             headers=HEADERS,
         )
-
-    return router

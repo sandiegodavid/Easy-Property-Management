@@ -31,23 +31,33 @@ from app.modules.ai_governance.infrastructure.sqlalchemy_models import (
 from app.platform.migration_errors import MigrationSchemaError
 
 
-def validate_ai_governance_schema(
-    connection,
-    actions: AiActionRegistry | None = None,
-    profiles: RedactionProfileRegistry | None = None,
-    adapters=None,
-    approval_validators=None,
-    source_validators=None,
-) -> None:
+_VALIDATION_OPTION_NAMES = (
+    "actions",
+    "profiles",
+    "adapters",
+    "approval_validators",
+    "source_validators",
+)
+
+
+def _unpack_validation_options(args, kwargs):
+    if len(args) > len(_VALIDATION_OPTION_NAMES):
+        raise TypeError("Too many positional arguments for AI governance schema validation.")
+    resolved = dict.fromkeys(_VALIDATION_OPTION_NAMES)
+    for name, value in zip(_VALIDATION_OPTION_NAMES, args, strict=False):
+        if name in kwargs:
+            raise TypeError(f"Duplicate argument {name!r}.")
+        resolved[name] = value
+    for name, value in kwargs.items():
+        if name not in resolved:
+            raise TypeError(f"Unexpected keyword argument {name!r}.")
+        resolved[name] = value
+    return resolved
+
+
+def validate_ai_governance_schema(connection, *args, **kwargs) -> None:
     validate_ai_governance_structure(connection)
-    validate_ai_governance_data(
-        connection,
-        actions=actions,
-        profiles=profiles,
-        adapters=adapters,
-        approval_validators=approval_validators,
-        source_validators=source_validators,
-    )
+    validate_ai_governance_data(connection, *args, **kwargs)
 
 
 def validate_ai_governance_structure(connection) -> None:
@@ -73,21 +83,16 @@ def validate_ai_governance_structure(connection) -> None:
     _validate_exact_schema(connection)
 
 
-def validate_ai_governance_data(
-    connection,
-    actions: AiActionRegistry | None = None,
-    profiles: RedactionProfileRegistry | None = None,
-    adapters=None,
-    approval_validators=None,
-    source_validators=None,
-) -> None:
+def validate_ai_governance_data(connection, *args, **kwargs) -> None:
     """Tier 2 row-level data and command-chain validation for AI governance."""
     # A release with no registered capability may restore settings, but must
     # never silently accept a historical governed run it cannot interpret.
-    actions = actions or AiActionRegistry()
-    profiles = profiles or RedactionProfileRegistry()
-    approval_validators = approval_validators or {}
-    source_validators = source_validators or {}
+    options = _unpack_validation_options(args, kwargs)
+    actions = options["actions"] or AiActionRegistry()
+    profiles = options["profiles"] or RedactionProfileRegistry()
+    adapters = options["adapters"]
+    approval_validators = options["approval_validators"] or {}
+    source_validators = options["source_validators"] or {}
     settings = connection.execute(
         text("SELECT COUNT(*) FROM ai_settings WHERE singleton=1")
     ).scalar_one()
@@ -261,118 +266,143 @@ def _validate_retained_runs(connection, actions, source_validators, profiles, ad
 
 def _validate_retained_drafts(connection, actions, approval_validators):
     for draft in connection.execute(text("SELECT * FROM ai_drafts")).mappings():
-        try:
-            payload = json.loads(draft["draft_payload"])
-            if canonical_json(payload) != draft["draft_payload"]:
-                raise ValueError
-            run = (
-                connection.execute(
-                    text("SELECT * FROM ai_runs WHERE id=:id"), {"id": draft["run_id"]}
-                )
-                .mappings()
-                .one()
-            )
-            action = actions.require(run["action_type"])
-            action.validate_payload(payload)
-            if draft["entity_kind"] != action.entity_kind:
-                raise ValueError
-            confidence = None if draft["confidence"] is None else json.loads(draft["confidence"])
-            action.validate_confidence(confidence)
-            created_at = _utc_timestamp(draft["created_at"])
-            updated_at = _utc_timestamp(draft["updated_at"])
-            terminal_at = (
-                None if draft["terminal_at"] is None else _utc_timestamp(draft["terminal_at"])
-            )
-            if updated_at < created_at or (terminal_at is not None and terminal_at < created_at):
-                raise ValueError
-        except Exception as error:
-            raise MigrationSchemaError("AI draft payload is incompatible.") from error
-        terminal = connection.execute(
+        run, action, created_at, terminal_at = _validate_retained_draft_payload(
+            connection, draft, actions
+        )
+        _validate_retained_draft_decisions(
+            connection,
+            draft,
+            {
+                "run": run,
+                "action": action,
+                "created_at": created_at,
+                "terminal_at": terminal_at,
+                "approval_validators": approval_validators,
+            },
+        )
+        _validate_retained_draft_supersession(connection, draft, run)
+
+
+def _validate_retained_draft_payload(connection, draft, actions):
+    try:
+        payload = json.loads(draft["draft_payload"])
+        if canonical_json(payload) != draft["draft_payload"]:
+            raise ValueError
+        run = (
+            connection.execute(text("SELECT * FROM ai_runs WHERE id=:id"), {"id": draft["run_id"]})
+            .mappings()
+            .one()
+        )
+        action = actions.require(run["action_type"])
+        action.validate_payload(payload)
+        if draft["entity_kind"] != action.entity_kind:
+            raise ValueError
+        confidence = None if draft["confidence"] is None else json.loads(draft["confidence"])
+        action.validate_confidence(confidence)
+        created_at = _utc_timestamp(draft["created_at"])
+        updated_at = _utc_timestamp(draft["updated_at"])
+        terminal_at = None if draft["terminal_at"] is None else _utc_timestamp(draft["terminal_at"])
+        if updated_at < created_at or (terminal_at is not None and terminal_at < created_at):
+            raise ValueError
+        return run, action, created_at, terminal_at
+    except Exception as error:
+        raise MigrationSchemaError("AI draft payload is incompatible.") from error
+
+
+def _validate_retained_draft_decisions(connection, draft, context):
+    run = context["run"]
+    terminal = connection.execute(
+        text(
+            "SELECT COUNT(*) FROM ai_review_decisions WHERE draft_id=:id AND decision IN ('approved','dismissed')"
+        ),
+        {"id": draft["id"]},
+    ).scalar_one()
+    if terminal > 1 or ((draft["status"] in {"approved", "dismissed"}) != (terminal == 1)):
+        raise MigrationSchemaError("AI draft decision history is incompatible.")
+    decisions = list(
+        connection.execute(
             text(
-                "SELECT COUNT(*) FROM ai_review_decisions WHERE draft_id=:id AND decision IN ('approved','dismissed')"
+                "SELECT * FROM ai_review_decisions WHERE draft_id=:id ORDER BY draft_version_before,decided_at,id"
             ),
             {"id": draft["id"]},
-        ).scalar_one()
-        if terminal > 1 or ((draft["status"] in {"approved", "dismissed"}) != (terminal == 1)):
-            raise MigrationSchemaError("AI draft decision history is incompatible.")
-        decisions = list(
+        ).mappings()
+    )
+    expected = 1
+    expected_status = "proposed"
+    previous_decided_at = context["created_at"]
+    for decision in decisions:
+        decided_at = _utc_timestamp(decision["decided_at"])
+        if decided_at < previous_decided_at:
+            raise MigrationSchemaError("AI review timestamp is incompatible.")
+        previous_decided_at = decided_at
+        expected = _validate_decision(connection, decision, draft, run, expected)
+        expected_status = decision["decision"]
+        _validate_approval(
+            connection, decision, context["action"], run, context["approval_validators"]
+        )
+    if draft["status"] == "superseded":
+        expected_status = "superseded"
+        superseded = connection.execute(
+            text(
+                "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action='superseded' LIMIT 1"
+            ),
+            {"id": draft["id"]},
+        ).first()
+        if superseded is None:
+            raise MigrationSchemaError("AI draft supersession audit history is incomplete.")
+    if draft["version"] != expected or draft["status"] != expected_status:
+        raise MigrationSchemaError("AI draft final state is incompatible.")
+    terminal_at = context["terminal_at"]
+    if (
+        draft["status"] in {"approved", "dismissed"}
+        and terminal_at is not None
+        and decisions
+        and terminal_at != _utc_timestamp(decisions[-1]["decided_at"])
+    ):
+        raise MigrationSchemaError("AI draft terminal timestamp is incompatible.")
+    created = connection.execute(
+        text(
+            "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action='created' AND correlation_id=:correlation LIMIT 1"
+        ),
+        {"id": draft["id"], "correlation": run["correlation_id"]},
+    ).first()
+    if created is None:
+        raise MigrationSchemaError("AI draft creation audit history is incomplete.")
+
+
+def _validate_retained_draft_supersession(connection, draft, run):
+    seen = {draft["id"]}
+    cursor = draft["supersedes_draft_id"]
+    while cursor:
+        if cursor in seen:
+            raise MigrationSchemaError("AI draft supersession contains a cycle.")
+        seen.add(cursor)
+        target = (
+            connection.execute(
+                text("SELECT supersedes_draft_id FROM ai_drafts WHERE id=:id"), {"id": cursor}
+            )
+            .mappings()
+            .first()
+        )
+        if target is None:
+            raise MigrationSchemaError("AI draft supersession target is missing.")
+        cursor = target["supersedes_draft_id"]
+    if draft["supersedes_draft_id"]:
+        predecessor = (
             connection.execute(
                 text(
-                    "SELECT * FROM ai_review_decisions WHERE draft_id=:id ORDER BY draft_version_before,decided_at,id"
+                    "SELECT d.status,r.action_type,r.source_entity_type,r.source_entity_id FROM ai_drafts d JOIN ai_runs r ON r.id=d.run_id WHERE d.id=:id"
                 ),
-                {"id": draft["id"]},
-            ).mappings()
+                {"id": draft["supersedes_draft_id"]},
+            )
+            .mappings()
+            .one()
         )
-        expected = 1
-        expected_status = "proposed"
-        previous_decided_at = created_at
-        for decision in decisions:
-            decided_at = _utc_timestamp(decision["decided_at"])
-            if decided_at < previous_decided_at:
-                raise MigrationSchemaError("AI review timestamp is incompatible.")
-            previous_decided_at = decided_at
-            expected = _validate_decision(connection, decision, draft, run, expected)
-            expected_status = decision["decision"]
-            _validate_approval(connection, decision, action, run, approval_validators)
-        if draft["status"] == "superseded":
-            expected_status = "superseded"
-            superseded = connection.execute(
-                text(
-                    "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action='superseded' LIMIT 1"
-                ),
-                {"id": draft["id"]},
-            ).first()
-            if superseded is None:
-                raise MigrationSchemaError("AI draft supersession audit history is incomplete.")
-        if draft["version"] != expected or draft["status"] != expected_status:
-            raise MigrationSchemaError("AI draft final state is incompatible.")
-        if (
-            draft["status"] in {"approved", "dismissed"}
-            and terminal_at is not None
-            and decisions
-            and terminal_at != _utc_timestamp(decisions[-1]["decided_at"])
+        if predecessor["status"] != "superseded" or any(
+            predecessor[key] != run[key]
+            for key in ("action_type", "source_entity_type", "source_entity_id")
         ):
-            raise MigrationSchemaError("AI draft terminal timestamp is incompatible.")
-        created = connection.execute(
-            text(
-                "SELECT 1 FROM audit_events WHERE entity_type='ai_draft' AND entity_id=:id AND action='created' AND correlation_id=:correlation LIMIT 1"
-            ),
-            {"id": draft["id"], "correlation": run["correlation_id"]},
-        ).first()
-        if created is None:
-            raise MigrationSchemaError("AI draft creation audit history is incomplete.")
-        seen = {draft["id"]}
-        cursor = draft["supersedes_draft_id"]
-        while cursor:
-            if cursor in seen:
-                raise MigrationSchemaError("AI draft supersession contains a cycle.")
-            seen.add(cursor)
-            target = (
-                connection.execute(
-                    text("SELECT supersedes_draft_id FROM ai_drafts WHERE id=:id"), {"id": cursor}
-                )
-                .mappings()
-                .first()
-            )
-            if target is None:
-                raise MigrationSchemaError("AI draft supersession target is missing.")
-            cursor = target["supersedes_draft_id"]
-        if draft["supersedes_draft_id"]:
-            predecessor = (
-                connection.execute(
-                    text(
-                        "SELECT d.status,r.action_type,r.source_entity_type,r.source_entity_id FROM ai_drafts d JOIN ai_runs r ON r.id=d.run_id WHERE d.id=:id"
-                    ),
-                    {"id": draft["supersedes_draft_id"]},
-                )
-                .mappings()
-                .one()
-            )
-            if predecessor["status"] != "superseded" or any(
-                predecessor[key] != run[key]
-                for key in ("action_type", "source_entity_type", "source_entity_id")
-            ):
-                raise MigrationSchemaError("AI draft supersession lineage is incompatible.")
+            raise MigrationSchemaError("AI draft supersession lineage is incompatible.")
 
 
 def _validate_provider_inputs(run, action, adapters, governed):
@@ -534,90 +564,107 @@ def _validate_exact_schema(connection) -> None:
     )
     for model in models:
         expected = model.__table__
-        actual = list(connection.exec_driver_sql(f"PRAGMA table_info({expected.name})").mappings())
-        shape = [
-            (row["name"], row["type"].upper(), bool(row["notnull"]), row["pk"]) for row in actual
-        ]
-        # Preserve declaration order for non-PK columns while accurately
-        # comparing nullable/type/primary-key metadata.
-        wanted = [
-            (
-                column.name,
-                str(column.type).upper(),
-                not column.nullable,
-                1 if column.primary_key else 0,
-            )
-            for column in expected.columns
-        ]
-        if shape != wanted:
-            raise MigrationSchemaError(f"AI table {expected.name} has an unsupported column shape.")
-        actual_fks = {
-            (row["from"], row["table"], row["to"])
-            for row in connection.exec_driver_sql(
-                f"PRAGMA foreign_key_list({expected.name})"
-            ).mappings()
-        }
-        wanted_fks = {
-            (fk.parent.name, fk.column.table.name, fk.column.name) for fk in expected.foreign_keys
-        }
-        if actual_fks != wanted_fks:
-            raise MigrationSchemaError(f"AI table {expected.name} has unsupported foreign keys.")
-        actual_indexes = []
-        for index in connection.exec_driver_sql(f"PRAGMA index_list({expected.name})").mappings():
-            if index["origin"] == "pk":
-                continue
-            columns = tuple(
-                row["name"]
-                for row in connection.exec_driver_sql(
-                    f"PRAGMA index_info({index['name']})"
-                ).mappings()
-            )
-            actual_indexes.append((bool(index["unique"]), columns, index["origin"] == "c"))
-        expected_indexes = []
-        for index in expected.indexes:
-            expected_indexes.append(
-                (bool(index.unique), tuple(column.name for column in index.columns), True)
-            )
-            predicate = index.dialect_options["sqlite"].get("where")
-            if predicate is not None:
-                actual_sql = connection.execute(
-                    text("SELECT sql FROM sqlite_master WHERE type='index' AND name=:name"),
-                    {"name": index.name},
-                ).scalar_one_or_none()
-                if actual_sql is None or _normalized_sql(actual_sql).split("WHERE", 1)[
-                    -1
-                ] != _normalized_sql(str(predicate)):
-                    raise MigrationSchemaError("AI partial index predicate is unsupported.")
-        for column in expected.columns:
-            if column.unique:
-                expected_indexes.append((True, (column.name,), False))
-        for constraint in expected.constraints:
-            if constraint.__class__.__name__ == "UniqueConstraint":
-                expected_indexes.append(
-                    (True, tuple(column.name for column in constraint.columns), False)
-                )
-        actual_index_shapes = {(unique, columns) for unique, columns, _ in actual_indexes}
-        expected_index_shapes = {(unique, columns) for unique, columns, _ in expected_indexes}
-        if actual_index_shapes != expected_index_shapes:
-            raise MigrationSchemaError(
-                f"AI table {expected.name} has unsupported uniqueness or indexes."
-            )
-        create_sql = (
-            connection.execute(
-                text("SELECT sql FROM sqlite_master WHERE type='table' AND name=:name"),
-                {"name": expected.name},
-            )
-            .scalar_one()
-            .upper()
+        _validate_table_columns_and_fks(connection, expected)
+        _validate_table_indexes(connection, expected)
+        _validate_table_check_constraints(connection, expected)
+    _validate_ai_triggers(connection)
+
+
+def _validate_table_columns_and_fks(connection, expected) -> None:
+    actual = list(connection.exec_driver_sql(f"PRAGMA table_info({expected.name})").mappings())
+    shape = [(row["name"], row["type"].upper(), bool(row["notnull"]), row["pk"]) for row in actual]
+    # Preserve declaration order for non-PK columns while accurately
+    # comparing nullable/type/primary-key metadata.
+    wanted = [
+        (
+            column.name,
+            str(column.type).upper(),
+            not column.nullable,
+            1 if column.primary_key else 0,
         )
-        for constraint in expected.constraints:
-            if constraint.__class__.__name__ == "CheckConstraint":
-                clause = " ".join(str(constraint.sqltext).upper().split())
-                normalized = " ".join(create_sql.split())
-                if clause not in normalized:
-                    raise MigrationSchemaError(
-                        f"AI table {expected.name} is missing a check constraint."
-                    )
+        for column in expected.columns
+    ]
+    if shape != wanted:
+        raise MigrationSchemaError(f"AI table {expected.name} has an unsupported column shape.")
+    actual_fks = {
+        (row["from"], row["table"], row["to"])
+        for row in connection.exec_driver_sql(
+            f"PRAGMA foreign_key_list({expected.name})"
+        ).mappings()
+    }
+    wanted_fks = {
+        (fk.parent.name, fk.column.table.name, fk.column.name) for fk in expected.foreign_keys
+    }
+    if actual_fks != wanted_fks:
+        raise MigrationSchemaError(f"AI table {expected.name} has unsupported foreign keys.")
+
+
+def _validate_table_indexes(connection, expected) -> None:
+    actual_indexes = []
+    for index in connection.exec_driver_sql(f"PRAGMA index_list({expected.name})").mappings():
+        if index["origin"] == "pk":
+            continue
+        columns = tuple(
+            row["name"]
+            for row in connection.exec_driver_sql(f"PRAGMA index_info({index['name']})").mappings()
+        )
+        actual_indexes.append((bool(index["unique"]), columns, index["origin"] == "c"))
+    expected_indexes = _expected_table_indexes(connection, expected)
+    actual_index_shapes = {(unique, columns) for unique, columns, _ in actual_indexes}
+    expected_index_shapes = {(unique, columns) for unique, columns, _ in expected_indexes}
+    if actual_index_shapes != expected_index_shapes:
+        raise MigrationSchemaError(
+            f"AI table {expected.name} has unsupported uniqueness or indexes."
+        )
+
+
+def _expected_table_indexes(connection, expected):
+    expected_indexes = []
+    for index in expected.indexes:
+        expected_indexes.append(
+            (bool(index.unique), tuple(column.name for column in index.columns), True)
+        )
+        predicate = index.dialect_options["sqlite"].get("where")
+        if predicate is not None:
+            actual_sql = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type='index' AND name=:name"),
+                {"name": index.name},
+            ).scalar_one_or_none()
+            if actual_sql is None or _normalized_sql(actual_sql).split("WHERE", 1)[
+                -1
+            ] != _normalized_sql(str(predicate)):
+                raise MigrationSchemaError("AI partial index predicate is unsupported.")
+    for column in expected.columns:
+        if column.unique:
+            expected_indexes.append((True, (column.name,), False))
+    for constraint in expected.constraints:
+        if constraint.__class__.__name__ == "UniqueConstraint":
+            expected_indexes.append(
+                (True, tuple(column.name for column in constraint.columns), False)
+            )
+    return expected_indexes
+
+
+def _validate_table_check_constraints(connection, expected) -> None:
+    create_sql = (
+        connection.execute(
+            text("SELECT sql FROM sqlite_master WHERE type='table' AND name=:name"),
+            {"name": expected.name},
+        )
+        .scalar_one()
+        .upper()
+    )
+    normalized = " ".join(create_sql.split())
+    for constraint in expected.constraints:
+        if constraint.__class__.__name__ == "CheckConstraint":
+            clause = " ".join(str(constraint.sqltext).upper().split())
+            if clause not in normalized:
+                raise MigrationSchemaError(
+                    f"AI table {expected.name} is missing a check constraint."
+                )
+
+
+def _validate_ai_triggers(connection) -> None:
     triggers = {
         row["name"]: row["sql"]
         for row in connection.execute(
@@ -646,152 +693,26 @@ def _utc_timestamp(value: str) -> datetime:
     return parsed
 
 
-def _validate_command_operations(connection):
-    from uuid import UUID
-    from app.modules.ai_governance.application.commands import command_json
+_COMMAND_OPERATION_ACTIONS = {
+    "settings": ("ai_settings", "updated"),
+    "connection_create": ("ai_model_connection", "created"),
+    "connection_update": ("ai_model_connection", "updated"),
+    "disclosure": ("ai_model_connection", "disclosure_recorded"),
+    "limit": ("ai_action_limit", "updated"),
+    "edited": ("ai_draft", "edited"),
+    "dismissed": ("ai_draft", "dismissed"),
+    "approved": ("ai_draft", "approved"),
+}
 
-    actions = {
-        "settings": ("ai_settings", "updated"),
-        "connection_create": ("ai_model_connection", "created"),
-        "connection_update": ("ai_model_connection", "updated"),
-        "disclosure": ("ai_model_connection", "disclosure_recorded"),
-        "limit": ("ai_action_limit", "updated"),
-        "edited": ("ai_draft", "edited"),
-        "dismissed": ("ai_draft", "dismissed"),
-        "approved": ("ai_draft", "approved"),
-    }
+
+def _validate_command_operations(connection):
     streams = {}
     matched_effects = set()
     for row in connection.execute(
         text("SELECT * FROM ai_command_operations ORDER BY created_at,id")
     ).mappings():
         try:
-            for field in ("id", "idempotency_key", "correlation_id"):
-                if str(UUID(row[field])) != row[field]:
-                    raise ValueError("Noncanonical command identity")
-            _utc_timestamp(row["created_at"])
-            request = json.loads(row["request_json"])
-            result = json.loads(row["result_json"])
-            if (
-                command_json(request) != row["request_json"]
-                or command_json(result) != row["result_json"]
-                or sha256(row["request_json"].encode()).hexdigest() != row["request_fingerprint"]
-                or set(request) != {"action", "targetId", "expectedRevision", "payload"}
-                or request["action"] != row["action"]
-                or request["targetId"] != row["target_id"]
-                or type(request["expectedRevision"]) is not int
-                or request["expectedRevision"] < 0
-                or not isinstance(request["payload"], dict)
-                or result["operationId"] != row["id"]
-            ):
-                raise ValueError("Invalid command envelope")
-            audit = (
-                connection.execute(
-                    text(
-                        "SELECT * FROM audit_events WHERE entity_type='ai_command_operation' AND entity_id=:id"
-                    ),
-                    {"id": row["id"]},
-                )
-                .mappings()
-                .all()
-            )
-            snapshot = {k: v for k, v in row.items() if k not in {"request_json", "result_json"}}
-            if (
-                len(audit) != 1
-                or audit[0]["action"] != "recorded"
-                or audit[0]["correlation_id"] != row["correlation_id"]
-                or json.loads(audit[0]["after_snapshot"]) != snapshot
-            ):
-                raise ValueError("Missing command audit")
-            entity_type, action = actions[row["action"]]
-            target = result["id"] if row["action"] == "connection_create" else row["target_id"]
-            effects = (
-                connection.execute(
-                    text(
-                        "SELECT * FROM audit_events WHERE entity_type=:type AND entity_id=:id AND action=:action AND correlation_id=:correlation AND id=:operation"
-                    ),
-                    {
-                        "type": entity_type,
-                        "id": target,
-                        "action": action,
-                        "correlation": row["correlation_id"],
-                        "operation": row["id"],
-                    },
-                )
-                .mappings()
-                .all()
-            )
-            if len(effects) != 1:
-                raise ValueError("Missing correlated mutation")
-            if effects[0]["id"] in matched_effects:
-                raise ValueError("Mutation is claimed by more than one receipt")
-            matched_effects.add(effects[0]["id"])
-            after = json.loads(effects[0]["after_snapshot"])
-            before = (
-                None
-                if effects[0]["before_snapshot"] is None
-                else json.loads(effects[0]["before_snapshot"])
-            )
-            revision_field = "version" if entity_type == "ai_draft" else "revision"
-            previous = 0 if before is None else before[revision_field]
-            if previous != request["expectedRevision"] or after[revision_field] not in {
-                previous,
-                previous + 1,
-            }:
-                raise ValueError("Invalid command revision history")
-            expected_delta = (
-                1
-                if row["action"] in {"connection_create", "edited"}
-                else 0
-                if row["action"] in {"approved", "dismissed"} or before == after
-                else 1
-            )
-            if after[revision_field] != previous + expected_delta:
-                raise ValueError("Invalid command revision change")
-            if effects[0]["occurred_at"] > audit[0]["occurred_at"]:
-                raise ValueError("Command recorded before its effects")
-            if row["action"] == "approved":
-                if (
-                    set(result)
-                    != {
-                        "status",
-                        "resultEntityId",
-                        "resultEntityType",
-                        "draftId",
-                        "version",
-                        "updatedAt",
-                        "operationId",
-                    }
-                    or result["status"] != "approved"
-                ):
-                    raise ValueError("Invalid approval result")
-                decision = (
-                    connection.execute(
-                        text(
-                            "SELECT result_entity_id, result_entity_type FROM ai_review_decisions WHERE draft_id=:id AND decision='approved' AND correlation_id=:correlation"
-                        ),
-                        {"id": target, "correlation": row["correlation_id"]},
-                    )
-                    .mappings()
-                    .one()
-                )
-                if (
-                    result["resultEntityId"] != decision["result_entity_id"]
-                    or result["resultEntityType"] != decision["result_entity_type"]
-                    or result["draftId"] != target
-                    or result["version"] != after["version"]
-                    or result["updatedAt"] != after["updated_at"]
-                ):
-                    raise ValueError("Invalid approval reference")
-            elif (
-                result.get(revision_field) != after[revision_field]
-                or result.get("updatedAt") != after["updated_at"]
-            ):
-                raise ValueError("Invalid original response")
-            _validate_original_command_result(connection, row, result, after)
-            streams.setdefault((entity_type, target), []).append(
-                (effects[0]["occurred_at"], effects[0]["id"], before, after)
-            )
+            _validate_single_command_operation(connection, row, matched_effects, streams)
         except Exception as error:
             raise MigrationSchemaError("AI command history is incompatible.") from error
     expected_effects = set(
@@ -810,6 +731,180 @@ def _validate_command_operations(connection):
     for key, history in validate_external_operations(connection).items():
         streams.setdefault(key, []).extend(history)
     _validate_command_streams(connection, streams)
+
+
+def _validate_single_command_operation(connection, row, matched_effects, streams):
+    request, result = _validate_command_envelope(row)
+    audit = _validate_command_audit(connection, row)
+    entity_type, action = _COMMAND_OPERATION_ACTIONS[row["action"]]
+    target = result["id"] if row["action"] == "connection_create" else row["target_id"]
+    effect, before, after = _validate_command_effect(
+        connection,
+        {
+            "row": row,
+            "request": request,
+            "audit": audit,
+            "entity_type": entity_type,
+            "action": action,
+            "target": target,
+            "matched_effects": matched_effects,
+        },
+    )
+    revision_field = "version" if entity_type == "ai_draft" else "revision"
+    _validate_command_result_shape(
+        connection,
+        {
+            "row": row,
+            "result": result,
+            "after": after,
+            "target": target,
+            "revision_field": revision_field,
+        },
+    )
+    _validate_original_command_result(connection, row, result, after)
+    streams.setdefault((entity_type, target), []).append(
+        (effect["occurred_at"], effect["id"], before, after)
+    )
+
+
+def _validate_command_envelope(row):
+    from uuid import UUID
+    from app.modules.ai_governance.application.commands import command_json
+
+    for field in ("id", "idempotency_key", "correlation_id"):
+        if str(UUID(row[field])) != row[field]:
+            raise ValueError("Noncanonical command identity")
+    _utc_timestamp(row["created_at"])
+    request = json.loads(row["request_json"])
+    result = json.loads(row["result_json"])
+    if (
+        command_json(request) != row["request_json"]
+        or command_json(result) != row["result_json"]
+        or sha256(row["request_json"].encode()).hexdigest() != row["request_fingerprint"]
+        or set(request) != {"action", "targetId", "expectedRevision", "payload"}
+        or request["action"] != row["action"]
+        or request["targetId"] != row["target_id"]
+        or type(request["expectedRevision"]) is not int
+        or request["expectedRevision"] < 0
+        or not isinstance(request["payload"], dict)
+        or result["operationId"] != row["id"]
+    ):
+        raise ValueError("Invalid command envelope")
+    return request, result
+
+
+def _validate_command_audit(connection, row):
+    audit = (
+        connection.execute(
+            text(
+                "SELECT * FROM audit_events WHERE entity_type='ai_command_operation' AND entity_id=:id"
+            ),
+            {"id": row["id"]},
+        )
+        .mappings()
+        .all()
+    )
+    snapshot = {k: v for k, v in row.items() if k not in {"request_json", "result_json"}}
+    if (
+        len(audit) != 1
+        or audit[0]["action"] != "recorded"
+        or audit[0]["correlation_id"] != row["correlation_id"]
+        or json.loads(audit[0]["after_snapshot"]) != snapshot
+    ):
+        raise ValueError("Missing command audit")
+    return audit[0]
+
+
+def _validate_command_effect(connection, context):
+    row = context["row"]
+    effects = (
+        connection.execute(
+            text(
+                "SELECT * FROM audit_events WHERE entity_type=:type AND entity_id=:id AND action=:action AND correlation_id=:correlation AND id=:operation"
+            ),
+            {
+                "type": context["entity_type"],
+                "id": context["target"],
+                "action": context["action"],
+                "correlation": row["correlation_id"],
+                "operation": row["id"],
+            },
+        )
+        .mappings()
+        .all()
+    )
+    if len(effects) != 1:
+        raise ValueError("Missing correlated mutation")
+    effect = effects[0]
+    if effect["id"] in context["matched_effects"]:
+        raise ValueError("Mutation is claimed by more than one receipt")
+    context["matched_effects"].add(effect["id"])
+    after = json.loads(effect["after_snapshot"])
+    before = None if effect["before_snapshot"] is None else json.loads(effect["before_snapshot"])
+    revision_field = "version" if context["entity_type"] == "ai_draft" else "revision"
+    previous = 0 if before is None else before[revision_field]
+    if previous != context["request"]["expectedRevision"] or after[revision_field] not in {
+        previous,
+        previous + 1,
+    }:
+        raise ValueError("Invalid command revision history")
+    expected_delta = (
+        1
+        if row["action"] in {"connection_create", "edited"}
+        else 0
+        if row["action"] in {"approved", "dismissed"} or before == after
+        else 1
+    )
+    if after[revision_field] != previous + expected_delta:
+        raise ValueError("Invalid command revision change")
+    if effect["occurred_at"] > context["audit"]["occurred_at"]:
+        raise ValueError("Command recorded before its effects")
+    return effect, before, after
+
+
+def _validate_command_result_shape(connection, context):
+    row = context["row"]
+    result = context["result"]
+    after = context["after"]
+    if row["action"] != "approved":
+        if (
+            result.get(context["revision_field"]) != after[context["revision_field"]]
+            or result.get("updatedAt") != after["updated_at"]
+        ):
+            raise ValueError("Invalid original response")
+        return
+    if (
+        set(result)
+        != {
+            "status",
+            "resultEntityId",
+            "resultEntityType",
+            "draftId",
+            "version",
+            "updatedAt",
+            "operationId",
+        }
+        or result["status"] != "approved"
+    ):
+        raise ValueError("Invalid approval result")
+    decision = (
+        connection.execute(
+            text(
+                "SELECT result_entity_id, result_entity_type FROM ai_review_decisions WHERE draft_id=:id AND decision='approved' AND correlation_id=:correlation"
+            ),
+            {"id": context["target"], "correlation": row["correlation_id"]},
+        )
+        .mappings()
+        .one()
+    )
+    if (
+        result["resultEntityId"] != decision["result_entity_id"]
+        or result["resultEntityType"] != decision["result_entity_type"]
+        or result["draftId"] != context["target"]
+        or result["version"] != after["version"]
+        or result["updatedAt"] != after["updated_at"]
+    ):
+        raise ValueError("Invalid approval reference")
 
 
 def _validate_command_streams(connection, streams):
@@ -938,30 +1033,32 @@ def _normalized_sql(value: str) -> str:
     return "".join(value.upper().split())
 
 
+def _expected_run_audit_actions(run):
+    simple = {
+        "reserved": ("reserved",),
+        "running": ("reserved", "started"),
+        "succeeded": ("reserved", "started", "succeeded"),
+    }
+    if run["status"] in simple:
+        return simple[run["status"]]
+    if run["status"] == "failed":
+        if run["error_code"] != "ai_run_interrupted":
+            return ("reserved", "started", "failed")
+        return (
+            ("reserved", "started", "interrupted")
+            if run["started_at"]
+            else ("reserved", "interrupted")
+        )
+    if run["started_at"]:
+        return ("reserved", "started", "blocked")
+    # A policy denial may be recorded before reservation, or a policy
+    # change may block an already reserved run before transport starts.
+    return None
+
+
 def _validate_run_audits(connection, run) -> None:
     """Reconstruct the one legal, ordered audit trail for a durable run."""
-    if run["status"] == "reserved":
-        actions = ("reserved",)
-    elif run["status"] == "running":
-        actions = ("reserved", "started")
-    elif run["status"] == "succeeded":
-        actions = ("reserved", "started", "succeeded")
-    elif run["status"] == "failed":
-        actions = (
-            (
-                ("reserved", "started", "interrupted")
-                if run["started_at"]
-                else ("reserved", "interrupted")
-            )
-            if run["error_code"] == "ai_run_interrupted"
-            else ("reserved", "started", "failed")
-        )
-    elif run["started_at"]:
-        actions = ("reserved", "started", "blocked")
-    else:
-        # A policy denial may be recorded before reservation, or a policy
-        # change may block an already reserved run before transport starts.
-        actions = None
+    actions = _expected_run_audit_actions(run)
     events = list(
         connection.execute(
             text(
@@ -982,6 +1079,12 @@ def _validate_run_audits(connection, run) -> None:
         raise MigrationSchemaError("AI run audit history is incomplete or contradictory.")
     if not events:
         raise MigrationSchemaError("AI run audit history is incomplete.")
+    previous_after = _validate_run_audit_chain(events)
+    if previous_after != _audit_snapshot(run):
+        raise MigrationSchemaError("AI run terminal audit does not match retained state.")
+
+
+def _validate_run_audit_chain(events):
     previous_after = None
     for index, event in enumerate(events):
         try:
@@ -1004,8 +1107,7 @@ def _validate_run_audits(connection, run) -> None:
         elif before != previous_after:
             raise MigrationSchemaError("AI run audit before/after states are not contiguous.")
         previous_after = after
-    if previous_after != _audit_snapshot(run):
-        raise MigrationSchemaError("AI run terminal audit does not match retained state.")
+    return previous_after
 
 
 def _run_status_after(action: str) -> str | None:

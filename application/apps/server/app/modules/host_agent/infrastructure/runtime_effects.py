@@ -1,6 +1,6 @@
 """Guarded host effects; current inventory + external deny + qualification are mandatory."""
 
-from typing import Protocol
+from typing import Protocol, TypedDict, Unpack
 
 from app.modules.host_agent.application.dispatch import (
     Allocation,
@@ -12,6 +12,13 @@ from app.modules.host_agent.application.dispatch import (
 )
 from app.modules.host_agent.infrastructure.container_policy import container_spec, policy_hash
 from app.platform.hosted_contracts.semantic import semantic_hash
+from app.platform.keyword_inputs import validate_keywords
+
+
+class RuntimeServices(TypedDict, total=False):
+    stops: object
+    networks: object
+    backup_proxy_runtime: object
 
 
 class RuntimeAuthority(Protocol):
@@ -43,16 +50,14 @@ class NativeEffects:
         profile,
         authority: RuntimeAuthority,
         evidence: EvidencePort,
-        *,
-        stops=None,
-        networks=None,
-        backup_proxy_runtime=None,
+        **options: Unpack[RuntimeServices],
     ):
+        validate_keywords(RuntimeServices, options)
         self.storage, self.engine, self.profile = storage, engine, profile
         self.authority, self.evidence = authority, evidence
-        self.stops = stops
-        self.networks = networks
-        self.backup_proxy_runtime = backup_proxy_runtime
+        self.stops = options.get("stops")
+        self.networks = options.get("networks")
+        self.backup_proxy_runtime = options.get("backup_proxy_runtime")
 
     def _policy_hash(self):
         value = policy_hash(self.profile)
@@ -107,23 +112,7 @@ class NativeEffects:
             raise HostAgentDenied()
         # Compare every declared security/resource setting, not labels alone. Docker
         # normalizes empty arrays/maps and adds bind defaults; compare those explicitly.
-        for key, value in expected["HostConfig"].items():
-            got = actual_host.get(key)
-            if key == "SecurityOpt":
-                if set(got or []) != set(value):
-                    raise HostAgentDenied()
-            elif key == "Mounts":
-                selected = [
-                    {k: mount.get(k, False if k == "ReadOnly" else None) for k in value[0]}
-                    for mount in (got or [])
-                ]
-                if selected != value:
-                    raise HostAgentDenied()
-            elif value in ([], {}):
-                if got not in (None, value):
-                    raise HostAgentDenied()
-            elif got != value:
-                raise HostAgentDenied()
+        _verify_host_settings(actual_host, expected)
         permitted = {
             (m["Source"], m["Target"], not m["ReadOnly"]) for m in expected["HostConfig"]["Mounts"]
         }
@@ -155,38 +144,9 @@ class NativeEffects:
                 self.engine.remove_stopped(old["Id"])
             self.engine.create(command, self._spec(command, allocation))
         elif kind == "start_container":
-            self.guard(command, allocation)
-            actual = self._current(allocation)
-            self._sandbox(command, allocation, actual)
-            if self.stops is None:
-                raise HostAgentUnavailable()
-            try:
-                with self.stops.starting(command, allocation, actual):
-                    self.guard(command, allocation)
-                    self.engine.start(actual["Id"])
-                    self.guard(command, allocation)
-            except Exception as original:
-                try:
-                    self.contain(command, actual["Id"])
-                except Exception as cleanup:
-                    raise ExceptionGroup(
-                        "Start and runtime containment failed.", [original, cleanup]
-                    ) from original
-                raise
+            self._start_container(allocation, command)
         elif kind == "apply_limits":
-            self.guard(command, allocation)
-            if (
-                allocation.container_ref is not None
-                and self._current(allocation)["State"]["Running"]
-            ):
-                raise HostAgentDenied()
-            target = self._limit_target(allocation)
-            for role, project in zip(
-                ("workspace", "control", "scratch"), self.storage.projects(allocation), strict=True
-            ):
-                limits = getattr(target.limits, role)
-                project.set_limits(limits.byte_ceiling, limits.inode_ceiling)
-            self.storage.verify(target)
+            self._apply_container_limits(allocation, command)
         elif kind == "stop_container":
             actual = self._current(allocation)
             self.engine.stop(actual["Id"])
@@ -302,3 +262,55 @@ class NativeEffects:
                 found = True
         if not found:
             raise HostAgentUnavailable()
+
+    def _start_container(self, allocation, command):
+        self.guard(command, allocation)
+        actual = self._current(allocation)
+        self._sandbox(command, allocation, actual)
+        if self.stops is None:
+            raise HostAgentUnavailable()
+        try:
+            with self.stops.starting(command, allocation, actual):
+                self.guard(command, allocation)
+                self.engine.start(actual["Id"])
+                self.guard(command, allocation)
+        except Exception as original:
+            try:
+                self.contain(command, actual["Id"])
+            except Exception as cleanup:
+                raise ExceptionGroup(
+                    "Start and runtime containment failed.", [original, cleanup]
+                ) from original
+            raise
+
+    def _apply_container_limits(self, allocation, command):
+        self.guard(command, allocation)
+        if allocation.container_ref is not None and self._current(allocation)["State"]["Running"]:
+            raise HostAgentDenied()
+        target = self._limit_target(allocation)
+        for role, project in zip(
+            ("workspace", "control", "scratch"), self.storage.projects(allocation), strict=True
+        ):
+            limits = getattr(target.limits, role)
+            project.set_limits(limits.byte_ceiling, limits.inode_ceiling)
+        self.storage.verify(target)
+
+
+def _verify_host_settings(actual_host, expected):
+    for key, value in expected["HostConfig"].items():
+        got = actual_host.get(key)
+        if key == "SecurityOpt":
+            if set(got or []) != set(value):
+                raise HostAgentDenied()
+        elif key == "Mounts":
+            selected = [
+                {k: mount.get(k, False if k == "ReadOnly" else None) for k in value[0]}
+                for mount in (got or [])
+            ]
+            if selected != value:
+                raise HostAgentDenied()
+        elif value in ([], {}):
+            if got not in (None, value):
+                raise HostAgentDenied()
+        elif got != value:
+            raise HostAgentDenied()

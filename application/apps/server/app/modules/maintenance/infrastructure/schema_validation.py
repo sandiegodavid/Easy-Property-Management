@@ -53,118 +53,128 @@ def validate_maintenance_structure(connection) -> None:
     """Tier 1 DDL-only structural check for maintenance tables."""
     inspector = inspect(connection)
     for model in MODELS:
-        table = model.__table__
-        if not inspector.has_table(table.name):
-            raise MigrationSchemaError("Maintenance schema is missing.")
-        columns = {column["name"]: column for column in inspector.get_columns(table.name)}
-        if set(columns) != {column.name for column in table.columns}:
-            raise MigrationSchemaError(f"Maintenance columns for {table.name} are incompatible.")
-        for expected in table.columns:
-            actual = columns[expected.name]
-            if (
-                bool(actual["primary_key"]) != expected.primary_key
-                or bool(actual["nullable"]) != expected.nullable
-            ):
-                raise MigrationSchemaError(
-                    f"Maintenance column shape for {table.name} is incompatible."
-                )
-            expected_type, actual_type = str(expected.type).upper(), str(actual["type"]).upper()
-            if ("INT" in expected_type and "INT" not in actual_type) or (
-                "INT" not in expected_type and not ("TEXT" in actual_type or "CHAR" in actual_type)
-            ):
-                raise MigrationSchemaError(
-                    f"Maintenance column type for {table.name} is incompatible."
-                )
-        expected_fks = {
-            (
-                tuple(element.parent.name for element in constraint.elements),
-                constraint.elements[0].column.table.name,
-                tuple(element.column.name for element in constraint.elements),
-            )
-            for constraint in table.constraints
-            if isinstance(constraint, ForeignKeyConstraint)
-        }
-        actual_fks = {
-            (
-                tuple(item["constrained_columns"]),
-                item["referred_table"],
-                tuple(item["referred_columns"]),
-            )
-            for item in inspector.get_foreign_keys(table.name)
-        }
-        if actual_fks != expected_fks:
+        _validate_table_structure(inspector, model.__table__)
+    _validate_table_triggers(
+        connection,
+        "maintenance_follow_up_operations",
+        OPERATION_TRIGGERS,
+        "Maintenance follow-up operation triggers are incompatible.",
+    )
+    _validate_table_triggers(
+        connection,
+        "maintenance_work_journal_entries",
+        WORK_JOURNAL_TRIGGERS,
+        "Maintenance work-journal triggers are incompatible.",
+    )
+    _validate_table_triggers(
+        connection,
+        "maintenance_command_receipts",
+        COMMAND_RECEIPT_TRIGGERS,
+        "Maintenance command receipt triggers are incompatible.",
+    )
+
+
+def _validate_table_structure(inspector, table) -> None:
+    if not inspector.has_table(table.name):
+        raise MigrationSchemaError("Maintenance schema is missing.")
+    _validate_table_columns(inspector, table)
+    _validate_table_constraints(inspector, table)
+
+
+def _validate_table_columns(inspector, table) -> None:
+    columns = {column["name"]: column for column in inspector.get_columns(table.name)}
+    if set(columns) != {column.name for column in table.columns}:
+        raise MigrationSchemaError(f"Maintenance columns for {table.name} are incompatible.")
+    for expected in table.columns:
+        actual = columns[expected.name]
+        if (
+            bool(actual["primary_key"]) != expected.primary_key
+            or bool(actual["nullable"]) != expected.nullable
+        ):
             raise MigrationSchemaError(
-                f"Maintenance foreign keys for {table.name} are incompatible."
+                f"Maintenance column shape for {table.name} is incompatible."
             )
-        expected_indexes = {
-            item.name: (
-                tuple(column.name for column in item.columns),
-                bool(item.unique),
-                _where(item.dialect_options["sqlite"].get("where")),
-            )
-            for item in table.indexes
-        }
-        actual_indexes = {
-            item["name"]: (
-                tuple(item["column_names"]),
-                bool(item.get("unique")),
-                _where(item.get("dialect_options", {}).get("sqlite_where")),
-            )
-            for item in inspector.get_indexes(table.name)
-        }
-        if actual_indexes != expected_indexes:
-            raise MigrationSchemaError(f"Maintenance indexes for {table.name} are incompatible.")
-        expected_unique = {
-            tuple(column.name for column in item.columns)
-            for item in table.constraints
-            if isinstance(item, UniqueConstraint)
-        }
-        actual_unique = {
-            tuple(item["column_names"]) for item in inspector.get_unique_constraints(table.name)
-        }
-        if actual_unique != expected_unique:
-            raise MigrationSchemaError(
-                f"Maintenance unique constraints for {table.name} are incompatible."
-            )
-        expected_checks = {
-            _normalise(item.sqltext.text)
-            for item in table.constraints
-            if isinstance(item, CheckConstraint)
-        }
-        actual_checks = {
-            _normalise(item.get("sqltext") or "")
-            for item in inspector.get_check_constraints(table.name)
-        }
-        if actual_checks != expected_checks:
-            raise MigrationSchemaError(f"Maintenance checks for {table.name} are incompatible.")
+        expected_type, actual_type = str(expected.type).upper(), str(actual["type"]).upper()
+        if ("INT" in expected_type and "INT" not in actual_type) or (
+            "INT" not in expected_type and not ("TEXT" in actual_type or "CHAR" in actual_type)
+        ):
+            raise MigrationSchemaError(f"Maintenance column type for {table.name} is incompatible.")
+
+
+def _validate_table_constraints(inspector, table) -> None:
+    expected_fks = {
+        (
+            tuple(element.parent.name for element in constraint.elements),
+            constraint.elements[0].column.table.name,
+            tuple(element.column.name for element in constraint.elements),
+        )
+        for constraint in table.constraints
+        if isinstance(constraint, ForeignKeyConstraint)
+    }
+    actual_fks = {
+        (
+            tuple(item["constrained_columns"]),
+            item["referred_table"],
+            tuple(item["referred_columns"]),
+        )
+        for item in inspector.get_foreign_keys(table.name)
+    }
+    if actual_fks != expected_fks:
+        raise MigrationSchemaError(f"Maintenance foreign keys for {table.name} are incompatible.")
+    expected_indexes = {
+        item.name: (
+            tuple(column.name for column in item.columns),
+            bool(item.unique),
+            _where(item.dialect_options["sqlite"].get("where")),
+        )
+        for item in table.indexes
+    }
+    actual_indexes = {
+        item["name"]: (
+            tuple(item["column_names"]),
+            bool(item.get("unique")),
+            _where(item.get("dialect_options", {}).get("sqlite_where")),
+        )
+        for item in inspector.get_indexes(table.name)
+    }
+    if actual_indexes != expected_indexes:
+        raise MigrationSchemaError(f"Maintenance indexes for {table.name} are incompatible.")
+    expected_unique = {
+        tuple(column.name for column in item.columns)
+        for item in table.constraints
+        if isinstance(item, UniqueConstraint)
+    }
+    actual_unique = {
+        tuple(item["column_names"]) for item in inspector.get_unique_constraints(table.name)
+    }
+    if actual_unique != expected_unique:
+        raise MigrationSchemaError(
+            f"Maintenance unique constraints for {table.name} are incompatible."
+        )
+    expected_checks = {
+        _normalise(item.sqltext.text)
+        for item in table.constraints
+        if isinstance(item, CheckConstraint)
+    }
+    actual_checks = {
+        _normalise(item.get("sqltext") or "")
+        for item in inspector.get_check_constraints(table.name)
+    }
+    if actual_checks != expected_checks:
+        raise MigrationSchemaError(f"Maintenance checks for {table.name} are incompatible.")
+
+
+def _validate_table_triggers(connection, table_name: str, expected: dict[str, str], message: str):
     triggers = {
         name: _trigger_sql(sql)
         for name, sql in connection.exec_driver_sql(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE 'epm_closed_%' "
-            "AND tbl_name = 'maintenance_follow_up_operations'"
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+            "AND name NOT LIKE 'epm_closed_%' AND tbl_name = ?",
+            (table_name,),
         )
     }
-    expected_triggers = {name: _trigger_sql(sql) for name, sql in OPERATION_TRIGGERS.items()}
-    if triggers != expected_triggers:
-        raise MigrationSchemaError("Maintenance follow-up operation triggers are incompatible.")
-    journal_triggers = {
-        name: _trigger_sql(sql)
-        for name, sql in connection.exec_driver_sql(
-            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name = 'maintenance_work_journal_entries'"
-        )
-    }
-    if journal_triggers != {name: _trigger_sql(sql) for name, sql in WORK_JOURNAL_TRIGGERS.items()}:
-        raise MigrationSchemaError("Maintenance work-journal triggers are incompatible.")
-    receipt_triggers = {
-        name: _trigger_sql(sql)
-        for name, sql in connection.exec_driver_sql(
-            "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name NOT LIKE 'epm_closed_%' AND tbl_name='maintenance_command_receipts'"
-        )
-    }
-    if receipt_triggers != {
-        name: _trigger_sql(sql) for name, sql in COMMAND_RECEIPT_TRIGGERS.items()
-    }:
-        raise MigrationSchemaError("Maintenance command receipt triggers are incompatible.")
+    if triggers != {name: _trigger_sql(sql) for name, sql in expected.items()}:
+        raise MigrationSchemaError(message)
 
 
 def validate_maintenance_schema(connection) -> None:
@@ -313,34 +323,37 @@ def _validate_reporter_history(connection) -> None:
         if event["entity_id"] in history:
             history[event["entity_id"]].append(event)
     for issue_id, expected_current in issues.items():
-        expected = None
-        created = False
-        for event in history[issue_id]:
-            before = _reporter_snapshot(_audit_snapshot(event["before_snapshot"]))
-            after = _reporter_snapshot(_audit_snapshot(event["after_snapshot"]))
-            if event["action"] == "created":
-                if created or after is None:
-                    raise MigrationSchemaError("Maintenance reporter history is incompatible.")
-                created, expected = True, after
-                continue
-            if event["action"] == "reporter_corrected":
-                if not created or before != expected or after is None:
-                    raise MigrationSchemaError(
-                        "Maintenance reporter correction history is incompatible."
-                    )
-                expected = after
-                continue
-            # Other maintenance events may carry a full issue snapshot, but
-            # they must never alter reporter attribution.
-            if expected is not None and (
-                (before is not None and before != expected)
-                or (after is not None and after != expected)
-            ):
+        _validate_issue_reporter_events(history[issue_id], expected_current)
+
+
+def _validate_issue_reporter_events(events, expected_current) -> None:
+    expected = None
+    created = False
+    for event in events:
+        before = _reporter_snapshot(_audit_snapshot(event["before_snapshot"]))
+        after = _reporter_snapshot(_audit_snapshot(event["after_snapshot"]))
+        if event["action"] == "created":
+            if created or after is None:
+                raise MigrationSchemaError("Maintenance reporter history is incompatible.")
+            created, expected = True, after
+            continue
+        if event["action"] == "reporter_corrected":
+            if not created or before != expected or after is None:
                 raise MigrationSchemaError(
-                    "Maintenance reporter attribution changed outside a correction."
+                    "Maintenance reporter correction history is incompatible."
                 )
-        if not created or expected != expected_current:
-            raise MigrationSchemaError("Maintenance reporter history does not match retained data.")
+            expected = after
+            continue
+        # Other maintenance events may carry a full issue snapshot, but
+        # they must never alter reporter attribution.
+        if expected is not None and (
+            (before is not None and before != expected) or (after is not None and after != expected)
+        ):
+            raise MigrationSchemaError(
+                "Maintenance reporter attribution changed outside a correction."
+            )
+    if not created or expected != expected_current:
+        raise MigrationSchemaError("Maintenance reporter history does not match retained data.")
 
 
 _JOURNAL_ROW_KEYS = (
@@ -601,10 +614,18 @@ def _validate_entity_history(connection, table, entity_type, keys, transitions):
         row["id"]: _row_snapshot(row, keys)
         for row in connection.execute(text(f"SELECT * FROM {table}")).mappings()
     }
+    events = _load_entity_history_events(connection, entity_type, rows)
+    for item_id, current in rows.items():
+        _validate_entity_event_chain(events[item_id], current, keys, transitions)
+    return events
+
+
+def _load_entity_history_events(connection, entity_type, rows):
     events = {item_id: [] for item_id in rows}
     for row in connection.execute(
         text(
-            "SELECT entity_id, action, reason, before_snapshot, after_snapshot, correlation_id FROM audit_events WHERE entity_type=:entity_type ORDER BY entity_id, occurred_at, id"
+            "SELECT entity_id, action, reason, before_snapshot, after_snapshot, correlation_id "
+            "FROM audit_events WHERE entity_type=:entity_type ORDER BY entity_id, occurred_at, id"
         ),
         {"entity_type": entity_type},
     ).mappings():
@@ -619,46 +640,48 @@ def _validate_entity_history(connection, table, entity_type, keys, transitions):
                 "after": _audit_snapshot(row["after_snapshot"]),
             }
         )
-    for item_id, current in rows.items():
-        expected = None
-        created = False
-        for event in events[item_id]:
-            action = event["action"]
-            if action == "created":
-                after = _snapshot(event["after"], keys)
-                if created or event["before"] is not None:
-                    raise MigrationSchemaError(
-                        "Maintenance quote or assignment creation history is incompatible."
-                    )
-                created, expected = True, after
-                continue
-            if action not in transitions:
-                raise MigrationSchemaError(
-                    "Maintenance quote or assignment lifecycle action is incompatible."
-                )
-            allowed, *changed = transitions[action]
-            allowed = {allowed} if isinstance(allowed, str) else set(allowed)
-            if event.get("reason") not in allowed:
-                raise MigrationSchemaError(
-                    "Maintenance quote or assignment lifecycle reason is incompatible."
-                )
-            before = _snapshot(event["before"], keys)
-            after = _snapshot(event["after"], keys)
-            if (
-                not created
-                or before != expected
-                or any(before[key] != after[key] for key in keys if key not in changed)
-                or any(after[key] is None for key in changed)
-            ):
-                raise MigrationSchemaError(
-                    "Maintenance quote or assignment lifecycle snapshot is incompatible."
-                )
-            expected = after
-        if not created or expected != current:
-            raise MigrationSchemaError(
-                "Maintenance quote or assignment history does not match retained data."
-            )
     return events
+
+
+def _validate_entity_event_chain(item_events, current, keys, transitions) -> None:
+    expected = None
+    created = False
+    for event in item_events:
+        action = event["action"]
+        if action == "created":
+            after = _snapshot(event["after"], keys)
+            if created or event["before"] is not None:
+                raise MigrationSchemaError(
+                    "Maintenance quote or assignment creation history is incompatible."
+                )
+            created, expected = True, after
+            continue
+        if action not in transitions:
+            raise MigrationSchemaError(
+                "Maintenance quote or assignment lifecycle action is incompatible."
+            )
+        allowed, *changed = transitions[action]
+        allowed = {allowed} if isinstance(allowed, str) else set(allowed)
+        if event.get("reason") not in allowed:
+            raise MigrationSchemaError(
+                "Maintenance quote or assignment lifecycle reason is incompatible."
+            )
+        before = _snapshot(event["before"], keys)
+        after = _snapshot(event["after"], keys)
+        if (
+            not created
+            or before != expected
+            or any(before[key] != after[key] for key in keys if key not in changed)
+            or any(after[key] is None for key in changed)
+        ):
+            raise MigrationSchemaError(
+                "Maintenance quote or assignment lifecycle snapshot is incompatible."
+            )
+        expected = after
+    if not created or expected != current:
+        raise MigrationSchemaError(
+            "Maintenance quote or assignment history does not match retained data."
+        )
 
 
 def _validate_identifiers_and_instants(connection) -> None:
@@ -739,44 +762,52 @@ def _validate_identifiers_and_instants(connection) -> None:
         "maintenance_assignments": ("assigned_at", "ended_at"),
     }
     for table, columns in identifier_columns.items():
-        for row in connection.execute(
-            text(f"SELECT {', '.join(columns)}, request_fingerprint FROM {table}")
-        ).mappings():
-            for column in columns:
-                if row[column] is None:
-                    continue
-                try:
-                    UUID(row[column])
-                except (TypeError, ValueError, AttributeError) as error:
-                    raise MigrationSchemaError(
-                        "Maintenance identifiers are incompatible."
-                    ) from error
-            fingerprint = row["request_fingerprint"]
-            if (
-                not isinstance(fingerprint, str)
-                or len(fingerprint) != 64
-                or any(value not in "0123456789abcdef" for value in fingerprint)
-            ):
-                raise MigrationSchemaError("Maintenance idempotency fingerprints are incompatible.")
+        _validate_table_identifiers(connection, table, columns)
     for table, columns in instant_columns.items():
-        for row in connection.execute(text(f"SELECT {', '.join(columns)} FROM {table}")).mappings():
-            for column in columns:
-                value = row[column]
-                if value is None:
-                    continue
-                try:
-                    parsed = datetime.fromisoformat(value)
-                    if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(
-                        parsed
-                    ):
-                        raise ValueError
-                except (TypeError, ValueError) as error:
-                    raise MigrationSchemaError(
-                        "Maintenance timestamps must be UTC-aware."
-                    ) from error
+        _validate_table_instants(connection, table, columns)
+
+
+def _validate_table_identifiers(connection, table: str, columns: tuple[str, ...]) -> None:
+    for row in connection.execute(
+        text(f"SELECT {', '.join(columns)}, request_fingerprint FROM {table}")
+    ).mappings():
+        for column in columns:
+            if row[column] is None:
+                continue
+            try:
+                UUID(row[column])
+            except (TypeError, ValueError, AttributeError) as error:
+                raise MigrationSchemaError("Maintenance identifiers are incompatible.") from error
+        fingerprint = row["request_fingerprint"]
+        if (
+            not isinstance(fingerprint, str)
+            or len(fingerprint) != 64
+            or any(value not in "0123456789abcdef" for value in fingerprint)
+        ):
+            raise MigrationSchemaError("Maintenance idempotency fingerprints are incompatible.")
+
+
+def _validate_table_instants(connection, table: str, columns: tuple[str, ...]) -> None:
+    for row in connection.execute(text(f"SELECT {', '.join(columns)} FROM {table}")).mappings():
+        for column in columns:
+            value = row[column]
+            if value is None:
+                continue
+            try:
+                parsed = datetime.fromisoformat(value)
+                if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(parsed):
+                    raise ValueError
+            except (TypeError, ValueError) as error:
+                raise MigrationSchemaError("Maintenance timestamps must be UTC-aware.") from error
 
 
 def _validate_values(connection) -> None:
+    _validate_issue_and_appointment_values(connection)
+    _validate_cost_and_journal_values(connection)
+    _validate_quote_and_assignment_values(connection)
+
+
+def _validate_issue_and_appointment_values(connection) -> None:
     for row in connection.execute(
         text(
             "SELECT summary, description, category, category_detail, reported_timezone, reporter_display_name_snapshot, resolution_summary, cancellation_reason FROM maintenance_issues"
@@ -799,6 +830,9 @@ def _validate_values(connection) -> None:
         _bounded(row["outcome_note"], 4000, False)
         _bounded(row["cancellation_reason"], 1000, False)
         _zone(row["scheduled_timezone"])
+
+
+def _validate_cost_and_journal_values(connection) -> None:
     for row in connection.execute(
         text("SELECT label, observed_on, source_note, void_reason FROM maintenance_cost_contexts")
     ).mappings():
@@ -830,6 +864,9 @@ def _validate_values(connection) -> None:
         recorded = datetime.fromisoformat(row["recorded_at_utc"])
         if occurred > recorded + timedelta(minutes=5):
             raise MigrationSchemaError("Maintenance work-journal occurrence time is incompatible.")
+
+
+def _validate_quote_and_assignment_values(connection) -> None:
     for row in connection.execute(
         text(
             "SELECT provider_display_name_snapshot, label, scope_summary, received_on, valid_through, earliest_work_start_on, estimated_work_finish_on, terms_notes, withdrawal_reason FROM maintenance_quotes"

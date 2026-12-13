@@ -299,7 +299,7 @@ test("audited detail failure withholds evidence and directory reads have no per-
   });
   await page.goto("/conversations?intake=true&channel=internal&hasDuplicate=false");
   await expect(page.getByText(/retained sources? on this page/)).toBeVisible();
-  const rows = page.locator(".work-directory-card");
+  const rows = page.getByRole("link", { name: /^Operator note / });
   await expect(rows.first()).toBeVisible();
   await expect(rows.first()).not.toContainText("Source id");
   await expect(rows.first()).not.toContainText("Source revision");
@@ -348,7 +348,7 @@ test("a stale correction preserves edits and requires review of current source e
   await expect(page.getByLabel("Message / content (required)")).toHaveValue(
     "My retained correction",
   );
-  await page.getByRole("button", { name: "Review current source", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh latest record", exact: true }).click();
   await expect(page.getByRole("region", { name: "Current source review" })).toContainText(
     "Concurrent source correction",
   );

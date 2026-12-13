@@ -4,12 +4,8 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, AwareDatetime
-
-from app.platform.api_errors import domain_problem, workspace_unavailable
-
 from app.modules.parties.application.service import PartyValidationError
+from app.modules.tenants.application.id_contract import OfficialIdRequest
 from app.modules.tenants.application.service import (
     PossibleDuplicatePartyError,
     TenantConflictError,
@@ -20,7 +16,9 @@ from app.modules.tenants.application.service import (
     TenantService,
 )
 from app.modules.workspace.application.runtime import WorkspaceRuntime
-from app.modules.tenants.application.id_contract import OfficialIdRequest
+from app.platform.api_errors import domain_problem, workspace_unavailable
+from fastapi import APIRouter, status
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class Contract(BaseModel):
@@ -161,32 +159,40 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
         if write and not runtime.can_write:
             raise workspace_unavailable("Workspace writer lock is unavailable.")
 
-    def invoke(operation):
-        try:
-            return operation()
-        except TenantNotFoundError as error:
-            raise domain_problem(error, status_code=404, code="tenant_not_found") from error
-        except PossibleDuplicatePartyError as error:
-            raise domain_problem(
-                error,
-                status_code=409,
-                code="possible_duplicate_party",
-                candidatePartyIds=error.candidate_party_ids,
-            ) from error
-        except TenantConflictError as error:
-            raise domain_problem(
-                error,
-                status_code=409,
-                code=error.code,
-                current=TenantProfileResponse.model_validate(error.current).model_dump(mode="json")
-                if error.current
-                else None,
-            ) from error
-        except TenantError as error:
-            raise domain_problem(error, status_code=400, code="tenant_validation") from error
-        except PartyValidationError as error:
-            raise domain_problem(error, status_code=400, code="tenant_validation") from error
+    _register_creation(router, service, ready)
+    _register_directory(router, service, ready)
+    _register_lifecycle(router, service, ready)
+    return router
 
+
+def _invoke(operation):
+    try:
+        return operation()
+    except TenantNotFoundError as error:
+        raise domain_problem(error, status_code=404, code="tenant_not_found") from error
+    except PossibleDuplicatePartyError as error:
+        raise domain_problem(
+            error,
+            status_code=409,
+            code="possible_duplicate_party",
+            candidatePartyIds=error.candidate_party_ids,
+        ) from error
+    except TenantConflictError as error:
+        raise domain_problem(
+            error,
+            status_code=409,
+            code=error.code,
+            current=TenantProfileResponse.model_validate(error.current).model_dump(mode="json")
+            if error.current
+            else None,
+        ) from error
+    except TenantError as error:
+        raise domain_problem(error, status_code=400, code="tenant_validation") from error
+    except PartyValidationError as error:
+        raise domain_problem(error, status_code=400, code="tenant_validation") from error
+
+
+def _register_creation(router, service, ready):
     @router.post(
         "",
         operation_id="create_tenant",
@@ -198,7 +204,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
         ready(True)
         from app.modules.parties.application.service import ContactMethodCommand
 
-        return invoke(
+        return _invoke(
             lambda: service.create(
                 TenantCreateCommand(
                     party_kind=data.partyKind,
@@ -230,7 +236,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def designate(party_id: UUID, data: DesignateRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.designate(
                 str(party_id),
                 notes=data.notes,
@@ -239,12 +245,14 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
             )
         )
 
+
+def _register_directory(router, service, ready):
     @router.get("", operation_id="list_tenants", response_model=list[TenantResponse])
     def list_tenants(
         archiveState: Literal["active", "archived", "all"] = "active", search: str | None = None
     ):
         ready()
-        return invoke(lambda: service.list(archive_state=archiveState, search=search))
+        return _invoke(lambda: service.list(archive_state=archiveState, search=search))
 
     @router.get(
         "/operations/by-key/{key}",
@@ -253,7 +261,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def recover_key(key: UUID):
         ready()
-        return invoke(lambda: service.recover(key=str(key)))
+        return _invoke(lambda: service.recover(key=str(key)))
 
     @router.get(
         "/operations/{operation_id}",
@@ -262,7 +270,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def recover_id(operation_id: UUID):
         ready()
-        return invoke(lambda: service.recover(operation_id=str(operation_id)))
+        return _invoke(lambda: service.recover(operation_id=str(operation_id)))
 
     @router.get(
         "/{party_id}/archive-readiness",
@@ -271,13 +279,15 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def archive_readiness(party_id: UUID):
         ready()
-        return invoke(lambda: service.archive_readiness(str(party_id)))
+        return _invoke(lambda: service.archive_readiness(str(party_id)))
 
     @router.get("/{party_id}", operation_id="get_tenant", response_model=TenantResponse)
     def get(party_id: UUID):
         ready()
-        return invoke(lambda: service.get(str(party_id)))
+        return _invoke(lambda: service.get(str(party_id)))
 
+
+def _register_lifecycle(router, service, ready):
     @router.patch(
         "/{party_id}",
         operation_id="update_tenant_profile",
@@ -286,7 +296,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def update(party_id: UUID, data: ProfilePatchRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.update_profile(
                 str(party_id),
                 data.command(),
@@ -303,7 +313,7 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def archive(party_id: UUID, data: ConfirmationRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.archive(
                 str(party_id),
                 confirmed=data.confirmed,
@@ -320,12 +330,10 @@ def build_router(service: TenantService, runtime: WorkspaceRuntime) -> APIRouter
     )
     def restore(party_id: UUID, data: ExistingRequest):
         ready(True)
-        return invoke(
+        return _invoke(
             lambda: service.restore(
                 str(party_id),
                 expected_revision=data.expectedRevision,
                 idempotency_key=str(data.idempotencyKey),
             )
         )
-
-    return router

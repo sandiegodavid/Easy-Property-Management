@@ -1,4 +1,4 @@
-"""Expose the four W0 metrics and reject increases against a Git revision."""
+"""Enforce zero W0 complexity metrics in non-test server modules."""
 
 import argparse
 from collections import Counter
@@ -69,10 +69,29 @@ def compare(base):
     return current - previous
 
 
+def check_zero():
+    counts, current = metrics(ROOT)
+    print("Module findings", dict(sorted(counts.items())))
+    return current
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="HEAD")
-    increases = compare(parser.parse_args().base)
+    parser.add_argument(
+        "--base",
+        default=None,
+        help=(
+            "Optional Git revision to compare per-file rule excess against "
+            "instead of requiring zero."
+        ),
+    )
+    args = parser.parse_args()
+    if args.base is None:
+        violations = check_zero()
+        for (path, rule), excess in sorted(violations.items()):
+            print(f"{path} {rule} exceeds the rule limit by {excess}")
+        return bool(violations)
+    increases = compare(args.base)
     for (path, rule), delta in sorted(increases.items()):
         print(f"{path} {rule} increased by {delta} above the rule limit")
     return bool(increases)

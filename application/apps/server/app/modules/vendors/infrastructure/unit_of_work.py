@@ -159,130 +159,52 @@ class SQLiteProviderUnitOfWork(ProviderUnitOfWork):
         with self.engine.connect() as connection:
             return connection.execute(table.select().where(predicate)).mappings().first()
 
-    def list(
-        self,
-        *,
-        archive_state,
-        search,
-        service,
-        service_area,
-        selection_status,
-        property_id,
-        has_reference,
-        category_id=None,
-        category_state=None,
-        limit=None,
-        cursor=None,
-    ):
+    def list(self, **filters):
         with Session(self.engine) as session:
-            conditions, parameters = [], {}
-            if archive_state == "active":
-                conditions.append("pp.archived_at IS NULL")
-            elif archive_state == "archived":
-                conditions.append("pp.archived_at IS NOT NULL")
-            if selection_status:
-                conditions.append("pp.selection_status = :selection_status")
-                parameters["selection_status"] = selection_status
-            if service:
-                conditions.append(
-                    "EXISTS (SELECT 1 FROM provider_services ps WHERE ps.party_id = pp.party_id AND ps.archived_at IS NULL AND ps.normalized_name = :service)"
-                )
-                parameters["service"] = service
-            if service_area:
-                conditions.append(
-                    "EXISTS (SELECT 1 FROM provider_service_areas pa WHERE pa.party_id = pp.party_id AND pa.archived_at IS NULL AND pa.normalized_name = :service_area)"
-                )
-                parameters["service_area"] = service_area
-            if property_id:
-                conditions.append(
-                    "EXISTS (SELECT 1 FROM provider_work_history pw WHERE pw.party_id = pp.party_id AND pw.archived_at IS NULL AND pw.property_id = :property_id)"
-                )
-                parameters["property_id"] = property_id
-            if has_reference is not None:
-                predicate = "EXISTS (SELECT 1 FROM provider_references pr WHERE pr.party_id = pp.party_id AND pr.archived_at IS NULL)"
-                conditions.append(predicate if has_reference else f"NOT {predicate}")
-            # Categories are effective only while their provider profile is active.
-            # Archive history remains available from the provider detail projection.
-            effective_category = "(pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL))"
-            if category_id:
-                conditions.append(
-                    "pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL AND pca.category_id = :category_id)"
-                )
-                parameters["category_id"] = category_id
-            if category_state == "categorized":
-                conditions.append(effective_category)
-            elif category_state == "uncategorized":
-                conditions.append(f"NOT {effective_category}")
-            if search:
-                parameters["search"] = f"%{_like(search.casefold())}%"
-                conditions.append("""(
-                    unicode_casefold(p.display_name) LIKE :search ESCAPE '\\'
-                    OR EXISTS (SELECT 1 FROM provider_services ps WHERE ps.party_id = pp.party_id AND ps.archived_at IS NULL AND unicode_casefold(ps.display_name) LIKE :search ESCAPE '\\')
-                    OR EXISTS (SELECT 1 FROM provider_service_areas pa WHERE pa.party_id = pp.party_id AND pa.archived_at IS NULL AND unicode_casefold(pa.display_name) LIKE :search ESCAPE '\\')
-                    OR EXISTS (SELECT 1 FROM provider_work_history pw WHERE pw.party_id = pp.party_id AND pw.archived_at IS NULL AND (unicode_casefold(pw.summary) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pw.outcome_notes, '')) LIKE :search ESCAPE '\\'))
-                    OR EXISTS (SELECT 1 FROM provider_references pr WHERE pr.party_id = pp.party_id AND pr.archived_at IS NULL AND (unicode_casefold(coalesce(pr.reference_name, '')) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pr.organization_name, '')) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pr.relationship, '')) LIKE :search ESCAPE '\\'))
-                    OR (pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL AND unicode_casefold(pc.display_name) LIKE :search ESCAPE '\\'))
-                )""")
-            if cursor:
-                conditions.append(
-                    "(unicode_casefold(p.display_name) > :cursor_name OR (unicode_casefold(p.display_name) = :cursor_name AND p.id > :cursor_id))"
-                )
-                parameters["cursor_name"], parameters["cursor_id"] = cursor
-            query = (
-                "SELECT pp.party_id FROM provider_profiles pp JOIN parties p ON p.id = pp.party_id"
-            )
-            if conditions:
-                query += " WHERE " + " AND ".join(conditions)
-            query += " ORDER BY unicode_casefold(p.display_name), p.id"
-            if limit:
-                query += " LIMIT :limit"
-                parameters["limit"] = limit
+            query, parameters = _provider_list_query(filters)
             party_ids = list(session.execute(text(query), parameters).scalars())
             if not party_ids:
                 return []
-            profile_rows = session.execute(
-                select(ProviderProfileModel).where(
-                    ProviderProfileModel.party_id.in_(party_ids),
+            return self._hydrate_provider_list(session, party_ids)
+
+    def _hydrate_provider_list(self, session, party_ids):
+        profile_rows = session.execute(
+            select(ProviderProfileModel).where(ProviderProfileModel.party_id.in_(party_ids))
+        ).scalars()
+        profiles = {item.party_id: _profile(item) for item in profile_rows}
+        parties = self.party_operations.parties(party_ids)
+        active_services = _group(session, ProviderServiceModel, party_ids)
+        active_areas = _group(session, ProviderServiceAreaModel, party_ids)
+        active_work = _counts(session, ProviderWorkHistoryModel, party_ids)
+        active_references = _counts(session, ProviderReferenceModel, party_ids)
+        active_reputation_links = _counts(session, ProviderReputationLinkModel, party_ids)
+        # Effective categories are a current-provider projection.  Keep the
+        # assignments themselves for historical detail, but do not let an
+        # archived profile retain a current categorization in list results.
+        active_party_ids = [item.party_id for item in profiles.values() if item.archived_at is None]
+        effective_categories = _assignment_pairs(session, active_party_ids, include_archived=False)
+        results = []
+        for party_id in party_ids:
+            profile = profiles.get(party_id)
+            party = parties.get(party_id)
+            if party is None:
+                continue
+            services = [_service(item) for item in active_services.get(profile.party_id, [])]
+            areas = [_area(item) for item in active_areas.get(profile.party_id, [])]
+            categories = effective_categories.get(profile.party_id, [])
+            results.append(
+                (
+                    party,
+                    profile,
+                    services,
+                    areas,
+                    active_work.get(party_id, 0),
+                    active_references.get(party_id, 0),
+                    active_reputation_links.get(party_id, 0),
+                    categories,
                 )
-            ).scalars()
-            profiles = {item.party_id: _profile(item) for item in profile_rows}
-            parties = self.party_operations.parties(party_ids)
-            active_services = _group(session, ProviderServiceModel, party_ids)
-            active_areas = _group(session, ProviderServiceAreaModel, party_ids)
-            active_work = _counts(session, ProviderWorkHistoryModel, party_ids)
-            active_references = _counts(session, ProviderReferenceModel, party_ids)
-            active_reputation_links = _counts(session, ProviderReputationLinkModel, party_ids)
-            # Effective categories are a current-provider projection.  Keep the
-            # assignments themselves for historical detail, but do not let an
-            # archived profile retain a current categorization in list results.
-            active_party_ids = [
-                item.party_id for item in profiles.values() if item.archived_at is None
-            ]
-            effective_categories = _assignment_pairs(
-                session, active_party_ids, include_archived=False
             )
-            results = []
-            for party_id in party_ids:
-                profile = profiles.get(party_id)
-                party = parties.get(party_id)
-                if party is None:
-                    continue
-                services = [_service(item) for item in active_services.get(profile.party_id, [])]
-                areas = [_area(item) for item in active_areas.get(profile.party_id, [])]
-                categories = effective_categories.get(profile.party_id, [])
-                results.append(
-                    (
-                        party,
-                        profile,
-                        services,
-                        areas,
-                        active_work.get(party_id, 0),
-                        active_references.get(party_id, 0),
-                        active_reputation_links.get(party_id, 0),
-                        categories,
-                    )
-                )
-            return results
+        return results
 
 
 class _Transaction:
@@ -572,19 +494,83 @@ def _group(session, model, party_ids):
     return result
 
 
-def _matches(needle, party, services, areas, work, references, categories=()):
-    texts = [
-        party.display_name,
-        *(item.display_name for item in services),
-        *(item.display_name for item in areas),
-        *(item.summary for item in work),
-        *(item.outcome_notes or "" for item in work),
-        *(item.reference_name or "" for item in references),
-        *(item.organization_name or "" for item in references),
-        *(item.relationship or "" for item in references),
-        *(item.display_name for item in categories),
-    ]
-    return any(needle in value.casefold() for value in texts)
+def _provider_list_query(filters):
+    conditions, parameters = _provider_core_conditions(filters)
+    _append_provider_category_and_search_conditions(filters, conditions, parameters)
+    cursor = filters.get("cursor")
+    if cursor:
+        conditions.append(
+            "(unicode_casefold(p.display_name) > :cursor_name OR (unicode_casefold(p.display_name) = :cursor_name AND p.id > :cursor_id))"
+        )
+        parameters["cursor_name"], parameters["cursor_id"] = cursor
+    query = "SELECT pp.party_id FROM provider_profiles pp JOIN parties p ON p.id = pp.party_id"
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " ORDER BY unicode_casefold(p.display_name), p.id"
+    limit = filters.get("limit")
+    if limit:
+        query += " LIMIT :limit"
+        parameters["limit"] = limit
+    return query, parameters
+
+
+def _provider_core_conditions(filters):
+    conditions, parameters = [], {}
+    archive_state = filters["archive_state"]
+    if archive_state == "active":
+        conditions.append("pp.archived_at IS NULL")
+    elif archive_state == "archived":
+        conditions.append("pp.archived_at IS NOT NULL")
+    if filters["selection_status"]:
+        conditions.append("pp.selection_status = :selection_status")
+        parameters["selection_status"] = filters["selection_status"]
+    if filters["service"]:
+        conditions.append(
+            "EXISTS (SELECT 1 FROM provider_services ps WHERE ps.party_id = pp.party_id AND ps.archived_at IS NULL AND ps.normalized_name = :service)"
+        )
+        parameters["service"] = filters["service"]
+    if filters["service_area"]:
+        conditions.append(
+            "EXISTS (SELECT 1 FROM provider_service_areas pa WHERE pa.party_id = pp.party_id AND pa.archived_at IS NULL AND pa.normalized_name = :service_area)"
+        )
+        parameters["service_area"] = filters["service_area"]
+    if filters["property_id"]:
+        conditions.append(
+            "EXISTS (SELECT 1 FROM provider_work_history pw WHERE pw.party_id = pp.party_id AND pw.archived_at IS NULL AND pw.property_id = :property_id)"
+        )
+        parameters["property_id"] = filters["property_id"]
+    if filters["has_reference"] is not None:
+        predicate = "EXISTS (SELECT 1 FROM provider_references pr WHERE pr.party_id = pp.party_id AND pr.archived_at IS NULL)"
+        conditions.append(predicate if filters["has_reference"] else f"NOT {predicate}")
+    return conditions, parameters
+
+
+def _append_provider_category_and_search_conditions(filters, conditions, parameters):
+    # Categories are effective only while their provider profile is active.
+    # Archive history remains available from the provider detail projection.
+    effective_category = "(pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL))"
+    category_id = filters.get("category_id")
+    if category_id:
+        conditions.append(
+            "pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL AND pca.category_id = :category_id)"
+        )
+        parameters["category_id"] = category_id
+    category_state = filters.get("category_state")
+    if category_state == "categorized":
+        conditions.append(effective_category)
+    elif category_state == "uncategorized":
+        conditions.append(f"NOT {effective_category}")
+    search = filters["search"]
+    if search:
+        parameters["search"] = f"%{_like(search.casefold())}%"
+        conditions.append("""(
+            unicode_casefold(p.display_name) LIKE :search ESCAPE '\\'
+            OR EXISTS (SELECT 1 FROM provider_services ps WHERE ps.party_id = pp.party_id AND ps.archived_at IS NULL AND unicode_casefold(ps.display_name) LIKE :search ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM provider_service_areas pa WHERE pa.party_id = pp.party_id AND pa.archived_at IS NULL AND unicode_casefold(pa.display_name) LIKE :search ESCAPE '\\')
+            OR EXISTS (SELECT 1 FROM provider_work_history pw WHERE pw.party_id = pp.party_id AND pw.archived_at IS NULL AND (unicode_casefold(pw.summary) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pw.outcome_notes, '')) LIKE :search ESCAPE '\\'))
+            OR EXISTS (SELECT 1 FROM provider_references pr WHERE pr.party_id = pp.party_id AND pr.archived_at IS NULL AND (unicode_casefold(coalesce(pr.reference_name, '')) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pr.organization_name, '')) LIKE :search ESCAPE '\\' OR unicode_casefold(coalesce(pr.relationship, '')) LIKE :search ESCAPE '\\'))
+            OR (pp.archived_at IS NULL AND EXISTS (SELECT 1 FROM provider_category_assignments pca JOIN provider_categories pc ON pc.id = pca.category_id WHERE pca.provider_party_id = pp.party_id AND pca.archived_at IS NULL AND pc.archived_at IS NULL AND unicode_casefold(pc.display_name) LIKE :search ESCAPE '\\'))
+        )""")
 
 
 def _like(value):

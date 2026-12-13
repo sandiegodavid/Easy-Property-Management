@@ -143,14 +143,7 @@ class HostAgent:
             raise HostAgentDenied()
         if observation.status != "applied":
             return
-        if command.effect.kind in {"initialize_container", "repair_runtime"}:
-            if (
-                observation.container_ref is None
-                or observation.image_digest != allocation.image_digest
-            ):
-                raise HostAgentDenied()
-        elif observation.container_ref is not None or observation.image_digest is not None:
-            raise HostAgentDenied()
+        _verify_ingress_observation(allocation, command, observation)
         expected = {
             "prepare_resources": "prepared",
             "initialize_container": "stopped",
@@ -181,3 +174,11 @@ class HostAgent:
                 raise HostAgentDenied()
         elif observation.resource_state is not None or observation.ingress_state is not None:
             raise HostAgentDenied()
+
+
+def _verify_ingress_observation(allocation, command, observation):
+    if command.effect.kind in {"initialize_container", "repair_runtime"}:
+        if observation.container_ref is None or observation.image_digest != allocation.image_digest:
+            raise HostAgentDenied()
+    elif observation.container_ref is not None or observation.image_digest is not None:
+        raise HostAgentDenied()

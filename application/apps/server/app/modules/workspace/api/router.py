@@ -28,6 +28,54 @@ def build_router(
 ) -> APIRouter:
     router = APIRouter()
 
+    startup_error, require_writer_lock, ready_manifest = _startup_helpers(runtime, service)
+
+    _register_health(ready_manifest, router, service, startup_error)
+
+    @router.get("/api/workspace")
+    def workspace_status() -> dict[str, object]:
+        if error := startup_error():
+            status_code = (
+                status.HTTP_404_NOT_FOUND
+                if isinstance(error, WorkspaceNotInitializedError)
+                else status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+            raise HTTPException(status_code=status_code, detail=str(error))
+        if (cached := ready_manifest()) is not None:
+            return {"path": str(service.paths.root), "manifest": cached.to_dict()}
+        try:
+            manifest = service.open()
+        except WorkspaceNotInitializedError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except WorkspaceError as error:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(error)
+            ) from error
+        return {"path": str(service.paths.root), "manifest": manifest.to_dict()}
+
+    _register_initialization(require_writer_lock, router, runtime, service)
+
+    @router.get(
+        "/api/workspace/backup-status",
+        response_model=BackupStatusResponse,
+        operation_id="getWorkspaceBackupStatus",
+    )
+    def backup_status() -> BackupStatusResponse:
+        if startup_error() or not backups or (runtime and not runtime.ready):
+            raise HTTPException(status_code=503, detail="Backup status is unavailable.")
+        try:
+            current = backups.backup_status()
+        except BackupError as error:
+            raise HTTPException(status_code=503, detail="Backup status is unavailable.") from error
+        return BackupStatusResponse(
+            lastSuccessAt=current["lastSuccessAt"],
+            needsAttention=bool(current["lastFailure"] or current["lastRetentionFailure"]),
+        )
+
+    return router
+
+
+def _startup_helpers(runtime, service):
     def startup_error() -> WorkspaceError | None:
         return runtime.error if runtime and runtime.startup_attempted else None
 
@@ -54,6 +102,10 @@ def build_router(
             return runtime.manifest
         return None
 
+    return startup_error, require_writer_lock, ready_manifest
+
+
+def _register_health(ready_manifest, router, service, startup_error):
     @router.get("/health")
     def health() -> dict[str, str]:
         if error := startup_error():
@@ -72,27 +124,8 @@ def build_router(
             ) from error
         return {"status": "ok"}
 
-    @router.get("/api/workspace")
-    def workspace_status() -> dict[str, object]:
-        if error := startup_error():
-            status_code = (
-                status.HTTP_404_NOT_FOUND
-                if isinstance(error, WorkspaceNotInitializedError)
-                else status.HTTP_503_SERVICE_UNAVAILABLE
-            )
-            raise HTTPException(status_code=status_code, detail=str(error))
-        if (cached := ready_manifest()) is not None:
-            return {"path": str(service.paths.root), "manifest": cached.to_dict()}
-        try:
-            manifest = service.open()
-        except WorkspaceNotInitializedError as error:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-        except WorkspaceError as error:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(error)
-            ) from error
-        return {"path": str(service.paths.root), "manifest": manifest.to_dict()}
 
+def _register_initialization(require_writer_lock, router, runtime, service):
     @router.post("/api/workspace/initialize", status_code=status.HTTP_201_CREATED)
     def initialize_workspace() -> dict[str, object]:
         require_writer_lock()
@@ -107,22 +140,3 @@ def build_router(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(runtime.error)
                 )
         return {"path": str(service.paths.root), "manifest": manifest.to_dict()}
-
-    @router.get(
-        "/api/workspace/backup-status",
-        response_model=BackupStatusResponse,
-        operation_id="getWorkspaceBackupStatus",
-    )
-    def backup_status() -> BackupStatusResponse:
-        if startup_error() or not backups or (runtime and not runtime.ready):
-            raise HTTPException(status_code=503, detail="Backup status is unavailable.")
-        try:
-            current = backups.backup_status()
-        except BackupError as error:
-            raise HTTPException(status_code=503, detail="Backup status is unavailable.") from error
-        return BackupStatusResponse(
-            lastSuccessAt=current["lastSuccessAt"],
-            needsAttention=bool(current["lastFailure"] or current["lastRetentionFailure"]),
-        )
-
-    return router

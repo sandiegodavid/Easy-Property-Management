@@ -1,10 +1,12 @@
 """Own the destination challenge, pairing assertion and atomic session issuance."""
 
-from dataclasses import dataclass, field
 from base64 import urlsafe_b64encode
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest
 from secrets import token_urlsafe
+from typing import TypedDict, Unpack
 from uuid import uuid4
 
 from pydantic import SecretStr
@@ -13,6 +15,8 @@ from sqlalchemy import text
 from app.modules.hosted_access.application.central_login import SourceLoginContext
 from app.modules.hosted_access.application.identity_evidence import (
     HandoffEvidence,
+    IdentityBinding,
+    ManagedObservation,
     SessionReceipt,
     SourceBindingAssertion,
 )
@@ -31,6 +35,38 @@ from app.modules.hosted_access.infrastructure.source_sessions import (
     session_row,
 )
 from app.platform.hosted_contracts.semantic import semantic_hash
+from app.platform.keyword_inputs import validate_keywords
+
+
+class RedemptionOptions(TypedDict, total=False):
+    renewal_cookie: str | None
+    replace_device: str | None
+    device_label: str
+
+
+class SignInOptions(TypedDict, total=False):
+    remembered: bool
+    continuation_id: str | None
+    continuation_expires: int | None
+    expected_binding: IdentityBinding | None
+    renewal_cookie: str | None
+    expected_renewal: object
+
+
+class DestinationServices(TypedDict):
+    mutation: Callable
+    binding: Callable
+    signer: object
+    central_key: object
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _SessionGrant:
+    receipt: SessionReceipt
+    attempt: SourceLoginAttemptState
+    managed: ManagedObservation
+    session: str
+    csrf: str
 
 
 @dataclass(frozen=True)
@@ -68,12 +104,13 @@ def _attempt(connection, identifier):
 
 
 class DestinationIdentity:
-    def __init__(self, engine, *, mutation, binding, signer, central_key, clock):
-        self.engine, self.mutation = engine, mutation
+    def __init__(self, engine, *, clock, **options: Unpack[DestinationServices]):
+        validate_keywords(DestinationServices, options)
+        self.engine, self.mutation = engine, options["mutation"]
         self.binding, self.signer, self.central_key, self.clock = (
-            binding,
-            signer,
-            central_key,
+            options["binding"],
+            options["signer"],
+            options["central_key"],
             clock,
         )
 
@@ -108,17 +145,13 @@ class DestinationIdentity:
             raise ProviderDenied()
         return binding, row
 
-    def begin(
-        self,
-        return_path,
-        *,
-        remembered=False,
-        continuation_id=None,
-        continuation_expires=None,
-        expected_binding=None,
-        renewal_cookie=None,
-        expected_renewal=None,
-    ):
+    def begin(self, return_path, **options: Unpack[SignInOptions]):
+        validate_keywords(SignInOptions, options)
+        continuation_id = options.get("continuation_id", None)
+        continuation_expires = options.get("continuation_expires", None)
+        expected_binding = options.get("expected_binding", None)
+        renewal_cookie = options.get("renewal_cookie", None)
+        expected_renewal = options.get("expected_renewal", None)
         browser = token_urlsafe(32)
         now = self.clock()
         with self.mutation() as connection:
@@ -202,7 +235,9 @@ class DestinationIdentity:
                 access_epoch=binding.access_epoch,
                 resource_generation=binding.resource_generation,
                 return_path=return_path,
-                remembered=renewal.remembered if renewal is not None else remembered,
+                remembered=renewal.remembered
+                if renewal is not None
+                else options.get("remembered", False),
                 renewal_session_id=predecessor["session_id"] if predecessor is not None else None,
                 state="pending",
                 handoff_id=None,
@@ -300,17 +335,10 @@ class DestinationIdentity:
             self._require_handoff(grant, binding, attempt, browser)
             self._predecessor(connection, grant, attempt, meta, renewal_cookie)
 
-    def redeem(
-        self,
-        token,
-        browser,
-        central,
-        *,
-        renewal_cookie=None,
-        replace_device=None,
-        device_label="Browser",
-    ):
+    def redeem(self, token, browser, central, **options: Unpack[RedemptionOptions]):
         """Reserve centrally, commit locally, acknowledge outside the source writer."""
+        validate_keywords(RedemptionOptions, options)
+        renewal_cookie = options.get("renewal_cookie", None)
         grant = verify_evidence(token, HandoffEvidence, self.central_key, now=self.clock())
         original = self.original(grant)
         if original is not None:
@@ -328,8 +356,8 @@ class DestinationIdentity:
             grant,
             browser,
             renewal_cookie=renewal_cookie,
-            replace_device=replace_device,
-            device_label=device_label,
+            replace_device=options.get("replace_device"),
+            device_label=options.get("device_label", "Browser"),
         )
         central.acknowledge(completion.receipt)
         if completion.session is None:
@@ -487,11 +515,9 @@ class DestinationIdentity:
             )
             self._commit(
                 connection,
-                receipt,
-                attempt,
-                managed,
-                session,
-                csrf,
+                _SessionGrant(
+                    receipt=receipt, attempt=attempt, managed=managed, session=session, csrf=csrf
+                ),
                 remembered=self._remembered(grant),
                 device_label=device_label,
             )
@@ -536,7 +562,8 @@ class DestinationIdentity:
         return receipt
 
     @staticmethod
-    def _commit(connection, receipt, attempt, managed, session, csrf, *, remembered, device_label):
+    def _commit(connection, context: _SessionGrant, *, remembered, device_label):
+
         connection.execute(
             text("""
             INSERT INTO main.access_sessions (
@@ -551,23 +578,23 @@ class DestinationIdentity:
             )
         """),
             {
-                "session": digest(session),
-                "csrf": digest(csrf),
-                "subject": receipt.binding.subject,
-                "handoff": receipt.handoff_id,
-                "generation": receipt.session_generation,
-                "epoch": receipt.binding.access_epoch,
-                "now": receipt.recorded_at,
-                "expires": receipt.expires_at,
-                "managed_until": managed.provider_valid_until,
-                "session_id": receipt.session_id,
-                "managed": managed.managed_session_id,
-                "observation": managed.revision,
-                "freshness": managed.valid_until,
-                "remembered": managed.remembered_until,
+                "session": digest(context.session),
+                "csrf": digest(context.csrf),
+                "subject": context.receipt.binding.subject,
+                "handoff": context.receipt.handoff_id,
+                "generation": context.receipt.session_generation,
+                "epoch": context.receipt.binding.access_epoch,
+                "now": context.receipt.recorded_at,
+                "expires": context.receipt.expires_at,
+                "managed_until": context.managed.provider_valid_until,
+                "session_id": context.receipt.session_id,
+                "managed": context.managed.managed_session_id,
+                "observation": context.managed.revision,
+                "freshness": context.managed.valid_until,
+                "remembered": context.managed.remembered_until,
                 "persist": int(remembered),
                 "label": device_label,
-                "predecessor": receipt.renewed_from_session_id,
+                "predecessor": context.receipt.renewed_from_session_id,
             },
         )
         connection.execute(
@@ -577,13 +604,13 @@ class DestinationIdentity:
             ) VALUES (:id, :hash, :kind, :epoch, :revision, :result, :now)
         """),
             {
-                "id": receipt.operation_id,
-                "hash": receipt.request_hash,
-                "kind": receipt.kind,
-                "epoch": receipt.binding.access_epoch,
-                "revision": receipt.source_revision,
-                "result": receipt.model_dump_json(),
-                "now": receipt.recorded_at,
+                "id": context.receipt.operation_id,
+                "hash": context.receipt.request_hash,
+                "kind": context.receipt.kind,
+                "epoch": context.receipt.binding.access_epoch,
+                "revision": context.receipt.source_revision,
+                "result": context.receipt.model_dump_json(),
+                "now": context.receipt.recorded_at,
             },
         )
         connection.execute(
@@ -593,9 +620,9 @@ class DestinationIdentity:
         """),
             {
                 "audit": str(uuid4()),
-                "id": receipt.operation_id,
-                "kind": receipt.kind,
-                "now": receipt.recorded_at,
+                "id": context.receipt.operation_id,
+                "kind": context.receipt.kind,
+                "now": context.receipt.recorded_at,
             },
         )
         connection.execute(
@@ -603,5 +630,5 @@ class DestinationIdentity:
             UPDATE main.source_login_attempts SET state='completed', handoff_id=:handoff,
                 revision=revision+1 WHERE attempt_id=:id
         """),
-            {"handoff": receipt.handoff_id, "id": attempt.attempt_id},
+            {"handoff": context.receipt.handoff_id, "id": context.attempt.attempt_id},
         )

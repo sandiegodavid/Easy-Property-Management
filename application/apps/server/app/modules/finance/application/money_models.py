@@ -92,16 +92,7 @@ class MoneyQuery:
                 object.__setattr__(self, "owner_id", str(UUID(self.owner_id)))
             ids = tuple(sorted({str(UUID(value)) for value in self.property_ids}))
             object.__setattr__(self, "property_ids", ids)
-            for value in (self.cursor, self.source_revision):
-                if value is not None and (not isinstance(value, str) or not value):
-                    raise ValueError()
-                if value is not None and len(value) > 4096:
-                    raise MoneyTooLarge("Continuation content is too large.")
-            if self.source_revision is not None and (
-                len(self.source_revision) != 64
-                or any(char not in "0123456789abcdef" for char in self.source_revision)
-            ):
-                raise ValueError()
+            _validate_money_cursor_fields(self)
         except (ValueError, TypeError, AttributeError) as error:
             if isinstance(error, MoneyError):
                 raise
@@ -302,3 +293,16 @@ def checked_minor(value: int) -> int:
 def money(value: int) -> str:
     value = checked_minor(value)
     return f"{'-' if value < 0 else ''}{abs(value) // 100}.{abs(value) % 100:02d}"
+
+
+def _validate_money_cursor_fields(self):
+    for value in (self.cursor, self.source_revision):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise ValueError()
+        if value is not None and len(value) > 4096:
+            raise MoneyTooLarge("Continuation content is too large.")
+    if self.source_revision is not None and (
+        len(self.source_revision) != 64
+        or any(char not in "0123456789abcdef" for char in self.source_revision)
+    ):
+        raise ValueError()

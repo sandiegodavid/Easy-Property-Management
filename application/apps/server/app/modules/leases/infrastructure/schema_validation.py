@@ -3,10 +3,10 @@
 from json import loads
 
 from sqlalchemy import inspect
+
 from app.modules.leases.domain.clauses import utility_json
 from app.modules.leases.infrastructure.sqlalchemy_models import LEASE_NOTE_TRIGGERS
 from app.modules.portfolio.application.source_timeline import SourceTimelineOperationReader
-
 from app.platform.migration_errors import MigrationSchemaError
 
 EXPECTED = {
@@ -344,20 +344,7 @@ def validate_lease_structure(connection) -> None:
             raise MigrationSchemaError(f"{table} columns are incompatible with LEASE-001.")
         if {column["name"] for column in columns if column["primary_key"]} != {"id"}:
             raise MigrationSchemaError(f"{table} primary key is incompatible with LEASE-001.")
-        for column in columns:
-            name = column["name"]
-            if not column["primary_key"] and bool(column["nullable"]) != (
-                name in expected["nullable"]
-            ):
-                raise MigrationSchemaError(f"{table} nullability is incompatible with LEASE-001.")
-            type_name = str(column["type"]).upper()
-            expects_integer = name in expected["integer"]
-            if expects_integer != (
-                "INT" in type_name or (name == "renters_insurance_required" and "BOOL" in type_name)
-            ):
-                raise MigrationSchemaError(f"{table} column types are incompatible with LEASE-001.")
-            if not expects_integer and "TEXT" not in type_name and "CHAR" not in type_name:
-                raise MigrationSchemaError(f"{table} column types are incompatible with LEASE-001.")
+        _validate_column_types(columns, expected, table)
         indexes = {
             item["name"]: (tuple(item["column_names"]), bool(item.get("unique")))
             for item in inspector.get_indexes(table)
@@ -437,3 +424,18 @@ def _normalise(value: str) -> str:
     return "'".join(
         part if index % 2 else "".join(part.lower().split()) for index, part in enumerate(parts)
     )
+
+
+def _validate_column_types(columns, expected, table):
+    for column in columns:
+        name = column["name"]
+        if not column["primary_key"] and bool(column["nullable"]) != (name in expected["nullable"]):
+            raise MigrationSchemaError(f"{table} nullability is incompatible with LEASE-001.")
+        type_name = str(column["type"]).upper()
+        expects_integer = name in expected["integer"]
+        if expects_integer != (
+            "INT" in type_name or (name == "renters_insurance_required" and "BOOL" in type_name)
+        ):
+            raise MigrationSchemaError(f"{table} column types are incompatible with LEASE-001.")
+        if not expects_integer and "TEXT" not in type_name and "CHAR" not in type_name:
+            raise MigrationSchemaError(f"{table} column types are incompatible with LEASE-001.")

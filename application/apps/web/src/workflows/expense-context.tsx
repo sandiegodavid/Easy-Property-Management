@@ -4,7 +4,7 @@ import { DynamicFilterForm } from "../shared/dynamic-filter-form";
 import { useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@epm/contracts";
-import { workflows, record } from "@epm/contracts/workflows";
+import { workflows } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
 import { useSearchParams } from "react-router-dom";
 import { CommandLoader } from "./command";
@@ -31,20 +31,17 @@ export function ExpenseEvidenceArchive() {
         throw new Error("Select evidence from its owning money record.");
       let reportBlocked = false;
       if (report) {
-        const ownerReport = record(
-          readResult(
-            await api.GET("/api/owner-rent-reports/{report_id}", {
-              signal,
-              params: { path: { report_id: link.entityId } },
-            }),
-          ),
+        const ownerReport = readResult(
+          await api.GET("/api/owner-rent-reports/{report_id}", {
+            signal,
+            params: { path: { report_id: link.entityId } },
+          }),
         );
-        const evidence = Array.isArray(ownerReport.evidence) ? ownerReport.evidence : [];
-        const activeCount = evidence.filter((entry) => {
-          const item = record(entry);
-          return !item.archivedAt && item.storageState === "available";
-        }).length;
-        reportBlocked = ownerReport.status === "verified" && activeCount <= 1;
+        reportBlocked =
+          ownerReport.status === "verified" &&
+          !ownerReport.files?.some(
+            (file) => file.id !== target && !file.archived_at && file.storage_state === "available",
+          );
       } else {
         readResult(
           await api.GET("/api/expenses/{expense_id}", {

@@ -5,14 +5,14 @@ keeps the backing image inaccessible to the unprivileged application identity.
 """
 
 import os
-from pathlib import Path
 import re
 import stat
 import tempfile
+from pathlib import Path
 
 from app.modules.hosted_access.application.configuration import (
-    HostedConfigurationError,
     WORKSPACE_BYTES,
+    HostedConfigurationError,
 )
 from app.modules.hosted_access.application.storage_budget import HostedStorageBudget, StorageFacts
 
@@ -88,20 +88,7 @@ def validate_storage_volume(deployment, workspace_root):
             "TMPDIR and Python staging must use the volume's private tmp directory."
         )
     paths = (workspace_root, temporary)
-    for path in paths:
-        if volume not in path.parents or path.resolve() != path:
-            raise HostedConfigurationError(
-                "Workspace and staging must be real children of the storage volume."
-            )
-        info = path.stat()
-        if (
-            info.st_uid != os.geteuid()
-            or info.st_mode & 0o077
-            or info.st_dev != volume.stat().st_dev
-        ):
-            raise HostedConfigurationError(
-                "Workspace and staging must be private to the service and on the bounded volume."
-            )
+    _validate_volume_paths(paths, volume)
     if volume in deployment.administration_database.resolve().parents:
         raise HostedConfigurationError(
             "Administrative recovery state must remain outside the quota volume."
@@ -143,3 +130,20 @@ def build_storage_budget(deployment, workspace_root):
         )
 
     return HostedStorageBudget(facts)
+
+
+def _validate_volume_paths(paths, volume):
+    for path in paths:
+        if volume not in path.parents or path.resolve() != path:
+            raise HostedConfigurationError(
+                "Workspace and staging must be real children of the storage volume."
+            )
+        info = path.stat()
+        if (
+            info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+            or info.st_dev != volume.stat().st_dev
+        ):
+            raise HostedConfigurationError(
+                "Workspace and staging must be private to the service and on the bounded volume."
+            )

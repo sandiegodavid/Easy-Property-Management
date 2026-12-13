@@ -100,22 +100,7 @@ class OperatorOverviewService:
         if identity.state != "ready":
             raise OperatorUnavailable("Open and validate the workspace before this operation.")
         identifier(subject_id)
-        query = OverviewQuery(**filters)
-        names = PROPERTY_SECTIONS if kind == "property" else OWNER_SECTIONS
-        if kind not in {"property", "owner"} or query.section not in (*names, None):
-            raise OperatorError("Overview subject or section is invalid.")
-        if query.relationship_property_id is not None:
-            identifier(query.relationship_property_id)
-            if kind != "owner" or query.section != "relationships":
-                raise OperatorError("A property filter requires the owner's relationships section.")
-        if query.current_property_activity and (
-            kind != "owner"
-            or query.relationship_scope != "current"
-            or query.section not in {"leases", "money", "maintenance", "communications"}
-        ):
-            raise OperatorError("Current property activity requires a supported owner section.")
-        if cursor and (query.section is None or query.section == "money"):
-            raise OperatorError("A collection continuation requires its section.")
+        query, names = _validate_overview_query(kind, cursor, filters)
         instant = self.now()
         if instant.tzinfo is None or instant.utcoffset() is None:
             raise OperatorUnavailable("Operator clock is unavailable.")
@@ -306,3 +291,23 @@ def _identity(kind, facts):
         "city": facts["city"],
         "countryCode": facts["country_code"],
     }
+
+
+def _validate_overview_query(kind, cursor, filters):
+    query = OverviewQuery(**filters)
+    names = PROPERTY_SECTIONS if kind == "property" else OWNER_SECTIONS
+    if kind not in {"property", "owner"} or query.section not in (*names, None):
+        raise OperatorError("Overview subject or section is invalid.")
+    if query.relationship_property_id is not None:
+        identifier(query.relationship_property_id)
+        if kind != "owner" or query.section != "relationships":
+            raise OperatorError("A property filter requires the owner's relationships section.")
+    if query.current_property_activity and (
+        kind != "owner"
+        or query.relationship_scope != "current"
+        or query.section not in {"leases", "money", "maintenance", "communications"}
+    ):
+        raise OperatorError("Current property activity requires a supported owner section.")
+    if cursor and (query.section is None or query.section == "money"):
+        raise OperatorError("A collection continuation requires its section.")
+    return query, names

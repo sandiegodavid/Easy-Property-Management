@@ -5,10 +5,10 @@ keys. Hash-only callers must inject a trusted alias provider during rotation. Ke
 previous keys for the full hourly window; never accept browser-selected aliases.
 """
 
-from collections.abc import Callable
 import hmac
 import time
-from typing import Literal
+from collections.abc import Callable
+from typing import Literal, TypedDict, Unpack
 
 from pydantic import TypeAdapter
 from sqlalchemy import MetaData, Table, and_, func, or_, select, update
@@ -18,12 +18,18 @@ from app.modules.hosted_access.application.identity_setup import DAY, HOUR, MINU
 from app.modules.hosted_access.application.managed_provider import email_key
 from app.platform.hosted_contracts.operations import OperationReference, SemanticConflict
 from app.platform.hosted_contracts.values import RequestHash
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction
 
 RETENTION_MS = DAY + HOUR
 HASH = TypeAdapter(RequestHash)
 Admission = Literal["reserved", "throttled", "unknown"]
 Aliases = Callable[[str, str], tuple[tuple[str, ...], tuple[str, ...]]]
+
+
+class MailRatePolicy(TypedDict, total=False):
+    daily_limit: int
+    alias_provider: Aliases | None
 
 
 class SQLiteMailRateStore:
@@ -40,10 +46,11 @@ class SQLiteMailRateStore:
         deployment_id: str,
         *,
         keys: tuple[bytes, ...],
-        daily_limit: int = 100,
-        clock: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
-        alias_provider: Aliases | None = None,
+        clock: Callable[[], int] = lambda: time.time_ns() // 1000000,
+        **options: Unpack[MailRatePolicy],
     ):
+        validate_keywords(MailRatePolicy, options)
+        daily_limit = options.get("daily_limit", 100)
         if (
             not 1 <= len(keys) <= 2
             or any(not isinstance(key, bytes) or len(key) < 32 for key in keys)
@@ -54,7 +61,7 @@ class SQLiteMailRateStore:
             raise ValueError("Protected current/previous keys and positive daily limit required.")
         self.engine, self.deployment_id = engine, deployment_id
         self.keys, self.daily_limit, self.clock = keys, daily_limit, clock
-        self.alias_provider = alias_provider
+        self.alias_provider = options.get("alias_provider")
         self.table = Table("identity_mail_reservations", MetaData(), autoload_with=engine)
 
     def reserve_email(self, email: str, network: str, operation: OperationReference) -> Admission:
@@ -124,14 +131,7 @@ class SQLiteMailRateStore:
                     .all()
                 )
                 if rows:
-                    for row in rows:
-                        if (
-                            row["scope"] != scope
-                            or row["kind"] != operation.kind
-                            or row["idempotency_key"] != operation.idempotency_key
-                            or row["request_hash"] != operation.request_hash
-                        ):
-                            raise SemanticConflict()
+                    _verify_reservation(operation, rows, scope)
                     return "unknown"
                 # Three indexed rolling windows; a row counts once across key aliases.
                 destination = and_(owner, table.c.destination_hash.in_(destinations))
@@ -190,3 +190,14 @@ class SQLiteMailRateStore:
                 .values(destination_hash=None, network_hash=None)
             )
             return result.rowcount
+
+
+def _verify_reservation(operation, rows, scope):
+    for row in rows:
+        if (
+            row["scope"] != scope
+            or row["kind"] != operation.kind
+            or row["idempotency_key"] != operation.idempotency_key
+            or row["request_hash"] != operation.request_hash
+        ):
+            raise SemanticConflict()

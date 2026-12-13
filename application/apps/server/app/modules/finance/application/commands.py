@@ -5,7 +5,7 @@ does not implement allocation, correction, duplicate, or settlement policy.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass, field
 from datetime import UTC, datetime
 from json import loads
 from typing import Literal, Protocol, TypedDict
@@ -19,8 +19,10 @@ from app.modules.finance.domain.models import FinanceConflictError, FinanceValid
 from app.platform.command_history import (
     CommandIdentityError,
     canonical_json,
-    canonical_uuid as _platform_uuid,
     fingerprint,
+)
+from app.platform.command_history import (
+    canonical_uuid as _platform_uuid,
 )
 
 FinanceScopeKind = Literal["rent_ledger", "expense", "deposit_account"]
@@ -85,7 +87,7 @@ class FinanceScope:
         canonical_uuid(self.id)
 
 
-@dataclass(frozen=True, init=False)
+@dataclass(frozen=True)
 class FinanceCommandIdentity:
     """Freeze the full semantic request, including the selected revision and target.
 
@@ -99,31 +101,24 @@ class FinanceCommandIdentity:
     target_id: str
     expected_revision: int
     idempotency_key: str
-    request_json: str
+    payload: InitVar[Mapping[str, object]]
+    request_json: str = field(init=False)
 
-    def __init__(
-        self,
-        scope: FinanceScope,
-        action: str,
-        target_id: str,
-        expected_revision: int,
-        idempotency_key: str,
-        payload: Mapping[str, object],
-    ):
-        validate_command_concurrency(expected_revision, idempotency_key)
-        if action not in SCOPE_ACTIONS[scope.kind]:
+    def __post_init__(self, payload):
+        validate_command_concurrency(self.expected_revision, self.idempotency_key)
+        if self.action not in SCOPE_ACTIONS[self.scope.kind]:
             raise FinanceValidationError("Financial action does not belong to this revision scope.")
-        canonical_uuid(target_id)
+        canonical_uuid(self.target_id)
         if not isinstance(payload, Mapping) or any(not isinstance(key, str) for key in payload):
             raise FinanceValidationError("A financial command payload must be an object.")
         try:
             request = canonical_json(
                 {
-                    "scopeKind": scope.kind,
-                    "scopeId": scope.id,
-                    "action": action,
-                    "targetId": target_id,
-                    "expectedRevision": expected_revision,
+                    "scopeKind": self.scope.kind,
+                    "scopeId": self.scope.id,
+                    "action": self.action,
+                    "targetId": self.target_id,
+                    "expectedRevision": self.expected_revision,
                     "payload": dict(payload),
                 }
             )
@@ -131,15 +126,7 @@ class FinanceCommandIdentity:
             raise FinanceValidationError(
                 "Financial command payload must be finite JSON."
             ) from error
-        for name, value in (
-            ("scope", scope),
-            ("action", action),
-            ("target_id", target_id),
-            ("expected_revision", expected_revision),
-            ("idempotency_key", idempotency_key),
-            ("request_json", request),
-        ):
-            object.__setattr__(self, name, value)
+        object.__setattr__(self, "request_json", request)
 
 
 @dataclass(frozen=True)

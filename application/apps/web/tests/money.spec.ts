@@ -2841,7 +2841,7 @@ test("Owner duplicate creation cannot add income; explicit adoption recovers its
   ).toBeDisabled();
   await page.getByLabel("Amount minor (required)").fill("40000");
   await page.getByLabel("Review note (required)").fill("Reviewed duplicate evidence");
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   await page.getByRole("button", { name: "Verify owner rent report", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Possible duplicate rent receipts", exact: true }),
@@ -2857,7 +2857,7 @@ test("Owner duplicate creation cannot add income; explicit adoption recovers its
     .getByRole("combobox", { name: "Existing receipt id", exact: true })
     .selectOption(receipt.id);
   await page.getByLabel("Review note (required)").fill("Explicit adoption of matching receipt");
-  await page.getByLabel("I confirm this lifecycle change", { exact: true }).check();
+  await page.getByLabel("I confirm this action", { exact: true }).check();
   let calls = 0;
   await page.route(`**/api/owner-rent-reports/${report.id}/verify`, async (route) => {
     calls++;
@@ -2903,7 +2903,7 @@ test("Owner report evidence archival retains history but cannot remove the last 
     .first()
     .click();
   await page.getByLabel("Reason (required)").fill("Keep one document in historical context");
-  await page.getByLabel("I confirm this lifecycle change").check();
+  await page.getByRole("checkbox", { name: "I confirm this action", exact: true }).check();
   await page.getByRole("button", { name: "Archive evidence link", exact: true }).click();
   await expect(page.locator('.saved-item, section[aria-label="Committed result"]')).toBeVisible();
   await page.goto(`/money?record=report&id=${report.id}`);
@@ -2912,10 +2912,10 @@ test("Owner report evidence archival retains history but cannot remove the last 
     page.getByText("Keep one document in historical context", { exact: false }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Archive evidence association", exact: true }).click();
-  await page.getByLabel("Reason (required)").fill("Attempt to archive last available document");
-  await page.getByLabel("I confirm this lifecycle change").check();
-  await page.getByRole("button", { name: "Archive evidence link", exact: true }).click();
-  await expect(page.getByRole("alert").first()).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Keep at least one available attachment on a verified owner report.",
+  );
+  await expect(page.getByRole("button", { name: "Archive evidence link" })).toHaveCount(0);
   const after = await get<Schemas["OwnerRentReportResponse"]>(
     request,
     `/api/owner-rent-reports/${report.id}`,
@@ -2923,11 +2923,11 @@ test("Owner report evidence archival retains history but cannot remove the last 
   expect(after.evidenceCount).toBe(1);
   expect(after.financiallyEffective).toBe(true);
   await page.goto(`/money?tab=reports&leaseId=${f.lease.id}`);
-  await expect(page.getByText(/^More filters/)).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Report evidence", exact: true })).toHaveCount(0);
-  await expect(
-    page.getByRole("combobox", { name: "Linked receipt lifecycle", exact: true }),
-  ).toHaveCount(0);
+  await page.getByText("More filters", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Supporting evidence" }).selectOption("true");
+  await expect(page).toHaveURL(/hasEvidence=true/);
+  await page.getByRole("combobox", { name: "Linked receipt" }).selectOption("active");
+  await expect(page).toHaveURL(/receiptLifecycle=active/);
   await page.getByRole("combobox", { name: "Report status", exact: true }).selectOption("rejected");
   await expect(page.getByText("No records match these filters.", { exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Report status", exact: true }).selectOption("verified");
@@ -3887,6 +3887,11 @@ test("deposit Party selection reviews duplicate receipts and retains void replac
   await page.getByRole("button", { name: `Select ${f.tenant.displayName}`, exact: true }).click();
   await page.getByLabel("Received on (required)").fill(f.today);
   const amount = details.getByLabel("Amount (required)");
+  await expect(amount).toHaveValue("600.00");
+  await expect(amount).toHaveAccessibleDescription(
+    "Still to collect after this payment · USD 0.00",
+  );
+  await amount.clear();
   await expect(amount).toHaveAccessibleDescription("Still to collect now · USD 600.00");
   await amount.fill("1,000.00");
   await expect(amount).toHaveAccessibleDescription(
@@ -4059,7 +4064,7 @@ test("deposit duplicate refunds require separate-payment review and preserve rep
   await expect(card).toContainText("USD 1,000.00");
   await expect(
     depositRecords.getByRole("region", { name: "Refund due", exact: true }),
-  ).toContainText("1 account");
+  ).toContainText("1 deposit");
   await expect(card).toContainText("Refund still due");
   await expect(card).toContainText("USD 200.00");
   await expect(card).toContainText(formatDate(f.through));

@@ -2,27 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, replace
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from json import dumps, loads
-from datetime import UTC, date, datetime
+from typing import TypedDict, Unpack
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.platform.date_page_cursor import encode_date_cursor
+from app.modules.finance.application.category_commands import (
+    ExpenseCategoryCommand,
+    execute_expense_category_command,
+)
 from app.modules.finance.application.commands import (
     FinanceCommandIdentity,
     FinanceCommandOutcome,
     FinanceScope,
     apply_finance_command,
+    canonical_uuid,
     validate_command_concurrency,
 )
 from app.modules.finance.application.expense_ports import ExpenseUnitOfWork
-from app.modules.finance.application.category_commands import (
-    ExpenseCategoryCommand,
-    execute_expense_category_command,
-)
-from app.modules.finance.application.commands import canonical_uuid
 from app.modules.finance.domain.expense_models import (
     CategoryCreateCommand,
     CategoryPatchCommand,
@@ -48,6 +49,23 @@ from app.modules.finance.domain.models import (
     FinanceNotFoundError,
     VoidCommand,
 )
+from app.platform.date_page_cursor import encode_date_cursor
+from app.platform.keyword_inputs import validate_keywords
+
+
+class _RequiredExpenseWrite(TypedDict):
+    action: str
+    target_id: str
+    scope_id: str
+    command: object
+    expected_revision: int
+    idempotency_key: str
+    instant: datetime
+    correlation: str
+
+
+class ExpenseWrite(_RequiredExpenseWrite, total=False):
+    effective: Callable
 
 
 class PossibleDuplicateExpenseError(FinanceConflictError):
@@ -291,47 +309,8 @@ class ExpenseService:
             old = tx.expense_by_key(command.idempotency_key)
             if old is not None:
                 raise FinanceConflictError("Expense key has no matching immutable command receipt.")
-            context = tx.portfolio_context(command.property_id, command.space_id, command.paid_on)
-            if context is None:
-                raise FinanceNotFoundError("Expense property or space was not found.")
-            if (
-                date.fromisoformat(command.paid_on)
-                > instant.astimezone(ZoneInfo(str(context["timeZone"]))).date()
-            ):
-                raise FinanceError("Paid date cannot be in the future for the property.")
-            category = tx.category(command.category_id)
-            if category is None:
-                raise FinanceNotFoundError("Expense category was not found.")
-            provider = None
-            payee_name = command.payee_name
-            if command.provider_party_id is not None:
-                provider = tx.provider_context(command.provider_party_id)
-                if provider is None:
-                    raise FinanceNotFoundError("Provider was not found.")
-                payee_name = text(
-                    provider["displayName"],
-                    "Provider display-name snapshot",
-                    200,
-                    required=True,
-                )
-            archived_reference = bool(
-                context["propertyArchived"]
-                or context["spaceArchived"]
-                or category.archived_at is not None
-                or (provider is not None and provider["archived"])
-            )
-            if archived_reference and (
-                not command.historical_entry_confirmed or command.historical_entry_reason is None
-            ):
-                raise FinanceConflictError(
-                    "Archived references require historical-entry confirmation and a reason."
-                )
-            if not archived_reference and (
-                command.historical_entry_confirmed or command.historical_entry_reason is not None
-            ):
-                raise FinanceError(
-                    "Historical-entry confirmation is allowed only for archived references."
-                )
+            context, category = _require_expense_context(command, instant, tx)
+            payee_name, archived_reference = _expense_payee(category, command, context, tx)
             if command.paid_by_party_id is not None:
                 if not tx.party_exists(command.paid_by_party_id):
                     raise FinanceNotFoundError("Payer party was not found.")
@@ -365,14 +344,7 @@ class ExpenseService:
                 stamp,
                 stamp,
             )
-            if command.replaces_expense_id is not None:
-                replaced = tx.expense(command.replaces_expense_id)
-                if replaced is None:
-                    raise FinanceNotFoundError("Replaced expense was not found.")
-                if replaced.voided_at is None:
-                    raise FinanceConflictError("A replacement must target a voided expense.")
-                if tx.replacement_expense_exists(replaced.id):
-                    raise FinanceConflictError("A replacement expense already exists.")
+            _require_replacement_target(command, tx)
             review = _duplicate_review(tx, item)
             if review["candidates"] and (
                 not command.duplicate_confirmed
@@ -540,19 +512,7 @@ class ExpenseService:
             old = tx.refund_by_key(command.idempotency_key)
             if old is not None:
                 raise FinanceConflictError("Refund key has no matching immutable command receipt.")
-            expense = tx.expense(expense_id)
-            if expense is None:
-                raise FinanceNotFoundError("Expense was not found.")
-            if expense.voided_at is not None:
-                raise FinanceConflictError("A voided expense cannot receive a refund.")
-            context = tx.portfolio_context(expense.property_id, expense.space_id, expense.paid_on)
-            if context is None:
-                raise FinanceConflictError("Expense property context is unavailable.")
-            received = date.fromisoformat(command.received_on)
-            if received < date.fromisoformat(expense.paid_on):
-                raise FinanceError("Refund date cannot precede the expense date.")
-            if received > instant.astimezone(ZoneInfo(str(context["timeZone"]))).date():
-                raise FinanceError("Refund date cannot be in the future for the property.")
+            expense = _require_refundable_expense(command, expense_id, instant, tx)
             item = ExpenseRefund(
                 str(uuid4()),
                 expense.id,
@@ -654,20 +614,17 @@ class ExpenseService:
             correlation=correlation,
         )
 
-    def _command_write(
-        self,
-        operation,
-        *,
-        action,
-        target_id,
-        scope_id,
-        command,
-        expected_revision,
-        idempotency_key,
-        instant,
-        correlation,
-        effective=lambda: True,
-    ):
+    def _command_write(self, operation, **options: Unpack[ExpenseWrite]):
+        validate_keywords(ExpenseWrite, options)
+        action = options["action"]
+        target_id = options["target_id"]
+        scope_id = options["scope_id"]
+        command = options["command"]
+        expected_revision = options["expected_revision"]
+        idempotency_key = options["idempotency_key"]
+        instant = options["instant"]
+        correlation = options["correlation"]
+        effective = options.get("effective", lambda: True)
         validate_command_concurrency(expected_revision, idempotency_key)
         if isinstance(command, ExpenseCreateCommand):
             payload = expense_create_payload(command)
@@ -865,3 +822,78 @@ def _stamp(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise FinanceError("The application clock must be timezone-aware.")
     return value.astimezone(UTC).isoformat()
+
+
+def _require_expense_context(command, instant, tx):
+    context = tx.portfolio_context(command.property_id, command.space_id, command.paid_on)
+    if context is None:
+        raise FinanceNotFoundError("Expense property or space was not found.")
+    if (
+        date.fromisoformat(command.paid_on)
+        > instant.astimezone(ZoneInfo(str(context["timeZone"]))).date()
+    ):
+        raise FinanceError("Paid date cannot be in the future for the property.")
+    category = tx.category(command.category_id)
+    if category is None:
+        raise FinanceNotFoundError("Expense category was not found.")
+    return context, category
+
+
+def _expense_payee(category, command, context, tx):
+    provider = None
+    payee_name = command.payee_name
+    if command.provider_party_id is not None:
+        provider = tx.provider_context(command.provider_party_id)
+        if provider is None:
+            raise FinanceNotFoundError("Provider was not found.")
+        payee_name = text(
+            provider["displayName"],
+            "Provider display-name snapshot",
+            200,
+            required=True,
+        )
+    archived_reference = bool(
+        context["propertyArchived"]
+        or context["spaceArchived"]
+        or category.archived_at is not None
+        or (provider is not None and provider["archived"])
+    )
+    if archived_reference and (
+        not command.historical_entry_confirmed or command.historical_entry_reason is None
+    ):
+        raise FinanceConflictError(
+            "Archived references require historical-entry confirmation and a reason."
+        )
+    if not archived_reference and (
+        command.historical_entry_confirmed or command.historical_entry_reason is not None
+    ):
+        raise FinanceError("Historical-entry confirmation is allowed only for archived references.")
+    return payee_name, archived_reference
+
+
+def _require_replacement_target(command, tx):
+    if command.replaces_expense_id is not None:
+        replaced = tx.expense(command.replaces_expense_id)
+        if replaced is None:
+            raise FinanceNotFoundError("Replaced expense was not found.")
+        if replaced.voided_at is None:
+            raise FinanceConflictError("A replacement must target a voided expense.")
+        if tx.replacement_expense_exists(replaced.id):
+            raise FinanceConflictError("A replacement expense already exists.")
+
+
+def _require_refundable_expense(command, expense_id, instant, tx):
+    expense = tx.expense(expense_id)
+    if expense is None:
+        raise FinanceNotFoundError("Expense was not found.")
+    if expense.voided_at is not None:
+        raise FinanceConflictError("A voided expense cannot receive a refund.")
+    context = tx.portfolio_context(expense.property_id, expense.space_id, expense.paid_on)
+    if context is None:
+        raise FinanceConflictError("Expense property context is unavailable.")
+    received = date.fromisoformat(command.received_on)
+    if received < date.fromisoformat(expense.paid_on):
+        raise FinanceError("Refund date cannot precede the expense date.")
+    if received > instant.astimezone(ZoneInfo(str(context["timeZone"]))).date():
+        raise FinanceError("Refund date cannot be in the future for the property.")
+    return expense

@@ -4,9 +4,6 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 from unicodedata import normalize
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
-
 from app.modules.audit.application.recorder import AuditRecorder
 from app.modules.parties.application.ports import (
     ContactReferenceGuard,
@@ -17,11 +14,13 @@ from app.modules.parties.application.ports import (
 from app.modules.parties.domain.contact_values import contact_search_terms, like_contains_pattern
 from app.modules.parties.domain.models import Party, PartyContactMethod
 from app.modules.parties.infrastructure.sqlalchemy_models import (
+    PartyCommandOperationModel,
     PartyContactMethodModel,
     PartyModel,
-    PartyCommandOperationModel,
 )
 from app.platform.sqlite_engine import create_sqlite_engine, immediate_transaction
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
 
 Result = TypeVar("Result")
 
@@ -387,7 +386,7 @@ class _Transaction:
         for guard in self.guards:
             consumed.extend(
                 guard.resolve_before_archive(
-                    self.connection, party_id, method_id, resolutions, timestamp, correlation_id
+                    self.connection, party_id, method_id, resolutions, (timestamp, correlation_id)
                 )
             )
         return tuple(consumed)

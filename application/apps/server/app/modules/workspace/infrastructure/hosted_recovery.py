@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
-from datetime import UTC, datetime
 import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import shutil
 import sqlite3
 import threading
-from typing import Literal
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, TypedDict, Unpack
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -78,6 +78,7 @@ from app.platform.hosted_contracts.reads import Freshness, FreshnessState
 from app.platform.hosted_contracts.semantic import semantic_hash
 from app.platform.hosted_contracts.ui_states import Protection, Section
 from app.platform.hosted_contracts.values import WorkspaceScope
+from app.platform.keyword_inputs import validate_keywords
 from app.platform.sqlite_engine import immediate_transaction, sqlite_deadline
 
 logger = logging.getLogger("epm.workspace.hosted_recovery")
@@ -88,6 +89,80 @@ DEFAULT_RETENTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 PREVIEW_TTL_MS = 10 * 60 * 1000  # 10 minutes (D4)
 STEP_UP_TTL_MS = 10 * 60 * 1000  # 10 minutes (D4)
 EXECUTION_AUTH_TTL_MS = 5 * 60 * 1000  # 5 minutes (D4)
+
+
+class _RequiredRestoreConfirmation(TypedDict):
+    authorized_subject: str
+
+
+class RestoreConfirmation(_RequiredRestoreConfirmation, total=False):
+    operation_id: str | None
+    before_switch_hook: Callable[[Path], None] | None
+
+
+class CaptureFailure(TypedDict):
+    op_id: str
+    actor_ref: str
+    error_code: str
+    new_protection_state: Literal["overdue", "unavailable", "unknown"]
+    alert_kind: Literal["backup_failed", "backup_unknown"]
+
+
+class RecoveryAudit(TypedDict):
+    operation_id: str | None
+    actor_ref: str
+    facts: dict[str, object]
+
+
+class _RequiredWorkspaceRecoveryConfiguration(TypedDict):
+    recovery_engine: Engine
+    access_engine: Engine
+    backup_engine: ChunkedAeadBackupEngine
+    operator_id: str
+    workspace_id: str
+    workspace_root: Path
+    scratch_root: Path
+    release_ref: str
+    business_schema_revision: str
+    access_schema_revision: str
+
+
+class WorkspaceRecoveryConfiguration(_RequiredWorkspaceRecoveryConfiguration, total=False):
+    alert_emitter: DeduplicatingAlertEmitter | None
+    summary_signer_key: Ed25519PrivateKey | None
+    summary_key_id: str
+    summary_publisher: Callable[[str], None] | None
+    retention_points: int
+    retention_window_ms: int
+    overdue_threshold_ms: int
+    source_lifecycle: object
+    close_business_connections: Callable[[], None] | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _RestoreRequest:
+    idempotency_key: str
+    op_id: str
+    point_id: str
+    preview: RestorePreview
+    preview_id: str
+    scope: WorkspaceScope
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _RestoreManifest:
+    manifest_ref: str
+    manifest_sha256: str
+    point_id: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, repr=False)
+class _SwitchedWorkspace:
+    op_id: str
+    point_id: str
+    prior_ref: str
+    switched_at: int
+    target_ref: str
 
 
 class WorkspaceStateUnreadable(HostedRecoveryError):
@@ -398,49 +473,32 @@ class HostedWorkspaceRecoveryService:
     def __init__(
         self,
         *,
-        recovery_engine: Engine,
-        access_engine: Engine,
-        backup_engine: ChunkedAeadBackupEngine,
-        operator_id: str,
-        workspace_id: str,
         deployment_id: str,
-        workspace_root: Path,
-        scratch_root: Path,
-        release_ref: str,
-        business_schema_revision: str,
-        access_schema_revision: str,
         clock: Callable[[], int],
-        alert_emitter: DeduplicatingAlertEmitter | None = None,
-        summary_signer_key: Ed25519PrivateKey | None = None,
-        summary_key_id: str = "op-summary-v1",
-        summary_publisher: Callable[[str], None] | None = None,
-        retention_points: int = DEFAULT_RETENTION_POINTS,
-        retention_window_ms: int = DEFAULT_RETENTION_WINDOW_MS,
-        overdue_threshold_ms: int = OVERDUE_THRESHOLD_MS,
-        source_lifecycle=None,
-        close_business_connections: Callable[[], None] | None = None,
+        **options: Unpack[WorkspaceRecoveryConfiguration],
     ):
-        self.recovery_engine = recovery_engine
-        self.access_engine = access_engine
-        self.backup_engine = backup_engine
-        self.operator_id = operator_id
-        self.workspace_id = workspace_id
+        validate_keywords(WorkspaceRecoveryConfiguration, options)
+        self.recovery_engine = options["recovery_engine"]
+        self.access_engine = options["access_engine"]
+        self.backup_engine = options["backup_engine"]
+        self.operator_id = options["operator_id"]
+        self.workspace_id = options["workspace_id"]
         self.deployment_id = deployment_id
-        self.workspace_root = workspace_root
-        self.scratch_root = scratch_root
-        self.release_ref = release_ref
-        self.business_schema_revision = business_schema_revision
-        self.access_schema_revision = access_schema_revision
+        self.workspace_root = options["workspace_root"]
+        self.scratch_root = options["scratch_root"]
+        self.release_ref = options["release_ref"]
+        self.business_schema_revision = options["business_schema_revision"]
+        self.access_schema_revision = options["access_schema_revision"]
         self.clock = clock
-        self.alert_emitter = alert_emitter
-        self.summary_signer_key = summary_signer_key
-        self.summary_key_id = summary_key_id
-        self.summary_publisher = summary_publisher
-        self.retention_points = max(1, retention_points)
-        self.retention_window_ms = retention_window_ms
-        self.overdue_threshold_ms = overdue_threshold_ms
-        self.source_lifecycle = source_lifecycle
-        self.close_business_connections = close_business_connections
+        self.alert_emitter = options.get("alert_emitter")
+        self.summary_signer_key = options.get("summary_signer_key")
+        self.summary_key_id = options.get("summary_key_id", "op-summary-v1")
+        self.summary_publisher = options.get("summary_publisher")
+        self.retention_points = max(1, options.get("retention_points", DEFAULT_RETENTION_POINTS))
+        self.retention_window_ms = options.get("retention_window_ms", DEFAULT_RETENTION_WINDOW_MS)
+        self.overdue_threshold_ms = options.get("overdue_threshold_ms", OVERDUE_THRESHOLD_MS)
+        self.source_lifecycle = options.get("source_lifecycle")
+        self.close_business_connections = options.get("close_business_connections")
         self._op_lock = threading.Lock()
         self._last_wrapped_dek_b64: str | None = None
         self._last_wrapped_key_ref: str | None = None
@@ -477,15 +535,9 @@ class HostedWorkspaceRecoveryService:
             return int(row["access_epoch"])
 
     def _record_audit(
-        self,
-        conn,
-        *,
-        operation_id: str | None,
-        actor_ref: str,
-        action: str,
-        now: int,
-        facts: dict[str, object],
+        self, conn, *, action: str, now: int, **options: Unpack[RecoveryAudit]
     ) -> None:
+        validate_keywords(RecoveryAudit, options)
         conn.execute(
             text(
                 "INSERT INTO recovery_audit "
@@ -494,11 +546,11 @@ class HostedWorkspaceRecoveryService:
             ),
             {
                 "audit_id": str(uuid4()),
-                "operation_id": operation_id,
-                "actor_ref": actor_ref,
+                "operation_id": options["operation_id"],
+                "actor_ref": options["actor_ref"],
                 "action": action,
                 "recorded_at": now,
-                "facts": json.dumps(facts, sort_keys=True, separators=(",", ":")),
+                "facts": json.dumps(options["facts"], sort_keys=True, separators=(",", ":")),
             },
         )
 
@@ -730,48 +782,7 @@ class HostedWorkspaceRecoveryService:
 
         with immediate_transaction(self.recovery_engine) as conn:
             # 1. Reconcile any interrupted backup operations left in pending/running.
-            interrupted = (
-                conn.execute(
-                    text(
-                        "SELECT operation_id FROM recovery_operations "
-                        "WHERE kind = 'backup' AND state IN ('pending', 'running')"
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            for op_id in interrupted:
-                point_row = (
-                    conn.execute(
-                        text("SELECT point_id FROM recovery_points WHERE operation_id = :op_id"),
-                        {"op_id": op_id},
-                    )
-                    .mappings()
-                    .first()
-                )
-                if point_row is not None:
-                    result_obj = WorkspaceRecoveryResult(
-                        point_id=point_row["point_id"],
-                        phase="captured",
-                        receipt_ref=f"op:{op_id}",
-                    )
-                    conn.execute(
-                        text(
-                            "UPDATE recovery_operations SET state = 'succeeded', "
-                            "result_json = :res, error_code = NULL, updated_at = :now, "
-                            "revision = revision + 1 WHERE operation_id = :op_id"
-                        ),
-                        {"res": result_obj.model_dump_json(), "now": now, "op_id": op_id},
-                    )
-                else:
-                    conn.execute(
-                        text(
-                            "UPDATE recovery_operations SET state = 'unknown', "
-                            "error_code = 'interrupted_on_crash', updated_at = :now, "
-                            "revision = revision + 1 WHERE operation_id = :op_id"
-                        ),
-                        {"now": now, "op_id": op_id},
-                    )
+            _reconcile_interrupted_captures(conn, now)
 
             # 2. Compare live business state against backup_state protected tuple.
             bs = conn.execute(text("SELECT * FROM backup_state WHERE id = 1")).mappings().one()
@@ -1140,55 +1151,7 @@ class HostedWorkspaceRecoveryService:
             and protected_files == live.files_generation
             and protected_src == source_gen
         ):
-            checked_now = self.clock()
-            result = WorkspaceRecoveryResult(
-                point_id=last_point_id,
-                phase="reconciled",
-                receipt_ref=f"op:{op_id}",
-            )
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE recovery_points SET last_checked_at = :now, "
-                        "revision = revision + 1 WHERE point_id = :pid"
-                    ),
-                    {"now": checked_now, "pid": last_point_id},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE backup_state SET protection_state = 'unchanged', "
-                        "dirty_since = NULL, last_checked_at = :now, "
-                        "last_backup_attempt_at = :now, consecutive_failures = 0, "
-                        "last_error_code = NULL, revision = revision + 1 WHERE id = 1"
-                    ),
-                    {"now": checked_now},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE recovery_operations SET state = 'succeeded', "
-                        "result_json = :res, error_code = NULL, updated_at = :now, "
-                        "revision = revision + 1 WHERE operation_id = :op_id"
-                    ),
-                    {"res": result.model_dump_json(), "now": checked_now, "op_id": op_id},
-                )
-                self._record_audit(
-                    conn,
-                    operation_id=op_id,
-                    actor_ref=f"service:{actor.service}",
-                    action="backup_unchanged",
-                    now=checked_now,
-                    facts={"point_id": last_point_id},
-                )
-            snap = self.read_protection_status()
-            self._emit_recovered(snap=snap, now=checked_now)
-            self._publish_summary_best_effort()
-            return OperationOutcome[WorkspaceRecoveryResult](
-                operation=command.reference(),
-                state=OperationState.SUCCEEDED,
-                revision=2,
-                observed_at=checked_now,
-                result=result,
-            )
+            return self._retain_unchanged_capture(actor, command, last_point_id, op_id)
 
         # Phase 4: Consistent SQLite + file staging in scratch/ and off-host encrypted upload + readback.
         point_id = str(uuid4())
@@ -1212,20 +1175,7 @@ class HostedWorkspaceRecoveryService:
                 },
                 key_ref=kms_key_ref,
             )
-            if self._last_wrapped_dek_b64 is None and last_point_id is not None:
-                with self.recovery_engine.connect() as conn:
-                    prev_mref = conn.execute(
-                        text("SELECT manifest_ref FROM recovery_points WHERE point_id = :pid"),
-                        {"pid": last_point_id},
-                    ).scalar_one_or_none()
-                if prev_mref is not None:
-                    loaded_dek = self.backup_engine.read_wrapped_dek(
-                        manifest_ref=object_key_for_manifest_ref(str(prev_mref)),
-                        expected_key_ref=kms_key_ref,
-                    )
-                    if loaded_dek is not None:
-                        self._last_wrapped_dek_b64 = loaded_dek
-                        self._last_wrapped_key_ref = kms_key_ref
+            self._prior_envelope(kms_key_ref, last_point_id)
             backup_result = self.backup_engine.create_point(
                 context=context,
                 captured_at=captured_at,
@@ -1371,15 +1321,12 @@ class HostedWorkspaceRecoveryService:
         )
 
     def _fail_capture(
-        self,
-        *,
-        command: WorkspaceRecoveryCommand,
-        op_id: str,
-        actor_ref: str,
-        error_code: str,
-        new_protection_state: Literal["overdue", "unavailable", "unknown"],
-        alert_kind: Literal["backup_failed", "backup_unknown"],
+        self, *, command: WorkspaceRecoveryCommand, **options: Unpack[CaptureFailure]
     ) -> OperationOutcome[WorkspaceRecoveryResult]:
+        validate_keywords(CaptureFailure, options)
+        op_id = options["op_id"]
+        error_code = options["error_code"]
+        new_protection_state = options["new_protection_state"]
         now = self.clock()
         with immediate_transaction(self.recovery_engine) as conn:
             conn.execute(
@@ -1407,13 +1354,13 @@ class HostedWorkspaceRecoveryService:
             self._record_audit(
                 conn,
                 operation_id=op_id,
-                actor_ref=actor_ref,
+                actor_ref=options["actor_ref"],
                 action="backup_failed",
                 now=now,
                 facts={"error_code": error_code, "protection_state": new_protection_state},
             )
         snap = self.read_protection_status()
-        self._emit_incident(alert_kind=alert_kind, snap=snap, now=now)
+        self._emit_incident(alert_kind=options["alert_kind"], snap=snap, now=now)
         self._publish_summary_best_effort()
         return OperationOutcome[WorkspaceRecoveryResult](
             operation=command.reference(),
@@ -2048,12 +1995,11 @@ class HostedWorkspaceRecoveryService:
         point_id: str,
         preview_id: str,
         idempotency_key: str,
-        authorized_subject: str,
-        operation_id: str | None = None,
         command: WorkspaceRecoveryCommand | None = None,
-        before_switch_hook: Callable[[Path], None] | None = None,
+        **options: Unpack[RestoreConfirmation],
     ) -> OperationOutcome[WorkspaceRecoveryResult]:
         """Execute crash-safe operator-authorized restore with atomic locator switch (D4, D6)."""
+        validate_keywords(RestoreConfirmation, options)
         self._require_operator_scope(actor)
         now = self.clock()
         self._prune_expired_previews(now)
@@ -2070,27 +2016,18 @@ class HostedWorkspaceRecoveryService:
         preview = _require_restore_preview(self, preview_id, point_id, now)
 
         scope = WorkspaceScope(operator_id=self.operator_id, workspace_id=self.workspace_id)
-        op_id = operation_id or str(uuid4())
+        op_id = options.get("operation_id") or str(uuid4())
         if command is None:
-            intent = CommandIntent(
-                deployment_id=self.deployment_id,
-                scope=scope,
-                kind="confirm_restore",
-                expected_revision=1,
-                access_epoch=preview.source_epoch,
-                payload=ConfirmRestore(
+            command = self._restore_command(
+                _RestoreRequest(
+                    idempotency_key=idempotency_key,
+                    op_id=op_id,
                     point_id=point_id,
+                    preview=preview,
                     preview_id=preview_id,
-                    confirmation_id=preview_id,
+                    scope=scope,
                 ),
             )
-            command = WorkspaceRecoveryCommand(
-                operation_id=op_id,
-                idempotency_key=idempotency_key,
-                intent=intent,
-                request_hash=semantic_hash(intent),
-            )
-
         _require_restore_confirmation(self, actor, preview, command, now)
 
         # Probe existing tree OUTSIDE any SQLite write transaction (#15).
@@ -2115,22 +2052,9 @@ class HostedWorkspaceRecoveryService:
                     return existing
                 point = _verified_restore_point(self, conn, preview_id, preview, point_id)
 
-                meta = (
-                    conn.execute(
-                        text(
-                            "SELECT active_business_ref, source_generation "
-                            "FROM recovery_meta WHERE id = 1"
-                        )
-                    )
-                    .mappings()
-                    .one()
+                prior_ref, source_gen, new_gen, target_ref, manifest_ref, manifest_sha256 = (
+                    _restore_target_metadata(conn, point)
                 )
-                prior_ref = str(meta["active_business_ref"])
-                source_gen = int(meta["source_generation"])
-                new_gen = source_gen + 1
-                target_ref = f"incarnation-{new_gen}"
-                manifest_ref = str(point["manifest_ref"])
-                manifest_sha256 = str(point["manifest_sha256"])
 
                 auth_ref = (
                     actor.step_up_ref
@@ -2180,7 +2104,7 @@ class HostedWorkspaceRecoveryService:
                         "prior_kind": prior_tree_kind,
                         "target_ref": target_ref,
                         "new_gen": new_gen,
-                        "subject": authorized_subject,
+                        "subject": options["authorized_subject"],
                         "auth_ref": auth_ref,
                         "now": now,
                         "auth_exp": auth_expires_at,
@@ -2210,148 +2134,40 @@ class HostedWorkspaceRecoveryService:
             # Phase: restored -> download, verify AEAD + digests into fresh sibling directory.
             target_dir = _create_restore_target(self, target_ref)
 
-            self.backup_engine.restore_point(
-                manifest_ref=object_key_for_manifest_ref(manifest_ref),
-                expected_deployment_id=self.deployment_id,
-                expected_scope_kind="operator",
-                expected_operator_id=self.operator_id,
-                expected_workspace_id=self.workspace_id,
-                expected_point_id=point_id,
-                expected_manifest_sha256=manifest_sha256,
-                destination_dir=target_dir,
+            self._stage_restored_workspace(
+                op_id,
+                target_dir,
+                _RestoreManifest(
+                    manifest_ref=manifest_ref, manifest_sha256=manifest_sha256, point_id=point_id
+                ),
             )
-            # Materialize restored workspace directory layout expected by WorkspaceService.open():
-            # database/property-management.sqlite, files/<local_relative_path>, exports/, backups/,
-            # and workspace.json.
-            _prepare_restored_layout(target_dir, self.workspace_id, self.clock)
-            restored_at = self.clock()
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET phase = 'restored', updated_at = :now "
-                        "WHERE operation_id = :op_id"
-                    ),
-                    {"now": restored_at, "op_id": op_id},
-                )
+            _require_restore_switch(
+                self, options.get("before_switch_hook"), target_dir, auth_expires_at
+            )
 
-            # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
-            _check_restored_database(target_dir)
-
-            _require_restore_switch(self, before_switch_hook, target_dir, auth_expires_at)
-
-            validated_at = self.clock()
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET phase = 'validated', "
-                        "validation_ref = :vref, updated_at = :now WHERE operation_id = :op_id"
-                    ),
-                    {"vref": f"integrity:{op_id}", "now": validated_at, "op_id": op_id},
-                )
+            self._mark_validated(op_id)
 
             # Phase: switched -> commit active_business_ref in recovery.sqlite FIRST while
             # maintenance_operation_id still fences traffic (#12), THEN run verify_restore_binding.
-            switched_at = self.clock()
-            result = WorkspaceRecoveryResult(
-                point_id=point_id,
-                phase="restored",
-                receipt_ref=f"op:{op_id}",
-            )
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE recovery_meta SET active_business_ref = :target_ref, "
-                        "source_generation = :new_gen, restore_generation = restore_generation + 1, "
-                        "revision = revision + 1 WHERE id = 1"
-                    ),
-                    {"target_ref": target_ref, "new_gen": new_gen},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET phase = 'switched', updated_at = :now "
-                        "WHERE operation_id = :op_id"
-                    ),
-                    {"now": switched_at, "op_id": op_id},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE recovery_operations SET state = 'succeeded', "
-                        "result_json = :res, error_code = NULL, updated_at = :now, "
-                        "revision = revision + 1 WHERE operation_id = :op_id"
-                    ),
-                    {"res": result.model_dump_json(), "now": switched_at, "op_id": op_id},
-                )
+            switched_at, result = self._switch_workspace(new_gen, op_id, point_id, target_ref)
             switched = True
 
-            new_epoch = self._run_verify_restore_binding(point_id=point_id, op_id=op_id)
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET new_access_epoch = :new_epoch, "
-                        "updated_at = :now WHERE operation_id = :op_id"
-                    ),
-                    {"new_epoch": new_epoch, "now": self.clock(), "op_id": op_id},
-                )
-                self._record_audit(
-                    conn,
-                    operation_id=op_id,
-                    actor_ref="service:operator_recovery",
-                    action="restore_switched",
-                    now=switched_at,
-                    facts={
-                        "point_id": point_id,
-                        "target_ref": target_ref,
-                        "prior_ref": prior_ref,
-                        "new_access_epoch": new_epoch,
-                    },
-                )
-
-            self._publish_summary_best_effort()
-            return OperationOutcome[WorkspaceRecoveryResult](
-                operation=command.reference(),
-                state=OperationState.SUCCEEDED,
-                revision=2,
-                observed_at=switched_at,
-                result=result,
+            self._verify_switched_binding(
+                _SwitchedWorkspace(
+                    op_id=op_id,
+                    point_id=point_id,
+                    prior_ref=prior_ref,
+                    switched_at=switched_at,
+                    target_ref=target_ref,
+                ),
             )
+
+            return self._restore_success(command, result, switched_at)
         except Exception as error:
             if not prepared:
                 raise
             _clean_up_failed_restore(self, switched, target_dir, op_id)
-            err_code = error.code if isinstance(error, HostedRecoveryError) else "restore_failed"
-            failed_at = self.clock()
-            with immediate_transaction(self.recovery_engine) as conn:
-                conn.execute(
-                    text(
-                        "UPDATE restore_operations SET phase = 'needs_attention', "
-                        "updated_at = :now WHERE operation_id = :op_id AND phase != 'switched'"
-                    ),
-                    {"now": failed_at, "op_id": op_id},
-                )
-                conn.execute(
-                    text(
-                        "UPDATE recovery_operations SET state = 'failed', "
-                        "error_code = :err, updated_at = :now, revision = revision + 1 "
-                        "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
-                    ),
-                    {"err": err_code, "now": failed_at, "op_id": op_id},
-                )
-                self._record_audit(
-                    conn,
-                    operation_id=op_id,
-                    actor_ref="service:operator_recovery",
-                    action="restore_failed",
-                    now=failed_at,
-                    facts={"point_id": point_id, "error_code": err_code},
-                )
-            return OperationOutcome[WorkspaceRecoveryResult](
-                operation=command.reference(),
-                state=OperationState.FAILED,
-                revision=2,
-                observed_at=failed_at,
-                result=None,
-                error_code=err_code,
-            )
+            return self._fail_workspace_restore(command, error, op_id, point_id)
         finally:
             self._op_lock.release()
 
@@ -2554,6 +2370,239 @@ class HostedWorkspaceRecoveryService:
             skipped_points=skipped,
         )
 
+    def _retain_unchanged_capture(self, actor, command, last_point_id, op_id):
+        checked_now = self.clock()
+        result = WorkspaceRecoveryResult(
+            point_id=last_point_id,
+            phase="reconciled",
+            receipt_ref=f"op:{op_id}",
+        )
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE recovery_points SET last_checked_at = :now, "
+                    "revision = revision + 1 WHERE point_id = :pid"
+                ),
+                {"now": checked_now, "pid": last_point_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE backup_state SET protection_state = 'unchanged', "
+                    "dirty_since = NULL, last_checked_at = :now, "
+                    "last_backup_attempt_at = :now, consecutive_failures = 0, "
+                    "last_error_code = NULL, revision = revision + 1 WHERE id = 1"
+                ),
+                {"now": checked_now},
+            )
+            conn.execute(
+                text(
+                    "UPDATE recovery_operations SET state = 'succeeded', "
+                    "result_json = :res, error_code = NULL, updated_at = :now, "
+                    "revision = revision + 1 WHERE operation_id = :op_id"
+                ),
+                {"res": result.model_dump_json(), "now": checked_now, "op_id": op_id},
+            )
+            self._record_audit(
+                conn,
+                operation_id=op_id,
+                actor_ref=f"service:{actor.service}",
+                action="backup_unchanged",
+                now=checked_now,
+                facts={"point_id": last_point_id},
+            )
+        snap = self.read_protection_status()
+        self._emit_recovered(snap=snap, now=checked_now)
+        self._publish_summary_best_effort()
+        return OperationOutcome[WorkspaceRecoveryResult](
+            operation=command.reference(),
+            state=OperationState.SUCCEEDED,
+            revision=2,
+            observed_at=checked_now,
+            result=result,
+        )
+
+    def _prior_envelope(self, kms_key_ref, last_point_id):
+        if self._last_wrapped_dek_b64 is None and last_point_id is not None:
+            with self.recovery_engine.connect() as conn:
+                prev_mref = conn.execute(
+                    text("SELECT manifest_ref FROM recovery_points WHERE point_id = :pid"),
+                    {"pid": last_point_id},
+                ).scalar_one_or_none()
+            if prev_mref is not None:
+                loaded_dek = self.backup_engine.read_wrapped_dek(
+                    manifest_ref=object_key_for_manifest_ref(str(prev_mref)),
+                    expected_key_ref=kms_key_ref,
+                )
+                if loaded_dek is not None:
+                    self._last_wrapped_dek_b64 = loaded_dek
+                    self._last_wrapped_key_ref = kms_key_ref
+
+    def _restore_command(self, context: _RestoreRequest):
+
+        intent = CommandIntent(
+            deployment_id=self.deployment_id,
+            scope=context.scope,
+            kind="confirm_restore",
+            expected_revision=1,
+            access_epoch=context.preview.source_epoch,
+            payload=ConfirmRestore(
+                point_id=context.point_id,
+                preview_id=context.preview_id,
+                confirmation_id=context.preview_id,
+            ),
+        )
+        command = WorkspaceRecoveryCommand(
+            operation_id=context.op_id,
+            idempotency_key=context.idempotency_key,
+            intent=intent,
+            request_hash=semantic_hash(intent),
+        )
+        return command
+
+    def _stage_restored_workspace(self, op_id, target_dir, context: _RestoreManifest):
+
+        self.backup_engine.restore_point(
+            manifest_ref=object_key_for_manifest_ref(context.manifest_ref),
+            expected_deployment_id=self.deployment_id,
+            expected_scope_kind="operator",
+            expected_operator_id=self.operator_id,
+            expected_workspace_id=self.workspace_id,
+            expected_point_id=context.point_id,
+            expected_manifest_sha256=context.manifest_sha256,
+            destination_dir=target_dir,
+        )
+        # Materialize restored workspace directory layout expected by WorkspaceService.open():
+        # database/property-management.sqlite, files/<local_relative_path>, exports/, backups/,
+        # and workspace.json.
+        _prepare_restored_layout(target_dir, self.workspace_id, self.clock)
+        restored_at = self.clock()
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE restore_operations SET phase = 'restored', updated_at = :now "
+                    "WHERE operation_id = :op_id"
+                ),
+                {"now": restored_at, "op_id": op_id},
+            )
+
+        # Phase: validated -> SQLite PRAGMA integrity_check + file completeness/digest check.
+        _check_restored_database(target_dir)
+
+    def _mark_validated(self, op_id):
+        validated_at = self.clock()
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE restore_operations SET phase = 'validated', "
+                    "validation_ref = :vref, updated_at = :now WHERE operation_id = :op_id"
+                ),
+                {"vref": f"integrity:{op_id}", "now": validated_at, "op_id": op_id},
+            )
+
+    def _switch_workspace(self, new_gen, op_id, point_id, target_ref):
+        switched_at = self.clock()
+        result = WorkspaceRecoveryResult(
+            point_id=point_id,
+            phase="restored",
+            receipt_ref=f"op:{op_id}",
+        )
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE recovery_meta SET active_business_ref = :target_ref, "
+                    "source_generation = :new_gen, restore_generation = restore_generation + 1, "
+                    "revision = revision + 1 WHERE id = 1"
+                ),
+                {"target_ref": target_ref, "new_gen": new_gen},
+            )
+            conn.execute(
+                text(
+                    "UPDATE restore_operations SET phase = 'switched', updated_at = :now "
+                    "WHERE operation_id = :op_id"
+                ),
+                {"now": switched_at, "op_id": op_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE recovery_operations SET state = 'succeeded', "
+                    "result_json = :res, error_code = NULL, updated_at = :now, "
+                    "revision = revision + 1 WHERE operation_id = :op_id"
+                ),
+                {"res": result.model_dump_json(), "now": switched_at, "op_id": op_id},
+            )
+        return switched_at, result
+
+    def _verify_switched_binding(self, context: _SwitchedWorkspace):
+
+        new_epoch = self._run_verify_restore_binding(point_id=context.point_id, op_id=context.op_id)
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE restore_operations SET new_access_epoch = :new_epoch, "
+                    "updated_at = :now WHERE operation_id = :op_id"
+                ),
+                {"new_epoch": new_epoch, "now": self.clock(), "op_id": context.op_id},
+            )
+            self._record_audit(
+                conn,
+                operation_id=context.op_id,
+                actor_ref="service:operator_recovery",
+                action="restore_switched",
+                now=context.switched_at,
+                facts={
+                    "point_id": context.point_id,
+                    "target_ref": context.target_ref,
+                    "prior_ref": context.prior_ref,
+                    "new_access_epoch": new_epoch,
+                },
+            )
+
+    def _restore_success(self, command, result, switched_at):
+        self._publish_summary_best_effort()
+        return OperationOutcome[WorkspaceRecoveryResult](
+            operation=command.reference(),
+            state=OperationState.SUCCEEDED,
+            revision=2,
+            observed_at=switched_at,
+            result=result,
+        )
+
+    def _fail_workspace_restore(self, command, error, op_id, point_id):
+        err_code = error.code if isinstance(error, HostedRecoveryError) else "restore_failed"
+        failed_at = self.clock()
+        with immediate_transaction(self.recovery_engine) as conn:
+            conn.execute(
+                text(
+                    "UPDATE restore_operations SET phase = 'needs_attention', "
+                    "updated_at = :now WHERE operation_id = :op_id AND phase != 'switched'"
+                ),
+                {"now": failed_at, "op_id": op_id},
+            )
+            conn.execute(
+                text(
+                    "UPDATE recovery_operations SET state = 'failed', "
+                    "error_code = :err, updated_at = :now, revision = revision + 1 "
+                    "WHERE operation_id = :op_id AND state NOT IN ('succeeded', 'failed')"
+                ),
+                {"err": err_code, "now": failed_at, "op_id": op_id},
+            )
+            self._record_audit(
+                conn,
+                operation_id=op_id,
+                actor_ref="service:operator_recovery",
+                action="restore_failed",
+                now=failed_at,
+                facts={"point_id": point_id, "error_code": err_code},
+            )
+        return OperationOutcome[WorkspaceRecoveryResult](
+            operation=command.reference(),
+            state=OperationState.FAILED,
+            revision=2,
+            observed_at=failed_at,
+            result=None,
+            error_code=err_code,
+        )
+
 
 def _prepare_restored_layout(target_dir, workspace_id, clock):
     for subdir in ("database", "files", "exports", "backups"):
@@ -2738,3 +2787,65 @@ def _clean_up_failed_restore(service, switched, target_dir, op_id):
             service._release_maintenance_fence(op_id)
         except Exception:
             logger.warning("Failed to release maintenance fence after restore rollback.")
+
+
+def _reconcile_interrupted_captures(conn, now):
+    interrupted = (
+        conn.execute(
+            text(
+                "SELECT operation_id FROM recovery_operations "
+                "WHERE kind = 'backup' AND state IN ('pending', 'running')"
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for op_id in interrupted:
+        point_row = (
+            conn.execute(
+                text("SELECT point_id FROM recovery_points WHERE operation_id = :op_id"),
+                {"op_id": op_id},
+            )
+            .mappings()
+            .first()
+        )
+        if point_row is not None:
+            result_obj = WorkspaceRecoveryResult(
+                point_id=point_row["point_id"],
+                phase="captured",
+                receipt_ref=f"op:{op_id}",
+            )
+            conn.execute(
+                text(
+                    "UPDATE recovery_operations SET state = 'succeeded', "
+                    "result_json = :res, error_code = NULL, updated_at = :now, "
+                    "revision = revision + 1 WHERE operation_id = :op_id"
+                ),
+                {"res": result_obj.model_dump_json(), "now": now, "op_id": op_id},
+            )
+        else:
+            conn.execute(
+                text(
+                    "UPDATE recovery_operations SET state = 'unknown', "
+                    "error_code = 'interrupted_on_crash', updated_at = :now, "
+                    "revision = revision + 1 WHERE operation_id = :op_id"
+                ),
+                {"now": now, "op_id": op_id},
+            )
+
+
+def _restore_target_metadata(conn, point):
+    meta = (
+        conn.execute(
+            text("SELECT active_business_ref, source_generation FROM recovery_meta WHERE id = 1")
+        )
+        .mappings()
+        .one()
+    )
+    prior_ref = str(meta["active_business_ref"])
+    source_gen = int(meta["source_generation"])
+    new_gen = source_gen + 1
+    target_ref = f"incarnation-{new_gen}"
+    manifest_ref = str(point["manifest_ref"])
+    manifest_sha256 = str(point["manifest_sha256"])
+    return prior_ref, source_gen, new_gen, target_ref, manifest_ref, manifest_sha256

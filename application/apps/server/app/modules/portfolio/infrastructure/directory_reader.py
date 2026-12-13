@@ -6,25 +6,27 @@ relations. No foreign persistence model, session, or full-history hydration.
 
 from collections import defaultdict
 from datetime import UTC, datetime
+from typing import Any, TypedDict, Unpack
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, exists, func, literal, or_, select
 
 from app.modules.leases.application.participant_relations import LeaseParticipantRelations
 from app.modules.parties.application.identity_relations import PartyIdentityRelations
+from app.modules.portfolio.application.directory_ports import (
+    OWNER_RECOGNITION_PREVIEW_LIMIT,
+    RECOGNITION_PREVIEW_LIMIT,
+)
 from app.modules.portfolio.application.service import PortfolioError
 from app.modules.portfolio.domain.models import ownership_share_percent
-from app.modules.portfolio.application.directory_ports import (
-    RECOGNITION_PREVIEW_LIMIT,
-    OWNER_RECOGNITION_PREVIEW_LIMIT,
-)
 from app.modules.portfolio.infrastructure.sqlalchemy_models import (
     PropertyModel,
     PropertyOwnershipModel,
-    SpaceModel,
     SpaceAvailabilityModel,
+    SpaceModel,
     SpaceOccupancyPeriodModel,
 )
+from app.platform.keyword_inputs import validate_keywords
 
 
 class SQLitePortfolioDirectoryReader:
@@ -67,12 +69,7 @@ class SQLitePortfolioDirectoryReader:
         sf = space_facts.c
         attention = exists(select(1).where(sf.property_id == p.c.id, sf.needs_attention == 1))
         predicates = []
-        if query.property_id is not None:
-            predicates.append(p.c.id == query.property_id)
-        if query.status != "all":
-            predicates.append(p.c.status == query.status)
-        if query.ownership_context:
-            predicates.append(context == query.ownership_context)
+        _add_property_filters(query, predicates, p, context)
         rental_filters = {
             field: value
             for field, value in (
@@ -291,7 +288,10 @@ class SQLitePortfolioDirectoryReader:
         return previews
 
 
-def _previews(connection, facts, ids, label, *, limit=RECOGNITION_PREVIEW_LIMIT, order_by=None):
+def _previews(connection, facts, ids, label, **inputs: Unpack[PreviewOptions]):
+    validate_keywords(PreviewOptions, inputs)
+    limit = inputs.get("limit", RECOGNITION_PREVIEW_LIMIT)
+    order_by = inputs.get("order_by", None)
     if not ids:
         return {}
     identity = facts.c.id if "id" in facts.c else facts.c.party_id
@@ -382,3 +382,17 @@ def _local_day(zone, instant):
 def _matches(column, query):
     # Literal substring matching: '%' and '_' do not become SQL wildcards.
     return func.instr(func.unicode_casefold(column), query) > 0
+
+
+def _add_property_filters(query, predicates, p, context):
+    if query.property_id is not None:
+        predicates.append(p.c.id == query.property_id)
+    if query.status != "all":
+        predicates.append(p.c.status == query.status)
+    if query.ownership_context:
+        predicates.append(context == query.ownership_context)
+
+
+class PreviewOptions(TypedDict, total=False):
+    limit: int
+    order_by: Any

@@ -43,13 +43,7 @@ def server_name(hello):
             raise HostAgentDenied()
         seen.add(kind)
         if kind == 0:
-            names = Fields(value)
-            entry = Fields(names.vector(2))
-            if names.offset != len(value) or entry.take(1) != b"\0":
-                raise HostAgentDenied()
-            name = entry.vector(2).decode("ascii")
-            if entry.offset != len(entry.data):
-                raise HostAgentDenied()
+            name = _decode_server_name(value)
     if name is None:
         raise HostAgentDenied()
     return name
@@ -59,18 +53,7 @@ def read_client_hello(client, host):
     deadline = time.monotonic() + 5
     records, handshake = bytearray(), bytearray()
 
-    def read(size):
-        result = bytearray()
-        while len(result) < size:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise HostAgentDenied()
-            client.settimeout(remaining)
-            part = client.recv(size - len(result))
-            if not part:
-                raise HostAgentDenied()
-            result.extend(part)
-        return bytes(result)
+    read = _deadline_reader(client, deadline)
 
     while len(records) <= MAX_HELLO:
         header = read(5)
@@ -97,3 +80,31 @@ def read_client_hello(client, host):
             client.settimeout(10)
             return bytes(records)
     raise HostAgentDenied()
+
+
+def _decode_server_name(value):
+    names = Fields(value)
+    entry = Fields(names.vector(2))
+    if names.offset != len(value) or entry.take(1) != b"\0":
+        raise HostAgentDenied()
+    name = entry.vector(2).decode("ascii")
+    if entry.offset != len(entry.data):
+        raise HostAgentDenied()
+    return name
+
+
+def _deadline_reader(client, deadline):
+    def read(size):
+        result = bytearray()
+        while len(result) < size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise HostAgentDenied()
+            client.settimeout(remaining)
+            part = client.recv(size - len(result))
+            if not part:
+                raise HostAgentDenied()
+            result.extend(part)
+        return bytes(result)
+
+    return read

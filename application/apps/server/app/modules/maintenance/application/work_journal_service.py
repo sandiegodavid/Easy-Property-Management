@@ -75,88 +75,7 @@ class WorkJournalService:
         transaction: MaintenanceTransaction | None = None,
     ):
         def operation(tx):
-            uuid(issue_id, "issueId")
-            uuid(idempotency_key, "idempotencyKey")
-            payload = {"issueId": issue_id, "command": command.fingerprint_payload()}
-            request_fingerprint = fingerprint("work_journal", payload)
-            issue = tx.issue(issue_id)
-            if issue is None:
-                raise MaintenanceNotFoundError("Issue was not found.")
-            if (
-                issue["status"] in {"resolved", "cancelled"}
-                and command.historical_entry_confirmed is not True
-            ):
-                raise MaintenanceConflictError(
-                    "Terminal issue history requires confirmation.", "historical_entry_confirmation"
-                )
-            now = self.now().astimezone(UTC)
-            occurred = datetime.fromisoformat(command.occurred_at_utc)
-            if occurred > now + timedelta(minutes=5):
-                raise MaintenanceError(
-                    "occurredAtUtc cannot be more than five minutes in the future."
-                )
-            context = tx.issue_context(issue["property_id"], issue["space_id"])
-            if context is None:
-                raise MaintenanceConflictError(
-                    "Issue property context is unavailable.", "issue_context"
-                )
-            if command.assignment_id is not None:
-                assignment = tx.assignment(command.assignment_id)
-                if assignment is None:
-                    raise MaintenanceNotFoundError("Assignment was not found.")
-                if assignment["issue_id"] != issue_id:
-                    raise MaintenanceConflictError(
-                        "Assignment must belong to the issue.", "assignment_mismatch"
-                    )
-            if command.entry_kind == "correction":
-                target = tx.work_journal(command.corrects_entry_id)
-                if target is None:
-                    raise MaintenanceNotFoundError("Correction target was not found.")
-                if target["issue_id"] != issue_id:
-                    raise MaintenanceConflictError(
-                        "Correction target must belong to the issue.", "correction_mismatch"
-                    )
-                if tx.work_journal_correction(command.corrects_entry_id) is not None:
-                    raise MaintenanceConflictError(
-                        "Journal entry already has a correction.", "correction_exists"
-                    )
-            item = {
-                "id": str(uuid4()),
-                "issue_id": issue_id,
-                "assignment_id": command.assignment_id,
-                "entry_kind": command.entry_kind,
-                "corrected_entry_kind": command.corrected_entry_kind,
-                "source_kind": command.source_kind,
-                "occurred_at_utc": command.occurred_at_utc,
-                "occurred_timezone": context["property"]["time_zone"],
-                "summary": command.summary,
-                "detail": command.detail,
-                "outcome_status": command.outcome_status,
-                "outcome_summary": command.outcome_summary,
-                "follow_up_required": command.follow_up_required,
-                "operator_verified": command.operator_verified,
-                "corrects_entry_id": command.corrects_entry_id,
-                "correction_reason": command.correction_reason,
-                "idempotency_key": idempotency_key,
-                "request_fingerprint": request_fingerprint,
-                "recorded_at_utc": now.isoformat(),
-            }
-            tx.insert_work_journal(item)
-            reason = (
-                "work_journal_historical_created"
-                if issue["status"] in {"resolved", "cancelled"}
-                else "work_journal_created"
-            )
-            tx.record_change(
-                entity_type="maintenance_work_journal_entry",
-                entity_id=item["id"],
-                action="created",
-                before=None,
-                after=_view(item),
-                reason=reason,
-                correlation_id=str(uuid4()),
-            )
-            return _view(item)
+            return self._record_entry(tx, issue_id, command, idempotency_key)
 
         return execute_command(
             self.unit_of_work,
@@ -169,6 +88,111 @@ class WorkJournalService:
             expected_revision=expected_revision,
             transaction=transaction,
         )
+
+    def _record_entry(
+        self,
+        tx: MaintenanceTransaction,
+        issue_id: str,
+        command: WorkJournalCreate,
+        idempotency_key: str,
+    ):
+        uuid(issue_id, "issueId")
+        uuid(idempotency_key, "idempotencyKey")
+        payload = {"issueId": issue_id, "command": command.fingerprint_payload()}
+        request_fingerprint = fingerprint("work_journal", payload)
+        issue = self._require_issue_for_entry(tx, issue_id, command)
+        now = self._validate_occurred_at(command)
+        context = tx.issue_context(issue["property_id"], issue["space_id"])
+        if context is None:
+            raise MaintenanceConflictError(
+                "Issue property context is unavailable.", "issue_context"
+            )
+        self._validate_entry_targets(tx, issue_id, command)
+        item = {
+            "id": str(uuid4()),
+            "issue_id": issue_id,
+            "assignment_id": command.assignment_id,
+            "entry_kind": command.entry_kind,
+            "corrected_entry_kind": command.corrected_entry_kind,
+            "source_kind": command.source_kind,
+            "occurred_at_utc": command.occurred_at_utc,
+            "occurred_timezone": context["property"]["time_zone"],
+            "summary": command.summary,
+            "detail": command.detail,
+            "outcome_status": command.outcome_status,
+            "outcome_summary": command.outcome_summary,
+            "follow_up_required": command.follow_up_required,
+            "operator_verified": command.operator_verified,
+            "corrects_entry_id": command.corrects_entry_id,
+            "correction_reason": command.correction_reason,
+            "idempotency_key": idempotency_key,
+            "request_fingerprint": request_fingerprint,
+            "recorded_at_utc": now.isoformat(),
+        }
+        tx.insert_work_journal(item)
+        reason = (
+            "work_journal_historical_created"
+            if issue["status"] in {"resolved", "cancelled"}
+            else "work_journal_created"
+        )
+        tx.record_change(
+            entity_type="maintenance_work_journal_entry",
+            entity_id=item["id"],
+            action="created",
+            before=None,
+            after=_view(item),
+            reason=reason,
+            correlation_id=str(uuid4()),
+        )
+        return _view(item)
+
+    @staticmethod
+    def _require_issue_for_entry(
+        tx: MaintenanceTransaction, issue_id: str, command: WorkJournalCreate
+    ):
+        issue = tx.issue(issue_id)
+        if issue is None:
+            raise MaintenanceNotFoundError("Issue was not found.")
+        if (
+            issue["status"] in {"resolved", "cancelled"}
+            and command.historical_entry_confirmed is not True
+        ):
+            raise MaintenanceConflictError(
+                "Terminal issue history requires confirmation.", "historical_entry_confirmation"
+            )
+        return issue
+
+    def _validate_occurred_at(self, command: WorkJournalCreate) -> datetime:
+        now = self.now().astimezone(UTC)
+        occurred = datetime.fromisoformat(command.occurred_at_utc)
+        if occurred > now + timedelta(minutes=5):
+            raise MaintenanceError("occurredAtUtc cannot be more than five minutes in the future.")
+        return now
+
+    @staticmethod
+    def _validate_entry_targets(
+        tx: MaintenanceTransaction, issue_id: str, command: WorkJournalCreate
+    ) -> None:
+        if command.assignment_id is not None:
+            assignment = tx.assignment(command.assignment_id)
+            if assignment is None:
+                raise MaintenanceNotFoundError("Assignment was not found.")
+            if assignment["issue_id"] != issue_id:
+                raise MaintenanceConflictError(
+                    "Assignment must belong to the issue.", "assignment_mismatch"
+                )
+        if command.entry_kind == "correction":
+            target = tx.work_journal(command.corrects_entry_id)
+            if target is None:
+                raise MaintenanceNotFoundError("Correction target was not found.")
+            if target["issue_id"] != issue_id:
+                raise MaintenanceConflictError(
+                    "Correction target must belong to the issue.", "correction_mismatch"
+                )
+            if tx.work_journal_correction(command.corrects_entry_id) is not None:
+                raise MaintenanceConflictError(
+                    "Journal entry already has a correction.", "correction_exists"
+                )
 
     def issue_journal(
         self, issue_id: str, *, cursor=None, page_size: int = 50, descending: bool = True

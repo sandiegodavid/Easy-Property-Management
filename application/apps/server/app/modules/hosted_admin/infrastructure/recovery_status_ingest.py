@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections.abc import Callable
-from dataclasses import dataclass
 import json
 import logging
-from pathlib import Path
 import re
 import socket
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from cryptography.exceptions import InvalidSignature
@@ -331,20 +331,10 @@ def _write_http_json(
 def _read_bounded_http_request(
     conn: socket.socket, *, deadline: float
 ) -> tuple[str, str, bytes] | None:
-    buf = bytearray()
-    header_end = -1
-    while header_end == -1:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        conn.settimeout(remaining)
-        chunk = conn.recv(4096)
-        if not chunk:
-            return None
-        buf.extend(chunk)
-        if len(buf) > MAX_INTERNAL_REQUEST_BYTES:
-            return None
-        header_end = buf.find(b"\r\n\r\n")
+    parsed_headers = _read_headers(conn, deadline)
+    if parsed_headers is None:
+        return None
+    buf, header_end = parsed_headers
     head = bytes(buf[:header_end]).decode("ascii", errors="strict")
     lines = head.split("\r\n")
     if not lines:
@@ -367,17 +357,7 @@ def _read_bounded_http_request(
     effective_length = 0 if content_length is None else content_length
     if effective_length < 0 or effective_length > MAX_INTERNAL_REQUEST_BYTES:
         return None
-    body = bytearray(buf[header_end + 4 :])
-    while len(body) < effective_length:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        conn.settimeout(remaining)
-        chunk = conn.recv(min(4096, effective_length - len(body)))
-        if not chunk:
-            return None
-        body.extend(chunk)
-    return method, path, bytes(body[:effective_length])
+    return _receive_payload(buf[header_end + 4 :], conn, deadline, effective_length, (method, path))
 
 
 def handle_recovery_status_connection(
@@ -435,19 +415,9 @@ def handle_recovery_status_connection(
     except TimeoutError:
         return
     except RecoverySummaryDenied:
-        try:
-            _write_http_json(
-                conn, 403, "Forbidden", {"code": RecoverySummaryDenied.code}, deadline=deadline
-            )
-        except OSError:
-            pass
+        _send_summary_denied(conn, deadline)
     except UnicodeDecodeError, ValueError:
-        try:
-            _write_http_json(
-                conn, 400, "Bad Request", {"code": "malformed_json"}, deadline=deadline
-            )
-        except OSError:
-            pass
+        _send_bad_request(conn, deadline)
     except Exception:
         try:
             _write_http_json(
@@ -560,3 +530,51 @@ class UnixSummaryPublisher:
                     _RELAY_LOGGER.warning("Recovery status relay returned non-200 status.")
         except OSError, HostAgentDenied, HostAgentUnavailable:
             _RELAY_LOGGER.warning("Best-effort protection summary relay unavailable.")
+
+
+def _read_headers(conn, deadline):
+    buf = bytearray()
+    header_end = -1
+    while header_end == -1:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        conn.settimeout(remaining)
+        chunk = conn.recv(4096)
+        if not chunk:
+            return None
+        buf.extend(chunk)
+        if len(buf) > MAX_INTERNAL_REQUEST_BYTES:
+            return None
+        header_end = buf.find(b"\r\n\r\n")
+    return buf, header_end
+
+
+def _receive_payload(body, conn, deadline, effective_length, request_line):
+    method, path = request_line
+    while len(body) < effective_length:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        conn.settimeout(remaining)
+        chunk = conn.recv(min(4096, effective_length - len(body)))
+        if not chunk:
+            return None
+        body.extend(chunk)
+    return method, path, bytes(body[:effective_length])
+
+
+def _send_summary_denied(conn, deadline):
+    try:
+        _write_http_json(
+            conn, 403, "Forbidden", {"code": RecoverySummaryDenied.code}, deadline=deadline
+        )
+    except OSError:
+        pass
+
+
+def _send_bad_request(conn, deadline):
+    try:
+        _write_http_json(conn, 400, "Bad Request", {"code": "malformed_json"}, deadline=deadline)
+    except OSError:
+        pass

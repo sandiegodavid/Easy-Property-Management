@@ -74,26 +74,10 @@ def decode_cursor(value, **scope: Unpack[CursorArguments]):
     endpoint, filters, identity = scope["endpoint"], scope["filters"], scope["identity"]
     source_revision, now = scope["source_revision"], scope["now"]
     try:
-        if not isinstance(value, str) or not 1 <= len(value) <= MAX_CURSOR_BYTES:
-            raise ValueError()
-        data = json.loads(
-            base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+        data = _decode_cursor_json(value)
+        last = _parse_cursor_last(
+            data["last"], scope.get("allow_start", False), scope.get("sort_kind", "instant")
         )
-        if (
-            set(data)
-            != {"version", "endpoint", "filters", "identity", "sourceRevision", "asOf", "last"}
-            or type(data["version"]) is not int
-            or data["version"] != 1
-        ):
-            raise ValueError()
-        if data["last"] is None and scope.get("allow_start", False):
-            last = None
-        else:
-            if not isinstance(data["last"], list) or len(data["last"]) != CURSOR_KEY_PARTS:
-                raise ValueError()
-            last = tuple(data["last"])
-            _validate_sort(last[0], scope.get("sort_kind", "instant"))
-            identifier(last[1])
         captured = utc(data["asOf"])
         if data["endpoint"] != endpoint or canonical(data["filters"]) != canonical(filters):
             raise OperatorConflict("Restart this collection with the selected filters.")
@@ -108,6 +92,33 @@ def decode_cursor(value, **scope: Unpack[CursorArguments]):
         if isinstance(error, OperatorError):
             raise
         raise OperatorError("Malformed collection cursor.") from error
+
+
+def _decode_cursor_json(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_CURSOR_BYTES:
+        raise ValueError()
+    data = json.loads(
+        base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    )
+    if (
+        set(data)
+        != {"version", "endpoint", "filters", "identity", "sourceRevision", "asOf", "last"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+    ):
+        raise ValueError()
+    return data
+
+
+def _parse_cursor_last(raw_last, allow_start: bool, sort_kind: str):
+    if raw_last is None and allow_start:
+        return None
+    if not isinstance(raw_last, list) or len(raw_last) != CURSOR_KEY_PARTS:
+        raise ValueError()
+    last = tuple(raw_last)
+    _validate_sort(last[0], sort_kind)
+    identifier(last[1])
+    return last
 
 
 def _validate_sort(value, kind):
@@ -168,38 +179,7 @@ def decode_attention_cursor(value, *, filters, identity, source_revision, now):
     if isinstance(value, str) and len(value.encode("utf-8")) > MAX_CURSOR_BYTES:
         raise OperatorTooLarge("Collection cursor exceeds its size limit.")
     try:
-        if not isinstance(value, str) or not value:
-            raise ValueError()
-        data = json.loads(
-            base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
-        )
-        if not isinstance(data, dict) or set(data) != {
-            "version",
-            "orderingVersion",
-            "endpoint",
-            "filters",
-            "identity",
-            "sourceRevision",
-            "asOf",
-            "last",
-        }:
-            raise ValueError()
-        if any(
-            type(data[name]) is not int or data[name] != 1
-            for name in ("version", "orderingVersion")
-        ):
-            raise ValueError()
-        if (
-            not isinstance(data["endpoint"], str)
-            or not isinstance(data["filters"], dict)
-            or not isinstance(data["identity"], list)
-            or len(data["identity"]) != 2
-            or not isinstance(data["sourceRevision"], str)
-            or not 1 <= len(data["sourceRevision"]) <= 128
-        ):
-            raise ValueError()
-        for component in data["identity"]:
-            identifier(component)
+        data = _decode_attention_cursor_json(value)
         captured = utc(data["asOf"])
         if data["endpoint"] != "home.items" or canonical(data["filters"]) != canonical(filters):
             raise OperatorConflict("Restart this collection with the selected filters.")
@@ -219,6 +199,41 @@ def decode_attention_cursor(value, *, filters, identity, source_revision, now):
         if isinstance(error, OperatorError):
             raise
         raise OperatorError("Malformed attention collection cursor.") from error
+
+
+def _decode_attention_cursor_json(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError()
+    data = json.loads(
+        base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    )
+    if not isinstance(data, dict) or set(data) != {
+        "version",
+        "orderingVersion",
+        "endpoint",
+        "filters",
+        "identity",
+        "sourceRevision",
+        "asOf",
+        "last",
+    }:
+        raise ValueError()
+    if any(
+        type(data[name]) is not int or data[name] != 1 for name in ("version", "orderingVersion")
+    ):
+        raise ValueError()
+    if (
+        not isinstance(data["endpoint"], str)
+        or not isinstance(data["filters"], dict)
+        or not isinstance(data["identity"], list)
+        or len(data["identity"]) != 2
+        or not isinstance(data["sourceRevision"], str)
+        or not 1 <= len(data["sourceRevision"]) <= 128
+    ):
+        raise ValueError()
+    for component in data["identity"]:
+        identifier(component)
+    return data
 
 
 def _attention_key(value, collection, captured):

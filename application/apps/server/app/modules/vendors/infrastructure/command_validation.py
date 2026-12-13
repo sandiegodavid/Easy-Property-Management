@@ -95,128 +95,153 @@ def _data(connection):
 
     children = ChildHistory(connection, audits)
     from app.modules.vendors.infrastructure.category_command_validation import (
-        CategoryHistory,
         AssignmentHistory,
+        CategoryHistory,
     )
 
     categories = CategoryHistory(connection, audits)
     categories.validate()
     assignments = AssignmentHistory(connection, audits, categories)
     for row in operations:
-        for field in ("id", "party_id", "idempotency_key", "correlation_id"):
-            _uuid(row[field])
-        now = _utc(row["created_at"])
-        request, result = receipt_payload(row, canonical, fingerprint)
-        command = ProviderCommand(
-            request["action"],
-            request["partyId"],
-            request["expectedRevision"],
-            row["idempotency_key"],
-            request["payload"],
-        )
-        if (
-            command.action != row["action"]
-            or command.expected_revision != row["expected_revision"]
-            or command.party_id != (None if command.action == "create" else row["party_id"])
-        ):
-            raise ValueError("Receipt identity differs.")
-        previous = tips.get(row["party_id"])
-        if command.expected_revision != (previous["revision"] if previous else 0):
-            raise ValueError("Revision lineage differs.")
-        assignment_command = command.action in ASSIGNMENT_ACTIONS
-        child_command = command.action in CHILD_ACTIONS or assignment_command
-        if (
-            set(result)
-            != (
-                {"kind", "item", "category", "profile", "revision", "operationId"}
-                if assignment_command
-                else (
-                    {"kind", "item", "profile", "revision", "operationId"}
-                    if child_command
-                    else {"party", "profile", "revision", "partyRevision", "operationId"}
-                )
-            )
-            or result["operationId"] != row["id"]
-            or type(result["revision"]) is not int
-            or result["revision"] != row["resulting_revision"]
-            or (
-                not child_command
-                and (type(result["partyRevision"]) is not int or result["partyRevision"] < 1)
-            )
-        ):
-            raise ValueError("Receipt result differs.")
-        state = result["profile"]
-        if (
-            set(state)
-            != {
-                "partyId",
-                "selectionStatus",
-                "selectionReason",
-                "notes",
-                "officialIds",
-                "createdAt",
-                "updatedAt",
-                "archivedAt",
-                "revision",
-            }
-            or state["partyId"] != row["party_id"]
-            or type(state["revision"]) is not int
-            or state["revision"] != result["revision"]
-        ):
-            raise ValueError("Profile snapshot differs.")
-        normalized = ProviderProfileCommand(
-            state["selectionStatus"],
-            state["selectionReason"],
-            state["notes"],
-            official_ids_from_api(state["officialIds"], ProviderOfficialId),
-        )
-        if canonical(asdict(normalized)) != canonical(
-            {
-                "selection_status": state["selectionStatus"],
-                "selection_reason": state["selectionReason"],
-                "notes": state["notes"],
-                "official_ids": stored_ids(normalized.official_ids),
-            }
-        ):
-            raise ValueError("Profile is not normalized.")
-        if [item.to_dict() for item in normalized.official_ids] != state["officialIds"]:
-            raise ValueError("Official IDs are not normalized.")
-        profile_timestamps(state, now)
-        if child_command:
-            changed = (
-                assignments.validate(command, row, result, previous)
-                if assignment_command
-                else children.validate(command, row, result, previous)
-            )
-            expected = dict(previous)
-            if changed:
-                expected.update(updatedAt=row["created_at"], revision=previous["revision"] + 1)
-            if state != expected:
-                raise ValueError("Child command profile transition differs.")
-        else:
-            _identity(result["party"], row, now)
-            _transition(command, state, previous, row["created_at"])
-        events = [
-            a
-            for a in audits
-            if a["entity_type"] == "provider_command_operation" and a["entity_id"] == row["id"]
-        ]
-        _receipt_event(events, row)
-        history = [
-            a
-            for a in audits
-            if a["entity_type"] == "provider_profile"
-            and a["entity_id"] == row["party_id"]
-            and a["correlation_id"] == row["correlation_id"]
-        ]
-        _profile_event(history, command, row, state, previous, child_command)
-        if command.action == "create":
-            _creation_audits(command, row, result, audits)
-            children.initial(row)
-            assignments.initial(row)
-        tips[row["party_id"]] = state
+        _validate_operation_row(row, tips, (children, assignments, audits))
     children.finish()
     assignments.finish()
+    _validate_final_profiles_and_audits(profiles, tips, operations, audits)
+
+
+def _validate_operation_row(row, tips, trackers):
+    children, assignments, audits = trackers
+    for field in ("id", "party_id", "idempotency_key", "correlation_id"):
+        _uuid(row[field])
+    now = _utc(row["created_at"])
+    request, result = receipt_payload(row, canonical, fingerprint)
+    command = ProviderCommand(
+        request["action"],
+        request["partyId"],
+        request["expectedRevision"],
+        row["idempotency_key"],
+        request["payload"],
+    )
+    previous = tips.get(row["party_id"])
+    assignment_command, child_command = _validate_receipt_envelope(command, row, result, previous)
+    state = _validate_profile_snapshot(result["profile"], row, result, now)
+    if child_command:
+        changed = (
+            assignments.validate(command, row, result, previous)
+            if assignment_command
+            else children.validate(command, row, result, previous)
+        )
+        expected = dict(previous)
+        if changed:
+            expected.update(updatedAt=row["created_at"], revision=previous["revision"] + 1)
+        if state != expected:
+            raise ValueError("Child command profile transition differs.")
+    else:
+        _identity(result["party"], row, now)
+        _transition(command, state, previous, row["created_at"])
+    _validate_operation_audits((command, row, result), (state, previous, child_command), trackers)
+    tips[row["party_id"]] = state
+
+
+def _validate_receipt_envelope(command, row, result, previous):
+    if (
+        command.action != row["action"]
+        or command.expected_revision != row["expected_revision"]
+        or command.party_id != (None if command.action == "create" else row["party_id"])
+    ):
+        raise ValueError("Receipt identity differs.")
+    if command.expected_revision != (previous["revision"] if previous else 0):
+        raise ValueError("Revision lineage differs.")
+    assignment_command = command.action in ASSIGNMENT_ACTIONS
+    child_command = command.action in CHILD_ACTIONS or assignment_command
+    expected_keys = (
+        {"kind", "item", "category", "profile", "revision", "operationId"}
+        if assignment_command
+        else (
+            {"kind", "item", "profile", "revision", "operationId"}
+            if child_command
+            else {"party", "profile", "revision", "partyRevision", "operationId"}
+        )
+    )
+    if (
+        set(result) != expected_keys
+        or result["operationId"] != row["id"]
+        or type(result["revision"]) is not int
+        or result["revision"] != row["resulting_revision"]
+        or (
+            not child_command
+            and (type(result["partyRevision"]) is not int or result["partyRevision"] < 1)
+        )
+    ):
+        raise ValueError("Receipt result differs.")
+    return assignment_command, child_command
+
+
+def _validate_profile_snapshot(state, row, result, now):
+    if (
+        set(state)
+        != {
+            "partyId",
+            "selectionStatus",
+            "selectionReason",
+            "notes",
+            "officialIds",
+            "createdAt",
+            "updatedAt",
+            "archivedAt",
+            "revision",
+        }
+        or state["partyId"] != row["party_id"]
+        or type(state["revision"]) is not int
+        or state["revision"] != result["revision"]
+    ):
+        raise ValueError("Profile snapshot differs.")
+    normalized = ProviderProfileCommand(
+        state["selectionStatus"],
+        state["selectionReason"],
+        state["notes"],
+        official_ids_from_api(state["officialIds"], ProviderOfficialId),
+    )
+    if canonical(asdict(normalized)) != canonical(
+        {
+            "selection_status": state["selectionStatus"],
+            "selection_reason": state["selectionReason"],
+            "notes": state["notes"],
+            "official_ids": stored_ids(normalized.official_ids),
+        }
+    ):
+        raise ValueError("Profile is not normalized.")
+    if [item.to_dict() for item in normalized.official_ids] != state["officialIds"]:
+        raise ValueError("Official IDs are not normalized.")
+    profile_timestamps(state, now)
+    return state
+
+
+def _validate_operation_audits(op_context, transition_context, trackers):
+    command, row, result = op_context
+    state, previous, child_command = transition_context
+    children, assignments, audits = trackers
+    events = [
+        a
+        for a in audits
+        if a["entity_type"] == "provider_command_operation" and a["entity_id"] == row["id"]
+    ]
+    _receipt_event(events, row)
+    history = [
+        a
+        for a in audits
+        if a["entity_type"] == "provider_profile"
+        and a["entity_id"] == row["party_id"]
+        and a["correlation_id"] == row["correlation_id"]
+    ]
+    _profile_event(history, command, row, (state, previous, child_command))
+    if command.action == "create":
+        _creation_audits(command, row, result, audits)
+        children.initial(row)
+        assignments.initial(row)
+
+
+def _validate_final_profiles_and_audits(profiles, tips, operations, audits):
     if set(profiles) != set(tips) or any(p.to_dict() != tips[key] for key, p in profiles.items()):
         raise ValueError("Current Provider differs from its receipt history.")
     allowed = {(row["party_id"], row["correlation_id"]) for row in operations}
@@ -262,7 +287,8 @@ def _receipt_event(events, row):
         raise ValueError("Correlated receipt audit differs.")
 
 
-def _profile_event(history, command, row, state, previous, child_command):
+def _profile_event(history, command, row, transition_context):
+    state, previous, child_command = transition_context
     if state != previous:
         action = (
             "updated"
@@ -299,64 +325,76 @@ def _profile_event(history, command, row, state, previous, child_command):
 
 
 def _transition(command, state, previous, now):
-    payload = command.payload
     if command.action in {"create", "designate"}:
-        fields = payload["profile"] if command.action == "create" else payload
-        if canonical(asdict(ProviderProfileCommand(**fields))) != canonical(fields):
-            raise ValueError("Initial profile command differs.")
-        expected = {
-            "partyId": state["partyId"],
-            "selectionStatus": fields["selection_status"],
-            "selectionReason": fields["selection_reason"],
-            "notes": fields["notes"],
-            "officialIds": [
-                item.to_dict() for item in official_ids(fields["official_ids"], ProviderOfficialId)
-            ],
-            "createdAt": now,
-            "updatedAt": now,
-            "archivedAt": None,
-            "revision": 1,
-        }
+        expected = _initial_profile_state(command, state, now)
     else:
-        if previous is None:
-            raise ValueError("Missing initial receipt.")
-        expected = dict(previous)
-        if command.action == "patch":
-            if (
-                not payload
-                or not set(payload)
-                <= {"selection_status", "selection_reason", "notes", "official_ids"}
-                or previous["archivedAt"] is not None
-            ):
-                raise ValueError("Patch fields or lifecycle differ.")
-            normalized = ProviderProfilePatchCommand(**payload)
-            if any(canonical(asdict(normalized)[k]) != canonical(v) for k, v in payload.items()):
-                raise ValueError("Patch is not normalized.")
-            names = {
-                "selection_status": "selectionStatus",
-                "selection_reason": "selectionReason",
-                "notes": "notes",
-                "official_ids": "officialIds",
-            }
-            expected.update({names[k]: v for k, v in payload.items()})
-            if "official_ids" in payload:
-                expected["officialIds"] = [item.to_dict() for item in normalized.official_ids]
-        elif command.action == "archive":
-            if payload != {"confirmed": True} or previous["archivedAt"] is not None:
-                raise ValueError("Archival command differs.")
-            expected["archivedAt"] = now
-        else:
-            if payload or previous["archivedAt"] is None:
-                raise ValueError("Restore command differs.")
-            expected["archivedAt"] = None
-        if expected != previous:
-            expected.update(updatedAt=now, revision=previous["revision"] + 1)
+        expected = _mutated_profile_state(command, previous, now)
     if expected != state:
         raise ValueError("Profile does not match its command.")
 
 
-def _creation_audits(command, row, result, audits):
+def _initial_profile_state(command, state, now):
     payload = command.payload
+    fields = payload["profile"] if command.action == "create" else payload
+    if canonical(asdict(ProviderProfileCommand(**fields))) != canonical(fields):
+        raise ValueError("Initial profile command differs.")
+    return {
+        "partyId": state["partyId"],
+        "selectionStatus": fields["selection_status"],
+        "selectionReason": fields["selection_reason"],
+        "notes": fields["notes"],
+        "officialIds": [
+            item.to_dict() for item in official_ids(fields["official_ids"], ProviderOfficialId)
+        ],
+        "createdAt": now,
+        "updatedAt": now,
+        "archivedAt": None,
+        "revision": 1,
+    }
+
+
+def _mutated_profile_state(command, previous, now):
+    if previous is None:
+        raise ValueError("Missing initial receipt.")
+    payload = command.payload
+    expected = dict(previous)
+    if command.action == "patch":
+        _apply_profile_patch(expected, previous, payload)
+    elif command.action == "archive":
+        if payload != {"confirmed": True} or previous["archivedAt"] is not None:
+            raise ValueError("Archival command differs.")
+        expected["archivedAt"] = now
+    else:
+        if payload or previous["archivedAt"] is None:
+            raise ValueError("Restore command differs.")
+        expected["archivedAt"] = None
+    if expected != previous:
+        expected.update(updatedAt=now, revision=previous["revision"] + 1)
+    return expected
+
+
+def _apply_profile_patch(expected, previous, payload):
+    if (
+        not payload
+        or not set(payload) <= {"selection_status", "selection_reason", "notes", "official_ids"}
+        or previous["archivedAt"] is not None
+    ):
+        raise ValueError("Patch fields or lifecycle differ.")
+    normalized = ProviderProfilePatchCommand(**payload)
+    if any(canonical(asdict(normalized)[k]) != canonical(v) for k, v in payload.items()):
+        raise ValueError("Patch is not normalized.")
+    names = {
+        "selection_status": "selectionStatus",
+        "selection_reason": "selectionReason",
+        "notes": "notes",
+        "official_ids": "officialIds",
+    }
+    expected.update({names[k]: v for k, v in payload.items()})
+    if "official_ids" in payload:
+        expected["officialIds"] = [item.to_dict() for item in normalized.official_ids]
+
+
+def _validate_creation_payload(payload, result):
     if (
         set(payload)
         != {
@@ -383,6 +421,11 @@ def _creation_audits(command, row, result, audits):
         or result["partyRevision"] != 1
     ):
         raise ValueError("Creation identity differs.")
+
+
+def _creation_audits(command, row, result, audits):
+    payload = command.payload
+    _validate_creation_payload(payload, result)
     events = [a for a in audits if a["correlation_id"] == row["correlation_id"]]
     party_events = [
         a for a in events if a["entity_type"] == "party" and a["entity_id"] == row["party_id"]

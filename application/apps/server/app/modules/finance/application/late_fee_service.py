@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from json import JSONDecodeError, loads
 from math import isfinite
 from time import monotonic
+from typing import TypedDict, Unpack
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -23,10 +24,15 @@ from app.modules.finance.application.commands import (
     canonical_uuid,
     fingerprint,
 )
-from app.modules.finance.application.late_fee_ports import EMPTY_PENDING_PAYMENTS
+from app.modules.finance.application.late_fee_ports import (
+    EMPTY_PENDING_PAYMENTS,
+    PendingPaymentSummary,
+)
 from app.modules.finance.application.receipt_handoff import record_receipt_in_transaction
 from app.modules.finance.domain.late_fee_calculator import (
     calculate_late_fee_preview,
+    PriorAssessmentFact,
+    ScheduledPrepaidCheckWarning,
     resolve_applicable_policy,
     validate_preview_as_of_date,
 )
@@ -54,10 +60,73 @@ from app.modules.finance.domain.models import (
     FinanceNotFoundError,
     FinanceValidationError,
     RecordReceiptCommand,
+    RentExpectation,
 )
+from app.platform.keyword_inputs import validate_keywords
 
 QUEUE_CURSOR_TTL_SECONDS = 900
 WORKSPACE_ASSESSMENT_PAGE_SIZE = 100
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _AssessmentBatch:
+    captured_at: datetime
+    current_local_date: str
+    lease_id: str
+    pending_rows: list[tuple[LateFeeAssessment, str]]
+    rent_expectation_id: str | None
+    revision: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _AssessmentClock:
+    captured_at: datetime
+    current_local_date: str
+    time_zone: str
+    lease_id: str
+
+
+class _RequiredReceiptRecalculation(TypedDict):
+    lease_id: str
+    expectation: RentExpectation
+    policy: LateFeePolicyVersion
+    current_local_date: str
+    grace_ends_on: str
+    time_zone: str
+    revision: int
+    paid_through_grace: int
+    paid_after_grace: int
+    lineage_allocations: list[tuple[str, str, int, bool]] | tuple[tuple[str, str, int, bool], ...]
+    active_assessments: tuple[PriorAssessmentFact, ...]
+    scheduled_prepaid_checks: tuple[ScheduledPrepaidCheckWarning, ...]
+    processing_payments: PendingPaymentSummary
+    excluded_waiver_windows: tuple[tuple[str, str], ...]
+    computed_amount_minor: int
+
+
+class ReceiptRecalculation(_RequiredReceiptRecalculation, total=False):
+    check_deadline: Callable[[], None] | None
+
+
+class AssessmentFilters(TypedDict, total=False):
+    lease_id: str | None
+    property_id: str | None
+    rent_expectation_id: str | None
+    policy_version_id: str | None
+    settlement_status: str | None
+    include_voided: bool
+    cursor: str | None
+    page_size: int
+
+
+class FeePayment(TypedDict):
+    lease_id: str
+    command: RecordLateFeeReceiptCommand
+    receipt_idempotency_key: str
+    payment_batch_id: str | None
+    instant: datetime
+    correlation_id: str
+    audit_reason: str
 
 
 def _encode_queue_cursor(payload: dict[str, object]) -> str:
@@ -161,19 +230,7 @@ class LateFeeService:
                 raise FinanceValidationError(
                     "asOfDate must be a valid ISO calendar date."
                 ) from error
-        cursor_key: tuple[str, str] | None = None
-        if cursor is not None:
-            if rent_expectation_id is not None:
-                raise FinanceValidationError(
-                    "Preview cursor cannot be combined with a specific rentExpectationId."
-                )
-            if not isinstance(cursor, str) or "|" not in cursor:
-                raise FinanceValidationError("Preview cursor is invalid.")
-            parts = cursor.split("|", 1)
-            try:
-                cursor_key = (date.fromisoformat(parts[0]).isoformat(), canonical_uuid(parts[1]))
-            except (TypeError, ValueError) as error:
-                raise FinanceValidationError("Preview cursor is invalid.") from error
+        cursor_key = _preview_cursor(cursor, rent_expectation_id)
         captured_at = self.now().astimezone(UTC)
 
         def operation(tx):
@@ -193,25 +250,9 @@ class LateFeeService:
                 cursor=cursor_key,
                 limit=page_limit + 1,
             )
-            if rent_expectation_id is not None:
-                if raw_expectations is None:
-                    raise FinanceNotFoundError("Rent expectation was not found on this lease.")
-                if raw_expectations[0].voided_at is not None:
-                    raise FinanceConflictError(
-                        "Cannot preview late fees for a voided rent expectation.",
-                        code="rent_expectation_voided",
-                    )
-                expectations = raw_expectations
-                next_cursor = None
-            else:
-                assert raw_expectations is not None
-                has_more = len(raw_expectations) > page_limit
-                expectations = raw_expectations[:page_limit]
-                next_cursor = (
-                    f"{expectations[-1].due_on}|{expectations[-1].id}"
-                    if has_more and expectations
-                    else None
-                )
+            expectations, next_cursor = _preview_page(
+                page_limit, raw_expectations, rent_expectation_id
+            )
             expectation_ids = [item.id for item in expectations]
             allocations_by_exp = tx.active_rent_allocations_by_date(
                 expectation_ids, through_on=resolved_as_of_date
@@ -223,22 +264,9 @@ class LateFeeService:
             items: list[dict[str, object]] = []
             for expectation in expectations:
                 policy = resolve_applicable_policy(policies, expectation.due_on)
-                paid_through_grace = 0
-                paid_after_grace = 0
-                if policy is not None:
-                    grace_ends_on = (
-                        date.fromisoformat(expectation.due_on)
-                        + timedelta(days=policy.grace_period_days)
-                    ).isoformat()
-                    for received_on, amount_minor in allocations_by_exp.get(expectation.id, ()):
-                        if received_on <= grace_ends_on:
-                            paid_through_grace += amount_minor
-                        elif received_on <= resolved_as_of_date:
-                            paid_after_grace += amount_minor
-                else:
-                    for received_on, amount_minor in allocations_by_exp.get(expectation.id, ()):
-                        if received_on <= resolved_as_of_date:
-                            paid_through_grace += amount_minor
+                paid_through_grace, paid_after_grace = _preview_payments(
+                    allocations_by_exp, expectation, policy, resolved_as_of_date
+                )
                 items.append(
                     calculate_late_fee_preview(
                         lease_id=lease_id,
@@ -292,64 +320,11 @@ class LateFeeService:
 
         def operation(tx):
             def mutate(context):
-                lease = tx.lease_status(lease_id)
-                if lease is None:
-                    raise FinanceNotFoundError("Lease was not found.")
-                if lease["status"] == "void":
-                    raise FinanceConflictError(
-                        "Cannot configure a late-fee policy for a void lease.",
-                        code="lease_void",
-                    )
-                if command.lease_term_id is not None:
-                    term = tx.historical_term_snapshot(lease_id, command.lease_term_id)
-                    if term is None:
-                        raise FinanceNotFoundError("Lease term was not found for this lease.")
+                _require_policy_lease(command, lease_id, tx)
                 existing = tx.late_fee_policies(lease_id)
-                superseded_before: LateFeePolicyVersion | None = None
-                superseded_after: LateFeePolicyVersion | None = None
-                auto_void_prior = False
-                if command.supersedes_policy_version_id is not None:
-                    superseded_before = next(
-                        (
-                            item
-                            for item in existing
-                            if item.id == command.supersedes_policy_version_id
-                        ),
-                        None,
-                    )
-                    if superseded_before is None:
-                        raise FinanceNotFoundError(
-                            "Superseded late-fee policy version was not found on this lease."
-                        )
-                    if superseded_before.status != "active":
-                        raise FinanceConflictError(
-                            "Only an active late-fee policy version can be superseded.",
-                            code="late_fee_policy_not_active",
-                        )
-                    if command.effective_on <= superseded_before.effective_on:
-                        if tx.late_fee_policy_has_active_assessments(superseded_before.id):
-                            raise FinanceValidationError(
-                                "Superseding policy effective date must be after the prior policy effective date because the prior policy has active assessments."
-                            )
-                        auto_void_prior = True
-                        superseded_after = replace(
-                            superseded_before,
-                            status="voided",
-                            voided_at=context.committed_at,
-                            void_reason="Replaced by new policy version with earlier or same effective date.",
-                        )
-                    else:
-                        prior_ends_on = (
-                            command.effective_on
-                            if (
-                                superseded_before.ends_on is None
-                                or superseded_before.ends_on > command.effective_on
-                            )
-                            else superseded_before.ends_on
-                        )
-                        superseded_after = replace(
-                            superseded_before, status="superseded", ends_on=prior_ends_on
-                        )
+                superseded_before, superseded_after, auto_void_prior = _resolve_supersession(
+                    command, context, existing, tx
+                )
                 for item in existing:
                     candidate = (
                         superseded_after
@@ -519,53 +494,10 @@ class LateFeeService:
 
         def operation(tx):
             def mutate(context):
-                lease_ctx = tx.lease_preview_context(lease_id)
-                if lease_ctx is None:
-                    raise FinanceNotFoundError("Lease was not found.")
-                if lease_ctx["status"] == "void":
-                    raise FinanceConflictError(
-                        "Cannot assess a late fee for a void lease.",
-                        code="lease_void",
-                    )
-                time_zone = lease_ctx["time_zone"]
-                current_local_date = instant.astimezone(ZoneInfo(time_zone)).date().isoformat()
-                if command.as_of_date > current_local_date:
-                    raise FinanceValidationError(
-                        "Late-fee assessment asOfDate cannot be in the future."
-                    )
-                expectations = tx.preview_rent_expectations(
-                    lease_id, rent_expectation_id=command.rent_expectation_id
+                time_zone, current_local_date, expectation = _assessment_period(
+                    command, instant, lease_id, tx
                 )
-                if expectations is None:
-                    raise FinanceNotFoundError("Rent expectation was not found on this lease.")
-                expectation = expectations[0]
-                if expectation.voided_at is not None:
-                    raise FinanceConflictError(
-                        "Cannot assess a late fee for a voided rent expectation.",
-                        code="rent_expectation_voided",
-                    )
-                if command.replaces_assessment_id is not None:
-                    replaced = tx.late_fee_assessment(command.replaces_assessment_id)
-                    if replaced is None:
-                        raise FinanceNotFoundError("Replaced late-fee assessment was not found.")
-                    if (
-                        replaced.lease_id != lease_id
-                        or replaced.rent_expectation_id != expectation.id
-                    ):
-                        raise FinanceConflictError(
-                            "Replaced assessment must belong to the same lease and rent expectation.",
-                            code="replacement_assessment_mismatch",
-                        )
-                    if replaced.voided_at is None:
-                        raise FinanceConflictError(
-                            "Only a voided late-fee assessment can be replaced.",
-                            code="replacement_requires_voided_assessment",
-                        )
-                    if tx.late_fee_assessment_replaced_by(replaced.id) is not None:
-                        raise FinanceConflictError(
-                            "This voided late-fee assessment has already been replaced.",
-                            code="assessment_already_replaced",
-                        )
+                _check_assessment_revision(command, expectation, lease_id, tx)
                 policies = tx.late_fee_policies(lease_id)
                 policy = resolve_applicable_policy(policies, expectation.due_on)
                 allocations_by_exp = tx.active_rent_allocations_by_date(
@@ -603,29 +535,7 @@ class LateFeeService:
                         expectation.id, EMPTY_PENDING_PAYMENTS
                     ),
                 )
-                if computed["eligibilityStatus"] != "eligible" or policy is None:
-                    raise FinanceConflictError(
-                        f"Rent period is not eligible for late-fee assessment ({computed['eligibilityStatus']}).",
-                        code=f"late_fee_{computed['eligibilityStatus']}",
-                    )
-                if computed["previewFingerprint"] != command.preview_fingerprint:
-                    raise FinanceConflictError(
-                        "Late-fee preview is stale or does not match current ledger state.",
-                        code="late_fee_preview_fingerprint_mismatch",
-                    )
-                if (
-                    computed["requiresProcessingAcknowledgment"]
-                    and not command.acknowledge_processing_payments
-                ):
-                    raise FinanceConflictError(
-                        "Processing payments exist for this rent period; explicit acknowledgment and reason are required.",
-                        code="late_fee_processing_acknowledgment_required",
-                    )
-                snapshot_json = canonical_json(computed["calculationSnapshot"])
-                if len(snapshot_json) > 16_384:
-                    raise FinanceValidationError(
-                        "Calculation snapshot exceeds the 16 KiB storage bound."
-                    )
+                snapshot_json = _validate_assessment_preview(command, computed, policy)
                 created = LateFeeAssessment(
                     id=str(uuid4()),
                     lease_id=lease_id,
@@ -895,19 +805,7 @@ class LateFeeService:
             )
 
             def mutate(context):
-                lease_ctx = tx.lease_preview_context(lease_id)
-                if lease_ctx is None:
-                    raise FinanceNotFoundError("Lease was not found.")
-                if lease_ctx["status"] == "void":
-                    raise FinanceConflictError(
-                        "Late-fee waivers cannot be changed on a voided lease.",
-                        code="lease_voided",
-                    )
-                if tx.active_lease_late_fee_waiver(lease_id) is not None:
-                    raise FinanceConflictError(
-                        "Late fees are already waived at the lease level.",
-                        code="lease_late_fee_waiver_already_active",
-                    )
+                lease_ctx = _require_waiver_lease(lease_id, tx)
                 waived_count = 0
                 if command.waive_open_assessments:
                     current_local_date = (
@@ -1166,27 +1064,25 @@ class LateFeeService:
         return expectations
 
     @staticmethod
-    def _voided_receipt_changed_fee(
-        *,
-        lease_id: str,
-        expectation,
-        policy,
-        current_local_date: str,
-        grace_ends_on: str,
-        time_zone: str,
-        revision: int,
-        paid_through_grace: int,
-        paid_after_grace: int,
-        lineage_allocations: list[tuple[str, str, int, bool]]
-        | tuple[tuple[str, str, int, bool], ...],
-        active_assessments,
-        scheduled_prepaid_checks,
-        processing_payments,
-        excluded_waiver_windows: tuple[tuple[str, str], ...],
-        computed_amount_minor: int,
-        check_deadline: Callable[[], None] | None = None,
-    ) -> bool:
+    def _voided_receipt_changed_fee(**options: Unpack[ReceiptRecalculation]) -> bool:
         """FIN-009 D9: return True when voiding/replacing receipt(s) created eligibility or changed the fee."""
+        validate_keywords(ReceiptRecalculation, options)
+        lease_id = options["lease_id"]
+        expectation = options["expectation"]
+        policy = options["policy"]
+        current_local_date = options["current_local_date"]
+        grace_ends_on = options["grace_ends_on"]
+        time_zone = options["time_zone"]
+        revision = options["revision"]
+        paid_through_grace = options["paid_through_grace"]
+        paid_after_grace = options["paid_after_grace"]
+        lineage_allocations = options["lineage_allocations"]
+        active_assessments = options["active_assessments"]
+        scheduled_prepaid_checks = options["scheduled_prepaid_checks"]
+        processing_payments = options["processing_payments"]
+        excluded_waiver_windows = options["excluded_waiver_windows"]
+        computed_amount_minor = options["computed_amount_minor"]
+        check_deadline = options.get("check_deadline", None)
         active_by_chain: dict[str, tuple[int, int]] = {}
         voided_by_chain: dict[str, list[tuple[int, int]]] = {}
         for chain_root, received_on, amount_minor, is_voided in lineage_allocations:
@@ -1246,23 +1142,10 @@ class LateFeeService:
         check_deadline: Callable[[], None] | None = None,
     ) -> list[str]:
         def operation(tx):
-            lease_waivers = tx.lease_late_fee_waivers(lease_id)
-            if any(item.status == "active" for item in lease_waivers):
+            facts = _auto_assessment_context(captured_at, lease_id, tx)
+            if facts is None:
                 return []
-            context = tx.lease_preview_context(lease_id)
-            if context is None or context["status"] == "void":
-                return []
-            time_zone = context["time_zone"]
-            tz = ZoneInfo(time_zone)
-            current_local_date = captured_at.astimezone(tz).date().isoformat()
-            excluded_waiver_windows = tuple(
-                (
-                    datetime.fromisoformat(item.waived_at).astimezone(tz).date().isoformat(),
-                    datetime.fromisoformat(item.revoked_at).astimezone(tz).date().isoformat(),
-                )
-                for item in lease_waivers
-                if item.status == "revoked" and item.revoked_at is not None
-            )
+            time_zone, current_local_date, excluded_waiver_windows = facts
             policies = tx.late_fee_policies(lease_id)
             expectations = self._collect_auto_expectations(
                 tx, lease_id, current_local_date, rent_expectation_id, check_deadline
@@ -1291,37 +1174,16 @@ class LateFeeService:
 
             pending_rows: list[tuple[LateFeeAssessment, str]] = []
             for exp in expectations:
-                if check_deadline is not None:
-                    check_deadline()
+                _check_deadline(check_deadline)
                 exp_all = all_assessments_by_exp.get(exp.id, [])
-                replaced_ids = {
-                    item.replaces_assessment_id
-                    for item in exp_all
-                    if item.replaces_assessment_id is not None
-                }
-                if any(
-                    item.voided_at is not None and item.id not in replaced_ids for item in exp_all
-                ):
-                    continue
-                if any(
-                    item.voided_at is None and waived_totals.get(item.id, 0) > 0 for item in exp_all
-                ):
+                if _blocks_auto_assessment(exp_all, waived_totals):
                     continue
                 policy = resolve_applicable_policy(policies, exp.due_on)
                 if policy is None:
                     continue
-                grace_ends_on = (
-                    date.fromisoformat(exp.due_on) + timedelta(days=policy.grace_period_days)
-                ).isoformat()
-                paid_through_grace = 0
-                paid_after_grace = 0
-                for received_on, amount_minor in allocs_by_exp.get(exp.id, ()):
-                    if check_deadline is not None:
-                        check_deadline()
-                    if received_on <= grace_ends_on:
-                        paid_through_grace += amount_minor
-                    elif received_on <= current_local_date:
-                        paid_after_grace += amount_minor
+                grace_ends_on, paid_through_grace, paid_after_grace = _grace_payments(
+                    allocs_by_exp, check_deadline, current_local_date, exp, policy
+                )
                 computed = calculate_late_fee_preview(
                     lease_id=lease_id,
                     expectation=exp,
@@ -1363,97 +1225,97 @@ class LateFeeService:
                 snapshot_json = canonical_json(computed["calculationSnapshot"])
                 if len(snapshot_json) > 16_384:
                     continue
-                created = LateFeeAssessment(
-                    id=str(uuid4()),
-                    lease_id=lease_id,
-                    rent_expectation_id=exp.id,
-                    policy_version_id=policy.id,
-                    occurrence_number=int(computed["occurrenceNumber"]),
-                    as_of_date=current_local_date,
-                    accrual_starts_on=str(computed["accrualStartsOn"]),
-                    accrual_ends_on=str(computed["accrualEndsOn"]),
-                    accrual_days=int(computed["accrualDays"]),
-                    assessed_amount_minor=int(computed["calculatedAmountMinor"]),
-                    currency_code="USD",
-                    time_zone=time_zone,
-                    rule_basis_snapshot=policy.rule_basis,
-                    calculation_snapshot_json=snapshot_json,
-                    calculation_snapshot_hash=fingerprint(snapshot_json),
-                    processing_acknowledged=False,
-                    processing_acknowledgment_reason=None,
-                    internal_notes="Automatically assessed per confirmed lease late-fee policy.",
-                    replaces_assessment_id=None,
-                    voided_at=None,
-                    void_reason=None,
-                    assessed_at=captured_at.isoformat(),
-                    assessed_by_actor="system:auto_late_fee",
+                created = _automatic_assessment(
+                    exp,
+                    policy,
+                    computed,
+                    snapshot_json,
+                    _AssessmentClock(
+                        captured_at=captured_at,
+                        current_local_date=current_local_date,
+                        time_zone=time_zone,
+                        lease_id=lease_id,
+                    ),
                 )
                 pending_rows.append((created, policy.rule_basis))
 
-            if not pending_rows:
-                return []
-
-            command_payload = {
-                "asOfDate": current_local_date,
-                "rentExpectationId": rent_expectation_id,
-                "items": [
-                    {
-                        "rentExpectationId": row.rent_expectation_id,
-                        "occurrenceNumber": row.occurrence_number,
-                        "assessedAmountMinor": row.assessed_amount_minor,
-                    }
-                    for row, _basis in pending_rows
-                ],
-            }
-            idempotency_key = str(
-                uuid5(
-                    NAMESPACE_URL,
-                    f"epm-auto-late-fee/{lease_id}/{revision}/{fingerprint(canonical_json(command_payload))}",
-                )
-            )
-            identity = FinanceCommandIdentity(
-                FinanceScope("rent_ledger", lease_id),
-                "auto_assess_late_fees",
-                lease_id,
-                revision,
-                idempotency_key,
-                command_payload,
+            return self._commit_automatic_assessments(
+                _AssessmentBatch(
+                    captured_at=captured_at,
+                    current_local_date=current_local_date,
+                    lease_id=lease_id,
+                    pending_rows=pending_rows,
+                    rent_expectation_id=rent_expectation_id,
+                    revision=revision,
+                ),
+                check_deadline,
+                tx,
             )
 
-            def mutate(cmd_context):
-                created_ids: list[str] = []
-                for row, rule_basis in pending_rows:
-                    if check_deadline is not None:
-                        check_deadline()
-                    committed_row = replace(row, assessed_at=cmd_context.committed_at)
-                    tx.insert_late_fee_assessment(committed_row)
-                    tx.record_change(
-                        entity_type="late_fee_assessment",
-                        entity_id=committed_row.id,
-                        action="auto_assessed",
-                        before=None,
-                        after=self._assessment_detail_dict(
-                            committed_row,
-                            waivers=[],
-                            allocations=[],
-                            replaced_by_id=None,
-                            source_drift_warning=False,
-                        ),
-                        reason=f"Automatically assessed per {rule_basis}.",
-                        correlation_id=cmd_context.correlation_id,
-                    )
-                    created_ids.append(committed_row.id)
-                return FinanceCommandOutcome(
-                    {"createdCount": len(created_ids), "assessmentIds": created_ids},
-                    effective=True,
+        return _write_with_deadline(self.unit_of_work, operation, check_deadline)
+
+    def _commit_automatic_assessments(self, assessment_batch: _AssessmentBatch, check_deadline, tx):
+        if not assessment_batch.pending_rows:
+            return []
+        command_payload = {
+            "asOfDate": assessment_batch.current_local_date,
+            "rentExpectationId": assessment_batch.rent_expectation_id,
+            "items": [
+                {
+                    "rentExpectationId": row.rent_expectation_id,
+                    "occurrenceNumber": row.occurrence_number,
+                    "assessedAmountMinor": row.assessed_amount_minor,
+                }
+                for row, _basis in assessment_batch.pending_rows
+            ],
+        }
+        idempotency_key = str(
+            uuid5(
+                NAMESPACE_URL,
+                f"epm-auto-late-fee/{assessment_batch.lease_id}/{assessment_batch.revision}/{fingerprint(canonical_json(command_payload))}",
+            )
+        )
+        identity = FinanceCommandIdentity(
+            FinanceScope("rent_ledger", assessment_batch.lease_id),
+            "auto_assess_late_fees",
+            assessment_batch.lease_id,
+            assessment_batch.revision,
+            idempotency_key,
+            command_payload,
+        )
+
+        def mutate(cmd_context):
+            created_ids: list[str] = []
+            for row, rule_basis in assessment_batch.pending_rows:
+                if check_deadline is not None:
+                    check_deadline()
+                committed_row = replace(row, assessed_at=cmd_context.committed_at)
+                tx.insert_late_fee_assessment(committed_row)
+                tx.record_change(
+                    entity_type="late_fee_assessment",
+                    entity_id=committed_row.id,
+                    action="auto_assessed",
+                    before=None,
+                    after=self._assessment_detail_dict(
+                        committed_row,
+                        waivers=[],
+                        allocations=[],
+                        replaced_by_id=None,
+                        source_drift_warning=False,
+                    ),
+                    reason=f"Automatically assessed per {rule_basis}.",
+                    correlation_id=cmd_context.correlation_id,
                 )
+                created_ids.append(committed_row.id)
+            return FinanceCommandOutcome(
+                {"createdCount": len(created_ids), "assessmentIds": created_ids},
+                effective=True,
+            )
 
-            result = apply_finance_command(tx.commands, identity, mutate, instant=captured_at)
-            return list(result["assessmentIds"])
-
-        if check_deadline is None:
-            return self.unit_of_work.write(operation)
-        return self.unit_of_work.write(operation, check_deadline=check_deadline)
+        result = apply_finance_command(
+            tx.commands, identity, mutate, instant=assessment_batch.captured_at
+        )
+        return list(result["assessmentIds"])
 
     def get_assessment(self, assessment_id: str) -> dict[str, object]:
         assessment_id = canonical_uuid(assessment_id)
@@ -1477,37 +1339,20 @@ class LateFeeService:
 
         return self.unit_of_work.read(operation)
 
-    def list_assessments(
-        self,
-        *,
-        lease_id: str | None = None,
-        property_id: str | None = None,
-        rent_expectation_id: str | None = None,
-        policy_version_id: str | None = None,
-        settlement_status: str | None = None,
-        include_voided: bool = False,
-        cursor: str | None = None,
-        page_size: int = 50,
-    ) -> dict[str, object]:
-        if lease_id is not None:
-            lease_id = canonical_uuid(lease_id)
-        if property_id is not None:
-            property_id = canonical_uuid(property_id)
-        if rent_expectation_id is not None:
-            rent_expectation_id = canonical_uuid(rent_expectation_id)
-        if policy_version_id is not None:
-            policy_version_id = canonical_uuid(policy_version_id)
-        if settlement_status is not None and settlement_status not in {
-            "open",
-            "unpaid",
-            "partially_paid",
-            "paid",
-            "waived",
-            "voided",
-        }:
-            raise FinanceValidationError("Settlement status filter is invalid.")
-        if type(page_size) is not int or not 1 <= page_size <= 100:
-            raise FinanceValidationError("Page size must be between 1 and 100.")
+    def list_assessments(self, **options: Unpack[AssessmentFilters]) -> dict[str, object]:
+        validate_keywords(AssessmentFilters, options)
+        lease_id = options.get("lease_id", None)
+        property_id = options.get("property_id", None)
+        rent_expectation_id = options.get("rent_expectation_id", None)
+        policy_version_id = options.get("policy_version_id", None)
+        settlement_status = options.get("settlement_status", None)
+        include_voided = options.get("include_voided", False)
+        cursor = options.get("cursor", None)
+        page_size = options.get("page_size", 50)
+        lease_id, property_id, rent_expectation_id, policy_version_id = _assessment_ids(
+            lease_id, property_id, rent_expectation_id, policy_version_id
+        )
+        _validate_assessment_filters(page_size, settlement_status)
         captured_at = self.now().astimezone(UTC)
         effective_include_voided = bool(include_voided or settlement_status == "voided")
         filter_fingerprint = fingerprint(
@@ -1523,23 +1368,7 @@ class LateFeeService:
                 }
             )
         )
-        cursor_key: tuple[str, str, str] | None = None
-        cursor_as_of = captured_at
-        if cursor is not None:
-            decoded = _decode_queue_cursor(cursor)
-            if decoded["filters"] != filter_fingerprint:
-                raise FinanceConflictError(
-                    "This continuation no longer matches the current late-fee filters.",
-                    code="cursor_filter_mismatch",
-                )
-            cursor_as_of = decoded["asOf"]  # type: ignore[assignment]
-            elapsed = (captured_at - cursor_as_of).total_seconds()
-            if elapsed < 0 or elapsed > QUEUE_CURSOR_TTL_SECONDS:
-                raise FinanceConflictError(
-                    "This continuation has expired. Refresh the late-fee list.",
-                    code="cursor_expired",
-                )
-            cursor_key = decoded["last"]  # type: ignore[assignment]
+        cursor_key, cursor_as_of = _assessment_cursor(captured_at, cursor, filter_fingerprint)
 
         def operation(tx):
             lease_ids_filter: list[str] | None = None
@@ -1568,34 +1397,10 @@ class LateFeeService:
             if not page_rows:
                 return {"items": [], "nextCursor": None, "asOf": captured_at.isoformat()}
 
-            assessment_ids = [item.id for item, _, _ in page_rows]
-            waived_totals = tx.late_fee_waiver_totals(assessment_ids)
-            paid_totals = tx.late_fee_paid_totals(assessment_ids)
-            replaced_by_map = tx.late_fee_assessments_replaced_by_map(assessment_ids)
-            active_rows = [item for item, _, _ in page_rows if item.voided_at is None]
-            if active_rows:
-                max_as_of = max(item.as_of_date for item in active_rows)
-                allocs_by_exp = tx.rent_allocation_history(
-                    [item.rent_expectation_id for item in active_rows],
-                    earliest_on=min(item.as_of_date for item in active_rows),
-                    through_on=max_as_of,
-                )
-            else:
-                allocs_by_exp = {}
-
-            locations = {}
-            if settlement_status == "open":
-                expectations = tx.expectations_by_ids(
-                    [item.rent_expectation_id for item, _, _ in page_rows]
-                )
-                contexts = tx.historical_term_snapshots(
-                    [(item.lease_id, item.lease_term_id) for item in expectations.values()]
-                )
-                locations = {
-                    item.id: contexts.get((item.lease_id, item.lease_term_id))
-                    for item in expectations.values()
-                }
-
+            waived_totals, paid_totals, replaced_by_map, allocs_by_exp = _assessment_totals(
+                page_rows, tx
+            )
+            locations = _assessment_locations(page_rows, settlement_status, tx)
             items: list[dict[str, object]] = []
             for item, period_start, period_end in page_rows:
                 waived = waived_totals.get(item.id, 0)
@@ -1606,10 +1411,7 @@ class LateFeeService:
                     paid_amount_minor=paid,
                     voided_at=item.voided_at,
                 )
-                if settlement_status == "open":
-                    if remaining <= 0 or item.voided_at is not None:
-                        continue
-                elif settlement_status is not None and status != settlement_status:
+                if not _matches_assessment_status(item, remaining, settlement_status, status):
                     continue
                 location = locations.get(item.rent_expectation_id)
                 snapshot = loads(item.calculation_snapshot_json)
@@ -1769,44 +1571,17 @@ class LateFeeService:
         }
 
     def _record_late_fee_receipt_in_tx(
-        self,
-        tx,
-        *,
-        lease_id: str,
-        command: RecordLateFeeReceiptCommand,
-        receipt_idempotency_key: str,
-        payment_batch_id: str | None,
-        instant: datetime,
-        correlation_id: str,
-        audit_reason: str,
+        self, tx, **options: Unpack[FeePayment]
     ) -> dict[str, object]:
-        lease_ctx = tx.lease_preview_context(lease_id)
-        if lease_ctx is None:
-            raise FinanceNotFoundError("Lease was not found.")
-        if lease_ctx["status"] == "void":
-            raise FinanceConflictError(
-                "Cannot record a late-fee receipt for a void lease.",
-                code="lease_void",
-            )
-        current_local_date = instant.astimezone(ZoneInfo(lease_ctx["time_zone"])).date().isoformat()
-        if command.received_on > current_local_date:
-            raise FinanceValidationError("Received date cannot be in the future.")
-        if command.received_by_party_id and not tx.party_exists(command.received_by_party_id):
-            raise FinanceNotFoundError("Recipient party was not found.")
-        if command.replaces_receipt_id:
-            replaced = tx.late_fee_receipt(command.replaces_receipt_id)
-            if replaced is None:
-                raise FinanceNotFoundError("Replaced late-fee receipt was not found.")
-            if replaced.voided_at is None or replaced.lease_id != lease_id:
-                raise FinanceConflictError(
-                    "Replacement must target a voided late-fee receipt on the same lease.",
-                    code="late_fee_receipt_replacement_invalid",
-                )
-            if tx.late_fee_receipt_replacement_exists(replaced.id):
-                raise FinanceConflictError(
-                    "A replacement late-fee receipt already exists.",
-                    code="late_fee_receipt_already_replaced",
-                )
+        validate_keywords(FeePayment, options)
+        lease_id = options["lease_id"]
+        command = options["command"]
+        receipt_idempotency_key = options["receipt_idempotency_key"]
+        payment_batch_id = options["payment_batch_id"]
+        instant = options["instant"]
+        correlation_id = options["correlation_id"]
+        audit_reason = options["audit_reason"]
+        _require_fee_receipt_lease(command, instant, lease_id, tx)
         assessment_ids = [item.assessment_id for item in command.allocations]
         waived_totals = tx.late_fee_waiver_totals(assessment_ids)
         paid_totals = tx.late_fee_paid_totals(assessment_ids)
@@ -2124,3 +1899,417 @@ class LateFeeService:
             return apply_finance_command(tx.commands, identity, mutate, instant=instant)
 
         return self.unit_of_work.write(operation)
+
+
+def _preview_cursor(cursor, rent_expectation_id):
+    cursor_key: tuple[str, str] | None = None
+    if cursor is not None:
+        if rent_expectation_id is not None:
+            raise FinanceValidationError(
+                "Preview cursor cannot be combined with a specific rentExpectationId."
+            )
+        if not isinstance(cursor, str) or "|" not in cursor:
+            raise FinanceValidationError("Preview cursor is invalid.")
+        parts = cursor.split("|", 1)
+        try:
+            cursor_key = (date.fromisoformat(parts[0]).isoformat(), canonical_uuid(parts[1]))
+        except (TypeError, ValueError) as error:
+            raise FinanceValidationError("Preview cursor is invalid.") from error
+    return cursor_key
+
+
+def _preview_page(page_limit, raw_expectations, rent_expectation_id):
+    if rent_expectation_id is not None:
+        if raw_expectations is None:
+            raise FinanceNotFoundError("Rent expectation was not found on this lease.")
+        if raw_expectations[0].voided_at is not None:
+            raise FinanceConflictError(
+                "Cannot preview late fees for a voided rent expectation.",
+                code="rent_expectation_voided",
+            )
+        expectations = raw_expectations
+        next_cursor = None
+    else:
+        assert raw_expectations is not None
+        has_more = len(raw_expectations) > page_limit
+        expectations = raw_expectations[:page_limit]
+        next_cursor = (
+            f"{expectations[-1].due_on}|{expectations[-1].id}"
+            if has_more and expectations
+            else None
+        )
+    return expectations, next_cursor
+
+
+def _preview_payments(allocations_by_exp, expectation, policy, resolved_as_of_date):
+    paid_through_grace = 0
+    paid_after_grace = 0
+    if policy is not None:
+        grace_ends_on = (
+            date.fromisoformat(expectation.due_on) + timedelta(days=policy.grace_period_days)
+        ).isoformat()
+        for received_on, amount_minor in allocations_by_exp.get(expectation.id, ()):
+            if received_on <= grace_ends_on:
+                paid_through_grace += amount_minor
+            elif received_on <= resolved_as_of_date:
+                paid_after_grace += amount_minor
+    else:
+        for received_on, amount_minor in allocations_by_exp.get(expectation.id, ()):
+            if received_on <= resolved_as_of_date:
+                paid_through_grace += amount_minor
+    return paid_through_grace, paid_after_grace
+
+
+def _require_policy_lease(command, lease_id, tx):
+    lease = tx.lease_status(lease_id)
+    if lease is None:
+        raise FinanceNotFoundError("Lease was not found.")
+    if lease["status"] == "void":
+        raise FinanceConflictError(
+            "Cannot configure a late-fee policy for a void lease.",
+            code="lease_void",
+        )
+    if command.lease_term_id is not None:
+        term = tx.historical_term_snapshot(lease_id, command.lease_term_id)
+        if term is None:
+            raise FinanceNotFoundError("Lease term was not found for this lease.")
+
+
+def _resolve_supersession(command, context, existing, tx):
+    superseded_before: LateFeePolicyVersion | None = None
+    superseded_after: LateFeePolicyVersion | None = None
+    auto_void_prior = False
+    if command.supersedes_policy_version_id is not None:
+        superseded_before = next(
+            (item for item in existing if item.id == command.supersedes_policy_version_id),
+            None,
+        )
+        if superseded_before is None:
+            raise FinanceNotFoundError(
+                "Superseded late-fee policy version was not found on this lease."
+            )
+        if superseded_before.status != "active":
+            raise FinanceConflictError(
+                "Only an active late-fee policy version can be superseded.",
+                code="late_fee_policy_not_active",
+            )
+        if command.effective_on <= superseded_before.effective_on:
+            if tx.late_fee_policy_has_active_assessments(superseded_before.id):
+                raise FinanceValidationError(
+                    "Superseding policy effective date must be after the prior policy effective date because the prior policy has active assessments."
+                )
+            auto_void_prior = True
+            superseded_after = replace(
+                superseded_before,
+                status="voided",
+                voided_at=context.committed_at,
+                void_reason="Replaced by new policy version with earlier or same effective date.",
+            )
+        else:
+            prior_ends_on = (
+                command.effective_on
+                if (
+                    superseded_before.ends_on is None
+                    or superseded_before.ends_on > command.effective_on
+                )
+                else superseded_before.ends_on
+            )
+            superseded_after = replace(
+                superseded_before, status="superseded", ends_on=prior_ends_on
+            )
+    return superseded_before, superseded_after, auto_void_prior
+
+
+def _assessment_period(command, instant, lease_id, tx):
+    lease_ctx = tx.lease_preview_context(lease_id)
+    if lease_ctx is None:
+        raise FinanceNotFoundError("Lease was not found.")
+    if lease_ctx["status"] == "void":
+        raise FinanceConflictError(
+            "Cannot assess a late fee for a void lease.",
+            code="lease_void",
+        )
+    time_zone = lease_ctx["time_zone"]
+    current_local_date = instant.astimezone(ZoneInfo(time_zone)).date().isoformat()
+    if command.as_of_date > current_local_date:
+        raise FinanceValidationError("Late-fee assessment asOfDate cannot be in the future.")
+    expectations = tx.preview_rent_expectations(
+        lease_id, rent_expectation_id=command.rent_expectation_id
+    )
+    if expectations is None:
+        raise FinanceNotFoundError("Rent expectation was not found on this lease.")
+    expectation = expectations[0]
+    if expectation.voided_at is not None:
+        raise FinanceConflictError(
+            "Cannot assess a late fee for a voided rent expectation.",
+            code="rent_expectation_voided",
+        )
+    return time_zone, current_local_date, expectation
+
+
+def _check_assessment_revision(command, expectation, lease_id, tx):
+    if command.replaces_assessment_id is not None:
+        replaced = tx.late_fee_assessment(command.replaces_assessment_id)
+        if replaced is None:
+            raise FinanceNotFoundError("Replaced late-fee assessment was not found.")
+        if replaced.lease_id != lease_id or replaced.rent_expectation_id != expectation.id:
+            raise FinanceConflictError(
+                "Replaced assessment must belong to the same lease and rent expectation.",
+                code="replacement_assessment_mismatch",
+            )
+        if replaced.voided_at is None:
+            raise FinanceConflictError(
+                "Only a voided late-fee assessment can be replaced.",
+                code="replacement_requires_voided_assessment",
+            )
+        if tx.late_fee_assessment_replaced_by(replaced.id) is not None:
+            raise FinanceConflictError(
+                "This voided late-fee assessment has already been replaced.",
+                code="assessment_already_replaced",
+            )
+
+
+def _validate_assessment_preview(command, computed, policy):
+    if computed["eligibilityStatus"] != "eligible" or policy is None:
+        raise FinanceConflictError(
+            f"Rent period is not eligible for late-fee assessment ({computed['eligibilityStatus']}).",
+            code=f"late_fee_{computed['eligibilityStatus']}",
+        )
+    if computed["previewFingerprint"] != command.preview_fingerprint:
+        raise FinanceConflictError(
+            "Late-fee preview is stale or does not match current ledger state.",
+            code="late_fee_preview_fingerprint_mismatch",
+        )
+    if computed["requiresProcessingAcknowledgment"] and not command.acknowledge_processing_payments:
+        raise FinanceConflictError(
+            "Processing payments exist for this rent period; explicit acknowledgment and reason are required.",
+            code="late_fee_processing_acknowledgment_required",
+        )
+    snapshot_json = canonical_json(computed["calculationSnapshot"])
+    if len(snapshot_json) > 16_384:
+        raise FinanceValidationError("Calculation snapshot exceeds the 16 KiB storage bound.")
+    return snapshot_json
+
+
+def _require_waiver_lease(lease_id, tx):
+    lease_ctx = tx.lease_preview_context(lease_id)
+    if lease_ctx is None:
+        raise FinanceNotFoundError("Lease was not found.")
+    if lease_ctx["status"] == "void":
+        raise FinanceConflictError(
+            "Late-fee waivers cannot be changed on a voided lease.",
+            code="lease_voided",
+        )
+    if tx.active_lease_late_fee_waiver(lease_id) is not None:
+        raise FinanceConflictError(
+            "Late fees are already waived at the lease level.",
+            code="lease_late_fee_waiver_already_active",
+        )
+    return lease_ctx
+
+
+def _auto_assessment_context(captured_at, lease_id, tx):
+    lease_waivers = tx.lease_late_fee_waivers(lease_id)
+    if any(item.status == "active" for item in lease_waivers):
+        return None
+    context = tx.lease_preview_context(lease_id)
+    if context is None or context["status"] == "void":
+        return None
+    time_zone = context["time_zone"]
+    tz = ZoneInfo(time_zone)
+    current_local_date = captured_at.astimezone(tz).date().isoformat()
+    excluded_waiver_windows = tuple(
+        (
+            datetime.fromisoformat(item.waived_at).astimezone(tz).date().isoformat(),
+            datetime.fromisoformat(item.revoked_at).astimezone(tz).date().isoformat(),
+        )
+        for item in lease_waivers
+        if item.status == "revoked" and item.revoked_at is not None
+    )
+    return time_zone, current_local_date, excluded_waiver_windows
+
+
+def _blocks_auto_assessment(exp_all, waived_totals):
+    replaced_ids = {
+        item.replaces_assessment_id for item in exp_all if item.replaces_assessment_id is not None
+    }
+    if any(item.voided_at is not None and item.id not in replaced_ids for item in exp_all):
+        return True
+    if any(item.voided_at is None and waived_totals.get(item.id, 0) > 0 for item in exp_all):
+        return True
+    return False
+
+
+def _grace_payments(allocs_by_exp, check_deadline, current_local_date, exp, policy):
+    grace_ends_on = (
+        date.fromisoformat(exp.due_on) + timedelta(days=policy.grace_period_days)
+    ).isoformat()
+    paid_through_grace = 0
+    paid_after_grace = 0
+    for received_on, amount_minor in allocs_by_exp.get(exp.id, ()):
+        if check_deadline is not None:
+            check_deadline()
+        if received_on <= grace_ends_on:
+            paid_through_grace += amount_minor
+        elif received_on <= current_local_date:
+            paid_after_grace += amount_minor
+    return grace_ends_on, paid_through_grace, paid_after_grace
+
+
+def _assessment_ids(lease_id, property_id, rent_expectation_id, policy_version_id):
+    if lease_id is not None:
+        lease_id = canonical_uuid(lease_id)
+    if property_id is not None:
+        property_id = canonical_uuid(property_id)
+    if rent_expectation_id is not None:
+        rent_expectation_id = canonical_uuid(rent_expectation_id)
+    if policy_version_id is not None:
+        policy_version_id = canonical_uuid(policy_version_id)
+    return lease_id, property_id, rent_expectation_id, policy_version_id
+
+
+def _validate_assessment_filters(page_size, settlement_status):
+    if settlement_status is not None and settlement_status not in {
+        "open",
+        "unpaid",
+        "partially_paid",
+        "paid",
+        "waived",
+        "voided",
+    }:
+        raise FinanceValidationError("Settlement status filter is invalid.")
+    if type(page_size) is not int or not 1 <= page_size <= 100:
+        raise FinanceValidationError("Page size must be between 1 and 100.")
+
+
+def _assessment_cursor(captured_at, cursor, filter_fingerprint):
+    cursor_key: tuple[str, str, str] | None = None
+    cursor_as_of = captured_at
+    if cursor is not None:
+        decoded = _decode_queue_cursor(cursor)
+        if decoded["filters"] != filter_fingerprint:
+            raise FinanceConflictError(
+                "This continuation no longer matches the current late-fee filters.",
+                code="cursor_filter_mismatch",
+            )
+        cursor_as_of = decoded["asOf"]  # type: ignore[assignment]
+        elapsed = (captured_at - cursor_as_of).total_seconds()
+        if elapsed < 0 or elapsed > QUEUE_CURSOR_TTL_SECONDS:
+            raise FinanceConflictError(
+                "This continuation has expired. Refresh the late-fee list.",
+                code="cursor_expired",
+            )
+        cursor_key = decoded["last"]  # type: ignore[assignment]
+    return cursor_key, cursor_as_of
+
+
+def _assessment_totals(page_rows, tx):
+    assessment_ids = [item.id for item, _, _ in page_rows]
+    waived_totals = tx.late_fee_waiver_totals(assessment_ids)
+    paid_totals = tx.late_fee_paid_totals(assessment_ids)
+    replaced_by_map = tx.late_fee_assessments_replaced_by_map(assessment_ids)
+    active_rows = [item for item, _, _ in page_rows if item.voided_at is None]
+    if active_rows:
+        max_as_of = max(item.as_of_date for item in active_rows)
+        allocs_by_exp = tx.rent_allocation_history(
+            [item.rent_expectation_id for item in active_rows],
+            earliest_on=min(item.as_of_date for item in active_rows),
+            through_on=max_as_of,
+        )
+    else:
+        allocs_by_exp = {}
+    return waived_totals, paid_totals, replaced_by_map, allocs_by_exp
+
+
+def _assessment_locations(page_rows, settlement_status, tx):
+    locations = {}
+    if settlement_status == "open":
+        expectations = tx.expectations_by_ids(
+            [item.rent_expectation_id for item, _, _ in page_rows]
+        )
+        contexts = tx.historical_term_snapshots(
+            [(item.lease_id, item.lease_term_id) for item in expectations.values()]
+        )
+        locations = {
+            item.id: contexts.get((item.lease_id, item.lease_term_id))
+            for item in expectations.values()
+        }
+    return locations
+
+
+def _matches_assessment_status(item, remaining, settlement_status, status):
+    if settlement_status == "open":
+        if remaining <= 0 or item.voided_at is not None:
+            return False
+    elif settlement_status is not None and status != settlement_status:
+        return False
+    return True
+
+
+def _require_fee_receipt_lease(command, instant, lease_id, tx):
+    lease_ctx = tx.lease_preview_context(lease_id)
+    if lease_ctx is None:
+        raise FinanceNotFoundError("Lease was not found.")
+    if lease_ctx["status"] == "void":
+        raise FinanceConflictError(
+            "Cannot record a late-fee receipt for a void lease.",
+            code="lease_void",
+        )
+    current_local_date = instant.astimezone(ZoneInfo(lease_ctx["time_zone"])).date().isoformat()
+    if command.received_on > current_local_date:
+        raise FinanceValidationError("Received date cannot be in the future.")
+    if command.received_by_party_id and not tx.party_exists(command.received_by_party_id):
+        raise FinanceNotFoundError("Recipient party was not found.")
+    if command.replaces_receipt_id:
+        replaced = tx.late_fee_receipt(command.replaces_receipt_id)
+        if replaced is None:
+            raise FinanceNotFoundError("Replaced late-fee receipt was not found.")
+        if replaced.voided_at is None or replaced.lease_id != lease_id:
+            raise FinanceConflictError(
+                "Replacement must target a voided late-fee receipt on the same lease.",
+                code="late_fee_receipt_replacement_invalid",
+            )
+        if tx.late_fee_receipt_replacement_exists(replaced.id):
+            raise FinanceConflictError(
+                "A replacement late-fee receipt already exists.",
+                code="late_fee_receipt_already_replaced",
+            )
+
+
+def _automatic_assessment(exp, policy, computed, snapshot_json, assessment_clock: _AssessmentClock):
+    return LateFeeAssessment(
+        id=str(uuid4()),
+        lease_id=assessment_clock.lease_id,
+        rent_expectation_id=exp.id,
+        policy_version_id=policy.id,
+        occurrence_number=int(computed["occurrenceNumber"]),
+        as_of_date=assessment_clock.current_local_date,
+        accrual_starts_on=str(computed["accrualStartsOn"]),
+        accrual_ends_on=str(computed["accrualEndsOn"]),
+        accrual_days=int(computed["accrualDays"]),
+        assessed_amount_minor=int(computed["calculatedAmountMinor"]),
+        currency_code="USD",
+        time_zone=assessment_clock.time_zone,
+        rule_basis_snapshot=policy.rule_basis,
+        calculation_snapshot_json=snapshot_json,
+        calculation_snapshot_hash=fingerprint(snapshot_json),
+        processing_acknowledged=False,
+        processing_acknowledgment_reason=None,
+        internal_notes="Automatically assessed per confirmed lease late-fee policy.",
+        replaces_assessment_id=None,
+        voided_at=None,
+        void_reason=None,
+        assessed_at=assessment_clock.captured_at.isoformat(),
+        assessed_by_actor="system:auto_late_fee",
+    )
+
+
+def _write_with_deadline(unit_of_work, operation, check_deadline):
+    if check_deadline is None:
+        return unit_of_work.write(operation)
+    return unit_of_work.write(operation, check_deadline=check_deadline)
+
+
+def _check_deadline(check_deadline):
+    if check_deadline is not None:
+        check_deadline()
