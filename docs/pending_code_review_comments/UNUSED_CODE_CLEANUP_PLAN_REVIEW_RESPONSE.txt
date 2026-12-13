@@ -1,0 +1,21 @@
+Unused-code cleanup plan review response | 2026-12-13
+All references below are to docs/active/UNUSED_CODE_CLEANUP_PLAN.md.
+These are plan changes only. No discovery, removals or deployment performed.
+
+01  Lines 5,34-38,67-69. Record actual discovery inputs and recheck drift before removal.
+02  Lines 63-69,106-120. Preserve unapproved roots, recompute dependencies and defer dependent removals.
+03  Lines 44,48-61,81,130. Inventory runtimes separately and require explicit API retirement.
+04  Lines 42-43,79-80,114. Check behavior and calling conventions before mechanical cleanup.
+05  Lines 29,36,45,83,86,97. Separate tracked inputs, generated dispatch and local residue.
+06  Lines 86-89,135. Protect required hosted files and verify installed artifacts outside the checkout.
+07  Lines 87,102,117,131-132. Collect actual test roots and require approval for lost tests.
+08  Lines 79,84,132. Specify manual Python checks and all five CSS inputs and state checks.
+09  Lines 75,122-136. Apply repository quality and complexity gates by affected boundary.
+10  Lines 138-144. Require disposable browser targets and separate live deployment evidence.
+11  Lines 85,130,134-135. Require npm lock regeneration, clean installs and profile-specific packaging checks.
+12  Lines 28,97,133,148. Preserve current store resources and defer migration planning until AI triage delivery.
+
+Validation
+Checked the 12 finding IDs and plan line ranges, local Markdown links and
+git diff --check. Application code was untouched. Runtime checks remain
+future plan steps and were not executed during this documentation revision.

@@ -1,160 +1,151 @@
 # Full Codebase Unused-Code Review & Cleanup Plan
 
-- **Status:** Approved — Decisions locked; ready to start Phase A (read-only discovery; no code changes)
-- **Date:** 2026-12-12 (updated 2026-12-13)
-- **Baseline Revision:** `hosted_mvp` @ `03132328`
-- **Owning Index:** [Active designs and remaining work](README.md)
-- **Related Plans & Authorities:**
-  - [Full Codebase Review Plan](FULL_CODEBASE_REVIEW_PLAN.md)
-  - [Application Architecture](../ARCHITECTURE.md)
-  - [Hosted MVP Live Architecture (`H01–H06`)](../hosting/ARCHITECTURE.md)
-  - [Frontend Architecture](../ui/frontend-architecture.md)
-  - [Database Schema Master](../database/overview.md)
-  - [Implementation Quality Policy](../CODE_QUALITY.md)
+- **Status** — Discovery scope approved. Phase A has not started. No deletions approved.
+- **Updated** — 2026-12-13
+- **Planning reference** — `hosted_mvp_2` at `47efdb10adf4a962a88a447824fa8b66a585130c`. Pin the actual discovery tree at Wave 0.
+- **Owning index** — [Active designs and remaining work](README.md)
+- **Review** — [Findings](../pending_code_review_comments/UNUSED_CODE_CLEANUP_PLAN_REVIEW_COMMENTS.txt) and [response](../pending_code_review_comments/UNUSED_CODE_CLEANUP_PLAN_REVIEW_RESPONSE.txt)
 
----
+Use the [full review plan](FULL_CODEBASE_REVIEW_PLAN.md), [application architecture](../ARCHITECTURE.md), [hosted architecture](../hosting/ARCHITECTURE.md), [frontend architecture](../ui/frontend-architecture.md), [database overview](../database/overview.md), [project lifecycle](../PROJECT_LIFECYCLE.md), [quality policy](../CODE_QUALITY.md) and [project guidance](../../AGENTS.md) as authorities.
 
-## 1. Objective & Scope
+## 1. Scope and approval boundary
 
-Systematically audit the entire Easy Property Management (Stedana) codebase to identify, verify, and safely remove unused code, orphaned files, dead CSS, stale scripts/configs, and unused dependencies—without breaking dynamic runtime wiring, hosted operations, database migration history, or active tests.
+Find unused code and artifacts across the application while preserving supported behavior, contracts, operations and test coverage. Paths below are relative to `application/` unless explicitly identified as repository paths.
 
-The work is strictly split into two phases:
+1. **Phase A, Waves 0–6.** Inspect source and record evidence. Write only discovery reports and checkpoints. Keep scratch analysis, caches and disposable environments outside the source tree. Do not install new analysis dependencies into the project, regenerate tracked files or modify application code.
+2. **Phase B, Slices 1–5.** Present the master summary for approval first. Remove only approved IDs whose evidence still holds. Keep functional changes separate from cleanup.
 
-1. **Phase A — Read-Only Discovery & Verification (Waves 0–6):** Run automated static sweeps, manually verify every candidate against all runtime/build/deploy/runbook entrypoints, and record only verified findings in `docs/pending_code_review_comments/`. **Zero code is modified during Phase A.**
-2. **Phase B — Approved Cleanup Execution (Slices 1–5):** Remove confirmed unused code in small, cohesive, independently validated slices after user review of the Phase A findings.
+| Boundary | Review scope |
+| --- | --- |
+| Python | `apps/server/app/` including CLI, bootstrap, platform, hosted candidates and all modules. Review files, classes, methods, schemas, protocols, imports, locals, constants, unreachable branches and routes. |
+| Frontend | Operator, Admin and Central HTML and Vite entries, all of `apps/web/src/`, shared UI, workflows, feature flags, routes, exports, hooks, props, types and all tracked stylesheets. |
+| Tooling and packages | Workspace manifests, `pyproject.toml`, contracts, UI, test support, dependencies, npm scripts, Playwright configs and release/build tooling. |
+| Operations and storage | Deployment stacks, scripts, demo tooling and database directories, including empty placeholders and helper scripts. Check repository-level automation, manuals and active runbooks for callers. |
+| Tests | Backend, script, demo, component and browser suites, fixtures, setup hooks, test helpers and tests of proposed retirements. |
 
-### In Scope (`application/`)
+### Protected inputs
 
-| Layer | Paths | Target Unused-Code Categories |
-| --- | --- | --- |
-| Backend Python (`apps/server/`) | `app/__main__.py`, `app/bootstrap/`, `app/platform/`, `app/hosted_candidates/`, `app/modules/` (22 modules) | Unreferenced modules, classes, functions, private helpers, constants, Pydantic schemas, protocol methods, unused imports/locals, unreachable branches, orphaned FastAPI endpoints |
-| Frontend TypeScript & React (`apps/web/`, `packages/ui/`) | `apps/web/src/{app,admin,central,features,shared,workflows}/`, `apps/web/src/main.tsx`, `packages/ui/` | Orphaned files, unused exports/components/hooks/types/props, dead routes, dead feature flags, unused locals/parameters |
-| Stylesheets | `apps/web/src/style.css` (~142 KB), component CSS | Unused class selectors, unused CSS custom properties (`--*`), duplicate/overridden dead rules |
-| Packages & Dependencies | `application/pyproject.toml`, `application/package.json`, `application/packages/` (`contracts`, `ui`, `test-support`) | Unused Python/npm dependencies, empty placeholder packages, unused npm scripts |
-| Database Artifacts | `application/database/` | Superseded/unreferenced migration directories or helper scripts (never mutating active/applied schema history) |
-| Deployment, Scripts, Demo & Test Harnesses | `application/deploy/`, `application/scripts/`, `application/demo/`, `application/playwright.*.config.ts`, `tests/` | Legacy deployment stacks, one-off migration/cleanup scripts, unused Playwright configs, orphaned test helpers, tests that only exercise removed dead production code |
+- Follow the current greenfield policy until AI triage ships. Keep the latest format and all resources required to create and validate current stores, including convention-resolved migration paths in `apps/server/app/platform/schema_resources.py`. Cleanup cannot change data, schema, revisions or compatibility. Escalate any such proposal separately. Defer migration planning until AI triage delivery, before supporting pilot-user data.
+- Exclude generated and staged output from handwritten source counts, including `packages/contracts/openapi.json`, `packages/contracts/src/generated/`, `dist*/`, `web_build/`, `admin_build/`, `central_build/`, caches and lockfiles. Inspect these for evidence and parity. Only their generators may change them in Phase B.
+- Preserve intentional gates and reserved hooks, including the empty Free Pilot AI registry. Keep repository `docs/archive/` historical and unchanged. Historical references alone do not prove current use.
 
-### Explicit Exclusions
+## 2. Evidence required before removal
 
-- **Generated artifacts:** `packages/contracts/src/generated/`, `dist/`, `admin_build/`, `central_build/`, and lockfiles are never hand-edited; they are regenerated/verified via `npm run contracts:generate` / `npm run contracts:check` and build commands if Phase B removes an API endpoint.
-- **Applied database schema & migration history:** No live tables, columns, indexes, or applied Alembic revisions may be dropped or rewritten as "dead code" without a dedicated forward-only migration decision.
-- **Archived documentation:** `docs/archive/` is historical record and out of scope.
-- **Intentional empty/guarded hooks:** Features deliberately stubbed or gated for Free Pilot (such as `ai_governance`'s empty production registry verified by tests) are not dead code.
+### Baseline and candidate records
 
----
+At Wave 0 record the branch, full HEAD SHA, worktree status including staged and unstaged changes, hashes of changed inputs, tool versions, commands and a digest of the sorted tracked-file manifest from `git ls-files`. Record ignored/generated output and relevant untracked inputs separately. Never classify local residue as a repository deletion. If local edits make the evidence ambiguous, hold the affected candidates.
 
-## 2. Safety Guardrails & False-Positive Prevention
+Include this evidence or an immutable reference to it in every wave report. Give each candidate a stable ID independent of line numbers. Record its path and lines, symbol or artifact, tag, live and proposed-dead callers, dependencies and caller IDs, dynamic-use checks, expected impact, estimated lines removed, approval status, validation and rollback unit. Record unresolved evidence explicitly.
 
-Static dead-code tools produce high false-positive rates in FastAPI + SQLAlchemy + React + Docker + systemd repositories. Every candidate **must** pass this liveness verification checklist before being recorded as removable:
+### Liveness checks
 
-1. **Python Dynamic & Framework Entrypoints**
-   - FastAPI route decorators (`@router.get/post/put/patch/delete`), `Depends(...)`, lifespan hooks, and middleware.
-   - Pydantic model fields, `@field_validator`, `@model_validator`, and serializer hooks.
-   - SQLAlchemy ORM mapped classes/columns, `@event.listens_for`, and Alembic `upgrade()`/`downgrade()`.
-   - Structural typing (`typing.Protocol`) methods implemented by adapters wired in `app/bootstrap/`.
-   - Registry-based dispatch (`command_specs`, `command_history`, `remediation_registry`, `schema_resources`).
-   - CLI / host-service entrypoints (`python -m app`, `operator_backup_runner.py`, `host_agent`, `install_services.py`, `diagnose_workspace.py`, `remediate_workspace.py`).
-   - `pytest` fixtures, `conftest.py` hooks, and `unittest.TestCase` lifecycle methods (`setUp`, `tearDown`, `test_*`).
-2. **Frontend & CSS Dynamic Entrypoints**
-   - All three Vite app entrypoints: Operator (`index.html` / `main.tsx`), Admin (`vite.admin.config.ts`), and Central (`vite.central.config.ts`).
-   - React Router routes and lazy/dynamic imports.
-   - Dynamic CSS class construction (template literals such as `` `badge-${status}` ``), `data-*` attribute selectors, and Playwright test selectors (`data-testid`, class locators).
-   - Exports consumed by `scripts/workflow-contracts.mjs` or `apps/web/component-tests/` / `tests*`.
-3. **Operational & External Callers**
-   - Shell scripts and Python helpers invoked by Dockerfiles (`Dockerfile.operator`, `Dockerfile.admin`, `local-test/Dockerfile`), systemd units, Caddyfiles, `package.json`, `pyproject.toml` (`package-data`), `manual/`, or `docs/hosting/operations/` runbooks.
+1. **Python and frameworks.** Trace imports, string-loaded modules, decorators, dependency injection, lifespan and middleware, Pydantic validators and serializers, SQLAlchemy mappings/events, Alembic entry points, Protocol adapters, command history, remediation and schema registries. Include CLI commands, fixtures, pytest hooks and unittest lifecycle methods.
+2. **Behavior before deletion.** Inspect initializer effects, registration imports, context managers, exceptions, validation, cleanup, positional and keyword calls, callback arity, overrides and exported signatures. Keep evaluation or signatures that carry behavior. If preserving them requires redesign, hold the candidate. Reject a sweep that recommends deleting a side-effecting unused assignment or a required unused callback parameter.
+3. **Runtime routes.** Build separate inventories for local, hosted demo, managed Operator, Admin, Central and host services. Capture host, method, normalized path, handler, runtime conditions, admission policy and consumers. Inspect decorators, programmatic registration, mounts, redirects, hidden routes, gateway rules and health probes. The local export in `scripts/export_openapi.py` covers one composition. Managed admission also consumes OpenAPI in `modules/hosted_access/api/managed_business.py` under the server app.
+4. **Frontend and generated dispatch.** Start from all three HTML/Vite entries, router and lazy imports, workspace exports, test and fixture entries. Trace `scripts/workflow-contracts.mjs` through generated dispatch and `packages/contracts/src/workflows.ts` to reachable consumers. A generated declaration alone cannot establish use. Resolve templated URLs, dynamic classes, data attributes, test locators and CSS variables.
+5. **Operational roots.** Follow Dockerfiles, package manifests, bundled resources, systemd units, Caddy, shell wrappers, CI, deployed commands, repository `manual/` and `docs/hosting/operations/`. Include `python -m app`, host agent, backup runner, service installer, workspace diagnosis and remediation. Check supported external integrations independently of repository references.
 
-### Candidate Classification Rubric
+### Classification and decisions
 
-Every verified finding is tagged with exactly one classification so approval decisions are unambiguous:
+Assign one primary tag. Apply HOLD first when evidence is incomplete. Keep separate flags for API retirement, test loss and other required decisions even when several apply to one ID.
 
-| Tag | Meaning | Default Action in Phase B |
-| --- | --- | --- |
-| `SAFE_DELETE` | Proven unreachable from all runtime, build, deploy, test, and runbook entrypoints; zero external callers. | Remove directly in Phase B. |
-| `CASCADING_DELETE` | Backend code (endpoint, schema, service, or platform helper) whose *only* live callers are confirmed-dead UI/script/upper-layer code from an earlier wave. | Remove in Phase B alongside (or immediately after) its dead caller, regenerating OpenAPI contracts if an endpoint is removed. |
-| `TEST_ONLY_PROD` | Production code whose *only* callers are unit/integration tests (dead in real execution). | Requires explicit owner sign-off to remove both the production code and its obsolete tests. |
-| `LEGACY_ARTIFACT` | Superseded directory, script, config, or deployment stack (e.g., old demo/VM tooling or superseded migration folder). | Requires explicit owner sign-off before deletion + runbook/doc link cleanup. |
-| `KEEP_DYNAMIC` | Statically unreferenced, but confirmed live via framework reflection, dynamic CSS, CLI, or runbook. | Document briefly in discovery notes and do **not** delete. |
+| Tag | Evidence and disposition |
+| --- | --- |
+| `HOLD` | Missing evidence, unresolved external caller, ambiguous behavior or disputed ownership. Keep live until resolved. |
+| `KEEP_DYNAMIC` | Required by dynamic wiring, package policy, supported operation or intentional gate. Retain and document why. |
+| `LEGACY_ARTIFACT` | Superseded tool, directory, stack or config. Require individual retirement approval and replacement/runbook evidence. |
+| `TEST_ONLY_PROD` | Only tests currently exercise production code. Verify whether the behavior remains supported. Keep supported behavior and tests. Require individual approval for each obsolete behavior and associated test loss. |
+| `CASCADING_DELETE` | Removable only if every dependent caller listed by ID is removed. Require explicit approval of the dependency group. |
+| `SAFE_DELETE` | No live inbound references, external obligation, side effect or signature requirement. Eligible for the approved scope only. |
 
----
+An endpoint with no known callers starts on HOLD. Require an explicit supported-surface decision and per-operation retirement approval before scheduling removal, regardless of tag. Compare route inventories before and after the proposed change, before regenerating contracts. Reject unexpected differences even if regeneration succeeds.
 
-## 3. Phase A — Read-Only Discovery & Verification
+### Dependency and change control
 
-### Phase 0: Automated Mechanical Discovery Sweep
+Waves organize investigation. They do not determine deletion order. Maintain a graph of caller → dependency edges. Keep unapproved, rejected, conditional and held roots live in the authoritative graph. Use a separate hypothetical graph to show what would become unreachable if specified callers were retired.
 
-Run read-only static analyzers using tools already present in `application/.venv` and `application/node_modules` (plus small read-only scratch scripts in the agent scratch directory; no new third-party dependencies required):
+Recompute reachability across all waves until stable, treating cycles as groups. A shared dependency stays if any retained root reaches it. Before each removal recheck the actual tree, changed inputs and inbound references against the approved baseline plus completed slices. Recompute after each slice and after any approval change. Return changed scope, caller sets and new sweep hits for renewed approval.
 
-| Sweep | Mechanism / Command (from `application/`) | What It Surfaces |
-| --- | --- | --- |
-| **0.1 Python unused imports, locals & commented code** | `.venv/bin/ruff check --select F401,F841,F811 apps/server scripts demo deploy database` | Unused imports, unused local variables, and shadowed unused definitions across all Python trees. |
-| **0.2 Python whole-program AST reference graph** | Read-only AST script scanning `apps/server/app`, `scripts`, `demo`, `deploy`, `database` | Unreferenced `.py` files, top-level functions/classes/constants, private `_helper` methods, and module-level dead symbols, cross-checked against tests, Dockerfiles, and shell scripts. |
-| **0.3 FastAPI route usage matrix** | Read-only script extracting all registered routes from OpenAPI / routers and matching against `apps/web/src/`, `scripts/`, `deploy/`, `demo/` | Backend endpoints with zero frontend, script, or hosted-ops callers (distinguishing active admin/smoke/recovery endpoints from dead endpoints). |
-| **0.4 TypeScript unused locals & parameters** | `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` (per tsconfig, CLI flags only) | Unused variables, imports, and function parameters across `apps/web` and `packages/ui`. |
-| **0.5 Frontend TS/TSX reachability & export graph** | Read-only Node script using the repo's `typescript` compiler API rooted at Operator, Admin, Central Vite entries + Playwright configs | Orphaned `.ts`/`.tsx` files, unused named/default exports, unused React components/hooks/types, and dead re-exports. |
-| **0.6 CSS selector & custom-property audit** | Read-only parser on `apps/web/src/style.css` cross-referenced against all `.tsx`/`.ts`/`.html` files | Unused CSS classes, IDs, and `--*` variables (with explicit dynamic-prefix guardrails). |
-| **0.7 Dependency & script inventory** | Cross-reference `pyproject.toml` imports and `package.json` deps/scripts against all source/config/deploy files | Unused Python packages, unused npm dependencies/devDependencies, unused npm scripts, and unused Playwright configs. |
-| **0.8 Repo-wide artifact & directory inventory** | Reference grep for every file under `deploy/`, `scripts/`, `database/`, `demo/`, `packages/`, `apps/web/src/features/` | Superseded directories and orphaned scripts (e.g., `deploy/hosted-demo/`, `database/*-sqlite-migrations/`, `database/postgres-migrations/`, `packages/test-support/`, `apps/web/src/features/`, legacy `epm-release-vm*.sh`). |
+Remove callers first or in the same atomic change as their dependencies. Defer a Slice 4 dependency of a Slice 5 script until the script is removed. If its retirement is declined, keep the dependency. Validate this rule with a rejected parent, a shared child, an orphan cycle and a cycle with a live incoming edge.
 
-**Phase 0 Deliverable:** `docs/pending_code_review_comments/UNUSED_CODE_<YYYY-MM-DD>_W0_AUTOMATED_SWEEP_COMMENTS.txt` (raw verified signal summary + hotspot counts per wave).
+## 3. Phase A — Read-only discovery
 
----
+### Wave 0 — Establish the baseline and calibrate the tools
 
-### Top-Down Verification Waves (Waves 1–6)
+Use the installed virtual environment and local Node tools. Capture existing validation failures and test IDs before cleanup. Use isolated disposable environments for collection or checks with side effects. Mark unavailable checks incomplete.
 
-Waves are ordered **top-down along the dependency graph** (External/Infra Entrypoints → Frontend UI → Backend Composition/Domain → Backend Platform/Bootstrap → Tests). Each wave feeds its verified-dead symbols/files into the exclusion set for subsequent waves so **cascading dead code** (e.g., a backend endpoint, schema, service method, or platform helper whose only caller was dead UI code) is automatically surfaced in a single Phase A pass.
+| Sweep | Method and acceptance evidence |
+| --- | --- |
+| 0.1 Python diagnostics | Run `.venv/bin/ruff check --no-cache --select F401,F841,F811 apps/server scripts demo deploy database`. Separately review commented-out code and unreachable branches through AST control flow and manual inspection. |
+| 0.2 Python graph | Scan tracked Python across server, scripts, demo, deploy and database. Resolve imports, methods, constants, registries, entry points and test consumers. Verify the behavior controls in Section 2. |
+| 0.3 Route matrix | Apply the runtime inventory in Section 2. Check a hosted-only route registered with `add_api_route` and a documented external endpoint with no UI caller. Both must remain live or held. |
+| 0.4 TypeScript diagnostics | Use `./node_modules/.bin/tsc --noEmit --noUnusedLocals --noUnusedParameters` per applicable project. Preserve repository compiler settings. |
+| 0.5 Frontend graph | Use the installed TypeScript compiler API. Follow re-exports, aliases, side-effect imports, generated workflow edges, HTML modules and discovered tests. Check that a dispatch-only consumer survives. |
+| 0.6 CSS | Inspect `apps/web/src/style.css`, `apps/web/src/admin/style.css`, `apps/web/src/central/style.css`, `packages/ui/src/components.css`, `packages/ui/src/tokens.css` and any newly tracked stylesheets. Follow CSS imports, nested `var()` fallbacks, JS-set properties, themes, specificity, source order, media queries and interaction states. Require cascade evidence across applicable states before calling an override dead. |
+| 0.7 Dependencies | Map distributions to imports, extras, dynamic imports, entry points, workspace dependencies, build tools, scripts and runtime profiles. Include conditional dependencies such as `boto3` in `apps/server/app/bootstrap/api.py`. |
+| 0.8 Artifacts | Inventory tracked scripts, packages, demo, deploy, database and placeholder directories. Compare packaged file lists and runbook consumers. Required hosted files are positive controls. |
+| 0.9 Test roots | Collect pytest IDs explicitly for `apps/server/app`, `scripts/tests` and `demo` using `.venv/bin/python -m pytest --collect-only -q` with those paths. Enumerate every tracked Playwright config and run the installed Playwright CLI with `test --list --config <config>`. Record project, spec, test ID, skips and collection errors. Trace fixture HTML, setup/teardown and helpers. |
 
-Each wave manually verifies the Phase 0 candidates within its bounded slice, filters out `KEEP_DYNAMIC` false positives, and writes an actionable plain-text report to `docs/pending_code_review_comments/UNUSED_CODE_<YYYY-MM-DD>_W<N>_<AREA>_COMMENTS.txt`.
+**Required packaging control.** Retain the hosted candidate members pinned by `apps/server/app/platform/hosted_artifacts.py`, including the component-specific entry selected by `deploy/hosted-mvp/probe.py`. Verify the dynamic import in `scripts/verify_installation.py`. If any required file is classified removable, correct the graph and rerun affected sweeps before issuing findings.
 
-| Wave | Scope (Paths) | Specific Audit Focus & Known Hotspots to Verify |
-| --- | --- | --- |
-| **Wave 1: Orphaned Files, Legacy Infra, Scripts & Dependencies** | `application/deploy/`, `application/scripts/`, `application/database/`, `application/demo/`, `application/packages/`, `application/playwright.*.config.ts`, `pyproject.toml`, `package.json` | Verify whether `deploy/hosted-demo/`, `database/admin-sqlite-migrations/`, `database/hosted-access-sqlite-migrations/`, `database/postgres-migrations/`, `packages/test-support/`, `apps/web/src/features/`, `apps/server/app/hosted_candidates/`, legacy VM scripts (`epm-release-vm.sh`, `epm-release-cleanup-vm.sh`, `release_cleanup.py`, `release_demo.py`, `pilot0_recovery_form_upgrade.py`, `create_web_test_command_list.sh`, `web-test-commands.txt`) are still referenced by any test, workflow, or runbook. Audit unused dependencies and Playwright configs. |
-| **Wave 2: Frontend Apps, Shared UI, Workflows & CSS** | `apps/web/src/{app,admin,central,shared,workflows}/`, `packages/ui/`, `apps/web/src/style.css` | Orphaned components/hooks/helpers/types, unused props and workflow constants, dead routes/redirects, unused CSS classes and custom properties in `style.css` (142 KB), and unused `packages/ui` exports. Outputs the verified-dead UI caller set so Waves 3–5 exclude dead UI calls when checking backend reachability. |
-| **Wave 3: Backend Operational & Composition Modules + API Route Matrix** | `modules/{maintenance,vendors,owner_management,tasks,communications,ai_governance,operator}/` + full FastAPI route-usage matrix (excluding Wave 1–2 dead callers) | Dead composition/aggregation helpers in `operator/`, unused query/projection helpers, dead schemas/commands across maintenance/vendors/tasks/comms/owner_management (preserving intentional `ai_governance` Free-pilot gates), and cascading-dead API endpoints whose only caller was dead UI/script code (`CASCADING_DELETE`). |
-| **Wave 4: Backend Financial & Core Domain Modules** | `modules/{finance,owner_accounting,portfolio,leases,parties,tenants,inspections,files,intake}/` (excluding Wave 1–3 dead callers) | Dead service methods, obsolete DTOs/Pydantic schemas, unused repository/UoW query helpers, superseded validation helpers, unreachable branches, and cascading-dead endpoints/services. |
-| **Wave 5: Backend Platform, Bootstrap & Hosted/Security** | `apps/server/app/__main__.py`, `bootstrap/`, `platform/`, `modules/{hosted_access,host_agent,hosted_admin,hosted_recovery,workspace,audit}/` (excluding Wave 1–4 dead callers) | Unused platform utilities, superseded compatibility shims left over from `command_history` migration or `hosted_recovery` refactors, unused bootstrap adapter/protocol methods, and dead error classes/helpers—catching any lower-layer code orphaned by Waves 1–4. |
-| **Wave 6: Tests & Test Support** | `apps/server/**/tests/`, `apps/web/{tests,tests-hosted,tests-recovery,tests-smoke,component-tests}/`, `scripts/tests/` | Dead test helpers/fixtures, unused mock classes, obsolete tests targeting `TEST_ONLY_PROD` or `CASCADING_DELETE` code, and leftover duplicate test boilerplate. |
+Save the baseline, control results, coverage gaps and counts in repository `docs/pending_code_review_comments/UNUSED_CODE_<YYYY-MM-DD>_W0_AUTOMATED_SWEEP_COMMENTS.txt`.
 
-**Consolidated Phase A Deliverable:** `docs/pending_code_review_comments/UNUSED_CODE_<YYYY-MM-DD>_MASTER_SUMMARY.txt` summarizing total verified candidates by tag (`SAFE_DELETE`, `CASCADING_DELETE`, `TEST_ONLY_PROD`, `LEGACY_ARTIFACT`), estimated LOC reduction per wave, and open owner decisions (especially for `CASCADING_DELETE`, `TEST_ONLY_PROD`, and `LEGACY_ARTIFACT` items).
+### Verification waves
 
----
+| Wave | Review boundary |
+| --- | --- |
+| 1. Infrastructure and tooling | Deploy, scripts, database, demo, packages, configs and manifests. Check `deploy/hosted-demo/`, `database/postgres-migrations/`, tracked migration helpers, `packages/test-support/` and `apps/web/src/features/`. The planning reference has no tracked files in `database/admin-sqlite-migrations/` or `database/hosted-access-sqlite-migrations/`. Trace the Mac release bundle through VM release and cleanup scripts, `release_cleanup.py`, `release_demo.py`, `pilot0_recovery_form_upgrade.py`, `create_web_test_command_list.sh` and `web-test-commands.txt`. |
+| 2. Frontend and CSS | All three apps, shared UI, workflows, routes, stylesheets, flags, hooks, exports, props and types. Record proposed caller edges for backend analysis. |
+| 3. Composition and routes | Maintenance, vendors, owner management, tasks, communications, AI governance and operator. Reconcile the complete route matrix across runtime profiles. |
+| 4. Financial and core domains | Finance, owner accounting, portfolio, leases, parties, tenants, inspections, files and intake. Check DTOs, services, repositories, validation and cross-module callers. |
+| 5. Platform and hosted services | CLI, bootstrap, platform, hosted candidates, hosted access, host agent, hosted admin, hosted recovery, workspace and audit. Trace compatibility helpers, protocols and registry dispatch. |
+| 6. Tests and support | Server tests, `scripts/tests/`, demo tests and `apps/web/{tests,tests-hosted,tests-demo,hosted-status-tests,component-tests}/`. Smoke and managed-form specs live under tests-hosted. Recovery uses component-tests. Reconcile all discovered IDs, mocks, helpers and fixtures with proposed removals. |
 
-## 4. Phase B — Phased Removal Strategy (Post-Approval)
+Save each wave under repository `docs/pending_code_review_comments/UNUSED_CODE_<YYYY-MM-DD>_W<N>_<AREA>_COMMENTS.txt` with precise file and line references. Keep retained and held evidence separate from actionable removals.
 
-No code is deleted until the user reviews the Phase A master summary and approves the scope (including explicit decisions on `TEST_ONLY_PROD` and `LEGACY_ARTIFACT` items). Removals are then executed in **five cohesive, low-risk slices**—never mixing functional changes with cleanup:
+**Approval checkpoint.** Produce `UNUSED_CODE_<YYYY-MM-DD>_MASTER_SUMMARY.txt` alongside the reports. Include counts by all six tags, deduplicated LOC estimates by wave, baseline failures, unresolved owners, dependency groups, proposed route and test-ID losses, ordered removal units and per-ID decisions. Stop for approval before execution.
 
-| Slice | Scope | Risk | Notes |
-| --- | --- | --- | --- |
-| **Slice 1: Mechanical Python & TS Cleanup** | `SAFE_DELETE` unused imports, locals, parameters, private helpers, and dead branches | Very Low | Zero public API or file-layout impact. |
-| **Slice 2: Frontend Exports, Orphaned Files & CSS** | `SAFE_DELETE` unused frontend files, components, hooks, types, `packages/ui` exports, and verified unused `style.css` selectors/variables | Low–Medium | Verify dynamic class names and run component + browser smoke tests. |
-| **Slice 3: Backend Internal Dead Code** | `SAFE_DELETE` unreferenced backend modules, classes, functions, schemas, and unused protocol/adapter methods (re-running Phase 0 backend sweep after Slice 2 to catch any newly unreferenced code) | Medium | Keep module boundaries intact; run focused module tests + platform integrity tests. |
-| **Slice 4: Approved `CASCADING_DELETE`, `TEST_ONLY_PROD` & Dead Endpoints** | Owner-approved cascading-dead backend code, dead production code + obsolete tests, and unused API endpoints (if any) | Medium | If any FastAPI route/schema changes, run `npm run contracts:generate` and `npm run contracts:check`. |
-| **Slice 5: Approved `LEGACY_ARTIFACT`, Dependencies & Docs** | Owner-approved legacy dirs/scripts/configs, unused `pyproject.toml`/`package.json` entries, and `docs/` / `manual/` link cleanup | Medium | Run packaging/rollout tests and verify Docker/wheel builds are unaffected. |
+## 4. Phase B — Approved removal slices
 
-After each slice:
-- Update status and checkpoint notes in this plan document.
-- Save a plain-text response alongside each wave report in `docs/pending_code_review_comments/` (`*_REVIEW_RESPONSE.txt`) per `AGENTS.md`.
+The graph in Section 2 takes precedence over slice numbering. Defer dependent work to the later caller's slice when necessary. Keep each removal unit independently reversible.
 
----
+| Slice | Scope and exit condition |
+| --- | --- |
+| 1. Mechanical cleanup | Approved imports, locals, parameters, private helpers and branches with behavior and signature checks. No public API or layout changes. |
+| 2. Frontend and CSS | Approved files, components, exports, hooks, types, selectors and variables. Verify dynamic references, keyboard and responsive behavior in affected apps. |
+| 3. Internal backend | Approved modules, services, schemas, protocols and adapters. Repeat backend discovery after frontend changes. Hold new candidates for approval. |
+| 4. Conditional removals and tests | Approved cascades, endpoint retirements, obsolete production/test pairs and orphan fixtures/helpers. Remove tests alongside retired behavior. Verify approved route and collected-test deltas. |
+| 5. Legacy artifacts and dependencies | Approved scripts, directories, configs, dependency changes, related documentation and deferred dependencies. Remove affected callers first. Validate clean builds and operational entry points. |
 
-## 5. Validation & Test Matrix (Applied During Phase B)
+After every slice, record IDs, actual changes, validation, graph changes and rollback checkpoint here. Save a plain-text `*_REVIEW_RESPONSE.txt` alongside each affected report with file/line references and validation results. Stop on unexpected behavior or missing evidence. Isolate or revert the affected cleanup unit without disturbing unrelated changes.
 
-Every Phase B slice must pass its applicable validation checks before moving to the next slice:
+## 5. Validation by affected boundary
 
-| Validation Area | Commands / Checks (from `application/`) | Required For |
-| --- | --- | --- |
-| **Python lint & formatting** | `.venv/bin/ruff check <changed files>` and `.venv/bin/ruff format --check <changed files>` | Slices 1, 3, 4, 5 |
-| **Frontend lint, format & typecheck** | `npm run lint`, `npm run format:check`, `npm run typecheck` | Slices 1, 2, 4, 5 |
-| **OpenAPI contract parity** | `npm run contracts:check` (after `npm run contracts:generate` if endpoints changed) | Slices 3, 4 |
-| **Multi-app frontend builds** | `npm run build && npm run build:admin && npm run build:central` | Slices 2, 4, 5 |
-| **Focused backend unit/integration tests** | `.venv/bin/pytest <affected module/test paths>` (full suite after cross-cutting platform/bootstrap/API removals) | Slices 1, 3, 4, 5 |
-| **Schema & persistence validation** | Existing schema/command-history validation tests (confirm zero unintended DDL/migration drift) | Slices 3, 4, 5 |
-| **Packaging, rollout & hosted ops tests** | `.venv/bin/pytest scripts/tests/ apps/server/app/modules/hosted_recovery/tests/` | Slices 3, 5 |
-| **Frontend component & browser smoke tests** | `npm run test:components`, `npm run test:smoke`, `npm run test:hosted` (as applicable to touched UI/CSS) | Slices 2, 4 |
-| **Documentation & runbook links** | Verify `docs/` and `manual/` contain no broken references to removed files/scripts | Slice 5 |
+Run from `application/`. Determine checks from the affected behavior, including indirect consumers, regardless of slice number. Compare with the recorded baseline. A pre-existing failure still requires disposition. Failed, skipped or unavailable required checks cannot count as a pass. Do not relax tooling or remove failing tests to qualify cleanup.
 
----
+| Boundary | Required evidence |
+| --- | --- |
+| Python | Run `.venv/bin/ruff check <changed files>` and `.venv/bin/ruff format --check <changed files>` on surviving changed Python files. For changes under `apps/server/app/modules/` also run `.venv/bin/python scripts/check_module_complexity.py`. |
+| Frontend and tooling | Run `npm run lint`, `npm run format:check` and `npm run typecheck`. Run focused behavior checks even for Slice 1. Build affected surfaces with `npm run build`, `npm run build:admin` and `npm run build:central`, covering all three for shared changes. |
+| APIs and generated consumers | Diff runtime inventories first. Regenerate changed contracts via `npm run contracts:generate`, inspect the full generated diff and run `npm run contracts:check`. Check contract parity for generator or dependency changes too. |
+| Tests | Repeat Wave 0 collection and compare IDs, project membership, skips and errors. Require approval for every lost test, including indirect collection changes. Run focused affected pytest and Playwright tests. Run full suites only on explicit request or when changed integration boundaries require them. |
+| UI and CSS | Exercise applicable `test:web`, `test:components`, `test:managed-form`, `test:recovery`, `test:hosted`, `test:demo`, hosted-status and smoke configurations under the isolation rules below. Verify light/dark themes, mobile/desktop, focus, disabled and expanded states. |
+| Persistence | Check current-store initialization, schema parity, command history and integrity. Exercise retry, rollback, backup/restore and query budgets when those boundaries change. For database schema or migration file changes update the owning dictionary, overview and schema-resources index in repository `docs/database/` together. |
+| Dependencies | Regenerate npm lockfiles with npm when manifests change. Review the diff and run `npm ci` in a clean isolated checkout. Build and test against that installation. Install newly built wheels in fresh environments with only the declared dependencies and extras for each affected profile. Check dependency consistency, imports and entry points without development packages. |
+| Packaging and operations | For affected release paths run focused tests under `scripts/tests/` and `apps/server/app/modules/hosted_recovery/tests/`. Build clean wheel, Operator/Admin images and host-agent bundle as applicable. Compare inventories and run installed verification and hosted probes outside the checkout without repository PYTHONPATH for each affected component. |
+| Documentation | Check active docs, scripts, automation and manuals for references to every removed path, command or interface. Record replacements and operational rollback instructions. |
 
-## 6. Confirmed Scope Decisions
+### Browser and deployment isolation
 
-1. **Scope of legacy artifacts — Accepted (Include):** Audit superseded deployment/migration directories and legacy scripts (`deploy/hosted-demo/`, `database/postgres-migrations/`, `database/*-sqlite-migrations/`, legacy VM release scripts) as `LEGACY_ARTIFACT` candidates for per-item sign-off before deletion.
-2. **Dead API endpoints & OpenAPI contracts — Accepted (Flag for review):** Flag backend endpoints with zero live UI/script/runbook callers as `CASCADING_DELETE` or `TEST_ONLY_PROD` candidates for case-by-case approval (regenerating contracts via `npm run contracts:generate` only if removed in Phase B).
-3. **CSS cleanup depth — Accepted (Include):** Audit `apps/web/src/style.css` (142 KB) for unused selectors and custom properties in Wave 2, with strict dynamic-class guardrails and Playwright verification in Phase B.
+Before running cleanup browser tests, clear inherited target and credential settings, including `EPM_SMOKE_BASE_URL`, `EPM_SMOKE_STORAGE_STATE` and `EPM_DEMO_BASE_URL`. Supply explicit disposable endpoints, synthetic fixtures and isolated credentials. Verify resolved origin, workspace identity and readiness against the test run's allowlist. Abort on any mismatch or missing proof. Record teardown and check for leftover records even on failure. A localhost default alone does not prove isolation.
+
+Cleanup does not authorize a live deployment. If separately authorized, follow the [post-deployment smoke design](HOSTED_OPERATOR_POST_DEPLOY_SMOKE_DESIGN.md) and repository backup requirements. Run SMOKE-01 through SMOKE-05 immediately after deployment and halt on any failure. Never substitute local results for that gate.
+
+After any UI interaction review or live browser pass, save the full results matrix, defect reproductions, endpoints, HTTP statuses, console errors and cleanup state in repository `docs/ui/`. Save the prioritized remediation plan with slices, acceptance criteria, validation matrix and results link in `docs/active/`, and link it from the active index per [AGENTS.md](../../AGENTS.md).
+
+## 6. Decision and checkpoint record
+
+- **Legacy artifacts** remain in discovery scope with individual retirement decisions. Current schema resources remain protected.
+- **API endpoints** require runtime evidence and explicit retirement approval.
+- **CSS** includes every tracked stylesheet and dynamic state verification.
+- **2026-12-13** — Plan review incorporated. Discovery, removal approvals and implementation validation remain pending.
