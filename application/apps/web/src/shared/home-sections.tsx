@@ -355,6 +355,14 @@ export function HomeCollection({
               — prioritized at the top.
             </p>
           )}
+          {undated.length > 0 && mainItems.length > 0 && (
+            <p className="home-review-callout" role="status">
+              <strong>
+                {undated.length} undated {undated.length === 1 ? "task" : "tasks"}
+              </strong>{" "}
+              needing review — <a href="#needs-review">Jump to Needs review</a>
+            </p>
+          )}
           {items.length === 0 ? (
             <p>
               {assurance
@@ -376,7 +384,10 @@ export function HomeCollection({
               )}
               {undated.length > 0 && (
                 <>
-                  <h3>Needs review</h3>
+                  <h3 id="needs-review" className="home-sublist-heading">
+                    Needs review
+                  </h3>
+                  <p className="home-sublist-note">Open tasks without a due date.</p>
                   <ul aria-label="Undated tasks needing review" className="home-item-list">
                     {undated.map((item) => (
                       <HomeRow key={item.key} item={item} />

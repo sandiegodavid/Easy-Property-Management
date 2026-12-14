@@ -31,7 +31,10 @@ from app.modules.hosted_access.infrastructure.free_storage_admission import (
 )
 from app.modules.hosted_access.infrastructure.handoff_signing import IdentitySigner
 from app.modules.hosted_access.infrastructure.health_probes import internal_health_server
-from app.modules.hosted_access.infrastructure.maintenance_notice import read_maintenance_notice
+from app.modules.hosted_access.infrastructure.maintenance_notice import (
+    is_maintenance_in_progress,
+    read_maintenance_notice,
+)
 from app.modules.hosted_access.infrastructure.operator_identity_runtime import (
     OperatorIdentityInputs,
 )
@@ -42,8 +45,6 @@ from app.modules.hosted_admin.infrastructure.synthetic_seed import (
     seed_synthetic_workspace,
 )
 from app.modules.workspace.application.service import WorkspacePaths, WorkspaceService
-from app.platform.hosted_contracts.reads import Freshness, FreshnessState
-from app.platform.hosted_contracts.ui_states import Protection, Section
 from app.platform.hosted_contracts.values import WorkspaceScope
 from app.platform.hosted_schema import initialize_store
 from app.platform.hosted_writer_lock import HostedWriterLock
@@ -67,6 +68,17 @@ from common import (
     LocalSessionHooks,
     now_ms,
 )
+from local_recovery import (
+    LOCAL_CENTRAL_KEY_ID,
+    StepUpContext,
+    apply_protection_override,
+    apply_storage_override,
+    build_local_recovery_service,
+    capture_local_backup,
+    mint_local_step_up_grant,
+    read_catalog_summary,
+)
+from test_controls import LocalTestController
 
 logger = logging.getLogger(__name__)
 
@@ -271,25 +283,6 @@ class _NoopCentralClient:
         raise RuntimeError("Central identity relay is skipped in local container test mode.")
 
 
-def _synthetic_protection_section() -> Section[Protection]:
-    now = now_ms()
-    return Section[Protection](
-        state="ready",
-        data=Protection(
-            status="protected",
-            state="healthy",
-            last_verified_at=now,
-            point_age_ms=0,
-            proof_ref="local-synthetic-point-1",
-        ),
-        freshness=Freshness(
-            state=FreshnessState.KNOWN,
-            as_of=now,
-            source_revision="local-synthetic:1",
-        ),
-    )
-
-
 def build_local_operator_app():
     workspace_root = DATA_DIR / "workspace"
     control_root = DATA_DIR / "control"
@@ -333,7 +326,17 @@ def build_local_operator_app():
         subject=OPERATOR_SUBJECT,
     )
     signer = IdentitySigner("local-op-key-1", Ed25519PrivateKey.generate())
-    central_public = Ed25519PrivateKey.generate().public_key()
+    central_private = Ed25519PrivateKey.generate()
+    central_public = central_private.public_key()
+    central_signer = IdentitySigner(LOCAL_CENTRAL_KEY_ID, central_private)
+
+    recovery_service, rec_engine = build_local_recovery_service(
+        control_root=control_root,
+        workspace_root=workspace_root,
+        scratch_root=scratch_root,
+        access_engine=access_engine,
+        application_dir=APPLICATION_DIR,
+    )
 
     sock_path = socket_dir / f"{OPERATOR_ID}.sock"
     if sock_path.exists():
@@ -348,6 +351,40 @@ def build_local_operator_app():
     os.chmod(writer_lock_path, 0o600)
 
     maintenance_path = control_root / "maintenance-notice.json"
+    step_up_ctx = StepUpContext(
+        access_engine=access_engine,
+        rec_engine=rec_engine,
+        binding=binding,
+        central_signer=central_signer,
+    )
+    test_controls = LocalTestController(
+        maintenance_path=maintenance_path,
+        clock=now_ms,
+        capture_backup=lambda payload: capture_local_backup(
+            recovery_service,
+            rec_engine,
+            payload,
+            application_dir=APPLICATION_DIR,
+            active_ref=workspace_root.name,
+        ),
+        catalog_summary=lambda: read_catalog_summary(rec_engine),
+        mint_step_up=lambda cookie_val, challenge_id, request_hash: mint_local_step_up_grant(
+            step_up_ctx,
+            cookie_val=cookie_val,
+            challenge_id=challenge_id,
+            request_hash=request_hash,
+        ),
+    )
+
+    if (
+        os.environ.get("EPM_LOCAL_TEST_CONTROLS", "0") == "1"
+        and read_catalog_summary(rec_engine)["count"] == 0
+    ):
+        try:
+            capture_local_backup(recovery_service, rec_engine, {})
+        except Exception:
+            logger.exception("Initial local test backup capture failed; continuing startup.")
+
     inner_app = create_app(
         ws_config,
         web_build_path=WEB_BUILD_DIR,
@@ -355,7 +392,11 @@ def build_local_operator_app():
             engine=access_engine,
             binding=lambda: binding,
             signer=signer,
-            central_key=lambda *_args: central_public,
+            central_key=lambda _binding, issuer, kid: (
+                central_public
+                if issuer == "central_identity" and kid == LOCAL_CENTRAL_KEY_ID
+                else None
+            ),
             central=_NoopCentralClient(),  # type: ignore[arg-type]
             clock=now_ms,
             listener=listener,
@@ -367,13 +408,19 @@ def build_local_operator_app():
                 readiness=lambda: True,
                 storage=storage_admission,
                 files=True,
-                maintenance_active=lambda: False,
+                maintenance_active=lambda: is_maintenance_in_progress(
+                    maintenance_path, clock=now_ms
+                ),
             ),
             writer_lock=HostedWriterLock(writer_lock_path),
-            usage_reader=usage_store.read_usage,
-            protection_reader=_synthetic_protection_section,
+            usage_reader=lambda: apply_storage_override(
+                usage_store.read_usage(), test_controls.storage_usage_override
+            ),
+            protection_reader=lambda: apply_protection_override(
+                recovery_service.protection_section, test_controls.protection_override
+            ),
             maintenance_reader=lambda: read_maintenance_notice(maintenance_path, clock=now_ms),
-            recovery_service=None,
+            recovery_service=recovery_service,
             recovery_mode=False,
         ),
     )
@@ -392,7 +439,7 @@ def build_local_operator_app():
             "operatorEmail": OPERATOR_EMAIL,
         },
     )
-    return LocalBrowserBridge(inner_app, hooks)
+    return LocalBrowserBridge(inner_app, hooks, test_controls=test_controls)
 
 
 def main() -> None:

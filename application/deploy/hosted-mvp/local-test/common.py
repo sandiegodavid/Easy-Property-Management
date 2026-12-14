@@ -13,7 +13,7 @@ import os
 from time import time_ns
 from urllib.parse import parse_qs, urlsplit
 
-from starlette.responses import JSONResponse, RedirectResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 DEPLOYMENT_ID = "00000000-0000-4000-8000-000000009001"
 OPERATOR_ID = "00000000-0000-4000-8000-000000009002"
@@ -37,6 +37,7 @@ OPERATOR_ORIGIN = f"https://{OPERATOR_SLUG}.{BASE_DOMAIN}"
 
 MIB = 1024 * 1024
 SESSION_COOKIE_LENGTH = 43
+HTTP_OK = 200
 
 
 def now_ms() -> int:
@@ -74,16 +75,43 @@ class LocalSessionHooks:
     extra_status: Callable[[], dict[str, object]] | None = None
 
 
+def _accepts_json_only(headers: list[tuple[bytes, bytes]]) -> bool:
+    for key, value in headers:
+        if key.lower() == b"accept":
+            decoded = value.decode("latin1").lower()
+            return "application/json" in decoded and "text/html" not in decoded
+    return False
+
+
+async def _read_json_body(receive) -> object:
+    chunks: list[bytes] = []
+    while True:
+        message = await receive()
+        body = message.get("body", b"")
+        if body:
+            chunks.append(body)
+        if not message.get("more_body", False):
+            break
+    raw = b"".join(chunks).strip()
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
 class LocalBrowserBridge:
     """Translate local HTTP localhost traffic into canonical HTTPS origin requests."""
 
-    def __init__(self, inner_app, hooks: LocalSessionHooks) -> None:
+    def __init__(self, inner_app, hooks: LocalSessionHooks, *, test_controls=None) -> None:
         self.inner_app = inner_app
         self.hooks = hooks
+        self.test_controls = test_controls
         parsed = urlsplit(hooks.canonical_origin)
         self.canonical_host = (parsed.hostname or "").encode("ascii")
         self.canonical_origin = hooks.canonical_origin.encode("ascii")
         self.auto_login = os.environ.get("EPM_LOCAL_AUTO_LOGIN", "1") == "1"
+        self.test_controls_enabled = (
+            os.environ.get("EPM_LOCAL_TEST_CONTROLS", "0") == "1" and test_controls is not None
+        )
 
     def _mint_redirect(self, query_string: bytes = b"") -> RedirectResponse:
         token, max_age = self.hooks.mint_session()
@@ -118,6 +146,18 @@ class LocalBrowserBridge:
                 "signOut": "/__local__/sign-out",
                 "healthLive": "/health/live",
                 "healthReady": "/health/ready",
+                **(
+                    {
+                        "testState": "/__local__/test/state",
+                        "testMaintenance": "/__local__/test/maintenance",
+                        "testFaults": "/__local__/test/faults",
+                        "testBackupCapture": "/__local__/test/backups/capture",
+                        "testReset": "/__local__/test/reset",
+                        "stepUp": "/__local__/step-up",
+                    }
+                    if self.test_controls_enabled
+                    else {}
+                ),
             },
         }
         if self.hooks.extra_status is not None:
@@ -206,24 +246,151 @@ class LocalBrowserBridge:
                 out.append((key, value))
         return out
 
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            await self.inner_app(scope, receive, send)
+    async def _dispatch_test_control(self, scope, receive, headers: list[tuple[bytes, bytes]]):
+        path = scope.get("path", "")
+        method = scope.get("method", "GET").upper()
+        controls = self.test_controls
+        if path in {"/__local__/step-up", "/auth/step-up"} and method == "GET":
+            return self._step_up_response(scope, headers)
+        if path == "/__local__/test/state" and method == "GET":
+            return JSONResponse(controls.snapshot())
+        post_handlers = {
+            "/__local__/test/state": controls.update_state,
+            "/__local__/test/maintenance": controls.set_maintenance,
+            "/__local__/test/faults": controls.arm_faults,
+            "/__local__/test/backups/capture": controls.capture_backup,
+        }
+        if method == "POST" and path == "/__local__/test/reset":
+            return JSONResponse(controls.reset())
+        handler = post_handlers.get(path) if method == "POST" else None
+        if handler is not None:
+            return JSONResponse(handler(await _read_json_body(receive)))
+        return JSONResponse(
+            {"code": "method_not_allowed", "message": "Unsupported test control route."},
+            status_code=405,
+        )
+
+    async def _handle_test_control(self, scope, receive, headers: list[tuple[bytes, bytes]]):
+        if not self.test_controls_enabled or self.test_controls is None:
+            return JSONResponse({"code": "not_found", "message": "Not found."}, status_code=404)
+        try:
+            return await self._dispatch_test_control(scope, receive, headers)
+        except PermissionError as exc:
+            return JSONResponse({"code": "unauthorized", "message": str(exc)}, status_code=401)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return JSONResponse({"code": "invalid_request", "message": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"code": "unavailable", "message": str(exc)}, status_code=503)
+
+    def _step_up_response(self, scope, headers: list[tuple[bytes, bytes]]):
+        cookie_val = _extract_cookie(headers, self.hooks.cookie_name)
+        query = parse_qs(scope.get("query_string", b"").decode("utf-8", errors="ignore"))
+        challenge_id = query.get("challenge_id", [None])[0] or query.get("operation_id", [None])[0]
+        request_hash = query.get("request_hash", [None])[0]
+        grant, resolved_challenge = self.test_controls.mint_step_up_grant(
+            cookie_val, challenge_id, request_hash
+        )
+        if _accepts_json_only(headers):
+            return JSONResponse({"grant": grant, "challengeId": resolved_challenge})
+        target_path = query.get("return_to", ["/settings"])[0]
+        if not target_path.startswith("/") or target_path.startswith("//"):
+            target_path = "/settings"
+        fragment = f"recent_auth_grant={grant}&challenge_id={resolved_challenge}"
+        return HTMLResponse(
+            "<!doctype html><html><body><script>"
+            f"window.location.replace({json.dumps(f'{target_path}#{fragment}')});"
+            "</script></body></html>"
+        )
+
+    async def _forward_with_json_transform(self, proxied_scope, receive, send, path: str) -> None:
+        status_code = 200
+        response_headers: list[tuple[bytes, bytes]] = []
+        body_chunks: list[bytes] = []
+
+        async def capture_send(message):
+            nonlocal status_code, response_headers
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                response_headers = self._rewrite_response_headers(list(message.get("headers", ())))
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                if chunk:
+                    body_chunks.append(chunk)
+
+        await self.inner_app(proxied_scope, receive, capture_send)
+        raw_body = b"".join(body_chunks)
+        if status_code == HTTP_OK and raw_body:
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    transformed = self.test_controls.transform_json_response(path, parsed)
+                    raw_body = json.dumps(transformed).encode("utf-8")
+                    response_headers = [
+                        (k, v) for k, v in response_headers if k.lower() != b"content-length"
+                    ] + [(b"content-length", str(len(raw_body)).encode("ascii"))]
+            except Exception:
+                pass
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": response_headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": raw_body, "more_body": False})
+
+    async def _proxy_with_controls(
+        self, scope, receive, send, headers: list[tuple[bytes, bytes]]
+    ) -> None:
+        path = scope.get("path", "")
+        method = scope.get("method", "GET").upper()
+        controls = self.test_controls
+        if controls.is_recovery_mode_blocked(path):
+            await JSONResponse(
+                {"code": "recovery_mode_active", "message": "Workspace is in recovery mode."},
+                status_code=503,
+            )(scope, receive, send)
             return
 
-        headers = list(scope.get("headers", ()))
-        direct = self._local_response(scope, headers)
-        if direct is not None:
-            await direct(scope, receive, send)
+        fault = controls.claim_fault(method, path)
+        if fault is not None and fault.mode == "status":
+            await JSONResponse(
+                fault.body or {"code": "local_test_fault", "message": "Injected local test fault."},
+                status_code=fault.status,
+            )(scope, receive, send)
             return
 
         proxied_scope = {
             **scope,
             "scheme": "https",
+            "query_string": controls.rewrite_query_for_page_size(
+                method, path, scope.get("query_string", b"")
+            ),
             "headers": self._rewrite_request_headers(headers),
-            "raw_path": scope.get("path", "").encode("ascii"),
+            "raw_path": path.encode("ascii"),
         }
+        if fault is not None and fault.mode == "drop_after_commit":
 
+            async def discard_send(_message):
+                return None
+
+            await self.inner_app(proxied_scope, receive, discard_send)
+            await JSONResponse(
+                fault.body
+                or {
+                    "code": "local_test_dropped_after_commit",
+                    "message": "Simulated post-commit transport failure.",
+                },
+                status_code=fault.status,
+            )(scope, receive, send)
+            return
+
+        if controls.needs_json_transform(method, path):
+            await self._forward_with_json_transform(proxied_scope, receive, send, path)
+            return
+        await self._forward_proxied(proxied_scope, receive, send)
+
+    async def _forward_proxied(self, proxied_scope, receive, send) -> None:
         async def rewritten_send(message):
             if message["type"] == "http.response.start":
                 message = {
@@ -233,6 +400,35 @@ class LocalBrowserBridge:
             await send(message)
 
         await self.inner_app(proxied_scope, receive, rewritten_send)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner_app(scope, receive, send)
+            return
+
+        headers = list(scope.get("headers", ()))
+        path = scope.get("path", "")
+        if path.startswith("/__local__/test/") or path in {"/__local__/step-up", "/auth/step-up"}:
+            resp = await self._handle_test_control(scope, receive, headers)
+            await resp(scope, receive, send)
+            return
+
+        direct = self._local_response(scope, headers)
+        if direct is not None:
+            await direct(scope, receive, send)
+            return
+
+        if self.test_controls_enabled and self.test_controls is not None:
+            await self._proxy_with_controls(scope, receive, send, headers)
+            return
+
+        proxied_scope = {
+            **scope,
+            "scheme": "https",
+            "headers": self._rewrite_request_headers(headers),
+            "raw_path": path.encode("ascii"),
+        }
+        await self._forward_proxied(proxied_scope, receive, send)
 
 
 def read_json_if_exists(path) -> dict | None:

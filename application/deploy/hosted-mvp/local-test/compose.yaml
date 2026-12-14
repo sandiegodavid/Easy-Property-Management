@@ -50,6 +50,7 @@ services:
     environment:
       EPM_LOCAL_AUTO_LOGIN: "${EPM_LOCAL_AUTO_LOGIN:-1}"
       EPM_LOCAL_SEED_DEMO: "${EPM_LOCAL_SEED_DEMO:-1}"
+      EPM_LOCAL_TEST_CONTROLS: "${EPM_LOCAL_TEST_CONTROLS:-1}"
       PORT: "8000"
       HEALTH_PORT: "8081"
     ports:

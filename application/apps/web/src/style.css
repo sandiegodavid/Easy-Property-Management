@@ -866,6 +866,25 @@ a.home-item-card:hover {
   color: var(--danger);
   font-size: var(--type-small);
 }
+.home-review-callout {
+  margin: 0.5rem 0;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-subtle, var(--surface));
+  color: var(--ink-muted);
+  font-size: var(--type-small);
+}
+.home-sublist-heading {
+  scroll-margin-top: 1.5rem;
+  margin-bottom: 0.2rem;
+}
+.home-sublist-note {
+  margin: 0 0 0.5rem;
+  color: var(--ink-muted);
+  font-size: var(--type-small);
+}
 .home-reason-badges {
   list-style: none;
   margin: 0 0 0.625rem;

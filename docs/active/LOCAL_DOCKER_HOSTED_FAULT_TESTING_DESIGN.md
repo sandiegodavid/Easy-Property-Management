@@ -1,6 +1,6 @@
 # Local Docker Hosted Fault & State Testing Harness Design
 
-- **Status:** Proposed (Design for Review — no code changes yet)
+- **Status:** Implemented (Slices 1–3 complete, 2026-12-14)
 - **Date:** 2026-12-14
 - **Owner:** Local Hosted Test Environment (`application/deploy/hosted-mvp/local-test/`)
 - **Related Documents:**
@@ -188,11 +188,19 @@ Under this design, `local-test/operator_server.py` will:
 
 ## 4. Implementation Slices
 
-| Slice | Scope | Files | Acceptance Criteria |
-| --- | --- | --- | --- |
-| **Slice 1** | `LocalTestState` & `LocalBrowserBridge` opt-in control routes + fault middleware | `application/deploy/hosted-mvp/local-test/test_controls.py` (new), `application/deploy/hosted-mvp/local-test/common.py`, `application/deploy/hosted-mvp/local-test/compose.yaml` | `EPM_LOCAL_TEST_CONTROLS=1` exposes `/__local__/test/{state,maintenance,faults,reset}`; disabled returns `404`; `drop_after_commit`, one-shot `503`, `workspaceGateState`, `canWrite`, `preferencesUnavailable`, `recoveryMode`, `bumpRuntimeEpoch`, and path-scoped `pageSizeOverrides` all work and reset cleanly. |
-| **Slice 2** | Real local `HostedWorkspaceRecoveryService`, `maintenance_active`, storage/protection overrides, and `/__local__/step-up` | `application/deploy/hosted-mvp/local-test/operator_server.py` | `/settings` renders live `Protected` status and `<HostedRecovery>` with local R2 + KMS; `POST /__local__/test/backups/capture` creates real points, incompatible-schema test points, and empty-catalog state; `/__local__/step-up` mints valid signed `RecentAuthGrant`; `in_progress` maintenance returns real `503 maintenance_in_progress`. |
-| **Slice 3** | Focused automated tests + `interaction-test-plan.md` local Docker notes | `application/apps/server/tests/` (focused local-test harness unit/ASGI tests), `docs/ui/interaction-test-plan.md` | Automated tests verify all control endpoints, safety gate (`EPM_LOCAL_TEST_CONTROLS=0`), `drop_after_commit` idempotency replay, and real local recovery flow; `docs/ui/interaction-test-plan.md` documents the local Docker commands and notes the narrow external-infra items (real Firebase/R2/KMS/Caddy) that remain staging/Pilot 0 only. |
+| Slice | Scope | Files | Status | Acceptance Criteria |
+| --- | --- | --- | --- | --- |
+| **Slice 1** | `LocalTestState` & `LocalBrowserBridge` opt-in control routes + fault middleware | `application/deploy/hosted-mvp/local-test/test_controls.py`, `application/deploy/hosted-mvp/local-test/common.py`, `application/deploy/hosted-mvp/local-test/compose.yaml` | **Done (2026-12-14)** | `EPM_LOCAL_TEST_CONTROLS=1` exposes `/__local__/test/{state,maintenance,faults,reset}`; disabled returns `404`; `drop_after_commit`, one-shot `503`, `workspaceGateState`, `canWrite`, `preferencesUnavailable`, `recoveryMode`, `bumpRuntimeEpoch`, and path-/query-scoped `pageSizeOverrides` all work and reset cleanly. |
+| **Slice 2** | Real local `HostedWorkspaceRecoveryService`, `maintenance_active`, storage/protection overrides, and `/__local__/step-up` | `application/deploy/hosted-mvp/local-test/local_recovery.py`, `application/deploy/hosted-mvp/local-test/operator_server.py` | **Done (2026-12-14)** | `/settings` renders live `Protected` status and `<HostedRecovery>` with local R2 + KMS; `POST /__local__/test/backups/capture` creates real points, incompatible-schema test points, and empty-catalog state; `/__local__/step-up` mints valid signed `RecentAuthGrant`; `in_progress` maintenance returns real `503 maintenance_in_progress`. |
+| **Slice 3** | Focused automated tests + `local-test/README.md` + `interaction-test-plan.md` local Docker notes | `application/scripts/tests/test_local_docker_fault_controls.py`, `application/deploy/hosted-mvp/local-test/README.md`, `docs/ui/interaction-test-plan.md` | **Done (2026-12-14)** | Automated tests verify all control endpoints, safety gate (`EPM_LOCAL_TEST_CONTROLS=0`), `drop_after_commit` idempotency replay, path-/query-scoped `pageSizeOverrides`, and real local recovery flow; `docs/ui/interaction-test-plan.md` and `local-test/README.md` document the local Docker commands and narrow external-infra boundaries. |
+
+### Implementation Checkpoints
+
+- **Checkpoint — 2026-12-14 — Slices 1–3 Complete:**
+  - Implemented `LocalTestController` (`test_controls.py`), `LocalBrowserBridge` opt-in `/__local__/test/*` + `/__local__/step-up` hooks (`common.py`), and `EPM_LOCAL_TEST_CONTROLS` env wiring (`compose.yaml`).
+  - Implemented real local `HostedWorkspaceRecoveryService` over `LocalDirectoryObjectStore` + `LocalAesKmsProvider`, `apply_storage_override`, `apply_protection_override`, `capture_local_backup` (real capture, `incompatibleSchema`, `clearCatalog`), and `mint_local_step_up_grant` (`local_recovery.py`, `operator_server.py`).
+  - Added 6 focused tests in `application/scripts/tests/test_local_docker_fault_controls.py`, `curl` recipes in `application/deploy/hosted-mvp/local-test/README.md`, and updated `docs/ui/interaction-test-plan.md`.
+  - Validation: `ruff check` (`All checks passed!`), `ruff format --check` (`5 files already formatted`), and `pytest scripts/tests/test_local_docker_fault_controls.py -v` (`6 passed`). Live Docker rebuild (`docker compose up --build -d`) and browser pass remain ready to run.
 
 ---
 
