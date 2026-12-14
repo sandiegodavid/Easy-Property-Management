@@ -1,0 +1,69 @@
+Commit a3a93bd3 | 2026-12-14 | Static review | docs/ui used only as reference
+
+Spec
+
+Maintenance directory
+[P1] Reporter selection is ignored
+application/apps/web/src/workflows/maintenance-context.tsx:171,209-216
+application/apps/web/src/workflows/work.tsx:587,616,629
+The hidden reporterPartyId precedes the new select. FormData.get reads the first
+value, so choosing a reporter submits the previous URL value, initially empty.
+Remove the hidden duplicate and update the old Clear guidance. Verify selecting,
+changing and clearing a contact against both the URL and maintenance request.
+Correct the implementation claim in docs/active/INTERACTION_TEST_FOLLOW_UP_2026-12-13.md:406
+until the filter works.
+
+Owner-reported rent
+[P1] Explicit adoption offers receipts that cannot be linked
+application/apps/web/src/workflows/money-command.tsx:510-521
+docs/active/INTERACTION_TEST_FOLLOW_UP_2026-12-13.md:699-705
+When exact matches run out, the fallback offers a cash receipt for a check report
+with the same date, amount and owner. The server rejects that choice in
+application/apps/server/app/modules/owner_accounting/application/service.py:639-660.
+Remove the fallback and use server eligibility for the picker. Explain why no
+eligible receipt exists and prevent submission. Test a mismatched method or
+reference alone, then add an exact match and verify one successful adoption.
+
+Lease evidence
+[P2] Verify the association belongs to the displayed lease
+application/apps/web/src/workflows/expense-context.tsx:31-43,72-74,100-104
+An archive URL combining lease A's link with lease B's ID passes both reads.
+Confirmation archives A's association and returns to B. An expense link can also
+pass with a lease return URL. Require a matching lease entity ID or a termination
+case belonging to that lease. Reject mixed contexts before enabling the command.
+Cover both valid entity types and mismatched IDs.
+
+Local Docker fault testing design
+[P2] Pagination overrides miss the requests under test
+docs/active/LOCAL_DOCKER_HOSTED_FAULT_TESTING_DESIGN.md:173-179
+The example targets /api/properties, /api/leases, /api/maintenance/issues and
+/api/operator/home/collections/*. The corresponding reads use /api/operator/properties,
+/api/leases/directory, /api/maintenance-issues and /api/operator/home/items with
+a collection query parameter. See application/apps/web/src/shared/context-reads.tsx:684,
+application/apps/web/src/workflows/leasing.tsx:119, application/apps/web/src/workflows/work.tsx:295
+and application/apps/web/src/shared/home-transport.ts:208. Update the mappings,
+scope shared endpoints by query where necessary, and assert each override fired
+and produced a continuation on a sufficiently populated fixture.
+
+Standards
+
+Directory pickers
+[P2] Make later results and lookup failures reachable
+application/apps/web/src/workflows/providers.tsx:1169-1181
+application/apps/web/src/workflows/maintenance-context.tsx:56-68
+application/apps/web/src/workflows/owner-report-context.tsx:207-218
+Each selector requests only the first 100 records and converts missing data to
+an empty list. A later record cannot be selected and a failed request looks like
+an empty directory. Follow docs/ui/frontend-architecture.md:31 with cursor paging
+or server search and a visible error with retry. Test a second-page match and
+a failed initial lookup while retaining the selected filter.
+
+Deposit settlement
+[P2] Preserve exact refund amounts and unavailable or negative balances
+application/apps/web/src/workflows/saved-command.tsx:1006-1014
+The new summary converts decimal strings through Number, assumes missing amounts
+are zero and clamps negative balances to zero. This can present an over-refund
+as settled. Follow docs/ui/frontend-architecture.md:37 and reuse the exact
+calculation in application/apps/web/src/workflows/deposit-settlement-state.ts:40-61
+or return authoritative totals. Distinguish unavailable amounts and excess
+refunds from a fully paid balance. Cover voided and prior refunds.

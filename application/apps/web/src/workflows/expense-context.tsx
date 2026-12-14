@@ -22,26 +22,41 @@ export function ExpenseEvidenceArchive() {
     queryKey: scope.key("expense-evidence-archive-source", target, report, leaseId),
     enabled: !!target,
     queryFn: async ({ signal }) => {
+      if (leaseId && report) throw new Error("Select evidence from a single owning record.");
       const link = readResult(
         await api.GET("/api/file-links/{link_id}", {
           signal,
           params: { path: { link_id: target! } },
         }),
       );
-      const validLeaseLink =
-        Boolean(leaseId) &&
-        (link.entityType === "lease" || link.entityType === "lease_termination_case");
-      if (!validLeaseLink && link.entityType !== (report ? "owner_rent_report" : "expense"))
-        throw new Error("Select evidence from its owning record.");
       let reportBlocked = false;
-      if (validLeaseLink) {
+      if (leaseId) {
+        if (link.entityType !== "lease" && link.entityType !== "lease_termination_case")
+          throw new Error("Select evidence from its owning lease.");
         readResult(
           await api.GET("/api/leases/{lease_id}", {
             signal,
-            params: { path: { lease_id: leaseId! } },
+            params: { path: { lease_id: leaseId } },
           }),
         );
+        if (link.entityType === "lease") {
+          if (link.entityId !== leaseId)
+            throw new Error("This evidence association does not belong to the displayed lease.");
+        } else {
+          const cases = readResult(
+            await api.GET("/api/leases/{lease_id}/termination-cases", {
+              signal,
+              params: { path: { lease_id: leaseId } },
+            }),
+          );
+          if (!cases.some((item) => item.id === link.entityId))
+            throw new Error(
+              "This termination evidence association does not belong to the displayed lease.",
+            );
+        }
       } else if (report) {
+        if (link.entityType !== "owner_rent_report")
+          throw new Error("Select evidence from its owning record.");
         const ownerReport = readResult(
           await api.GET("/api/owner-rent-reports/{report_id}", {
             signal,
@@ -54,6 +69,8 @@ export function ExpenseEvidenceArchive() {
             (file) => file.id !== target && !file.archived_at && file.storage_state === "available",
           );
       } else {
+        if (link.entityType !== "expense")
+          throw new Error("Select evidence from its owning record.");
         readResult(
           await api.GET("/api/expenses/{expense_id}", {
             signal,

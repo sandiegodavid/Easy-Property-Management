@@ -497,6 +497,8 @@ async function commandSource(
       const compatibleReceipts = receipts.items.filter(
         (item) =>
           !item.voidedAt &&
+          item.leaseId === id &&
+          item.currencyCode === "USD" &&
           (!source.value.priorVerifiedReceiptId ||
             item.replacesReceiptId === source.value.priorVerifiedReceiptId) &&
           item.receivedOn === source.value.receivedOn &&
@@ -507,18 +509,7 @@ async function commandSource(
           (item.maskedReference ?? "") === scalar(source.value.maskedReference) &&
           (item.otherPaymentMethodNote ?? "") === scalar(source.value.otherPaymentMethodNote),
       );
-      const adoptionCandidates = compatibleReceipts.length
-        ? compatibleReceipts
-        : receipts.items.filter(
-            (item) =>
-              !item.voidedAt &&
-              (!source.value.priorVerifiedReceiptId ||
-                item.replacesReceiptId === source.value.priorVerifiedReceiptId) &&
-              item.receivedOn === source.value.receivedOn &&
-              item.amountMinor === source.value.amountMinor &&
-              (item.receivedByPartyId ?? null) === (source.value.ownerPartyId ?? null),
-          );
-      source.choices.existingReceiptId = adoptionCandidates.map((item) => ({
+      source.choices.existingReceiptId = compatibleReceipts.map((item) => ({
         id: item.id,
         label: `${formatDate(item.receivedOn)} · ${formatUsd(cents(item.amountMinor))} · ${label(item.paymentMethodKind.replaceAll("_", " "))}`,
       }));
@@ -1601,6 +1592,14 @@ export function MoneyCommand() {
                   Create a new receipt
                 </label>
               </fieldset>
+              {selectedMode === "existing" && receiptChoices.length === 0 && (
+                <p role="alert">
+                  No eligible existing receipt matches this report. An existing receipt must be
+                  active (not voided), in USD, for the same lease, date, amount, owner, payment
+                  method, label, reference, and payment note — or choose &ldquo;Create a new
+                  receipt&rdquo; instead.
+                </p>
+              )}
             </>
           )}
         </>
@@ -2454,7 +2453,12 @@ export function MoneyCommand() {
             }
             canSubmit={(values) =>
               verification
-                ? !ownerVerificationProblem(values, state.value, selectedMode)
+                ? !ownerVerificationProblem(
+                    values,
+                    state.value,
+                    selectedMode,
+                    receiptChoices.map((item) => item.id),
+                  )
                 : definition.formKey === "finance.rent_expectation.synchronize"
                   ? confirmedSchedule === scheduleKey(values)
                   : definition.formKey === "finance.rent_receipt.create"
@@ -2707,7 +2711,12 @@ export function MoneyCommand() {
                 if (problem) throw new Error(problem);
               }
               if (verification) {
-                const problem = ownerVerificationProblem(values, state.value, selectedMode);
+                const problem = ownerVerificationProblem(
+                  values,
+                  state.value,
+                  selectedMode,
+                  receiptChoices.map((item) => item.id),
+                );
                 if (problem) throw new Error(problem);
               }
               if (definition.formKey === "finance.rent_receipt.create") {

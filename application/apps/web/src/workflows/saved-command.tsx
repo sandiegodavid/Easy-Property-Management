@@ -1004,26 +1004,23 @@ export function SavedCommand({
           definition.formKey === "finance.deposit_settlement.complete") &&
         (() => {
           const settlement = record(result.data);
-          const approvedMinor = Math.round(Number(scalar(settlement.refundDue, "0")) * 100);
-          const activeRefunds = Array.isArray(settlement.refunds)
-            ? settlement.refunds
-                .map(record)
-                .filter((item) => !item.voidedAt)
-                .reduce((sum, item) => sum + Math.round(Number(scalar(item.amount, "0")) * 100), 0)
-            : 0;
-          const remainingMinor = Math.max(0, approvedMinor - activeRefunds);
+          const { approved, refunded, remaining } = depositSettlementState(settlement);
+          const overRefunded = remaining !== undefined && remaining < 0n;
           return (
             <MoneyFacts
               value={{
-                approvedRefundMinor: approvedMinor,
-                alreadyRefundedMinor: activeRefunds,
-                refundStillDueMinor: remainingMinor,
+                approvedRefund: approved !== undefined ? cents(approved) : "Unavailable",
+                alreadyRefunded: refunded !== undefined ? cents(refunded) : "Unavailable",
+                refundBalance:
+                  remaining !== undefined
+                    ? cents(overRefunded ? -remaining : remaining)
+                    : "Unavailable",
               }}
-              fields={["approvedRefundMinor", "alreadyRefundedMinor", "refundStillDueMinor"]}
+              fields={["approvedRefund", "alreadyRefunded", "refundBalance"]}
               labels={{
-                approvedRefundMinor: "Approved refund",
-                alreadyRefundedMinor: "Already refunded",
-                refundStillDueMinor: "Refund still due",
+                approvedRefund: "Approved refund",
+                alreadyRefunded: "Already refunded",
+                refundBalance: overRefunded ? "Refunded over approval" : "Refund still due",
               }}
             />
           );

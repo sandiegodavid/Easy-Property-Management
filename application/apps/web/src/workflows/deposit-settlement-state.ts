@@ -58,7 +58,7 @@ export function depositSettlementState(settlement: Record<string, unknown>) {
         : remaining === 0n && unsettled === 0n
           ? "finance.deposit_settlement.complete"
           : undefined;
-  return { refunded, remaining, unsettled, action };
+  return { approved, refunded, remaining, unsettled, action };
 }
 
 export function depositCompletionProblem(settlement: Record<string, unknown> | undefined) {

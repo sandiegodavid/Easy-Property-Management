@@ -1,5 +1,5 @@
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -1166,19 +1166,21 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
   });
   const [moreOpened, setMoreOpened] = useState(false);
   const selectedPropertyId = params.get("propertyId") ?? "";
-  const properties = useQuery({
+  const properties = useInfiniteQuery({
     queryKey: scope.key("provider-filter-properties"),
     enabled: moreOpened || Boolean(selectedPropertyId),
     retry: false,
-    queryFn: async ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) =>
       readResult(
-        await api.GET("/api/properties", {
+        await api.GET("/api/operator/properties", {
           signal,
-          params: { query: { pageSize: 100 } },
+          params: { query: { status: "all", limit: 100, cursor: pageParam } },
         }),
       ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
-  const propertyOptions = properties.data?.items ?? [];
+  const propertyOptions = properties.data?.pages.flatMap((page) => page.items) ?? [];
   const advancedCount =
     Number(!!archive && archive !== "active") +
     ["categoryState", "service", "serviceArea", "hasReference", "propertyId"].filter(
@@ -1258,26 +1260,55 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         >
           <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
           <div className="provider-filter-details">
-            <label>
-              Property
-              <select
-                key={propertyOptions.length}
-                name="propertyId"
-                defaultValue={selectedPropertyId}
-              >
-                <option value="">All properties</option>
-                {selectedPropertyId &&
-                  !propertyOptions.some((item) => item.id === selectedPropertyId) && (
-                    <option value={selectedPropertyId}>Selected property</option>
-                  )}
-                {propertyOptions.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.displayName}
-                    {item.status === "archived" ? " · Archived" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div>
+              <label>
+                Property
+                <select
+                  key={`${selectedPropertyId}:${propertyOptions.length}`}
+                  name="propertyId"
+                  aria-busy={properties.isFetching}
+                  defaultValue={selectedPropertyId}
+                >
+                  <option value="">All properties</option>
+                  {selectedPropertyId &&
+                    !propertyOptions.some((item) => item.id === selectedPropertyId) && (
+                      <option value={selectedPropertyId}>Selected property</option>
+                    )}
+                  {propertyOptions.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.displayName}
+                      {item.status === "archived" ? " · Archived" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {properties.hasNextPage && (
+                <button
+                  type="button"
+                  disabled={properties.isFetchingNextPage}
+                  onClick={() => void properties.fetchNextPage()}
+                >
+                  Load more properties
+                </button>
+              )}
+              {properties.isError && (
+                <p role="alert">
+                  {properties.isFetchNextPageError
+                    ? "Some property choices could not be loaded."
+                    : "Property choices are unavailable."}{" "}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (properties.isFetchNextPageError
+                        ? properties.fetchNextPage()
+                        : properties.refetch())
+                    }
+                  >
+                    Retry loading properties
+                  </button>
+                </p>
+              )}
+            </div>
             <label>
               Show providers
               <select name="archiveState" defaultValue={archive ?? "active"}>

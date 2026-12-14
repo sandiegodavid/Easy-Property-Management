@@ -53,19 +53,21 @@ export function MaintenanceFilters() {
   const [moreOpened, setMoreOpened] = useState(false);
   const propertyId = params.get("propertyId") ?? "";
   const selectedReporterPartyId = params.get("reporterPartyId") ?? "";
-  const reporterParties = useQuery({
+  const reporterParties = useInfiniteQuery({
     queryKey: scope.key("maintenance-filter-reporter-parties"),
     enabled: moreOpened || Boolean(selectedReporterPartyId),
     retry: false,
-    queryFn: async ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) =>
       readResult(
         await api.GET("/api/parties/selection", {
           signal,
-          params: { query: { limit: 100, includeArchived: true } },
+          params: { query: { limit: 50, includeArchived: true, cursor: pageParam } },
         }),
       ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
-  const reporterOptions = reporterParties.data?.items ?? [];
+  const reporterOptions = reporterParties.data?.pages.flatMap((page) => page.items) ?? [];
   const selectedProperty = useQuery({
     queryKey: scope.key("maintenance-filter-property-spaces", propertyId),
     enabled: !!propertyId,
@@ -168,12 +170,9 @@ export function MaintenanceFilters() {
       {(!propertyId || spaces.length === 0) && (
         <input type="hidden" name="spaceId" value={params.get("spaceId") ?? ""} />
       )}
-      <input type="hidden" name="reporterPartyId" value={params.get("reporterPartyId") ?? ""} />
-      {((!propertyId && params.has("spaceId")) || params.has("reporterPartyId")) && (
+      {!propertyId && params.has("spaceId") && (
         <p className="maintenance-date-hint">
-          Limited to the selected {params.has("spaceId") ? "home, unit or suite" : "reporter"}
-          {params.has("spaceId") && params.has("reporterPartyId") ? " and reporter" : ""}. Use Clear
-          filters to see other issues.
+          Limited to the selected home, unit or suite. Use Clear filters to see other issues.
         </p>
       )}
       <details
@@ -206,26 +205,55 @@ export function MaintenanceFilters() {
               <option value="local_operator">You</option>
             </select>
           </label>
-          <label>
-            Reporter contact
-            <select
-              key={reporterOptions.length}
-              name="reporterPartyId"
-              defaultValue={selectedReporterPartyId}
-            >
-              <option value="">Any contact</option>
-              {selectedReporterPartyId &&
-                !reporterOptions.some((item) => item.id === selectedReporterPartyId) && (
-                  <option value={selectedReporterPartyId}>Selected contact</option>
-                )}
-              {reporterOptions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.displayName}
-                  {item.archivedAt ? " · Archived" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div>
+            <label>
+              Reporter contact
+              <select
+                key={`${selectedReporterPartyId}:${reporterOptions.length}`}
+                name="reporterPartyId"
+                aria-busy={reporterParties.isFetching}
+                defaultValue={selectedReporterPartyId}
+              >
+                <option value="">Any contact</option>
+                {selectedReporterPartyId &&
+                  !reporterOptions.some((item) => item.id === selectedReporterPartyId) && (
+                    <option value={selectedReporterPartyId}>Selected contact</option>
+                  )}
+                {reporterOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.displayName}
+                    {item.archivedAt ? " · Archived" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {reporterParties.hasNextPage && (
+              <button
+                type="button"
+                disabled={reporterParties.isFetchingNextPage}
+                onClick={() => void reporterParties.fetchNextPage()}
+              >
+                Load more contacts
+              </button>
+            )}
+            {reporterParties.isError && (
+              <p role="alert">
+                {reporterParties.isFetchNextPageError
+                  ? "Some reporter contacts could not be loaded."
+                  : "Reporter contacts are unavailable."}{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (reporterParties.isFetchNextPageError
+                      ? reporterParties.fetchNextPage()
+                      : reporterParties.refetch())
+                  }
+                >
+                  Retry loading contacts
+                </button>
+              </p>
+            )}
+          </div>
           {[
             ["hasEvidence", "Has photos or documents"],
             ["hasLinkedExpense", "Has linked expense"],

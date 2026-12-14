@@ -79,7 +79,7 @@ All local-test controls live in `application/deploy/hosted-mvp/local-test/`:
      - **Runtime epoch offset:**
        - `runtime_epoch_bump`: `int` (default `0`, incremented on demand to trigger `/api/operator/changes` epoch mismatch)
      - **Path-scoped page-size overrides:**
-       - `page_size_overrides`: `dict[str, int]` (default `{}`; keys are exact `/api/...` paths or glob patterns such as `/api/leases/*/operating-notes`; values are positive integers `>= 1`). When a `GET` request matches an entry, `LocalBrowserBridge` clamps existing `limit` or `pageSize` query parameters down to `min(requested, override)` (or injects the override if omitted and the route accepts it) before forwarding to `inner_app`. Scoping by path prevents accidentally starving internal dropdown pickers or duplicate-check lookups that request `limit=100`.
+       - `page_size_overrides`: `dict[str, int]` (default `{}`; keys are exact `/api/...` paths, wildcard path patterns such as `/api/leases/*/operating-notes`, or query-scoped patterns such as `/api/operator/home/items?collection=needs_action`; values are positive integers `>= 1`). When a `GET` request matches both the path pattern and all required query key/value constraints in the key, `LocalBrowserBridge` clamps existing `limit` or `pageSize` query parameters down to `min(requested, override)` (or injects the override if omitted and the route accepts it) before forwarding to `inner_app`, and increments a per-rule `triggeredCount` exposed via `GET /__local__/test/state`. Scoping by path (and query parameters for shared endpoints like `/api/operator/home/items` and `/api/operator/search`) prevents accidentally starving internal dropdown pickers or duplicate-check lookups that request `limit=100`.
      - **Armed HTTP fault rules (FIFO/ordered list):**
        - Each rule matches `(method, path)` and supports:
          - `mode`: `"status"` (short-circuit with given HTTP status + JSON body, e.g., `503`), `"drop_after_commit"` (forward request to `inner_app`, let it commit, discard its response, and return `502` JSON error so the frontend enters `outcomeUnknown`), or `"mutate_json"` (for controlled response overrides like `preferencesState: "unavailable"` or `canWrite: false` if needed).
@@ -164,23 +164,24 @@ Under this design, `local-test/operator_server.py` will:
    - The server replays the committed idempotency receipt and returns `200` (not `409`), confirming idempotent retry works end-to-end!
 
 #### F. Low-Volume Pagination (`H-07`, `P-01`, `O-01`, `T-01`, `L-01`, `L-04`, `MT-01`, `PR-01`)
-1. Configure path-scoped small page sizes:
+1. Configure path- and query-scoped small page sizes matching the actual directory read endpoints:
    ```json
    POST /__local__/test/state
    {
      "pageSizeOverrides": {
        "/api/operator/tenants": 5,
-       "/api/properties": 2,
+       "/api/operator/search?group=tenants": 5,
+       "/api/operator/properties": 2,
        "/api/operator/owners": 2,
-       "/api/leases": 2,
+       "/api/leases/directory": 2,
        "/api/leases/*/operating-notes": 2,
-       "/api/maintenance/issues": 2,
+       "/api/maintenance-issues": 2,
        "/api/providers": 2,
-       "/api/operator/home/collections/*": 5
+       "/api/operator/home/items?collection=needs_action": 5
      }
    }
    ```
-2. Navigate to each directory/view and exercise `Next` / `Previous` / `Back to first page` / `Load older notes` against real server-generated `nextCursor` and `previousCursor` tokens.
+2. Navigate to each directory/view on a fixture with at least `override + 1` matching records, assert via `GET /__local__/test/state` that each rule's `triggeredCount >= 1` and the response returned a non-null continuation (`nextCursor`), and exercise `Next` / `Previous` / `Back to first page` / `Load older notes`.
 3. Call `POST /__local__/test/reset` (or set `"pageSizeOverrides": {}`) to restore default page sizes.
 
 ---
@@ -199,7 +200,7 @@ Under this design, `local-test/operator_server.py` will:
 
 | Validation Area | Test Cases |
 | --- | --- |
-| **Happy paths** | Trigger and verify `G-07` (all 6 non-ready/503 gates + transient bootstrap error), `G-10` (`announced`/`in_progress` banners, `/api/operator/changes` poll error & epoch bump, two-session edit lock), `G-11` (`canWrite=false`, `preferencesUnavailable=true`), `S-05` (`>=90%` storage, `Degraded`/`Unavailable` protection, maintenance notice), `S-06` (catalog reconstruct, incompatible-schema disabled radio, preview, step-up, confirm, poll, accept in both embedded and `503 recovery_mode_active`), `S-01` (`drop_after_commit` → `Retry save` idempotent replay), and path-scoped `pageSizeOverrides` multi-page cursor pagination (`T-01`, `P-01`, `O-01`, `L-01`, `L-04`, `MT-01`, `PR-01`, `H-07`). |
+| **Happy paths** | Trigger and verify `G-07` (all 6 non-ready/503 gates + transient bootstrap error), `G-10` (`announced`/`in_progress` banners, `/api/operator/changes` poll error & epoch bump, two-session edit lock), `G-11` (`canWrite=false`, `preferencesUnavailable=true`), `S-05` (`>=90%` storage, `Degraded`/`Unavailable` protection, maintenance notice), `S-06` (catalog reconstruct, incompatible-schema disabled radio, preview, step-up, confirm, poll, accept in both embedded and `503 recovery_mode_active`), `S-01` (`drop_after_commit` → `Retry save` idempotent replay), and path-/query-scoped `pageSizeOverrides` asserting `triggeredCount >= 1` and non-null `nextCursor` continuation across `T-01`, `P-01`, `O-01`, `L-01`, `L-04`, `MT-01`, `PR-01`, and `H-07` on a populated fixture. |
 | **Invalid combinations** | Control endpoints return `404` when `EPM_LOCAL_TEST_CONTROLS` is unset or `0`. Unknown `workspaceGateState`, invalid HTTP method/status, non-positive or non-`/api/` `pageSizeOverrides`, or malformed fault payloads return `400` without mutating state. `/__local__/step-up` rejects requests without a valid active operator session cookie (`401`). |
 | **Idempotency & retry behavior** | `S-01`: `PUT /api/operator/preferences` with `drop_after_commit` commits once in SQLite; subsequent `Retry save` with identical `idempotencyKey` replays the saved result (`200`) without incrementing revision twice or raising `409`. `POST /__local__/test/reset` is idempotent when called repeatedly. |
 | **Transaction rollback / state reset** | `POST /__local__/test/reset` clears all overrides, armed faults, maintenance notice file, and `recoveryMode`, returning `/api/operator/bootstrap` and `/api/operator/changes` to normal `200 ready` state. Fault rules that throw inside `inner_app` still decrement `remaining` cleanly without leaving locks held. |

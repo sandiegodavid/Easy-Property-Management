@@ -2,7 +2,7 @@ import { leaseLastCoveredOn } from "../shared/lease-dates";
 import { choicePages } from "./choice-pages";
 import { useEffect, useId, useState } from "react";
 import { DynamicFilterForm } from "../shared/dynamic-filter-form";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "@epm/contracts";
 import { record, scalar } from "@epm/contracts/workflows";
@@ -20,9 +20,17 @@ export function ownerVerificationProblem(
   values: Record<string, unknown>,
   report: Record<string, unknown>,
   mode?: string,
+  eligibleReceiptIds?: string[],
 ) {
   if (report.status !== "pending") return "Only a pending report can be verified.";
   if (Number(report.evidenceCount) < 1) return "Attach evidence to verify this report.";
+  if (mode === "existing") {
+    if (eligibleReceiptIds && eligibleReceiptIds.length === 0)
+      return "No eligible existing receipt matches this report's lease, date, USD amount, owner, payment method, and reference.";
+    const selectedId = scalar(values.existingReceiptId);
+    if (!selectedId || (eligibleReceiptIds && !eligibleReceiptIds.includes(selectedId)))
+      return "Select an eligible existing receipt to link.";
+  }
   if (
     mode === "create" &&
     receiptBalance({ ...values, amountMinor: report.amountMinor }).remaining !== 0n
@@ -204,18 +212,22 @@ export function OwnerReportFilters() {
   const ownerFieldId = useId();
   const propertyId = params.get("propertyId") ?? "";
   const selectedOwnerId = params.get("ownerId") ?? "";
-  const owners = useQuery({
+  const owners = useInfiniteQuery({
     queryKey: scope.key("owner-report-filter-owners"),
     retry: false,
-    queryFn: async ({ signal }) =>
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) =>
       readResult(
         await api.GET("/api/operator/owners", {
           signal,
-          params: { query: { archiveState: "all", relationshipScope: "all", limit: 100 } },
+          params: {
+            query: { archiveState: "all", relationshipScope: "all", limit: 50, cursor: pageParam },
+          },
         }),
       ),
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
-  const ownerOptions = owners.data?.items ?? [];
+  const ownerOptions = owners.data?.pages.flatMap((page) => page.items) ?? [];
   const filterKeys = [
     "propertyId",
     "ownerId",
@@ -254,26 +266,53 @@ export function OwnerReportFilters() {
           setParams(next, { replace: true, preventScrollReset: true });
         }}
       />
-      <label htmlFor={ownerFieldId}>
-        Owner
-        <select
-          id={ownerFieldId}
-          key={ownerOptions.length}
-          name="ownerId"
-          defaultValue={selectedOwnerId}
-        >
-          <option value="">All owners</option>
-          {selectedOwnerId && !ownerOptions.some((item) => item.partyId === selectedOwnerId) && (
-            <option value={selectedOwnerId}>Selected owner</option>
-          )}
-          {ownerOptions.map((item) => (
-            <option key={item.partyId} value={item.partyId}>
-              {item.displayName}
-              {item.archived ? " · Archived" : ""}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div>
+        <label htmlFor={ownerFieldId}>
+          Owner
+          <select
+            id={ownerFieldId}
+            key={`${selectedOwnerId}:${ownerOptions.length}`}
+            name="ownerId"
+            aria-busy={owners.isFetching}
+            defaultValue={selectedOwnerId}
+          >
+            <option value="">All owners</option>
+            {selectedOwnerId && !ownerOptions.some((item) => item.partyId === selectedOwnerId) && (
+              <option value={selectedOwnerId}>Selected owner</option>
+            )}
+            {ownerOptions.map((item) => (
+              <option key={item.partyId} value={item.partyId}>
+                {item.displayName}
+                {item.archived ? " · Archived" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {owners.hasNextPage && (
+          <button
+            type="button"
+            disabled={owners.isFetchingNextPage}
+            onClick={() => void owners.fetchNextPage()}
+          >
+            Load more owners
+          </button>
+        )}
+        {owners.isError && (
+          <p role="alert">
+            {owners.isFetchNextPageError
+              ? "Some owner choices could not be loaded."
+              : "Owner choices are unavailable."}{" "}
+            <button
+              type="button"
+              onClick={() =>
+                void (owners.isFetchNextPageError ? owners.fetchNextPage() : owners.refetch())
+              }
+            >
+              Retry loading owners
+            </button>
+          </p>
+        )}
+      </div>
       <label>
         Report status
         <select name="status" defaultValue={params.get("status") ?? ""}>

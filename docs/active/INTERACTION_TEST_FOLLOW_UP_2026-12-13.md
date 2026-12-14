@@ -403,7 +403,7 @@ Validation matrix:
 
 ## Checkpoint — 2026-12-14 — Section 3 UI gaps and test-plan alignment
 
-Implemented remaining Section 3 UI gaps: Lease document `Archive evidence association` link (`lease-documents.tsx` + `leaseId` handling in `expense-context.tsx`), Provider `propertyId` filter (Slice 3.4 in `providers.tsx`), Owner-reported rent `propertyId` and `ownerId` filters (`owner-report-context.tsx`), and Maintenance `reporterPartyId` filter (`maintenance-context.tsx`). Verified `spaceId` filters already exist inside `More filters` on both Expenses and Deposits. Updated test-plan mismatches (`G-04`, `S-01`, `M-10`, `MT-01`, `P2-FL-01`) in `docs/ui/interaction-test-plan.md`. Live browser re-verification remains pending.
+Implemented remaining Section 3 UI gaps: Lease document `Archive evidence association` link (`lease-documents.tsx` + lease/termination-case ownership verification in `expense-context.tsx`), Provider `propertyId` filter (Slice 3.4 in `providers.tsx` with cursor paging and error retry), Owner-reported rent `propertyId` and `ownerId` filters (`owner-report-context.tsx` with cursor paging and error retry), and Maintenance `reporterPartyId` filter (`maintenance-context.tsx` with hidden duplicate removed, cursor paging, and error retry). Verified `spaceId` filters already exist inside `More filters` on both Expenses and Deposits. Updated test-plan mismatches (`G-04`, `S-01`, `M-10`, `MT-01`, `P2-FL-01`) in `docs/ui/interaction-test-plan.md`. Live browser re-verification remains pending.
 
 ### Slice 3.5 — P2: prevent maintenance filter overflow at 320 px
 
@@ -702,7 +702,7 @@ Validation matrix:
 | Save and resume adoption review | Selected mode, candidate, note, and confirmation recover correctly |
 | Retry after successful adoption | No second receipt or duplicate financial effect |
 
-**Status: Implemented (2026-12-14).** Updated `existingReceiptId` candidate matching in `application/apps/web/src/workflows/money-command.tsx` to normalize nullable strings (`paymentMethodLabel`, `maskedReference`, `otherPaymentMethodNote`) and fall back to duplicate-receipt criteria (`receivedOn`, `amountMinor`, `receivedByPartyId`), and fixed mode validation so switching from a resumed `create` draft to `existing` mode does not trigger a contradictory `"Choose exactly one receipt verification mode."` error. Live browser re-verification on `M-08` remains pending.
+**Status: Implemented (2026-12-14).** Updated `existingReceiptId` candidate matching in `application/apps/web/src/workflows/money-command.tsx` to match server `_compatible` eligibility strictly (active, USD, same lease, date, amount, owner, payment method, label, masked reference, and payment note — with no incompatible fallback), added an explicit empty-state alert and submission block in `ownerVerificationProblem` (`owner-report-context.tsx`) when no eligible receipt exists, and fixed mode validation so switching from a resumed `create` draft to `existing` mode does not trigger a contradictory `"Choose exactly one receipt verification mode."` error. Live browser re-verification on `M-08` remains pending.
 
 ### Slice 3.15 — P2: remove trailing blank deposit statement pages
 
