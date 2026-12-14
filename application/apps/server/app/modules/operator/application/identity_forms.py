@@ -56,17 +56,21 @@ class ContactUpdateForm(ContactAddForm):
 
 
 class ReferenceResolution(Contract):
-    role: str = Field(min_length=1, max_length=100)
-    roleRecordId: UUID
+    role: str | None = Field(None, max_length=100)
+    roleRecordId: UUID | None = None
     replacementContactMethodId: UUID | None = None
     clear: StrictBool = False
     expectedTenantRevision: StrictInt | None = Field(None, ge=1)
 
     @model_validator(mode="after")
     def exact_resolution(self):
-        if (self.role == "tenant") != (self.expectedTenantRevision is not None):
+        if (
+            self.role is not None
+            and self.role != "tenant"
+            and self.expectedTenantRevision is not None
+        ):
             raise ValueError("Only Tenant resolutions require expectedTenantRevision.")
-        if (self.replacementContactMethodId is None) == (self.clear is False):
+        if self.replacementContactMethodId is not None and self.clear is True:
             raise ValueError("Choose a replacement or explicit clear, not both.")
         return self
 

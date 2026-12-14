@@ -1723,6 +1723,11 @@ function CommandEditor({
             return;
           const formElement = event.currentTarget;
           void action(async () => {
+            const currentValues = record(form.getValues("data"));
+            const currentSubmitValues =
+              definition.formKey === "finance.rent_receipt.create"
+                ? { ...currentValues, leaseId: sourceId }
+                : currentValues;
             for (const element of Array.from(formElement.elements)) {
               if (
                 (element instanceof HTMLInputElement ||
@@ -1735,6 +1740,28 @@ function CommandEditor({
             }
             if (evidence && !attachment)
               throw new Error("Select the evidence file before submitting.");
+            if (definition.formKey === "intake.source.import") {
+              if (intakeFiles.length === 0)
+                throw new Error("Select at least one file before importing.");
+              const savedManifest = (
+                Array.isArray(state.record?.payload.attachments)
+                  ? state.record.payload.attachments
+                  : Array.isArray(values.attachments)
+                    ? values.attachments
+                    : []
+              ) as { role: string; contentSha256: string }[];
+              if (savedManifest.length > 0) {
+                if (intakeFiles.length !== savedManifest.length)
+                  throw new Error("Reselect every original attachment in order.");
+                for (const [index, file] of intakeFiles.entries()) {
+                  const metadata = await evidenceMetadata(file);
+                  if (metadata.contentSha256 !== savedManifest[index].contentSha256)
+                    throw new Error(
+                      "Selected evidence does not match the saved attachment manifest.",
+                    );
+                }
+              }
+            }
             if (portfolioLocalDate) {
               const availability =
                 definition.formKey === "portfolio.space.classify"
@@ -1769,8 +1796,23 @@ function CommandEditor({
                 duplicateReason: undefined,
               });
             }
-            validateForm(definition.schema, {
-              ...record(clean(definition.schema, keepCorrectionDate(values))),
+            if (definition.formKey === "owner_concern.patch") {
+              const patchErrors: string[] = [];
+              if (!scalar(currentValues.summary).trim())
+                patchErrors.push("Choose or enter summary.");
+              if (!scalar(currentValues.description).trim())
+                patchErrors.push("Choose or enter description.");
+              if (patchErrors.length) throw new Error(patchErrors.join("\n"));
+            }
+            const validationSchema =
+              creatingExpense && !scalar(currentValues.providerPartyId)
+                ? {
+                    ...definition.schema,
+                    required: [...new Set([...(definition.schema.required ?? []), "payeeName"])],
+                  }
+                : definition.schema;
+            validateForm(validationSchema, {
+              ...record(clean(definition.schema, keepCorrectionDate(currentValues))),
               idempotencyKey: crypto.randomUUID(),
             });
             if (creatingExpense) await reviewExpenseBeforeSave();
@@ -1797,7 +1839,7 @@ function CommandEditor({
             if (checkSource && definition.formKey !== "finance.rent_receipt.create") {
               try {
                 await checkSource({
-                  ...submitValues,
+                  ...currentSubmitValues,
                   ...(definition.childKey && childId ? { [definition.childKey]: childId } : {}),
                 });
                 setSourceCheckFailed(false);
@@ -1930,7 +1972,12 @@ function CommandEditor({
                           selected.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
                         )
                           throw new Error("Select at most 20 files totaling at most 100 MiB.");
-                        const previous = (form.getValues("data").attachments ?? []) as {
+                        const previous = (
+                          Array.isArray(state.record?.payload.attachments) &&
+                          state.record.payload.attachments.length > 0
+                            ? state.record.payload.attachments
+                            : (form.getValues("data").attachments ?? [])
+                        ) as {
                           role: string;
                           contentSha256: string;
                         }[];

@@ -247,7 +247,19 @@ export function IdentityWorkspace() {
                       officialIds: tenant.data?.profile.officialIds ?? [],
                     }
                   : {};
-    if (definition.formKey === "party.contact.archive") initial.referenceResolutions = [];
+    if (definition.formKey === "party.contact.archive") {
+      initial.referenceResolutions =
+        party.data && child && tenant.data && tenant.data.profile.preferredContactMethodId === child
+          ? [
+              {
+                role: "tenant",
+                roleRecordId: party.data.id,
+                expectedTenantRevision: tenant.data.profile.revision,
+                clear: false,
+              },
+            ]
+          : [];
+    }
     const editingName = definition.formKey === "party.patch";
     const addingContact = definition.formKey === "party.contact.add";
     const editingContact = definition.formKey === "party.contact.update";
@@ -460,7 +472,36 @@ export function IdentityWorkspace() {
                       onChange={onChange}
                     />
                   )
-                : undefined
+                : definition.formKey === "party.contact.archive"
+                  ? (values, locked, onChange) => (
+                      <Fields
+                        schema={definition.schema}
+                        value={values}
+                        choices={choices}
+                        disabled={locked}
+                        onChange={(next) => {
+                          const updated = record(next);
+                          const resolutions = Array.isArray(updated.referenceResolutions)
+                            ? updated.referenceResolutions.map((entry) => {
+                                const item = record(entry);
+                                if (
+                                  item.role === "tenant" &&
+                                  item.expectedTenantRevision === undefined &&
+                                  tenant.data?.profile.revision !== undefined
+                                ) {
+                                  return {
+                                    ...item,
+                                    expectedTenantRevision: tenant.data.profile.revision,
+                                  };
+                                }
+                                return item;
+                              })
+                            : updated.referenceResolutions;
+                          onChange({ ...updated, referenceResolutions: resolutions });
+                        }}
+                      />
+                    )
+                  : undefined
           }
           checkSource={
             definition.formKey === "tenant.create"

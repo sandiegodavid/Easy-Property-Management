@@ -449,6 +449,7 @@ export function WorkCommand() {
   }
   if (definition.formKey === "maintenance.issue.create") {
     const inspectionSpace = params.get("spaceId");
+    const scopedProperty = params.get("propertyId");
     const inspectionProperty =
       params.has("inspection") &&
       context.properties?.find((item) => item.spaces.some((unit) => unit.id === inspectionSpace));
@@ -462,9 +463,14 @@ export function WorkCommand() {
             inspectionObservationId: observationSource,
             summary: `Inspection: ${inspectionSource.data.observationName}`.slice(0, 240),
           }
-        : inspectionProperty
+        : !resume && inspectionProperty
           ? { propertyId: inspectionProperty.id, spaceId: inspectionSpace }
-          : {}),
+          : !resume && scopedProperty
+            ? {
+                propertyId: scopedProperty,
+                ...(inspectionSpace ? { spaceId: inspectionSpace } : {}),
+              }
+            : {}),
     };
   }
   if (definition.formKey === "owner_concern.create") {

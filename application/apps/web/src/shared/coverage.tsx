@@ -70,6 +70,17 @@ function addDaysToIsoDate(baseDate: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+export function addMonthsToIsoDate(baseDate: string, months: number): string {
+  const [year, month, day] = baseDate.split("-").map(Number);
+  const targetMonthIndex = month - 1 + months;
+  const targetYear = year + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(targetYear, normalizedMonth, Math.min(day, lastDayOfTargetMonth)))
+    .toISOString()
+    .slice(0, 10);
+}
+
 function MaintenanceIssuesPreview({ propertyId }: { propertyId: string }) {
   const { scope } = useWorkspace();
   const result = useQuery({
@@ -618,17 +629,17 @@ function ReviewEditor({
                   aria-label="Date presets"
                 >
                   {[
-                    { label: "+30 days", days: 30 },
-                    { label: "+90 days", days: 90 },
-                    { label: "+6 months", days: 180 },
+                    { label: "+30 days", compute: (base: string) => addDaysToIsoDate(base, 30) },
+                    { label: "+90 days", compute: (base: string) => addDaysToIsoDate(base, 90) },
+                    { label: "+6 months", compute: (base: string) => addMonthsToIsoDate(base, 6) },
                   ].map((preset) => (
                     <button
-                      key={preset.days}
+                      key={preset.label}
                       type="button"
                       onClick={() => {
                         const base =
                           current.effectiveLocalDate ?? new Date().toISOString().slice(0, 10);
-                        form.setValue("nextReviewOn", addDaysToIsoDate(base, preset.days), {
+                        form.setValue("nextReviewOn", preset.compute(base), {
                           shouldDirty: true,
                         });
                       }}

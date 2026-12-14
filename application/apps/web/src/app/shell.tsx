@@ -781,6 +781,7 @@ export function ApplicationShell() {
             <Route path="parties" element={<SharedIdentityPage />} />
           </Route>
           <Route element={<DestinationGuard id="leasing" />}>
+            <Route path="leases" element={<LeasesDirectoryRedirect />} />
             <Route path="leases/:id" element={<LeasingPage />} />
             {[
               "overview",
@@ -820,4 +821,9 @@ export function ApplicationShell() {
       <RouterProvider router={router} />
     </PreferencesProvider>
   );
+}
+
+function LeasesDirectoryRedirect() {
+  const location = useLocation();
+  return <Navigate to={`/leasing${location.search}${location.hash}`} replace />;
 }

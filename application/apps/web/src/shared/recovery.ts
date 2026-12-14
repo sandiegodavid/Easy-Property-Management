@@ -459,6 +459,13 @@ export class RecoveryController {
         throw error;
       }
     }
+    if (
+      this.snapshot.draft === "dirty" &&
+      !this.pendingSave &&
+      canonicalRequest(this.payload) === this.acknowledged
+    ) {
+      this.publish({ draft: "saved" });
+    }
   }
 
   /** Explicit review preserves local edits; background queries never call this. */

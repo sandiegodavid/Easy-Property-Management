@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@epm/contracts";
 import { scalar } from "@epm/contracts/workflows";
 import { useWorkspace } from "../app/workspace-gate";
@@ -50,7 +50,22 @@ export function MaintenanceContext({
 export function MaintenanceFilters() {
   const { scope } = useWorkspace();
   const [params] = useSearchParams();
+  const [moreOpened, setMoreOpened] = useState(false);
   const propertyId = params.get("propertyId") ?? "";
+  const selectedReporterPartyId = params.get("reporterPartyId") ?? "";
+  const reporterParties = useQuery({
+    queryKey: scope.key("maintenance-filter-reporter-parties"),
+    enabled: moreOpened || Boolean(selectedReporterPartyId),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/parties/selection", {
+          signal,
+          params: { query: { limit: 100, includeArchived: true } },
+        }),
+      ),
+  });
+  const reporterOptions = reporterParties.data?.items ?? [];
   const selectedProperty = useQuery({
     queryKey: scope.key("maintenance-filter-property-spaces", propertyId),
     enabled: !!propertyId,
@@ -161,7 +176,12 @@ export function MaintenanceFilters() {
           filters to see other issues.
         </p>
       )}
-      <details className="maintenance-more-filters">
+      <details
+        className="maintenance-more-filters"
+        onToggle={(event) => {
+          if (event.currentTarget.open) setMoreOpened(true);
+        }}
+      >
         <summary>More filters</summary>
         <div className="maintenance-filter-details">
           <label>
@@ -184,6 +204,26 @@ export function MaintenanceFilters() {
               <option value="">Any</option>
               <option value="party">Named contact</option>
               <option value="local_operator">You</option>
+            </select>
+          </label>
+          <label>
+            Reporter contact
+            <select
+              key={reporterOptions.length}
+              name="reporterPartyId"
+              defaultValue={selectedReporterPartyId}
+            >
+              <option value="">Any contact</option>
+              {selectedReporterPartyId &&
+                !reporterOptions.some((item) => item.id === selectedReporterPartyId) && (
+                  <option value={selectedReporterPartyId}>Selected contact</option>
+                )}
+              {reporterOptions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.displayName}
+                  {item.archivedAt ? " · Archived" : ""}
+                </option>
+              ))}
             </select>
           </label>
           {[

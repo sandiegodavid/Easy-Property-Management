@@ -542,7 +542,55 @@ def test_mismatched_or_deleted_child_cannot_change_parent_classification(databas
     with engine.begin() as connection:
         page = concerns.attention(connection, window())
     assert page.matching_total == 2
-    assert all(item.child_count == 0 for item in page.candidates)
+    by_id = {item.key.source_id: item for item in page.candidates}
+    assert by_id[identity(1)].child_count == 0
+    assert by_id[identity(2)].child_count == 1
+
+
+def test_generic_linked_open_tasks_expose_concern_children_consistently(database):
+    engine, _, concerns, _ = database
+    seed(
+        engine,
+        [concern(1), concern(2)],
+        [
+            task(10, parent=1, status="completed", completed_at_utc=NOW.isoformat()),
+            task(11, parent=1),
+            task(12, parent=1, status="cancelled", cancelled_at_utc=NOW.isoformat()),
+            task(13, parent=2),
+            task(
+                14,
+                parent=2,
+                due_at_utc=(NOW - timedelta(days=1)).isoformat(),
+                due_timezone="UTC",
+            ),
+        ],
+        [(1, 10)],
+    )
+    with engine.begin() as connection:
+        page = concerns.attention(connection, window())
+    by_id = {item.key.source_id: item for item in page.candidates}
+    first = by_id[identity(1)]
+    second = by_id[identity(2)]
+    # Dedicated task 10 is completed; generic Open task 11 remains exposed, cancelled task 12 is ignored.
+    assert first.child_count == 1
+    assert [child.relation.child_id for child in first.children] == [UUID(identity(11))]
+    # Multiple Open generic tasks are ranked deterministically (overdue task 14 before undated task 13).
+    assert second.child_count == 2
+    assert [child.relation.child_id for child in second.children] == [
+        UUID(identity(14)),
+        UUID(identity(13)),
+    ]
+
+    with engine.begin() as connection:
+        connection.execute(
+            update(TaskModel)
+            .where(TaskModel.id == identity(11))
+            .values(status="completed", completed_at_utc=NOW.isoformat())
+        )
+        after = concerns.attention(connection, window())
+    after_by_id = {item.key.source_id: item for item in after.candidates}
+    assert after_by_id[identity(1)].child_count == 0
+    assert after_by_id[identity(1)].children == ()
 
 
 def test_concern_snapshot_keeps_pre_resolution_children_and_revision(database):

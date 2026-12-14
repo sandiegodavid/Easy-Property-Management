@@ -1505,7 +1505,9 @@ function LeaseRecord({ id }: { id: string }) {
                               `Rent tracking starts ${leaseDate(term.trackedFrom)}. Earlier dates are outside the recorded schedule. `}
                             {term.coveredThrough
                               ? `Rent recorded through ${leaseDate(term.coveredThrough)}. `
-                              : "No active rent periods recorded. "}
+                              : term.hasPeriods
+                                ? "Rent coverage starts later in this term. "
+                                : "No active rent periods recorded. "}
                             {term.firstUncoveredOn &&
                               `${term.hasGaps ? "First missing date" : "Next date to cover"} ${leaseDate(term.firstUncoveredOn)}. `}
                             {term.hasGaps && "Review the gap in the recorded schedule. "}

@@ -15,10 +15,11 @@ export function ExpenseEvidenceArchive() {
   const [params] = useSearchParams();
   const target = params.get("target");
   const report = params.get("reportEvidence") === "true";
+  const leaseId = params.get("leaseId");
   const { scope } = useWorkspace();
   const [completed, setCompleted] = useState(false);
   const result = useQuery({
-    queryKey: scope.key("expense-evidence-archive-source", target, report),
+    queryKey: scope.key("expense-evidence-archive-source", target, report, leaseId),
     enabled: !!target,
     queryFn: async ({ signal }) => {
       const link = readResult(
@@ -27,10 +28,20 @@ export function ExpenseEvidenceArchive() {
           params: { path: { link_id: target! } },
         }),
       );
-      if (link.entityType !== (report ? "owner_rent_report" : "expense"))
-        throw new Error("Select evidence from its owning money record.");
+      const validLeaseLink =
+        Boolean(leaseId) &&
+        (link.entityType === "lease" || link.entityType === "lease_termination_case");
+      if (!validLeaseLink && link.entityType !== (report ? "owner_rent_report" : "expense"))
+        throw new Error("Select evidence from its owning record.");
       let reportBlocked = false;
-      if (report) {
+      if (validLeaseLink) {
+        readResult(
+          await api.GET("/api/leases/{lease_id}", {
+            signal,
+            params: { path: { lease_id: leaseId! } },
+          }),
+        );
+      } else if (report) {
         const ownerReport = readResult(
           await api.GET("/api/owner-rent-reports/{report_id}", {
             signal,
@@ -58,10 +69,13 @@ export function ExpenseEvidenceArchive() {
   if (result.isPending) return <p role="status">Loading evidence association…</p>;
   if (result.error) return <p role="alert">{result.error.message}</p>;
   const { link, reportBlocked } = result.data;
+  const backUrl = leaseId
+    ? `/leases/${leaseId}/documents`
+    : `/money?record=${report ? "report" : "expense"}&id=${link.entityId}`;
   if (!completed && !params.has("resume") && reportBlocked)
     return (
       <>
-        <ParentBackLink to={`/money?record=report&id=${link.entityId}`} />
+        <ParentBackLink to={backUrl} />
         <p role="alert">Keep at least one available attachment on a verified owner report.</p>
       </>
     );
@@ -69,9 +83,7 @@ export function ExpenseEvidenceArchive() {
     <>
       {!completed && (
         <>
-          <ParentBackLink
-            to={`/money?record=${report ? "report" : "expense"}&id=${link.entityId}`}
-          />
+          <ParentBackLink to={backUrl} />
           {link.archivedAt && (
             <p>
               This association is already archived. Its history remains retained; reconcile the
@@ -89,7 +101,7 @@ export function ExpenseEvidenceArchive() {
         sourceId={target}
         revision={link.revision}
         canSubmit={() => !link.archivedAt}
-        returnTo={`/money?record=${report ? "report" : "expense"}&id=${link.entityId}`}
+        returnTo={backUrl}
         reviewSource={async () => {
           const current = readResult(
             await api.GET("/api/file-links/{link_id}", { params: { path: { link_id: target } } }),

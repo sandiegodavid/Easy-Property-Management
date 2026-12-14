@@ -93,6 +93,8 @@ function fieldLabel(key: string) {
     providerSelectionStatusSnapshot: "Provider status",
     payerPartyId: "Payer",
     paidByPartyId: "Paid by",
+    refundDue: "Approved refund",
+    refundStillDue: "Refund still due",
     receivedByPartyId: "Received by",
     receivedFromPartyId: "Received from",
     recipientPartyId: "Recipient",

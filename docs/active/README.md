@@ -47,6 +47,9 @@ Universal Reader has a [UR-001 baseline technical design](UR-001_DESIGN.md), wit
 
 ## Completing active work
 
+- [UI interaction test follow-up (2026-12-13)](INTERACTION_TEST_FOLLOW_UP_2026-12-13.md): completes the partial local hosted interaction pass and tracks remaining route, branch, observability, and cleanup checks. Results are in [the test report](../ui/interaction-test-results-2026-12-13.md).
+- [Local Docker hosted fault & state testing harness](LOCAL_DOCKER_HOSTED_FAULT_TESTING_DESIGN.md): proposed local-test-only control surface (`local-test/`) to deterministically test `G-07`, `G-10`, `G-11`, `S-05`/`S-06`, and `S-01` end-to-end on local Docker without touching production code.
+
 Dashboard snapshots and independent cron remain conditional post-MVP work. The measured live-read gate skipped snapshot Slices 19–20; the [completed Dashboard design](../archive/designs/DASH-001_DESIGN_COMPLETED_2026-10-14.md#post-mvp-optional-independent-dashboard-snapshot-cron-job) retains the separate performance gate and worker/maintenance requirements for any future proposal.
 
 Verify retained criteria against implementation and focused tests, update the current guide and backlog, then retire or archive the fulfilled design. Final UI acceptance and pending review findings remain explicit. Historical test counts do not establish a new test run.

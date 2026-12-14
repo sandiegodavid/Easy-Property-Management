@@ -14,15 +14,22 @@ export function fieldName(path: string): string {
     ownerId: "Owner",
     ownerPartyId: "Owner",
     providerPartyId: "Provider",
+    categoryId: "Category",
+    payeeName: "Merchant / payee name",
     payerPartyId: "Payer",
     paidByPartyId: "Paid by",
     leaseId: "Lease",
     expectationId: "Rent period",
     reportedAtUtc: "Reported time (include time-zone offset)",
+    body: "Message / notes",
   };
-  return path
-    .split(".")
-    .filter((part) => !["Request", "body"].includes(part))
+  const parts = path.split(".");
+  return parts
+    .filter((part, index) => {
+      if (index === 0 && part === "Request") return false;
+      if (index === 1 && parts[0] === "Request" && part === "body") return false;
+      return true;
+    })
     .map((part) =>
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(part)
         ? "Participant"
@@ -62,6 +69,7 @@ export function validateForm(schema: RequestSchema, value: unknown, name = "Your
         (key === "confirmed" || key === "operatorConfirmed") &&
         values[key] !== true)
     ) {
+      if (key === "expectedCategoryRevision" && values.categoryId === undefined) continue;
       if (shape.required?.includes(key)) {
         errors.push(
           childShape.type === "boolean"

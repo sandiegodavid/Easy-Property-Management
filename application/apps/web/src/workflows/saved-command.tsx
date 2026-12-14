@@ -999,6 +999,35 @@ export function SavedCommand({
             refund before approval.
           </p>
         )}
+      {result.data !== undefined &&
+        (definition.formKey === "finance.deposit_settlement.approve" ||
+          definition.formKey === "finance.deposit_settlement.complete") &&
+        (() => {
+          const settlement = record(result.data);
+          const approvedMinor = Math.round(Number(scalar(settlement.refundDue, "0")) * 100);
+          const activeRefunds = Array.isArray(settlement.refunds)
+            ? settlement.refunds
+                .map(record)
+                .filter((item) => !item.voidedAt)
+                .reduce((sum, item) => sum + Math.round(Number(scalar(item.amount, "0")) * 100), 0)
+            : 0;
+          const remainingMinor = Math.max(0, approvedMinor - activeRefunds);
+          return (
+            <MoneyFacts
+              value={{
+                approvedRefundMinor: approvedMinor,
+                alreadyRefundedMinor: activeRefunds,
+                refundStillDueMinor: remainingMinor,
+              }}
+              fields={["approvedRefundMinor", "alreadyRefundedMinor", "refundStillDueMinor"]}
+              labels={{
+                approvedRefundMinor: "Approved refund",
+                alreadyRefundedMinor: "Already refunded",
+                refundStillDueMinor: "Refund still due",
+              }}
+            />
+          );
+        })()}
       {result.data !== undefined && definition.formKey === "finance.deposit_settlement.approve" && (
         <p>
           Open the settlement to check what remains to refund or whether it is ready to complete.

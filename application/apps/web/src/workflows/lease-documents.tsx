@@ -50,6 +50,13 @@ export function LeaseDocuments({
             ) : (
               <p>Content unavailable; opening disabled.</p>
             )}
+            {scope.canWrite && (
+              <Link
+                to={`/money?workflow=file.link.archive&target=${encodeURIComponent(file.linkId)}&leaseId=${encodeURIComponent(leaseId)}`}
+              >
+                Archive evidence association
+              </Link>
+            )}
             <LeaseDocumentDetails id={file.id} name={file.originalName} entityId={entityId} />
           </li>
         ))}

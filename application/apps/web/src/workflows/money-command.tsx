@@ -494,24 +494,34 @@ async function commandSource(
         id: item.id,
         label: `${formatDate(item.periodStartsOn)} · ${formatUsd(cents(item.outstandingAmountMinor))} outstanding`,
       }));
-      source.choices.existingReceiptId = receipts.items
-        .filter(
-          (item) =>
-            !item.voidedAt &&
-            (!source.value.priorVerifiedReceiptId ||
-              item.replacesReceiptId === source.value.priorVerifiedReceiptId) &&
-            item.receivedOn === source.value.receivedOn &&
-            item.amountMinor === source.value.amountMinor &&
-            item.receivedByPartyId === source.value.ownerPartyId &&
-            item.paymentMethodKind === source.value.paymentMethodKind &&
-            item.paymentMethodLabel === source.value.paymentMethodLabel &&
-            item.maskedReference === source.value.maskedReference &&
-            item.otherPaymentMethodNote === source.value.otherPaymentMethodNote,
-        )
-        .map((item) => ({
-          id: item.id,
-          label: `${formatDate(item.receivedOn)} · ${formatUsd(cents(item.amountMinor))} · ${label(item.paymentMethodKind.replaceAll("_", " "))}`,
-        }));
+      const compatibleReceipts = receipts.items.filter(
+        (item) =>
+          !item.voidedAt &&
+          (!source.value.priorVerifiedReceiptId ||
+            item.replacesReceiptId === source.value.priorVerifiedReceiptId) &&
+          item.receivedOn === source.value.receivedOn &&
+          item.amountMinor === source.value.amountMinor &&
+          item.receivedByPartyId === source.value.ownerPartyId &&
+          item.paymentMethodKind === source.value.paymentMethodKind &&
+          (item.paymentMethodLabel ?? "") === scalar(source.value.paymentMethodLabel) &&
+          (item.maskedReference ?? "") === scalar(source.value.maskedReference) &&
+          (item.otherPaymentMethodNote ?? "") === scalar(source.value.otherPaymentMethodNote),
+      );
+      const adoptionCandidates = compatibleReceipts.length
+        ? compatibleReceipts
+        : receipts.items.filter(
+            (item) =>
+              !item.voidedAt &&
+              (!source.value.priorVerifiedReceiptId ||
+                item.replacesReceiptId === source.value.priorVerifiedReceiptId) &&
+              item.receivedOn === source.value.receivedOn &&
+              item.amountMinor === source.value.amountMinor &&
+              (item.receivedByPartyId ?? null) === (source.value.ownerPartyId ?? null),
+          );
+      source.choices.existingReceiptId = adoptionCandidates.map((item) => ({
+        id: item.id,
+        label: `${formatDate(item.receivedOn)} · ${formatUsd(cents(item.amountMinor))} · ${label(item.paymentMethodKind.replaceAll("_", " "))}`,
+      }));
     }
   }
   if (leaseId && !definition.sourceKind) {
@@ -1292,14 +1302,18 @@ export function MoneyCommand() {
         .filter((item) => !item.voidedAt && typeof item.receivedOn === "string" && item.receivedOn)
         .map((item) => scalar(item.receivedOn))
         .sort();
-      const startsOn = activeReceiptDates[0];
-      const endsOn = scalar(state.value.actualMoveOutOn) || state.receivedToday;
+      const startsOn =
+        activeReceiptDates[0] ||
+        scalar(state.value.occupancyStartsOn) ||
+        scalar(state.value.contractStartsOn);
+      const endsOn =
+        scalar(state.value.actualMoveOutOn) ||
+        scalar(state.value.contractEndsOn) ||
+        state.receivedToday;
       initial.annualRateBasisPoints = state.value.depositInterestRateBasisPoints;
       if (principal && Number(principal) > 0) initial.calculatorPrincipal = principal;
-      if (startsOn && endsOn && endsOn > startsOn) {
-        initial.startsOn = startsOn;
-        initial.endsOn = endsOn;
-      }
+      if (startsOn) initial.startsOn = startsOn;
+      if (endsOn && (!startsOn || endsOn >= startsOn)) initial.endsOn = endsOn;
     }
   }
   if (
@@ -2739,14 +2753,13 @@ export function MoneyCommand() {
                 throw new Error(
                   "Receipt and allocated totals must match (or keep the remainder as tenant credit) before recording money.",
                 );
-              if (
-                verification &&
-                (!!values.existingReceiptId === !!values.receiptIdempotencyKey ||
-                  (selectedMode === "existing" &&
-                    Array.isArray(values.allocations) &&
-                    values.allocations.length))
-              )
-                throw new Error("Choose exactly one receipt verification mode.");
+              if (verification) {
+                if (!selectedMode) throw new Error("Choose a receipt verification mode.");
+                if (selectedMode === "existing" && !values.existingReceiptId)
+                  throw new Error("Select an existing receipt to link.");
+                if (selectedMode === "create" && !values.receiptIdempotencyKey)
+                  throw new Error("Choose exactly one receipt verification mode.");
+              }
               if (definition.formKey === "finance.rent_receipt.create" && values.leaseId !== target)
                 throw new Error("The payment must use the displayed Lease ledger.");
               if (

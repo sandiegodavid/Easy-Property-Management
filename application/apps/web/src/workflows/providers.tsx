@@ -1164,10 +1164,26 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
         }),
       ),
   });
+  const [moreOpened, setMoreOpened] = useState(false);
+  const selectedPropertyId = params.get("propertyId") ?? "";
+  const properties = useQuery({
+    queryKey: scope.key("provider-filter-properties"),
+    enabled: moreOpened || Boolean(selectedPropertyId),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/properties", {
+          signal,
+          params: { query: { pageSize: 100 } },
+        }),
+      ),
+  });
+  const propertyOptions = properties.data?.items ?? [];
   const advancedCount =
     Number(!!archive && archive !== "active") +
-    ["categoryState", "service", "serviceArea", "hasReference"].filter((key) => !!params.get(key))
-      .length;
+    ["categoryState", "service", "serviceArea", "hasReference", "propertyId"].filter(
+      (key) => !!params.get(key),
+    ).length;
   return (
     <section aria-label="Provider directory">
       <DynamicFilterForm
@@ -1183,7 +1199,6 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           const next = new URLSearchParams();
-          if (params.has("propertyId")) next.set("propertyId", params.get("propertyId")!);
           for (const [key, value] of data)
             if (typeof value === "string" && value) next.set(key, value);
           setParams(next, { replace: true, preventScrollReset: true });
@@ -1235,9 +1250,34 @@ function ProviderDirectory({ categories }: { categories: Category[] }) {
               ))}
           </select>
         </label>
-        <details className="provider-more-filters">
+        <details
+          className="provider-more-filters"
+          onToggle={(event) => {
+            if (event.currentTarget.open) setMoreOpened(true);
+          }}
+        >
           <summary>More filters{advancedCount ? ` (${advancedCount})` : ""}</summary>
           <div className="provider-filter-details">
+            <label>
+              Property
+              <select
+                key={propertyOptions.length}
+                name="propertyId"
+                defaultValue={selectedPropertyId}
+              >
+                <option value="">All properties</option>
+                {selectedPropertyId &&
+                  !propertyOptions.some((item) => item.id === selectedPropertyId) && (
+                    <option value={selectedPropertyId}>Selected property</option>
+                  )}
+                {propertyOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.displayName}
+                    {item.status === "archived" ? " · Archived" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label>
               Show providers
               <select name="archiveState" defaultValue={archive ?? "active"}>

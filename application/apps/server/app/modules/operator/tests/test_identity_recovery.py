@@ -512,9 +512,10 @@ def test_changed_request_receipt_is_not_reconciled(ready):
             {
                 "referenceResolutions": [
                     {
-                        "role": "tenant",
+                        "role": "owner",
                         "roleRecordId": "00000000-0000-0000-0000-000000000001",
                         "clear": True,
+                        "expectedTenantRevision": 1,
                     }
                 ]
             },
@@ -540,6 +541,31 @@ def test_changed_request_receipt_is_not_reconciled(ready):
 def test_invalid_combinations_and_bounds(form, values):
     with pytest.raises(ValueError):
         IDENTITY_SCHEMAS[form].model_validate(values)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {},
+        {"role": "tenant"},
+        {
+            "role": "tenant",
+            "roleRecordId": "00000000-0000-0000-0000-000000000001",
+            "replacementContactMethodId": "00000000-0000-0000-0000-000000000002",
+        },
+        {
+            "role": "tenant",
+            "roleRecordId": "00000000-0000-0000-0000-000000000001",
+            "clear": True,
+        },
+    ],
+)
+def test_contact_archive_draft_accepts_incomplete_reference_resolutions(entry):
+    validated = IDENTITY_SCHEMAS["party.contact.archive"].model_validate(
+        {"referenceResolutions": [entry]}
+    )
+    assert validated.referenceResolutions is not None
+    assert len(validated.referenceResolutions) == 1
 
 
 def test_incomplete_attempt_and_stale_tenant_resolution(ready):

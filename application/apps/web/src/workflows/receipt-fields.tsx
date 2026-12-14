@@ -278,9 +278,8 @@ export function ReceiptFields({
           )}
         {row && check?.status === "scheduled" && (
           <p className="receipt-scheduled-check-note">
-            A prepaid check is already scheduled for this period. If this payment came from that
-            check, record the deposit from the check record. If rent was paid another way, you can
-            continue here.{" "}
+            A prepaid check is already scheduled for this period. Deposit, return, or void the
+            prepaid check before recording another rent payment.{" "}
             <Link
               to={`/money?record=check&id=${encodeURIComponent(check.id)}`}
               target="_blank"

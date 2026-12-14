@@ -78,22 +78,33 @@ class SQLiteOwnerConcernAttentionReader:
             .subquery("concern_explicit_task_facts")
         )
 
-    def _ranked_tasks(self, connection, window):
-        linked = self._linked_tasks(connection, window)
-        return select(
-            linked,
-            func.row_number()
-            .over(
-                partition_by=linked.c.concern_id,
-                order_by=(
-                    (linked.c.collection == "needs_action").desc(),
-                    linked.c.sort_priority,
-                    linked.c.sort_at,
-                    linked.c.id,
-                ),
+    def _related_tasks(self, connection, window):
+        tasks = self.tasks.facts(
+            connection, replace(window, source_kind="task", collection="needs_action")
+        )
+        concerns = OwnerConcernModel.__table__
+        return (
+            select(tasks, concerns.c.id.label("concern_id"))
+            .select_from(
+                concerns.join(
+                    tasks,
+                    and_(
+                        tasks.c.related_entity_type == "owner_concern",
+                        tasks.c.related_entity_id == concerns.c.id,
+                    ),
+                )
             )
-            .label("position"),
-        ).subquery("ranked_concern_tasks")
+            .where(concerns.c.status.in_(("open", "in_progress")))
+            .subquery("concern_related_task_facts")
+        )
+
+    def _ranked_tasks(self, connection, window):
+        return _rank_concern_tasks(self._linked_tasks(connection, window), "ranked_concern_tasks")
+
+    def _ranked_related_tasks(self, connection, window):
+        return _rank_concern_tasks(
+            self._related_tasks(connection, window), "ranked_concern_related_tasks"
+        )
 
     def governing_task_ids(self, connection, window, concern_ids):
         ranked = self._ranked_tasks(connection, window).c
@@ -116,10 +127,15 @@ class SQLiteOwnerConcernAttentionReader:
         c, p = OwnerConcernModel.__table__, self.locations.properties()
         ranked = self._ranked_tasks(connection, window)
         t = ranked.c
+        related = self._related_tasks(connection, window)
+        related_counts = (
+            select(related.c.concern_id, func.count().label("child_count"))
+            .group_by(related.c.concern_id)
+            .subquery("concern_related_counts")
+        )
         children = (
             select(
                 t.concern_id,
-                func.count().label("child_count"),
                 func.max(t.collection == "waiting").label("has_waiting"),
                 func.max(t.collection == "needs_action").label("has_action"),
                 func.min(case((t.collection == "needs_action", t.sort_priority))).label(
@@ -180,13 +196,13 @@ class SQLiteOwnerConcernAttentionReader:
                 (~waiting).label("unresolved"),
                 waiting.label("waiting"),
                 *(func.coalesce(b[code], False).label(code) for code in TASK_CODES),
-                func.coalesce(b.child_count, 0).label("child_count"),
+                func.coalesce(related_counts.c.child_count, 0).label("child_count"),
                 b.next_transition,
             )
             .select_from(
-                c.join(p, c.c.property_id == p.c.property_id).outerjoin(
-                    children, b.concern_id == c.c.id
-                )
+                c.join(p, c.c.property_id == p.c.property_id)
+                .outerjoin(children, b.concern_id == c.c.id)
+                .outerjoin(related_counts, related_counts.c.concern_id == c.c.id)
             )
             .where(c.c.status.in_(("open", "in_progress")))
         )
@@ -220,7 +236,7 @@ class SQLiteOwnerConcernAttentionReader:
     def _children(self, connection, rows, window):
         if not rows:
             return {}
-        ranked = self._ranked_tasks(connection, window)
+        ranked = self._ranked_related_tasks(connection, window)
         pairs = (
             connection.execute(
                 select(ranked.c.concern_id, ranked.c.id)
@@ -259,6 +275,23 @@ class SQLiteOwnerConcernAttentionReader:
                 )
             )
         return children
+
+
+def _rank_concern_tasks(source, name):
+    return select(
+        source,
+        func.row_number()
+        .over(
+            partition_by=source.c.concern_id,
+            order_by=(
+                (source.c.collection == "needs_action").desc(),
+                source.c.sort_priority,
+                source.c.sort_at,
+                source.c.id,
+            ),
+        )
+        .label("position"),
+    ).subquery(name)
 
 
 def _fact(row, children):

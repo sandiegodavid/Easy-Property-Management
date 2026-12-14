@@ -14,6 +14,7 @@ import { formatDate, formatUsd } from "../shared/presentation";
 import { leaseStatusLabel } from "../shared/leasing-status";
 import { label } from "./fields";
 import { MoneyMoreFilters } from "./money-more-filters";
+import { MoneyPropertySelect } from "./money-named-filters";
 
 export function ownerVerificationProblem(
   values: Record<string, unknown>,
@@ -195,15 +196,39 @@ export function OwnerReportContext({
 }
 
 export function OwnerReportFilters() {
+  const { scope } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const [resetCount, setResetCount] = useState(0);
   const evidenceId = useId();
   const receiptId = useId();
-  const filterKeys = ["status", "receivedFrom", "receivedTo", "hasEvidence", "receiptLifecycle"];
+  const ownerFieldId = useId();
+  const propertyId = params.get("propertyId") ?? "";
+  const selectedOwnerId = params.get("ownerId") ?? "";
+  const owners = useQuery({
+    queryKey: scope.key("owner-report-filter-owners"),
+    retry: false,
+    queryFn: async ({ signal }) =>
+      readResult(
+        await api.GET("/api/operator/owners", {
+          signal,
+          params: { query: { archiveState: "all", relationshipScope: "all", limit: 100 } },
+        }),
+      ),
+  });
+  const ownerOptions = owners.data?.items ?? [];
+  const filterKeys = [
+    "propertyId",
+    "ownerId",
+    "status",
+    "receivedFrom",
+    "receivedTo",
+    "hasEvidence",
+    "receiptLifecycle",
+  ];
   const hasActiveFilters = filterKeys.some((key) => Boolean(params.get(key)));
   return (
     <DynamicFilterForm
-      key={`owner-report-filters:${resetCount}`}
+      key={`owner-report-filters:${propertyId}:${selectedOwnerId}:${resetCount}`}
       className="money-directory-filters"
       onSubmit={(event) => {
         event.preventDefault();
@@ -218,6 +243,37 @@ export function OwnerReportFilters() {
         setParams(next, { replace: true, preventScrollReset: true });
       }}
     >
+      <MoneyPropertySelect
+        value={propertyId}
+        loadAll
+        onSelect={(value) => {
+          const next = new URLSearchParams(params);
+          next.delete("cursor");
+          if (value) next.set("propertyId", value);
+          else next.delete("propertyId");
+          setParams(next, { replace: true, preventScrollReset: true });
+        }}
+      />
+      <label htmlFor={ownerFieldId}>
+        Owner
+        <select
+          id={ownerFieldId}
+          key={ownerOptions.length}
+          name="ownerId"
+          defaultValue={selectedOwnerId}
+        >
+          <option value="">All owners</option>
+          {selectedOwnerId && !ownerOptions.some((item) => item.partyId === selectedOwnerId) && (
+            <option value={selectedOwnerId}>Selected owner</option>
+          )}
+          {ownerOptions.map((item) => (
+            <option key={item.partyId} value={item.partyId}>
+              {item.displayName}
+              {item.archived ? " · Archived" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
       <label>
         Report status
         <select name="status" defaultValue={params.get("status") ?? ""}>

@@ -1978,17 +1978,29 @@ function OverviewSection({
           <MoneyPeriodFilter query={query} />
         </>
       )}
-      {initial.kind === "communications" && scope.canWrite && !ownerArchived && (
+      {initial.kind === "communications" && (
         <div className="owners-heading-actions">
+          {scope.canWrite && !ownerArchived && (
+            <Link
+              className="button-link"
+              to={
+                kind === "property"
+                  ? `/conversations?workflow=communication.create&entityType=property&entityId=${id}`
+                  : `/conversations?workflow=communication.create&entityType=party&entityId=${id}&participantId=${id}`
+              }
+            >
+              Record conversation
+            </Link>
+          )}
           <Link
             className="button-link"
             to={
               kind === "property"
-                ? `/conversations?workflow=communication.create&entityType=property&entityId=${id}`
-                : `/conversations?workflow=communication.create&entityType=party&entityId=${id}&participantId=${id}`
+                ? `/conversations?entityType=property&entityId=${id}`
+                : `/conversations?entityType=party&entityId=${id}`
             }
           >
-            Record conversation
+            Filter in Conversations
           </Link>
         </div>
       )}
