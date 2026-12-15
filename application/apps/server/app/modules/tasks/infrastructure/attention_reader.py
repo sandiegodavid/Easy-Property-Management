@@ -84,13 +84,14 @@ class SQLiteTaskAttentionReader:
                         func.coalesce(
                             func.sum(case((and_(selected, c.priority_band == band), 1), else_=0)), 0
                         ).label(f"priority_{band}")
-                        for band in ("overdue", "today", "review", "waiting", "future")
+                        for band in ("urgent", "overdue", "today", "review", "waiting", "future")
                     ),
                     *(
                         func.coalesce(
                             func.sum(case((and_(selected, c[code]), 1), else_=0)), 0
                         ).label(f"reason_{code}")
                         for code in (
+                            "urgent",
                             "overdue",
                             "due_today",
                             "follow_up_due",
@@ -152,12 +153,13 @@ class SQLiteTaskAttentionReader:
             else None,
             tuple(
                 (band, counts[f"priority_{band}"])
-                for band in ("overdue", "today", "review", "waiting", "future")
+                for band in ("urgent", "overdue", "today", "review", "waiting", "future")
                 if counts[f"priority_{band}"]
             ),
             tuple(
                 (code, counts[f"reason_{code}"])
                 for code in (
+                    "urgent",
                     "overdue",
                     "due_today",
                     "follow_up_due",
@@ -233,8 +235,10 @@ class SQLiteTaskAttentionReader:
         future = func.task_attention_horizon(
             t.c.due_at_utc, t.c.due_timezone, captured, window.horizon_days
         )
+        urgent = and_(t.c.priority == "urgent", or_(overdue, today, follow_due, reminder_due))
         collection = case((actionable, "needs_action"), (waiting, "waiting"), (future, "upcoming"))
         priority_band = case(
+            (urgent, "urgent"),
             (overdue, "overdue"),
             (or_(today, follow_due, reminder_due), "today"),
             (undated, "review"),
@@ -242,6 +246,7 @@ class SQLiteTaskAttentionReader:
             else_="future",
         )
         sort_priority = case(
+            (urgent, 0),
             (overdue, 1),
             (or_(today, follow_due, reminder_due), 2),
             (undated, 4 if standalone else 3),
@@ -284,6 +289,7 @@ class SQLiteTaskAttentionReader:
             priority_band.label("priority_band"),
             sort_priority.label("sort_priority"),
             sort_at.label("sort_at"),
+            urgent.label("urgent"),
             overdue.label("overdue"),
             today.label("due_today"),
             follow_due.label("follow_up_due"),
@@ -375,6 +381,7 @@ def _fact(row, reminders, window, *, title=None):
     task_id = UUID(row["id"])
     reasons = []
     for code, priority in (
+        ("urgent", "urgent"),
         ("overdue", "overdue"),
         ("due_today", "today"),
         ("follow_up_due", "today"),

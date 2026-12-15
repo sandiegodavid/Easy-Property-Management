@@ -1059,8 +1059,20 @@ export function MoneyCommand() {
     definition.childKey &&
     saved.data.payload[definition.childKey] === selectedChild &&
     (saved.data.status === "outcome_unknown" || !!saved.data.receipt);
-  if (definition.childKey && !selected && !recoverMissing)
+  if (definition.childKey && !selected && !recoverMissing) {
+    if (definition.formKey === "finance.deposit_deduction.delete" && target) {
+      return (
+        <section className="workflow-receipt" aria-label="Deduction removed">
+          <h3>Deduction removed</h3>
+          <p role="status">This deposit deduction has been deleted from the settlement.</p>
+          <Link className="button-link" to={moneyRecordUrl("settlement", target)}>
+            Back to settlement
+          </Link>
+        </section>
+      );
+    }
     return <p role="alert">This child does not belong to the selected money aggregate.</p>;
+  }
   const expenseRefundCreate = definition.formKey === "finance.expense_refund.create";
   const expenseRefundVoid = definition.formKey === "finance.expense_refund.void";
   const expenseVoid = definition.formKey === "finance.expense.void";

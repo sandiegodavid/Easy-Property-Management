@@ -82,6 +82,7 @@ class LocalTestState:
     runtime_epoch_bump: int = 0
     page_size_overrides: dict[str, int] = field(default_factory=dict)
     page_size_triggered: dict[str, int] = field(default_factory=dict)
+    degraded_modules: list[dict[str, str]] = field(default_factory=list)
     fault_rules: list[FaultRule] = field(default_factory=list)
 
 
@@ -205,6 +206,34 @@ def _validate_bool(name: str) -> Callable[[Any], bool]:
     return _check
 
 
+def _validate_degraded_modules(raw: Any) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("degradedModules must be a list of objects.")
+    cleaned: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Each degradedModules entry must be a JSON object.")
+        module = str(item.get("module", "")).strip()
+        label = str(item.get("label", module)).strip()
+        access_mode = str(item.get("accessMode", "read_only"))
+        support_ref = str(item.get("supportReference", "local-test-degraded")).strip()
+        if not module or access_mode not in {"read_only", "blocked"}:
+            raise ValueError(
+                "degradedModules entry requires module and accessMode (read_only|blocked)."
+            )
+        cleaned.append(
+            {
+                "module": module,
+                "label": label or module,
+                "accessMode": access_mode,
+                "supportReference": support_ref or "local-test-degraded",
+            }
+        )
+    return cleaned
+
+
 _STATE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "workspaceGateState": _validate_gate_state,
     "canWrite": _validate_optional_bool,
@@ -214,6 +243,7 @@ _STATE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "storageUsageOverride": _validate_storage_override,
     "protectionOverride": _validate_protection_override,
     "pageSizeOverrides": _validate_page_size_overrides,
+    "degradedModules": _validate_degraded_modules,
 }
 
 
@@ -313,6 +343,7 @@ class LocalTestController:
                 "runtimeEpochBump": self._state.runtime_epoch_bump,
                 "pageSizeOverrides": dict(self._state.page_size_overrides),
                 "pageSizeTriggered": dict(self._state.page_size_triggered),
+                "degradedModules": list(self._state.degraded_modules),
                 "faultRules": [rule.to_dict() for rule in self._state.fault_rules],
                 "maintenanceNotice": notice,
             }
@@ -340,6 +371,8 @@ class LocalTestController:
             if "pageSizeOverrides" in validated:
                 self._state.page_size_overrides = validated["pageSizeOverrides"]
                 self._state.page_size_triggered = {k: 0 for k in validated["pageSizeOverrides"]}
+            if "degradedModules" in validated:
+                self._state.degraded_modules = validated["degradedModules"]
         return self.snapshot()
 
     def set_maintenance(self, payload: Any) -> dict[str, Any]:
@@ -497,6 +530,7 @@ class LocalTestController:
                     self._state.workspace_gate_state != "ready"
                     or self._state.can_write is not None
                     or self._state.preferences_unavailable
+                    or bool(self._state.degraded_modules)
                 )
             if path == "/api/operator/changes":
                 return self._state.runtime_epoch_bump > 0
@@ -508,6 +542,7 @@ class LocalTestController:
             can_write = self._state.can_write
             prefs_unavail = self._state.preferences_unavailable
             epoch_bump = self._state.runtime_epoch_bump
+            degraded = list(self._state.degraded_modules)
 
         out = dict(payload)
         if path == "/api/operator/bootstrap":
@@ -515,11 +550,16 @@ class LocalTestController:
                 out["state"] = "busy" if gate == "workspace_busy" else "unavailable"
                 out["reasonCode"] = gate
                 out["canWrite"] = False
+                out["recoveryActions"] = [
+                    {"kind": "api_operation", "action": "getOperatorBootstrap"}
+                ]
             elif can_write is not None:
                 out["canWrite"] = can_write
             if prefs_unavail:
                 out["preferencesState"] = "unavailable"
                 out["preferences"] = None
+            if degraded:
+                out["degradedModules"] = degraded
         elif path == "/api/operator/changes" and epoch_bump > 0:
             base_epoch = str(out.get("runtimeEpoch", "local"))
             out["runtimeEpoch"] = f"{base_epoch}-bump-{epoch_bump}"

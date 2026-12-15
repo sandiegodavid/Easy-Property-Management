@@ -243,6 +243,8 @@ def _register_status(cookie_name, inputs, recovery, router, sessions):
             ),
         )
         has_points = len(page.items) > 0
+        eligible_items = [item for item in page.items if item.eligible]
+        has_eligible_points = len(eligible_items) > 0
         gates = (
             Gate(name="current_identity", state="passed", evidence_ref=actor.identity_proof_ref),
             Gate(
@@ -273,10 +275,18 @@ def _register_status(cookie_name, inputs, recovery, router, sessions):
             availability_reason=None if has_points else "no_verified_points",
             gates=gates,
             catalog=catalog_section,
-            selected_point_id=page.items[0].resource_id if has_points else None,
+            selected_point_id=eligible_items[0].resource_id if has_eligible_points else None,
             actions=(
                 ActionState(action=UIAction.LIST_POINTS, enabled=True),
-                ActionState(action=UIAction.PREVIEW_RESTORE, enabled=has_points),
+                ActionState(
+                    action=UIAction.PREVIEW_RESTORE,
+                    enabled=has_eligible_points,
+                    reason=(
+                        None
+                        if has_eligible_points
+                        else ("no_compatible_points" if has_points else "no_verified_points")
+                    ),
+                ),
             ),
         )
         payload = contract.model_dump(mode="json")
@@ -444,6 +454,24 @@ def _register_confirm(cookie_name, inputs, recovery, router, sessions):
                     SecretStr(body.recent_auth_grant),
                     require_mfa=False,
                 )
+        except ProviderDenied:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "step_up_invalid",
+                        "message": (
+                            "The verification token is invalid or expired. "
+                            "Start fresh verification and try again."
+                        ),
+                    }
+                },
+                status_code=401,
+                headers=HEADERS,
+            )
+        except Exception as error:
+            return _auth_error_response(error)
+
+        try:
             binding = sessions.destination.binding()
             now = recovery.clock()
             restore_actor = OperatorRestoreAuthority(

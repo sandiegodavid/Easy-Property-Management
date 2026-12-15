@@ -148,6 +148,14 @@ const explanations: Record<string, string> = {
     "Workspace format is unsupported. Use a compatible application or a supported backup. No automatic migration is available.",
 };
 
+const hostedExplanations: Record<string, string> = {
+  workspace_missing: "Your hosted workspace could not be found.",
+  workspace_busy: "Your hosted workspace is temporarily busy. Retry checking in a moment.",
+  workspace_invalid: "Your hosted workspace could not be validated.",
+  workspace_migration_required:
+    "Your hosted workspace format is not compatible with this application version.",
+};
+
 function Gate({ children }: { children: ReactNode }) {
   const bootstrap = useQuery({
     queryKey: ["operator-bootstrap"],
@@ -164,12 +172,17 @@ function Gate({ children }: { children: ReactNode }) {
   if (bootstrap.isError && bootstrap.error instanceof RecoveryModeActiveError) {
     return <HostedRecovery forceVisible />;
   }
+  const isHosted = hostedMode();
   const errorMessage = bootstrap.isError
     ? bootstrap.error instanceof BootstrapFailure && bootstrap.error.explanation
       ? bootstrap.error.explanation
       : bootstrap.error instanceof BootstrapFailure && bootstrap.error.network
-        ? "Cannot connect to the local server. Check that it is running."
-        : "The local server returned an unusable response. Workspace access is paused."
+        ? isHosted
+          ? "Cannot connect to the workspace server. Check your connection and retry."
+          : "Cannot connect to the local server. Check that it is running."
+        : isHosted
+          ? "The workspace server returned an unusable response. Workspace access is paused."
+          : "The local server returned an unusable response. Workspace access is paused."
     : null;
   if (bootstrap.data?.state === "ready") {
     const data = bootstrap.data;
@@ -211,20 +224,40 @@ function Gate({ children }: { children: ReactNode }) {
   }
   if (data.state !== "ready") {
     const reason = data.state === "busy" ? "workspace_busy" : (data.reasonCode ?? "");
-    const supportsRetry = data.recoveryActions.some(
-      (action) => action.kind === "api_operation" && action.action === "getOperatorBootstrap",
-    );
+    const supportsRetry =
+      isHosted ||
+      data.recoveryActions.some(
+        (action) => action.kind === "api_operation" && action.action === "getOperatorBootstrap",
+      );
+    const explanation = isHosted
+      ? (hostedExplanations[reason] ?? "Hosted workspace is currently unavailable.")
+      : (explanations[reason] ?? "Local workspace unavailable.");
     return (
       <>
-        <p role="status">{explanations[reason] ?? "Local workspace unavailable."}</p>
-        {supportsRetry && <button onClick={retry}>Retry workspace check</button>}
-        <p>
-          To locate a workspace, stop the local server and update localWorkspacePath in its local
-          configuration. To restore a backup, use the local restore command with a new empty
-          destination, then select that destination and restart the server.
-        </p>
-        {reason === "workspace_missing" && (
-          <p>For a new workspace, run the explicit initialize-workspace command, then restart.</p>
+        <p role="status">{explanation}</p>
+        {supportsRetry && (
+          <button type="button" onClick={retry}>
+            Retry workspace check
+          </button>
+        )}
+        {isHosted ? (
+          <p>
+            Retry checking your workspace, or contact your workspace administrator for recovery
+            assistance.
+          </p>
+        ) : (
+          <>
+            <p>
+              To locate a workspace, stop the local server and update localWorkspacePath in its
+              local configuration. To restore a backup, use the local restore command with a new
+              empty destination, then select that destination and restart the server.
+            </p>
+            {reason === "workspace_missing" && (
+              <p>
+                For a new workspace, run the explicit initialize-workspace command, then restart.
+              </p>
+            )}
+          </>
         )}
       </>
     );

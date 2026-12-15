@@ -8,6 +8,13 @@ import { readResult } from "../workflows/reads";
 import { SourceDetail } from "./source-detail";
 import { PageAsOf } from "./page-as-of";
 
+class SearchConflictError extends Error {
+  readonly status = 409;
+  constructor() {
+    super("Search results changed since this page was loaded.");
+  }
+}
+
 type Group = components["schemas"]["SearchGroup"];
 type Target = components["schemas"]["SearchTarget"];
 const searchGroupLabels: Record<Group["kind"], string> = {
@@ -55,30 +62,38 @@ function SearchGroup({ initial, q, archived }: { initial: Group; q: string; arch
   const result = useQuery({
     queryKey: scope.key("search-group", q, archived, initial.kind, cursor),
     enabled: cursor !== undefined || refreshed,
-    queryFn: async ({ signal }) =>
-      readResult(
-        await api.GET("/api/operator/search", {
-          signal,
-          params: {
-            query: { q, includeArchived: archived, group: initial.kind, cursor, limit: 10 },
-          },
-        }),
-      ),
+    retry: (count, error) => !(error instanceof SearchConflictError) && count < 1,
+    queryFn: async ({ signal }) => {
+      const response = await api.GET("/api/operator/search", {
+        signal,
+        params: {
+          query: { q, includeArchived: archived, group: initial.kind, cursor, limit: 10 },
+        },
+      });
+      if (response.response.status === 409) throw new SearchConflictError();
+      return readResult(response);
+    },
   });
+  const staleCursor = cursor !== undefined && result.error instanceof SearchConflictError;
   const group = cursor === undefined && !refreshed ? initial : result.data?.groups[initial.kind];
   return (
     <section aria-label={`${searchGroupLabels[initial.kind]} search results`}>
       <h3>{searchGroupLabels[initial.kind]}</h3>
       {result.error ? (
         <>
-          <p role="alert">{result.error.message} Restart this group with the same filters.</p>
+          <p role="alert">
+            {staleCursor
+              ? "Search results changed since this page was loaded. Reset pagination to view the latest matches."
+              : `${result.error.message} Restart this group with the same filters.`}
+          </p>
           <button
+            type="button"
             onClick={() => {
               setRefreshed(true);
               setCursor(undefined);
             }}
           >
-            Restart group
+            {staleCursor ? "Reset pagination" : "Restart group"}
           </button>
         </>
       ) : !group ? (
@@ -108,7 +123,12 @@ function SearchGroup({ initial, q, archived }: { initial: Group; q: string; arch
                     <Link
                       to={
                         hit.sourceType === "space"
-                          ? `?${new URLSearchParams([...params, ["sourceType", "space"], ["sourceId", hit.sourceId]])}#source-detail`
+                          ? (() => {
+                              const next = new URLSearchParams(params);
+                              next.set("sourceType", "space");
+                              next.set("sourceId", hit.sourceId);
+                              return `?${next.toString()}#source-detail`;
+                            })()
                           : searchTarget(hit.target)
                       }
                     >

@@ -9,6 +9,7 @@ from hashlib import sha256
 from json import dumps, loads
 from typing import Any, Mapping, Protocol
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from app.modules.portfolio.application.ports import PortfolioConflictError
 from app.modules.portfolio.application.status_read_model import space_status_snapshot
@@ -120,11 +121,12 @@ class PortfolioSourceTimelineService:
         space = store.space(connection, changes.space_id)
         if space is None:
             raise KeyError(changes.space_id)
+        property = store.property(connection, space.property_id)
+        if property is None:
+            raise KeyError(space.property_id)
         current = {item.id: item for item in store.occupancy_periods(connection, changes.space_id)}
+        committed_at = datetime.fromisoformat(changes.committed_at)
         if space.status_revision != changes.expected_revision:
-            property = store.property(connection, space.property_id)
-            if property is None:
-                raise KeyError(space.property_id)
             raise PortfolioConflictError(
                 "Portfolio source status revision is stale.",
                 current_status=space_status_snapshot(
@@ -132,10 +134,11 @@ class PortfolioSourceTimelineService:
                     property,
                     list(current.values()),
                     store.availability(connection, space.id),
-                    datetime.fromisoformat(changes.committed_at),
+                    committed_at,
                 ),
             )
-        self._validate_changes(current, changes)
+        effective_on = committed_at.astimezone(ZoneInfo(property.time_zone)).date().isoformat()
+        self._validate_changes(current, changes, effective_on=effective_on)
 
         _write_period_changes(store, connection, changes)
 
@@ -190,6 +193,8 @@ class PortfolioSourceTimelineService:
     def _validate_changes(
         current: dict[str, SpaceOccupancyPeriod],
         changes: SourceTimelineChangeSet,
+        *,
+        effective_on: str | None = None,
     ) -> None:
         replacement_ids = {item.id for item in changes.replacements}
         inserted_ids = {item.id for item in changes.inserts}
@@ -225,10 +230,16 @@ class PortfolioSourceTimelineService:
                     "A source action can only create its own occupancy periods."
                 )
             current[item.id] = item
-        PortfolioSourceTimelineService._validate_timeline(current.values())
+        PortfolioSourceTimelineService._validate_timeline(
+            current.values(), effective_on=effective_on
+        )
 
     @staticmethod
-    def _validate_timeline(periods: Iterable[SpaceOccupancyPeriod]) -> None:
+    def _validate_timeline(
+        periods: Iterable[SpaceOccupancyPeriod],
+        *,
+        effective_on: str | None = None,
+    ) -> None:
         valid = sorted(
             (item for item in periods if item.record_state == "valid"),
             key=lambda item: (item.starts_on, item.id),
@@ -249,6 +260,13 @@ class PortfolioSourceTimelineService:
                 previous_end = None
             else:
                 previous_end = item.ends_on
+        if effective_on is not None and not any(
+            item.starts_on <= effective_on and (item.ends_on is None or item.ends_on > effective_on)
+            for item in valid
+        ):
+            raise PortfolioConflictError(
+                "The proposed occupancy timeline leaves the space without a current occupancy period."
+            )
 
 
 def _write_period_changes(store, connection, changes):

@@ -866,8 +866,10 @@ export function WorkCommand() {
         !resume &&
         definition.formKey === "task.reminder.dismiss" &&
         child &&
-        scalar(context.children.find((item) => item.id === child)?.status) !== "pending" ? (
-        <p role="alert">Only pending reminders can be dismissed.</p>
+        !["pending", "acknowledged"].includes(
+          scalar(context.children.find((item) => item.id === child)?.status),
+        ) ? (
+        <p role="alert">Only pending or acknowledged reminders can be dismissed.</p>
       ) : !completed &&
         definition.formKey === "maintenance.expense.link" &&
         !resume &&

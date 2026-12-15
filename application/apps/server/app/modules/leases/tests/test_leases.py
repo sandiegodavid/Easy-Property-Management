@@ -2408,7 +2408,11 @@ class LeaseTerminationTests(unittest.TestCase):
     def test_correct_start_date_updates_executed_lease_and_blocks_after_rent_expectations(
         self,
     ) -> None:
-        earlier = (date.today() - timedelta(days=15)).isoformat()
+        earlier_date = date.today() - timedelta(days=15)
+        # Avoid landing on the last day of a month (1-day prorated cycle with due_day=1).
+        if (earlier_date + timedelta(days=1)).day == 1:
+            earlier_date -= timedelta(days=1)
+        earlier = earlier_date.isoformat()
         with TestClient(create_app(self.workspace.config.config_path)) as client:
             current = client.get(f"/api/leases/{self.lease['id']}").json()
             space_status = client.get(f"/api/spaces/{self.space_id}/status").json()
@@ -2848,6 +2852,233 @@ class LeaseTerminationTests(unittest.TestCase):
             )
             self.assertEqual(ensure_today.status_code, 200, ensure_today.text)
             self.assertGreater(ensure_today.json()["createdCount"], 0)
+
+    def test_correct_start_date_forward_on_same_day_executed_lease_preserves_space_status(
+        self,
+    ) -> None:
+        today = date.today()
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        day_after = (today + timedelta(days=2)).isoformat()
+
+        # Scenario 1: Newly created space -> same-day executed lease -> move start forward,
+        # move forward again, move back to today, move forward again, then void.
+        prop = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "B5 Office Suites",
+                "300 Commerce Ave",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_id = self.portfolio.get_property(prop.id)["spaces"][0]["id"]
+        lease = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_id,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(220_000, "USD", "monthly", 1, 220_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        executed = lease_command(
+            self.service,
+            "execute",
+            lease["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_id)["revision"],
+        )
+
+        with TestClient(create_app(self.workspace.config.config_path)) as client:
+            status_before = client.get(f"/api/spaces/{space_id}/status").json()
+            moved_forward = client.post(
+                f"/api/leases/{executed['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": tomorrow,
+                    "reason": "Move-in delayed by one day",
+                    "expectedRevision": status_before["revision"],
+                    "expectedLeaseRevision": executed["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(moved_forward.status_code, 200, moved_forward.text)
+
+            # Space status, single property, and active property listing all return 200 OK.
+            status_after = client.get(f"/api/spaces/{space_id}/status")
+            self.assertEqual(status_after.status_code, 200, status_after.text)
+            status_body = status_after.json()
+            self.assertEqual(status_body["currentOccupancy"]["startsOn"], today.isoformat())
+            self.assertEqual(status_body["currentOccupancy"]["endsOn"], tomorrow)
+            self.assertEqual(status_body["scheduledOccupancy"]["occupancyStatus"], "occupied")
+            self.assertEqual(status_body["scheduledOccupancy"]["startsOn"], tomorrow)
+
+            prop_resp = client.get(f"/api/properties/{prop.id}")
+            self.assertEqual(prop_resp.status_code, 200, prop_resp.text)
+            list_resp = client.get("/api/properties", params={"pageSize": 100, "status": "active"})
+            self.assertEqual(list_resp.status_code, 200, list_resp.text)
+
+            # Moving forward a second time extends the restored predecessor cleanly.
+            moved_again = client.post(
+                f"/api/leases/{executed['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": day_after,
+                    "reason": "Move-in delayed another day",
+                    "expectedRevision": status_body["revision"],
+                    "expectedLeaseRevision": moved_forward.json()["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(moved_again.status_code, 200, moved_again.text)
+            status_day_after = client.get(f"/api/spaces/{space_id}/status").json()
+            self.assertEqual(status_day_after["currentOccupancy"]["endsOn"], day_after)
+            self.assertEqual(status_day_after["scheduledOccupancy"]["startsOn"], day_after)
+
+            # Moving back to today supersedes the predecessor again cleanly.
+            moved_back = client.post(
+                f"/api/leases/{executed['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": today.isoformat(),
+                    "reason": "Restored original move-in date",
+                    "expectedRevision": status_day_after["revision"],
+                    "expectedLeaseRevision": moved_again.json()["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(moved_back.status_code, 200, moved_back.text)
+            status_back = client.get(f"/api/spaces/{space_id}/status").json()
+            self.assertEqual(status_back["currentOccupancy"]["occupancyStatus"], "occupied")
+            self.assertEqual(status_back["currentOccupancy"]["startsOn"], today.isoformat())
+            self.assertIsNone(status_back["scheduledOccupancy"])
+
+            # Moving forward again and voiding leaves the unit with a valid open status record.
+            moved_forward_2 = client.post(
+                f"/api/leases/{executed['id']}/correct-start-date",
+                json={
+                    "contractStartsOn": tomorrow,
+                    "reason": "Delay before voiding",
+                    "expectedRevision": status_back["revision"],
+                    "expectedLeaseRevision": moved_back.json()["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(moved_forward_2.status_code, 200, moved_forward_2.text)
+            status_before_void = client.get(f"/api/spaces/{space_id}/status").json()
+            voided = client.post(
+                f"/api/leases/{executed['id']}/void",
+                json={
+                    "confirmed": True,
+                    "expectedRevision": status_before_void["revision"],
+                    "expectedLeaseRevision": moved_forward_2.json()["leaseRevision"],
+                    "idempotencyKey": str(uuid4()),
+                },
+            )
+            self.assertEqual(voided.status_code, 200, voided.text)
+            status_voided = client.get(f"/api/spaces/{space_id}/status")
+            self.assertEqual(status_voided.status_code, 200, status_voided.text)
+            self.assertIsNone(status_voided.json()["currentOccupancy"]["endsOn"])
+
+        # Scenario 2: Same-day back-to-back turnover -> move successor forward restores vacancy.
+        prop_turnover = inventory_command(
+            self.portfolio,
+            "create_property",
+            PropertyCreateCommand(
+                "Turnover Correction House",
+                "301 Commerce Ave",
+                "Austin",
+                "US",
+                "single_family_home",
+                (OwnershipInput("local_operator"),),
+                region="TX",
+            ),
+        )
+        space_turnover = self.portfolio.get_property(prop_turnover.id)["spaces"][0]["id"]
+        lease_a = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_turnover,
+                "residential",
+                today - timedelta(days=30),
+                today,
+                today - timedelta(days=30),
+                TermCommand(200_000, "USD", "monthly", 1, 200_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        lease_command(
+            self.service,
+            "execute",
+            lease_a["id"],
+            executed_on=today - timedelta(days=30),
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        lease_command(
+            self.service,
+            "end",
+            lease_a["id"],
+            actual_move_out_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        lease_b = lease_command(
+            self.service,
+            "create",
+            LeaseCreateCommand(
+                space_turnover,
+                "residential",
+                today,
+                today + timedelta(days=365),
+                today,
+                TermCommand(210_000, "USD", "monthly", 1, 210_000),
+                (ParticipantCommand(self.tenant_id, "primary_tenant"),),
+            ),
+        )
+        exec_b = lease_command(
+            self.service,
+            "execute",
+            lease_b["id"],
+            executed_on=today,
+            confirmed=True,
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+        )
+        moved_b = self.service.correct_start_date(
+            exec_b["id"],
+            contract_starts_on=tomorrow,
+            reason="Turnover cleaning took one extra day",
+            expected_revision=self.portfolio.get_space_status(space_turnover)["revision"],
+            expected_lease_revision=exec_b["leaseRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(moved_b["occupancyStartsOn"], tomorrow)
+        turnover_status = self.portfolio.get_space_status(space_turnover)
+        self.assertEqual(turnover_status["currentOccupancy"]["occupancyStatus"], "vacant")
+        self.assertEqual(turnover_status["currentOccupancy"]["endsOn"], tomorrow)
+        self.assertEqual(turnover_status["scheduledOccupancy"]["occupancyStatus"], "occupied")
+        self.assertEqual(turnover_status["scheduledOccupancy"]["startsOn"], tomorrow)
+
+        # Extending a second time across the lease-owned vacancy period also succeeds.
+        moved_b2 = self.service.correct_start_date(
+            exec_b["id"],
+            contract_starts_on=day_after,
+            reason="Turnover cleaning took two extra days",
+            expected_revision=turnover_status["revision"],
+            expected_lease_revision=moved_b["leaseRevision"],
+            idempotency_key=str(uuid4()),
+        )
+        self.assertEqual(moved_b2["occupancyStartsOn"], day_after)
+        turnover_status_2 = self.portfolio.get_space_status(space_turnover)
+        self.assertEqual(turnover_status_2["currentOccupancy"]["occupancyStatus"], "vacant")
+        self.assertEqual(turnover_status_2["currentOccupancy"]["endsOn"], day_after)
 
     def test_batch2_continuous_renewal_future_void_deposit_and_api_errors(self):
         today = date.today()

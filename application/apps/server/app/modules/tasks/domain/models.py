@@ -184,14 +184,14 @@ def is_terminal(task: Task) -> bool:
 
 
 def dismiss(reminder: TaskReminder, now: str) -> TaskReminder:
-    if reminder.status != "pending":
-        raise ValueError("Reminder is no longer pending.")
+    if reminder.status not in {"pending", "acknowledged"}:
+        raise ValueError("Reminder is already dismissed.")
     return TaskReminder(
         reminder.id,
         reminder.task_id,
         reminder.remind_at_utc,
         "dismissed",
-        None,
+        reminder.acknowledged_at_utc,
         now,
         reminder.created_at_utc,
     )

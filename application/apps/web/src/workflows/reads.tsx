@@ -128,7 +128,9 @@ export function History({
       });
       const events = record(readResult(response)).events;
       if (!Array.isArray(events)) throw new Error("History response is unavailable.");
-      return events.map(record);
+      return events
+        .map(record)
+        .sort((left, right) => scalar(right.occurredAt).localeCompare(scalar(left.occurredAt)));
     },
   });
   return (

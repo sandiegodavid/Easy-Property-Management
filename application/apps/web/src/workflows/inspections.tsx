@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { partyNames } from "../shared/party-names";
 import { formatDate } from "../shared/presentation";
+import { formatHomeTime } from "../shared/home-time";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router-dom";
 import { ParentBackLink, SourceWorkflowLink as Link } from "../shared/home-navigation";
@@ -517,10 +518,11 @@ function ReportRecord({ id }: { id: string }) {
       </header>
       <InspectionLeaseBanner leaseId={item.leaseId} />
       {!!unsaved.length && (
-        <aside role="status">
-          Save or cancel these edits before finalizing:
+        <div className="inspection-unsaved-banner" role="status">
+          <span>Save or cancel these edits before finalizing:</span>
           {unsaved.map((o) => (
             <button
+              type="button"
               key={o.id}
               onClick={() => {
                 const next = new URLSearchParams(params);
@@ -536,7 +538,7 @@ function ReportRecord({ id }: { id: string }) {
               {o.itemName}
             </button>
           ))}
-        </aside>
+        </div>
       )}
       <ReadableFacts
         value={item}
@@ -1185,8 +1187,14 @@ function InspectionAcknowledgments({ report }: { report: Report }) {
                 "Participant name unavailable"
               )}
             </h4>
-            {participant?.role && <p>{label(participant.role)}</p>}
-            <ReadableFacts value={ack} fields={["status", "acknowledgedOn", "notes"]} />
+            {participant?.role && <p>{label(participant.role.replaceAll("_", " "))}</p>}
+            <ReadableFacts
+              value={{
+                ...ack,
+                acknowledgedOn: ack.acknowledgedOn ? formatHomeTime(ack.acknowledgedOn) : null,
+              }}
+              fields={["status", "acknowledgedOn", "notes"]}
+            />
           </article>
         );
       })}

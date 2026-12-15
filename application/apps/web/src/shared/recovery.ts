@@ -508,6 +508,26 @@ export class RecoveryController {
     this.publish({ draft: "dirty", command: "editing", error: undefined, problem: undefined });
   }
 
+  /** Explicit operator review of a newly read string evidence revision (e.g. coverage).
+   * Keeps recovery identity unchanged and clears conflict state before form updates. */
+  reviewEvidenceRevision(revision: string, field = "expectedEvidenceRevision") {
+    if (
+      this.locked ||
+      this.pendingSave ||
+      this.pendingPrepare ||
+      this.pendingReconcile ||
+      this.pendingDiscard ||
+      this.snapshot.command === "outcome_unknown" ||
+      this.snapshot.command === "committed" ||
+      (this.snapshot.record && this.snapshot.record.status !== "active")
+    )
+      throw new Error("Resolve the original attempt before reviewing another revision.");
+    if (!revision.trim()) throw new Error("Invalid displayed evidence revision.");
+    this.payload = { ...this.payload, [field]: revision };
+    this.acknowledged = this.snapshot.record ? canonicalRequest(this.snapshot.record.payload) : "";
+    this.publish({ draft: "dirty", command: "editing", error: undefined, problem: undefined });
+  }
+
   async submit(
     dispatch: (record: Recovery, headers?: Record<string, string>) => Promise<unknown>,
     fingerprint?: string,

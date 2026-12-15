@@ -232,17 +232,18 @@ class TaskMutationService:
             before = tx.get_reminder(task.id, command.reminder_id)
             if before is None:
                 raise WaitingNotFound("Reminder was not found.")
-            if before.status != "pending":
-                raise ValueError("Reminder is no longer pending.")
-            reminder = (
-                dismiss(before, stamp)
-                if command.action == "dismiss"
-                else replace(
+            if command.action == "dismiss":
+                if before.status not in {"pending", "acknowledged"}:
+                    raise ValueError("Reminder is already dismissed.")
+                reminder = dismiss(before, stamp)
+            else:
+                if before.status != "pending":
+                    raise ValueError("Reminder is no longer pending.")
+                reminder = replace(
                     before,
                     status="acknowledged",
                     acknowledged_at_utc=stamp,
                 )
-            )
             tx.replace_reminder(reminder)
         tx.record_change(
             entity_type="task_reminder",

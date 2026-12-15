@@ -451,6 +451,35 @@ def test_local_recovery_service_capture_overrides_and_step_up(tmp_path: Path):
         )
         assert len(grant) >= MIN_GRANT_LEN
         assert resolved == challenge_id
+
+        # Step-up grant signing resolving request_hash from main.source_recent_challenges
+        stored_challenge_id = str(uuid4())
+        with immediate_transaction(acc_engine) as conn:
+            sid = conn.execute(
+                text("SELECT session_id FROM access_sessions WHERE revoked_at IS NULL LIMIT 1")
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO main.source_recent_challenges "
+                    "(challenge_id, session_id, request_hash, created_at, expires_at) "
+                    "VALUES (:cid, :sid, :rhash, :now, :exp)"
+                ),
+                {
+                    "cid": stored_challenge_id,
+                    "sid": str(sid),
+                    "rhash": "b" * 64,
+                    "now": now,
+                    "exp": now + 300_000,
+                },
+            )
+        grant_from_db, resolved_from_db = local_recovery.mint_local_step_up_grant(
+            ctx,
+            cookie_val=cookie_val,
+            challenge_id=stored_challenge_id,
+            request_hash=None,
+        )
+        assert len(grant_from_db) >= MIN_GRANT_LEN
+        assert resolved_from_db == stored_challenge_id
     finally:
         rec_engine.dispose()
         acc_engine.dispose()

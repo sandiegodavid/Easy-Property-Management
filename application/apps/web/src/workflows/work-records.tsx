@@ -1780,20 +1780,26 @@ function TaskReminders({
               ]}
             />
           )}
-          {active && scope.canWrite && item.status === "pending" && (
-            <CommandLinks
-              target={id}
-              child={item.id}
-              asButtons
-              collapsible={false}
-              title="Reminder actions"
-              labels={{
-                "task.reminder.acknowledge": "Acknowledge",
-                "task.reminder.dismiss": "Dismiss",
-              }}
-              keys={["task.reminder.acknowledge", "task.reminder.dismiss"]}
-            />
-          )}
+          {active &&
+            scope.canWrite &&
+            (item.status === "pending" || item.status === "acknowledged") && (
+              <CommandLinks
+                target={id}
+                child={item.id}
+                asButtons
+                collapsible={false}
+                title="Reminder actions"
+                labels={{
+                  "task.reminder.acknowledge": "Acknowledge",
+                  "task.reminder.dismiss": "Dismiss",
+                }}
+                keys={
+                  item.status === "pending"
+                    ? ["task.reminder.acknowledge", "task.reminder.dismiss"]
+                    : ["task.reminder.dismiss"]
+                }
+              />
+            )}
         </article>
       ))}
       {(page > 1 || result.data?.nextCursor) && (

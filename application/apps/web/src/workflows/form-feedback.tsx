@@ -22,6 +22,14 @@ export function fieldName(path: string): string {
     expectationId: "Rent period",
     reportedAtUtc: "Reported time (include time-zone offset)",
     body: "Message / notes",
+    officialIds: "Official ID",
+    official_ids: "Official ID",
+    documentType: "Document type",
+    document_type: "Document type",
+    lastFour: "Last 4 characters",
+    last_four: "Last 4 characters",
+    issuingCountry: "Issuing country",
+    issuing_country: "Issuing country",
   };
   const parts = path.split(".");
   return parts

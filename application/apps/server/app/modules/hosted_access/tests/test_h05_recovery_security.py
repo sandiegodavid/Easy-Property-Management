@@ -144,13 +144,23 @@ def test_stolen_or_ordinary_session_cannot_confirm_restore_without_step_up(tmp_p
     """Ordinary session without valid strong step-up, CSRF, or exact origin fails closed."""
     fx = _setup_workspace_fixture(tmp_path)
     try:
+        sessions = _StubSessions()
+        client = _make_recovery_client(fx, sessions)
+
+        # 0. Empty catalog returns 200 OK with empty items and no selected_point_id.
+        r_empty = client.get(
+            "/api/hosted/recovery/status",
+            headers={"Cookie": f"__Host-epm-session={COOKIE_VAL}", "Origin": ORIGIN},
+        )
+        assert r_empty.status_code == 200
+        empty_body = r_empty.json()
+        assert empty_body["catalog"]["data"]["items"] == []
+        assert empty_body["selected_point_id"] is None
+
         actor, cmd = _capture_cmd("sec-cap-1")
         fx["service"].execute(actor, cmd)
         point_id = fx["service"].read_protection_status().last_point_id
         assert point_id is not None
-
-        sessions = _StubSessions()
-        client = _make_recovery_client(fx, sessions)
 
         # 1. Missing CSRF on preview is denied.
         r_no_csrf = client.post(
@@ -207,11 +217,27 @@ def test_stolen_or_ordinary_session_cannot_confirm_restore_without_step_up(tmp_p
             },
         )
         assert r_stolen.status_code == 401
+        assert r_stolen.json()["error"]["code"] == "step_up_invalid"
         with fx["rec_engine"].connect() as conn:
             active_ref = conn.execute(
                 text("SELECT active_business_ref FROM recovery_meta WHERE id = 1")
             ).scalar_one()
         assert active_ref == "incarnation-1"
+
+        # Incompatible point is never pre-selected in selected_point_id.
+        original_schema = fx["service"].business_schema_revision
+        fx["service"].business_schema_revision = "99999999_9999"
+        try:
+            r_incompat = client.get(
+                "/api/hosted/recovery/status",
+                headers={"Cookie": f"__Host-epm-session={COOKIE_VAL}", "Origin": ORIGIN},
+            )
+            assert r_incompat.status_code == 200
+            incompat_body = r_incompat.json()
+            assert incompat_body["catalog"]["data"]["items"][0]["eligible"] is False
+            assert incompat_body["selected_point_id"] is None
+        finally:
+            fx["service"].business_schema_revision = original_schema
     finally:
         fx["rec_engine"].dispose()
         fx["acc_engine"].dispose()

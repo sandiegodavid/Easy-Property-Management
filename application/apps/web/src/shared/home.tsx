@@ -4,7 +4,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { AsyncRegion } from "@epm/ui";
 import { useWorkspace } from "../app/workspace-gate";
 import { homeFilters, homeParams, useHomeReads } from "./home-transport";
-import { HomeCollection, HomeSummaries, LiveAttention } from "./home-sections";
+import {
+  HomeCollection,
+  HomeSummaries,
+  LiveAttention,
+  useLiveAttentionHold,
+} from "./home-sections";
 import { HomePropertyFilter } from "./home-property-filter";
 import { useHomeScroll } from "./home-navigation";
 import type { components } from "@epm/contracts/generated";
@@ -66,6 +71,7 @@ function HomeTransport() {
     (filters.fromOn !== defaults.fromOn || filters.throughOn !== defaults.throughOn ? 1 : 0);
   const normalized = homeParams(filters).toString();
   const reads = useHomeReads(filters);
+  const liveHold = useLiveAttentionHold(reads.live.value, filters.propertyId ?? "portfolio");
   const refreshing = reads.full.updating || reads.live.updating;
   const [showFilters, setShowFilters] = useState(false);
   const tabs = ["Needs action", "Waiting", "Upcoming"] as const;
@@ -78,7 +84,7 @@ function HomeTransport() {
     <>
       <div className="home-heading-bar">
         <DayHeading
-          attention={reads.live.value?.needsAction ?? reads.full.value?.needsAction}
+          attention={liveHold.shown?.needsAction ?? reads.full.value?.needsAction}
           unavailable={reads.live.kind === "failed" && !reads.live.value && !reads.full.value}
           updating={reads.live.updating || reads.live.stale || reads.live.kind === "failed"}
         />
@@ -245,6 +251,7 @@ function HomeTransport() {
                 read={reads.live}
                 fallback={reads.full.value?.needsAction}
                 filters={filters}
+                hold={liveHold}
               />
             </section>
           </div>

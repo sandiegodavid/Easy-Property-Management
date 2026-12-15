@@ -26,6 +26,7 @@ SOURCE_REGISTRY = MappingProxyType(
             "review_task",
             PRIMARY,
             (
+                "urgent",
                 "overdue",
                 "due_today",
                 "follow_up_due",

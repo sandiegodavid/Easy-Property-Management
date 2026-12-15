@@ -142,6 +142,33 @@ def test_former_archived_owner_remains_accessible_with_relationship_intervals(co
     validate_latest_schema(workspace.paths.database)
 
 
+def test_same_day_replaced_archived_owner_appears_in_all_scope_directory(context):
+    _, portfolio, directories, _, overviews, _ = context
+    portfolio._clock = lambda: datetime(2026, 12, 14, 19, tzinfo=UTC)
+    party, property = owner_property(portfolio, "B5 Disposal Owner")
+    inventory_command(
+        portfolio,
+        "replace_ownerships",
+        property.id,
+        (OwnershipInput("local_operator"),),
+        "2026-12-14",
+    )
+    archive_party(portfolio, party.id, confirmed=True)
+    archived = directories.owners(
+        relationship_scope="all", archive_state="archived", property_state="all"
+    )
+    assert archived["matchingTotal"] == 1
+    assert archived["items"][0]["partyId"] == party.id
+    assert archived["items"][0]["archived"] is True
+    assert archived["items"][0]["propertyCount"] == 0
+    all_owners = directories.owners(
+        relationship_scope="all", archive_state="all", property_state="all"
+    )
+    assert any(item["partyId"] == party.id for item in all_owners["items"])
+    overview = overviews.overview("owner", party.id)
+    assert overview["subject"]["archived"] is True
+
+
 def test_owner_active_property_eligibility_does_not_depend_on_preview(context):
     _, portfolio, _, _, overviews, _ = context
     owner, archived = owner_property(portfolio, property_name="A archived home")

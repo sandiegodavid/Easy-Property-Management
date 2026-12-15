@@ -557,6 +557,8 @@ export function CommandLoader({
   submitBlockedReason,
 }: CommandLoaderProps) {
   const { scope } = useWorkspace();
+  const location = useLocation();
+  const resetCommand = (location.state as { resetCommand?: number } | null)?.resetCommand ?? "";
   const [params] = useSearchParams();
   const recoveryId = params.get("resume");
   const recovery = useQuery({
@@ -585,7 +587,7 @@ export function CommandLoader({
       : undefined);
   return (
     <CommandEditor
-      key={`${scope.workspaceId}:${scope.runtimeEpoch}:${definition.formKey}:${sourceId}:${selectedChild}:${recoveryId}`}
+      key={`${scope.workspaceId}:${scope.runtimeEpoch}:${definition.formKey}:${sourceId}:${selectedChild}:${recoveryId}:${resetCommand}`}
       definition={definition}
       submitLabel={submitLabel}
       propertyTimeZone={propertyTimeZone}
@@ -766,12 +768,31 @@ function CommandEditor({
     [correctionDate],
   );
   const project = useCallback(
-    (values: { data: Record<string, unknown> }) =>
-      toPayload(
-        definition,
-        record(clean(definition.schema, keepCorrectionDate(values.data))),
-        childId,
-      ),
+    (values: { data: Record<string, unknown> }) => {
+      const cleaned = record(clean(definition.schema, keepCorrectionDate(values.data)));
+      if (Array.isArray(cleaned.ownerships)) {
+        cleaned.ownerships = cleaned.ownerships.map((entry) => {
+          const item = record(entry);
+          const rawShare = item.sharePercent;
+          if (rawShare !== null && rawShare !== undefined && rawShare !== "") {
+            const shareText =
+              typeof rawShare === "string" || typeof rawShare === "number"
+                ? String(rawShare).trim()
+                : "";
+            const num = Number(shareText);
+            const validShare =
+              shareText !== "" &&
+              Number.isFinite(num) &&
+              num > 0 &&
+              num <= 100 &&
+              /^\d{1,3}(\.\d{1,2})?$/.test(shareText);
+            if (!validShare) return { ...item, sharePercent: null };
+          }
+          return item;
+        });
+      }
+      return toPayload(definition, cleaned, childId);
+    },
     [definition, childId, keepCorrectionDate],
   );
   const { form, controller, state, blocker } = useRecoverableForm<{
@@ -2404,15 +2425,20 @@ function CommandEditor({
           )}
           <Facts
             value={review.value}
-            fields={[
-              ...(definition.formKey === "task.edit" ? ["title", "description", "priority"] : []),
-              "displayName",
-              "status",
-              "archivedAt",
-              "updatedAt",
-              "selectionStatus",
-              "notes",
-            ]}
+            fields={
+              definition.formKey.startsWith("task.")
+                ? ["title", "description", "priority", "status", "updatedAtUtc"]
+                : definition.formKey.startsWith("owner_concern.")
+                  ? ["summary", "description", "status", "priority", "updatedAtUtc"]
+                  : [
+                      "displayName",
+                      "status",
+                      "archivedAt",
+                      "updatedAt",
+                      "selectionStatus",
+                      "notes",
+                    ].filter((key) => key in record(review.value))
+            }
           />
           {definition.formKey.startsWith("finance.deposit_") && !settlementApproval && (
             <MoneyFacts

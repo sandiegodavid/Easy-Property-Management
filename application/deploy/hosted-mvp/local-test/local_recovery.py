@@ -466,19 +466,33 @@ def mint_local_step_up_grant(
     resolved_challenge = challenge_id
     resolved_hash = request_hash
     if not resolved_challenge or not resolved_hash:
-        with ctx.rec_engine.connect() as conn:
-            ch = (
-                conn.execute(
-                    text(
-                        "SELECT challenge_id, request_hash FROM restore_challenges "
-                        "WHERE session_id = :sid AND consumed_at IS NULL "
-                        "ORDER BY issued_at DESC LIMIT 1"
-                    ),
-                    {"sid": str(row["session_id"])},
+        with ctx.access_engine.connect() as conn:
+            if resolved_challenge:
+                ch = (
+                    conn.execute(
+                        text(
+                            "SELECT challenge_id, request_hash FROM main.source_recent_challenges "
+                            "WHERE challenge_id = :cid AND session_id = :sid "
+                            "AND consumed_at IS NULL LIMIT 1"
+                        ),
+                        {"cid": resolved_challenge, "sid": str(row["session_id"])},
+                    )
+                    .mappings()
+                    .one_or_none()
                 )
-                .mappings()
-                .one_or_none()
-            )
+            else:
+                ch = (
+                    conn.execute(
+                        text(
+                            "SELECT challenge_id, request_hash FROM main.source_recent_challenges "
+                            "WHERE session_id = :sid AND consumed_at IS NULL "
+                            "ORDER BY created_at DESC LIMIT 1"
+                        ),
+                        {"sid": str(row["session_id"])},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
         if ch is None:
             raise ValueError(
                 "No active restore challenge found; preview a restore point first or pass "

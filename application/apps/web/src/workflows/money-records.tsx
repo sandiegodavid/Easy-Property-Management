@@ -439,6 +439,9 @@ export function MoneyRecord({
                 queryKey: scope.key("portfolio-late-fee-assessments"),
               });
               void scope.client.invalidateQueries({
+                queryKey: scope.key("late-fee-assessment-detail"),
+              });
+              void scope.client.invalidateQueries({
                 queryKey: scope.key("expectation-late-fee-assessments"),
               });
               if (leaseId) {

@@ -132,7 +132,18 @@ class SQLiteOwnerContextReader:
         o, p = PropertyOwnershipModel.__table__, PropertyModel.__table__
         party = self.parties.identities()
         related = _related_properties(query, as_of)
-        membership = exists(select(1).where(related.c.party_id == party.c.party_id))
+        if query.relationship_scope == "all":
+            membership = exists(
+                select(1)
+                .select_from(o.join(p, o.c.property_id == p.c.id))
+                .where(
+                    o.c.owner_kind == "client_owner",
+                    o.c.party_id == party.c.party_id,
+                    _property_state(p, query.property_state),
+                )
+            )
+        else:
+            membership = exists(select(1).where(related.c.party_id == party.c.party_id))
         predicates = [membership]
         if query.archive_state != "all":
             predicates.append(
@@ -169,7 +180,11 @@ class SQLiteOwnerContextReader:
         ids = [row["id"] for row in page.items]
         previews = _property_previews(connection, related, ids)
         items = [
-            {**row, "property_count": previews[row["id"]][0], "properties": previews[row["id"]][1]}
+            {
+                **row,
+                "property_count": previews.get(row["id"], (0, []))[0],
+                "properties": previews.get(row["id"], (0, []))[1],
+            }
             for row in page.items
         ]
         return ReadPage(page.total, items, page.next_key)

@@ -610,3 +610,37 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(
             sum(statement.lstrip().upper().startswith("SELECT") for statement in statements), 2
         )
+
+    def test_acknowledged_reminder_can_be_dismissed_and_unlocks_delete(self) -> None:
+        task = self.tasks.create({"title": "Reminder delete unlock"})
+        reminder = self.tasks.add_reminder(task.id, "2026-12-15T12:00:00+00:00")
+        mutations = TaskMutationService(self.tasks.unit_of_work, now=lambda: datetime.now(UTC))
+        acked = mutations.mutate(
+            TaskMutationCommand(
+                task.id, "acknowledge", 1, str(uuid4()), reminder_id=reminder.id, confirmed=True
+            )
+        )
+        self.assertEqual(acked["reminder"]["status"], "acknowledged")
+        dismissed = mutations.mutate(
+            TaskMutationCommand(
+                task.id,
+                "dismiss",
+                acked["task"]["revision"],
+                str(uuid4()),
+                reminder_id=reminder.id,
+                confirmed=True,
+            )
+        )
+        self.assertEqual(dismissed["reminder"]["status"], "dismissed")
+        self.assertIsNotNone(dismissed["reminder"]["acknowledgedAtUtc"])
+        self.assertIsNotNone(dismissed["reminder"]["dismissedAtUtc"])
+        deleted = mutations.mutate(
+            TaskMutationCommand(
+                task.id,
+                "delete",
+                dismissed["task"]["revision"],
+                str(uuid4()),
+                confirmed=True,
+            )
+        )
+        self.assertIsNotNone(deleted["task"]["deletedAtUtc"])

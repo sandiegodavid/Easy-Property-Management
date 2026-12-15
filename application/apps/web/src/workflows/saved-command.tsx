@@ -181,6 +181,8 @@ function destination(
       label: "Back to property",
     };
   if (form.startsWith("party.")) {
+    if (form === "party.create")
+      return { to: `/parties?identity=${parent}`, label: "Back to contact details" };
     const backPath = back.split(/[?#]/, 1)[0];
     if (backPath === `/owners/${parent}/details`)
       return { to: back, label: "Back to owner details" };
@@ -193,8 +195,13 @@ function destination(
     return { to: `/tenants?identity=${parent}`, label: "Back to tenant" };
   if (form.startsWith("provider.category."))
     return { to: "/settings/provider-categories", label: "Back to provider categories" };
-  if (form.startsWith("provider."))
-    return { to: `/providers/${parent}/details`, label: "Back to provider" };
+  if (form.startsWith("provider.")) {
+    const preserveHistory = back.includes("history=true");
+    return {
+      to: `/providers/${parent}/details${preserveHistory ? "?history=true" : ""}`,
+      label: "Back to provider",
+    };
+  }
   if (form.startsWith("intake."))
     return {
       to: `/conversations?intake=true&source=${scalar(item.sourceId, source ?? id)}`,
@@ -213,6 +220,16 @@ function destination(
           ? back
           : `/inspections/${scalar(item.reportId, id || source)}`,
       label: "Back to inspection",
+    };
+  if (form === "owner_concern.create")
+    return {
+      to: `/maintenance?record=concern&id=${scalar(item.id, id)}`,
+      label: "Back to owner concern",
+    };
+  if (form === "owner_concern.follow_up")
+    return {
+      to: `/maintenance?record=concern&id=${source ?? scalar(item.ownerConcernId, id)}`,
+      label: "Back to owner concern",
     };
   if (form === "task.delete") return { to: "/tasks", label: "Back to Tasks" };
   if (
@@ -1151,7 +1168,11 @@ export function SavedCommand({
           >
             Set occupancy &amp; availability
           </Link>
-          <Link className="button-link" to="/properties?workflow=portfolio.property.create">
+          <Link
+            className="button-link"
+            to="/properties?workflow=portfolio.property.create"
+            state={{ resetCommand: scalar(record(result.data).id, target) || "new" }}
+          >
             Create another property
           </Link>
         </div>

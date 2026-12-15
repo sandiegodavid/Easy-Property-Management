@@ -49,11 +49,24 @@ export function label(name: string) {
     responsibilityEndsOnOverride: "Custom rent end date",
     responsibilityBoundaryOn: "Rent end date",
     responsibilityOverrideReason: "Rent end date override reason",
+    resolvedAtUtc: "Resolved",
+    dismissedAtUtc: "Dismissed",
+    waitingClearedAtUtc: "Waiting cleared",
+    receivedAtUtc: "Received",
+    acknowledgedAtUtc: "Acknowledged",
+    reportedAtUtc: "Reported",
+    recordedAtUtc: "Recorded",
+    dueAtUtc: "Due",
+    followUpAtUtc: "Follow-up",
+    createdAtUtc: "Created",
+    updatedAtUtc: "Updated",
+    deletedAtUtc: "Deleted",
   };
   return (
     overrides[name] ??
     name
       .replace(/([A-Z])/g, (letter) => ` ${letter.toLowerCase()}`)
+      .replace(/\s+at\s+utc$/i, "")
       .replace(/^./, (letter) => letter.toUpperCase())
   );
 }
@@ -173,7 +186,7 @@ export function Fields({
               ["partyId", "historicalSelectionConfirmed", "historicalSelectionReason"].includes(key)
             ) &&
             !(key === "otherPaymentMethodNote" && values.paymentMethodKind !== "other") &&
-            !(key === "sourceName" && values.sourceKind && values.sourceKind !== "other") &&
+            !(key === "sourceName" && values.sourceKind !== "other") &&
             !(key === "categoryDetail" && values.category !== "other") &&
             !(
               ["followUpAt", "followUpAtUtc", "followUpTimezone"].includes(key) &&
@@ -186,6 +199,7 @@ export function Fields({
               "expectedPropertyRevision",
               "idempotencyKey",
               "expectedRentLedgerRevision",
+              "taskReviewToken",
             ].includes(key),
         )
         .map(([key, child]) => {

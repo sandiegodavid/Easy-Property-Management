@@ -1951,7 +1951,7 @@ class LeaseService:
             occ_audits: list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]] = []
             if new_occ != old_occ:
                 replacements, authorized = _occupancy_replacements(
-                    periods, lease, new_occ, occ_audits
+                    periods, lease, new_occ, occ_audits, now=now
                 )
                 operation = self._apply_lease_timeline(
                     tx,
@@ -3659,7 +3659,64 @@ def _corrected_participants(tx, lease, updated_lease):
     return updated_participants
 
 
-def _occupancy_replacements(periods, lease, new_occ, occ_audits):
+def _is_adjustable_predecessor(period: SpaceOccupancyPeriod) -> bool:
+    return period.source_kind == "manual" or (
+        period.source_kind == "lease" and period.occupancy_status == "vacant"
+    )
+
+
+def _restore_superseded_periods(
+    periods: list[SpaceOccupancyPeriod],
+    owned_id: str,
+    new_occ: str,
+    now: str,
+) -> list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]]:
+    superseded = sorted(
+        (
+            item
+            for item in periods
+            if item.record_state == "superseded"
+            and item.superseded_by_id == owned_id
+            and item.starts_on < new_occ
+        ),
+        key=lambda item: item.starts_on,
+    )
+    restored: list[tuple[SpaceOccupancyPeriod, SpaceOccupancyPeriod]] = []
+    for item in superseded:
+        ends_on = new_occ if item.ends_on is None or item.ends_on > new_occ else item.ends_on
+        updated = replace(
+            item,
+            record_state="valid",
+            superseded_by_id=None,
+            ends_on=ends_on,
+            ended_at=item.ended_at or now,
+        )
+        restored.append((item, updated))
+    return restored
+
+
+def _adjust_predecessor_period(
+    predecessor: SpaceOccupancyPeriod,
+    owned_id: str,
+    target_end: str,
+    now: str,
+) -> SpaceOccupancyPeriod:
+    if not _is_adjustable_predecessor(predecessor) or target_end < predecessor.starts_on:
+        raise LeaseConflictError(
+            "Start date conflicts with an earlier occupancy period on this unit."
+        )
+    if target_end == predecessor.starts_on:
+        return replace(
+            predecessor,
+            record_state="superseded",
+            superseded_by_id=owned_id,
+            ends_on=None,
+            ended_at=now,
+        )
+    return replace(predecessor, ends_on=target_end)
+
+
+def _occupancy_replacements(periods, lease, new_occ, occ_audits, *, now):
     owned = next(
         (
             item
@@ -3689,15 +3746,18 @@ def _occupancy_replacements(periods, lease, new_occ, occ_audits):
     replacements: list[SpaceOccupancyPeriod] = [updated_owned]
     occ_audits.append((owned, updated_owned))
     authorized: set[str] = set()
+    restored = _restore_superseded_periods(periods, owned.id, new_occ, now)
+    for before, after in restored:
+        replacements.append(after)
+        occ_audits.append((before, after))
+        authorized.add(before.id)
     if predecessor is not None:
-        if predecessor.source_kind != "manual" or new_occ <= predecessor.starts_on:
-            raise LeaseConflictError(
-                "Start date conflicts with an earlier occupancy period on this unit."
-            )
-        updated_predecessor = replace(predecessor, ends_on=new_occ)
-        replacements.append(updated_predecessor)
-        occ_audits.append((predecessor, updated_predecessor))
-        authorized.add(predecessor.id)
+        target_end = restored[0][0].starts_on if restored else new_occ
+        if target_end != predecessor.ends_on:
+            updated_predecessor = _adjust_predecessor_period(predecessor, owned.id, target_end, now)
+            replacements.append(updated_predecessor)
+            occ_audits.append((predecessor, updated_predecessor))
+            authorized.add(predecessor.id)
     return replacements, authorized
 
 

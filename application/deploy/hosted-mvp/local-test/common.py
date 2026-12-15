@@ -179,6 +179,26 @@ class LocalBrowserBridge:
         )
         return response
 
+    def _auth_start_response(self, scope, headers: list[tuple[bytes, bytes]]):
+        query_string = scope.get("query_string", b"")
+        query = parse_qs(query_string.decode("utf-8", errors="ignore"))
+        if (
+            self.test_controls_enabled
+            and self.test_controls is not None
+            and (query.get("recent_challenge") or query.get("challenge_id"))
+        ):
+            try:
+                return self._step_up_response(scope, headers)
+            except PermissionError as exc:
+                return JSONResponse({"code": "unauthorized", "message": str(exc)}, status_code=401)
+            except ValueError as exc:
+                return JSONResponse(
+                    {"code": "invalid_request", "message": str(exc)}, status_code=400
+                )
+            except RuntimeError as exc:
+                return JSONResponse({"code": "unavailable", "message": str(exc)}, status_code=503)
+        return self._mint_redirect(query_string)
+
     def _local_response(self, scope, headers: list[tuple[bytes, bytes]]):
         path = scope.get("path", "")
         routes = {
@@ -188,7 +208,7 @@ class LocalBrowserBridge:
             "/health/ready": lambda: JSONResponse(
                 {"status": "ready", "component": self.hooks.component}
             ),
-            "/auth/start": lambda: self._mint_redirect(scope.get("query_string", b"")),
+            "/auth/start": lambda: self._auth_start_response(scope, headers),
             "/__local__/status": lambda: self._status_response(headers),
             "/__local__/sign-in": self._mint_redirect,
             "/__local__/sign-out": lambda: self._sign_out_response(headers),
@@ -285,7 +305,11 @@ class LocalBrowserBridge:
     def _step_up_response(self, scope, headers: list[tuple[bytes, bytes]]):
         cookie_val = _extract_cookie(headers, self.hooks.cookie_name)
         query = parse_qs(scope.get("query_string", b"").decode("utf-8", errors="ignore"))
-        challenge_id = query.get("challenge_id", [None])[0] or query.get("operation_id", [None])[0]
+        challenge_id = (
+            query.get("recent_challenge", [None])[0]
+            or query.get("challenge_id", [None])[0]
+            or query.get("operation_id", [None])[0]
+        )
         request_hash = query.get("request_hash", [None])[0]
         grant, resolved_challenge = self.test_controls.mint_step_up_grant(
             cookie_val, challenge_id, request_hash

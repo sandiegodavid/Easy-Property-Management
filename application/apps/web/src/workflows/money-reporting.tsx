@@ -277,8 +277,11 @@ export function MoneyReporting() {
   }
   function metricTarget(value: Metric, property?: string, accountFilter?: string) {
     const next = new URLSearchParams(params);
+    next.set("tab", "reporting");
+    next.set("report", report);
     next.set("metric", value);
     if (accountFilter) next.set("accountView", accountFilter);
+    else next.delete("accountView");
     next.set("fromOn", fromOn);
     next.set("throughOn", throughOn);
     if (property) next.set("propertyId", property);
@@ -720,13 +723,25 @@ export function MoneyReporting() {
                         </Link>
                         <ul>
                           <li>
-                            <Link to={metricTarget("recordedDepositObligation", undefined, "held")}>
+                            <Link
+                              to={metricTarget("recordedDepositObligation", undefined, "held")}
+                              state={metricNavigation(
+                                "recordedDepositObligation",
+                                undefined,
+                                "held",
+                              )}
+                            >
                               View deposits held
                             </Link>
                           </li>
                           <li>
                             <Link
                               to={metricTarget(
+                                "recordedDepositObligation",
+                                undefined,
+                                "refund_due",
+                              )}
+                              state={metricNavigation(
                                 "recordedDepositObligation",
                                 undefined,
                                 "refund_due",
@@ -738,6 +753,11 @@ export function MoneyReporting() {
                           <li>
                             <Link
                               to={metricTarget("recordedDepositObligation", undefined, "negative")}
+                              state={metricNavigation(
+                                "recordedDepositObligation",
+                                undefined,
+                                "negative",
+                              )}
                             >
                               View negative balances (
                               {properties.data.summary.depositObligations.negativeAccountCount})
@@ -746,6 +766,11 @@ export function MoneyReporting() {
                           <li>
                             <Link
                               to={metricTarget(
+                                "recordedDepositObligation",
+                                undefined,
+                                "unresolved",
+                              )}
+                              state={metricNavigation(
                                 "recordedDepositObligation",
                                 undefined,
                                 "unresolved",

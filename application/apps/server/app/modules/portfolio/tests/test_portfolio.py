@@ -1887,3 +1887,29 @@ class PortfolioTests(unittest.TestCase):
             ),
         )
         self.assertEqual(valid_nine.postal_code, "97201-1234")
+
+    def test_source_timeline_rejects_missing_current_occupancy_period(self) -> None:
+        from app.modules.portfolio.application.source_timeline import (
+            PortfolioSourceTimelineService,
+        )
+        from app.modules.portfolio.domain.models import SpaceOccupancyPeriod
+
+        future_only = SpaceOccupancyPeriod(
+            id=str(uuid4()),
+            space_id=str(uuid4()),
+            occupancy_status="occupied",
+            starts_on="2026-12-16",
+            ends_on=None,
+            record_state="valid",
+            superseded_by_id=None,
+            source_kind="lease",
+            source_id=str(uuid4()),
+            note=None,
+            created_at="2026-12-15T00:00:00+00:00",
+            ended_at=None,
+            cancelled_at=None,
+        )
+        with self.assertRaisesRegex(PortfolioConflictError, "without a current occupancy period"):
+            PortfolioSourceTimelineService._validate_timeline(
+                (future_only,), effective_on="2026-12-15"
+            )

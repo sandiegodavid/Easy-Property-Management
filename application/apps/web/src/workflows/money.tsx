@@ -1190,6 +1190,8 @@ function MoneyDirectory({
             checks={items}
             propertyNames={contexts.data?.propertyNames}
             payerNames={payers.data}
+            loadingProperty={contexts.isFetching && !contexts.data}
+            loadingPayer={payers.isFetching && !payers.data}
           />
           {result.data?.nextCursor && <p>More scheduled check results are available.</p>}
         </>

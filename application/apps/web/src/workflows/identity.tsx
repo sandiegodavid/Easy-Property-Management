@@ -435,7 +435,12 @@ export function IdentityWorkspace() {
                     : archiveBlockers.length
                       ? "Review current or scheduled lease participation before archiving."
                       : undefined
-              : undefined
+              : archivingParty
+                ? () =>
+                    party.data?.activeRoles?.length
+                      ? `Archive active roles (${party.data.activeRoles.map((role) => role.replaceAll("_", " ")).join(", ")}) before archiving this contact.`
+                      : undefined
+                : undefined
           }
           sourceId={target}
           onDuplicateParty={

@@ -554,11 +554,22 @@ function ReviewEditor({
               </details>
               {!locked && current.evidenceRevision && (
                 <button
-                  onClick={() =>
-                    form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
-                      shouldDirty: true,
-                    })
-                  }
+                  type="button"
+                  onClick={() => {
+                    setError(undefined);
+                    try {
+                      controller.reviewEvidenceRevision(current.evidenceRevision!);
+                      form.setValue("expectedEvidenceRevision", current.evidenceRevision!, {
+                        shouldDirty: true,
+                      });
+                    } catch (cause) {
+                      setError(
+                        cause instanceof Error
+                          ? cause.message
+                          : "Could not update evidence revision.",
+                      );
+                    }
+                  }}
                 >
                   Use displayed evidence revision
                 </button>
@@ -571,7 +582,7 @@ function ReviewEditor({
               void form.handleSubmit(() => void action(() => controller.submit(dispatch)))(event);
             }}
           >
-            <fieldset disabled={locked || !scope.canWrite}>
+            <fieldset disabled={locked || state.draft === "conflicted" || !scope.canWrite}>
               {current.applicability === "not_applicable" && (
                 <label>
                   Review basis
@@ -799,6 +810,11 @@ function CoveragePanel({
   const refreshAll = () => {
     void result.refetch();
     void reviews.refetch();
+    if (area === "maintenance") {
+      void scope.client.invalidateQueries({
+        queryKey: scope.key("coverage-maintenance-issues", id),
+      });
+    }
   };
   const current = result.data;
   if (

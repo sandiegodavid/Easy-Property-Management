@@ -561,6 +561,17 @@ function Layout() {
       ? [item]
       : [];
   });
+  const recoverySummary = useQuery({
+    queryKey: scope.key("recovery-list", undefined),
+    enabled: scope.canWrite,
+    retry: false,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      const response = await api.GET("/api/operator/recovery", { signal });
+      return response.data?.items?.length ?? 0;
+    },
+  });
+  const unfinishedCount = recoverySummary.data ?? 0;
   return (
     <div className="shell">
       <a className="skip-link" href="#workspace-content">
@@ -629,7 +640,14 @@ function Layout() {
           <Link id="search-entry" to="/search">
             Search (Ctrl/⌘ K)
           </Link>
-          <Link to="/settings/recovery">Unfinished forms</Link>
+          <Link to="/settings/recovery">
+            Unfinished forms
+            {unfinishedCount > 0 && (
+              <span className="record-pill" aria-label={`${unfinishedCount} unfinished forms`}>
+                {unfinishedCount}
+              </span>
+            )}
+          </Link>
           <HomeReturn />
         </header>
         <HostedMaintenanceBanner />

@@ -572,7 +572,24 @@ function PropertyDirectoryFilter({
           setSearch(event.target.value);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter") event.preventDefault();
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          const form = event.currentTarget.form;
+          if (!form) return;
+          const hiddenQ = form.querySelector<HTMLInputElement>('input[name="q"]');
+          const trimmed = search.trim();
+          if (hiddenQ) {
+            hiddenQ.value = trimmed;
+            applyFilters(form);
+          } else {
+            const temp = document.createElement("input");
+            temp.type = "hidden";
+            temp.name = "q";
+            temp.value = trimmed;
+            form.appendChild(temp);
+            applyFilters(form);
+            temp.remove();
+          }
         }}
       />
       <label htmlFor={id}>Property</label>
@@ -2197,16 +2214,42 @@ function MoneyPeriodFilter({ query }: { query: ContextQuery }) {
   const [params, setParams] = useSearchParams();
   const navigationState: unknown = useLocation().state;
   const [error, setError] = useState("");
+  const invalidUrlOrder =
+    Boolean(query.fromOn) && Boolean(query.throughOn) && query.fromOn! > query.throughOn!;
+  const alertMessage =
+    error || (invalidUrlOrder ? "Money from must be on or before Money through." : "");
   return (
     <DynamicFilterForm
       className="read-filters money-period-filter"
       aria-label="Money period"
+      onChange={(event) => {
+        const values = new FormData(event.currentTarget);
+        const from = values.get("fromOn");
+        const through = values.get("throughOn");
+        if (
+          typeof from === "string" &&
+          typeof through === "string" &&
+          from &&
+          through &&
+          from > through
+        ) {
+          setError("Money from must be on or before Money through.");
+        } else {
+          setError("");
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
         const from = values.get("fromOn");
         const through = values.get("throughOn");
-        if (typeof from !== "string" || typeof through !== "string" || from > through) {
+        if (
+          typeof from !== "string" ||
+          typeof through !== "string" ||
+          !from ||
+          !through ||
+          from > through
+        ) {
           setError("Money from must be on or before Money through.");
           return;
         }
@@ -2228,7 +2271,7 @@ function MoneyPeriodFilter({ query }: { query: ContextQuery }) {
         <input type="date" name="throughOn" defaultValue={query.throughOn} required />
       </label>
 
-      {error && <p role="alert">{error}</p>}
+      {alertMessage && <p role="alert">{alertMessage}</p>}
     </DynamicFilterForm>
   );
 }

@@ -136,7 +136,9 @@ export function PortfolioStatusSummary({ result, propertyId }: PortfolioSummary)
               const [key, value] = item.query.split("=");
               const selected = params.get(key) === value;
               const next = new URLSearchParams(params);
-              next.delete(key);
+              next.delete("occupancy");
+              next.delete("availability");
+              next.delete("needsAttention");
               next.delete("cursor");
               next.set("state", "active");
               if (!selected) next.set(key, value);

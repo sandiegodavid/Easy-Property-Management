@@ -319,6 +319,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
         popup.current = null;
         setRenewal(false);
         setFallback(false);
+        if (pendingRef.current?.selection === "other") remember(null);
       }
     } catch {
       if (sequence === requestSequence.current) {
@@ -328,7 +329,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
     } finally {
       checking.current = false;
     }
-  }, [clearScope, transition]);
+  }, [clearScope, remember, transition]);
 
   useEffect(() => {
     if (!stepUpPopup) return;
@@ -450,6 +451,8 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
   }, [confirmation]);
 
   function renew(renewExisting = true) {
+    if (pendingRef.current?.selection === "other") remember(null);
+    setMessage("");
     const baseline = current.current?.sessionId ?? "";
     renewalBaseline.current = baseline;
     const child = window.open("about:blank", "_blank", "popup,width=540,height=680");
@@ -470,6 +473,8 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
       void check();
       return;
     }
+    if (pendingRef.current?.selection === "other") remember(null);
+    setMessage("");
     admitHostedSession(session.csrfToken, session.renewAfter);
     transition("active");
     requestAnimationFrame(() => continueFocus.current?.focus({ preventScroll: true }));
@@ -621,6 +626,47 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
                 </button>
               </section>
             )}
+            {active && (fallback || renewal || message || pending) && (
+              <div
+                className="hosted-session-status"
+                role="region"
+                aria-label="Workspace security notice"
+              >
+                {message && <p role="status">{message}</p>}
+                {renewal && !fallback && (
+                  <p role="status">Complete sign-in in the new window, then return here.</p>
+                )}
+                {renewal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearRenewalPending();
+                      popup.current?.close();
+                      popup.current = null;
+                      renewalBaseline.current = null;
+                      setFallback(false);
+                      setRenewal(false);
+                    }}
+                  >
+                    Cancel sign-in
+                  </button>
+                )}
+                {fallback && (
+                  <>
+                    <p>
+                      The sign-in window could not be used. Save or copy your unfinished input
+                      before continuing in this tab.
+                    </p>
+                    <a href={authStart(true, returnTo)}>Continue sign-in in this tab</a>
+                  </>
+                )}
+                {pending && (
+                  <button type="button" disabled={busy} onClick={() => void revoke(pending, true)}>
+                    Check sign-out status
+                  </button>
+                )}
+              </div>
+            )}
           </header>
           {session.capabilities.includes("records.read") ? (
             children
@@ -631,7 +677,7 @@ export function ManagedSecurity({ children }: { children: ReactNode }) {
           )}
         </div>
       )}
-      {(!active || fallback || renewal || message || pending) && (
+      {!active && (
         <Page title="Workspace sign-in" brand={<StedanaBrand variant="login" />}>
           {!active && (
             <h2 ref={heading} tabIndex={-1}>

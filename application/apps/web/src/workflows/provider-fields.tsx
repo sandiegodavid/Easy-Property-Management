@@ -139,7 +139,7 @@ export function ProviderCreateFields({
         )}
         <div className="tidy-form-grid">
           <label htmlFor={`${id}-pref`}>
-            Preference
+            Provider preference
             <select
               id={`${id}-pref`}
               name="selectionStatus"
@@ -246,7 +246,7 @@ export function ProviderProfileFields({
         <h3>Preference &amp; notes</h3>
         <div className="tidy-form-grid">
           <label htmlFor={`${id}-pref`}>
-            Preference
+            Provider preference
             <select
               id={`${id}-pref`}
               name="selectionStatus"
@@ -361,19 +361,25 @@ function ProviderIdentityPicker({
         nextCursor: page.nextCursor,
         items: await Promise.all(
           page.items.map(async (item) => {
-            const [identity, provider] = await Promise.all([
-              api.GET("/api/parties/{party_id}", {
+            const identity = readResult(
+              await api.GET("/api/parties/{party_id}", {
                 signal,
                 params: { path: { party_id: item.id } },
               }),
-              api.GET("/api/providers/{party_id}", {
-                signal,
-                params: { path: { party_id: item.id } },
-              }),
-            ]);
+            );
+            const hasProviderRole = identity.activeRoles?.includes("provider");
+            const provider = hasProviderRole
+              ? await api.GET("/api/providers/{party_id}", {
+                  signal,
+                  params: { path: { party_id: item.id } },
+                })
+              : undefined;
             return {
-              identity: readResult(identity),
-              profile: provider.response.status === 404 ? undefined : readResult(provider).profile,
+              identity,
+              profile:
+                !provider || provider.response.status === 404
+                  ? undefined
+                  : readResult(provider).profile,
             };
           }),
         ),

@@ -436,21 +436,24 @@ function isUndatedTaskForReview(item: Schema["HomeItem"]) {
   );
 }
 
-export function LiveAttention({
-  read,
-  fallback,
-  filters,
-  allItems = false,
-}: {
-  read: HomeRead<Attention>;
-  fallback?: Collection;
-  filters?: HomeFilters;
-  allItems?: boolean;
-}) {
-  const [shown, setShown] = useState(read.value);
+export type LiveAttentionHold = {
+  shown: Attention | undefined;
+  pending: Attention | undefined;
+  accept: () => void;
+};
+
+export function useLiveAttentionHold(
+  next: Attention | undefined,
+  scopeKey = "",
+): LiveAttentionHold {
+  const [trackedScope, setTrackedScope] = useState(scopeKey);
+  const [shown, setShown] = useState(next);
   const [pending, setPending] = useState<Attention>();
-  const next = read.value;
-  if (next && shown !== next) {
+  if (trackedScope !== scopeKey) {
+    setTrackedScope(scopeKey);
+    setShown(next);
+    setPending(undefined);
+  } else if (next && shown !== next) {
     let hold = false;
     if (shown?.needsAction.status === "available" && next.needsAction.status === "available") {
       const previous = shown.needsAction;
@@ -466,6 +469,33 @@ export function LiveAttention({
       if (pending) setPending(undefined);
     }
   }
+  return {
+    shown,
+    pending,
+    accept: () => {
+      if (!pending) return;
+      setShown(pending);
+      setPending(undefined);
+    },
+  };
+}
+
+export function LiveAttention({
+  read,
+  fallback,
+  filters,
+  allItems = false,
+  hold: externalHold,
+}: {
+  read: HomeRead<Attention>;
+  fallback?: Collection;
+  filters?: HomeFilters;
+  allItems?: boolean;
+  hold?: LiveAttentionHold;
+}) {
+  const internalHold = useLiveAttentionHold(externalHold ? undefined : read.value);
+  const { shown, pending, accept } = externalHold ?? internalHold;
+  const next = read.value;
 
   const staged = pending ?? (shown !== next && next ? next : undefined);
   const added = !!pending;
@@ -489,15 +519,7 @@ export function LiveAttention({
               : "Unavailable"}{" "}
             items in the latest response.
           </p>
-          <button
-            onClick={() => {
-              if (!pending) return;
-              setShown(pending);
-              setPending(undefined);
-            }}
-          >
-            Show updated list
-          </button>
+          <button onClick={accept}>Show updated list</button>
         </div>
       )}
       <HomeCollection

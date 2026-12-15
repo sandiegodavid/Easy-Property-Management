@@ -35,6 +35,7 @@ type RecoveryPointSummary = {
   resource_id: string;
   revision?: number;
   state?: string;
+  eligible?: boolean;
   captured_at?: number | null;
   verified_at?: number | null;
   schema_compatible?: boolean;
@@ -153,7 +154,17 @@ function pointVerifiedAt(point: RecoveryPointSummary): number | null {
 }
 
 function pointSchemaCompatible(point: RecoveryPointSummary): boolean {
+  if (point.eligible === false) return false;
   return point.schema_compatible ?? point.summary?.schema_compatible ?? true;
+}
+
+function defaultSelectedPointId(payload: OperatorRecoveryStatusPayload, previous = ""): string {
+  const items = payload.catalog.data?.items ?? [];
+  const isEligible = (id: string | null | undefined) =>
+    Boolean(id && items.some((item) => item.resource_id === id && pointSchemaCompatible(item)));
+  if (isEligible(previous)) return previous;
+  if (isEligible(payload.selected_point_id)) return payload.selected_point_id!;
+  return items.find((item) => pointSchemaCompatible(item))?.resource_id ?? "";
 }
 
 async function recoveryFetch<T>(
@@ -222,11 +233,7 @@ export function HostedRecovery({
         );
         setReauthRequired(false);
         setLoadState({ status: "ready", payload });
-        const items = payload.catalog.data?.items ?? [];
-        setSelectedPointId((prev) => {
-          if (prev && items.some((item) => item.resource_id === prev)) return prev;
-          return payload.selected_point_id ?? items[0]?.resource_id ?? "";
-        });
+        setSelectedPointId((prev) => defaultSelectedPointId(payload, prev));
         const existingOp =
           payload.startup.pendingAcceptanceId ?? payload.startup.interruptedRestoreId ?? "";
         if (existingOp) {
@@ -304,8 +311,7 @@ export function HostedRecovery({
           return;
         }
         setLoadState({ status: "ready", payload });
-        const items = payload.catalog.data?.items ?? [];
-        setSelectedPointId(payload.selected_point_id ?? items[0]?.resource_id ?? "");
+        setSelectedPointId(defaultSelectedPointId(payload));
         const existingOp =
           payload.startup.pendingAcceptanceId ?? payload.startup.interruptedRestoreId ?? "";
         if (existingOp) {
@@ -488,8 +494,6 @@ export function HostedRecovery({
       setPreview(null);
       setRecentAuthGrant("");
       setConfirmChecked(false);
-      setConfirmChecked(false);
-      setRecentAuthGrant("");
       setActionStatus(
         outcome.state === "succeeded"
           ? "Workspace restore switched. Sign in again if prompted, inspect your data, and accept the restore."
@@ -497,11 +501,17 @@ export function HostedRecovery({
       );
       await loadStatus({ preserveBannerOnAuth: true });
     } catch (error: unknown) {
-      setActionError(
-        error instanceof Error
-          ? error.message
-          : "Restore outcome could not be confirmed. Check restore status before retrying.",
-      );
+      if (error instanceof RecoveryAuthError && error.code === "signed_out") {
+        setActionError(
+          "The verification token is invalid or expired. Start fresh verification and try again.",
+        );
+      } else {
+        setActionError(
+          error instanceof Error
+            ? error.message
+            : "Restore outcome could not be confirmed. Check restore status before retrying.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -771,8 +781,8 @@ export function HostedRecovery({
                       setPreview(null);
                       setRecentAuthGrant("");
                       setConfirmChecked(false);
-                      setConfirmChecked(false);
-                      setRecentAuthGrant("");
+                      setActionError("");
+                      setActionStatus("");
                     }}
                   />{" "}
                   <strong>{index === 0 ? "Latest verified point" : "Verified point"}</strong> —{" "}

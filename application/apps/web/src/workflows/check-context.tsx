@@ -136,10 +136,14 @@ export function ScheduledCheckQueue({
   checks,
   propertyNames,
   payerNames,
+  loadingProperty = false,
+  loadingPayer = false,
 }: {
   checks: Record<string, unknown>[];
   propertyNames?: Record<string, string>;
   payerNames?: Map<string, string>;
+  loadingProperty?: boolean;
+  loadingPayer?: boolean;
 }) {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
@@ -185,7 +189,8 @@ export function ScheduledCheckQueue({
               >
                 <h4>
                   <SourceWorkflowLink to={`/properties/${propertyId}/overview`}>
-                    {propertyNames?.[propertyId] ?? "Property name unavailable"}
+                    {propertyNames?.[propertyId] ??
+                      (loadingProperty ? "Loading property…" : "Property name unavailable")}
                   </SourceWorkflowLink>
                 </h4>
                 <MoneyPropertyPages
@@ -238,7 +243,7 @@ export function ScheduledCheckQueue({
                                 }),
                                 payer:
                                   payerNames?.get(scalar(check.payerPartyId)) ??
-                                  "Payer name unavailable",
+                                  (loadingPayer ? "Loading payer…" : "Payer name unavailable"),
                                 amountMinor: check.amountMinor,
                                 rental: check.rentalName,
                               }}

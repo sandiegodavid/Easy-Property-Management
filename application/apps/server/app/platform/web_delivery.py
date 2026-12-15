@@ -28,6 +28,7 @@ ROOT_ROUTES = {
     "/home/inventory",
     "/properties",
     "/owners",
+    "/leases",
     "/leasing",
     "/tasks",
     "/conversations",
@@ -220,7 +221,7 @@ class PackagedWebMiddleware:
     def _not_found_html(self, method: str):
         body = (
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<title>Page unavailable · Easy Property Management</title></head>"
+            "<title>Page unavailable · Stedana</title></head>"
             "<body><h1>Page unavailable</h1>"
             "<p>This route or capability is not available in the current interface.</p>"
             "<p><a href='/home'>Return Home</a></p></body></html>"
