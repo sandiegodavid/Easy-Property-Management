@@ -239,7 +239,25 @@ class SQLitePortfolioUnitOfWork:
         return by_space, {item.space_id: item for item in availability}
 
 
-class SQLitePortfolioLeaseOperations:
+class SQLiteSourceTimelineReader:
+    """Read timeline evidence on the caller’s existing transaction."""
+
+    def status_operation(self, connection, idempotency_key):
+        return (
+            connection.execute(
+                SpaceStatusOperationModel.__table__.select().where(
+                    SpaceStatusOperationModel.idempotency_key == idempotency_key
+                )
+            )
+            .mappings()
+            .first()
+        )
+
+    def source_timeline_operation(self, connection, idempotency_key):
+        return self.status_operation(connection, idempotency_key)
+
+
+class SQLitePortfolioLeaseOperations(SQLiteSourceTimelineReader):
     """Portfolio-owned operations exposed to lease transactions at composition."""
 
     def __init__(self, database) -> None:
@@ -336,20 +354,6 @@ class SQLitePortfolioLeaseOperations:
         connection.execute(
             SpaceModel.__table__.update().where(SpaceModel.id == space.id).values(**space.__dict__)
         )
-
-    def status_operation(self, connection, idempotency_key):
-        return (
-            connection.execute(
-                SpaceStatusOperationModel.__table__.select().where(
-                    SpaceStatusOperationModel.idempotency_key == idempotency_key
-                )
-            )
-            .mappings()
-            .first()
-        )
-
-    def source_timeline_operation(self, connection, idempotency_key):
-        return self.status_operation(connection, idempotency_key)
 
     def insert_status_operation(self, connection, operation):
         connection.execute(SpaceStatusOperationModel.__table__.insert().values(**operation))

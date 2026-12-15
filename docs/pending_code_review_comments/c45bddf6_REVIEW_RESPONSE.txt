@@ -1,0 +1,31 @@
+c45bddf6 offline Operator workspace audit — 2026-12-15
+All four findings resolved. Paths below are relative to application/apps/server/app/.
+
+1. Resolved — Manifest access
+workspace_audit.py:57–95 handles manifest I/O separately. Permission errors produce
+an error result and exit 2 while independent module and file checks continue.
+platform/tests/test_workspace_audit.py:166 compares the remaining results with a clean run.
+
+2. Resolved — Rent dates
+modules/finance/infrastructure/schema_validation.py:607–626 validates canonical
+calendar dates, including receipts without allocations. A null application date
+uses the receipt date. Earlier application dates fail validation.
+modules/finance/tests/test_finance.py:1917 covers impossible and noncanonical
+dates, chronology, same-day application and the null fallback.
+
+3. Resolved — Independent attachment checks
+workspace_audit.py:98–139 tracks every local key and remote reference regardless
+of availability. It checks available local bytes even when reconciliation finds
+missing objects. Remote content is explicitly skipped.
+platform/tests/test_workspace_audit.py:184 covers mixed local and S3 states.
+
+4. Resolved — Storage error classification
+workspace_audit.py:125–144 reports provider and OS access errors as execution
+errors. Confirmed integrity failures retain exit 1.
+platform/tests/test_workspace_audit.py:205 verifies both CLI exit codes.
+
+Validation
+14 focused pytest cases passed, covering the workspace audit suite and the two
+FinanceWorkflowTests workspace validation tests. Ruff check and format --check
+passed on all four changed Python files. Module complexity reported zero findings.
+git diff --check passed for the changed server files.

@@ -10,6 +10,36 @@ For administrative operations, finish/reconcile open work and stop the server fi
 
 The external workspace contains `workspace.json`, `database/property-management.sqlite`, managed `files/`, exports and backups. Treat it as a managed set. The checkout and machine configuration are separate; credentials live in the operating-system credential store. Never edit the SQLite database or rename retained files to correct a record.
 
+## Audit an Operator workspace offline
+
+Use the application version that produced the snapshot. For hosted or local Docker Operators, restore a verified backup into a private, isolated directory. For a database-only check, use a standalone snapshot made with SQLite’s backup API. Keep the input unchanged throughout the audit. Never point the tool at a running workspace, copy just its live database, or delete journal files. The CLI refuses SQLite sidecars, but their absence cannot prove the source is idle.
+
+From `application/`, run either command with your snapshot path.
+
+```bash
+.venv/bin/python -m app.workspace_audit /absolute/path/to/restored-workspace
+.venv/bin/python -m app.workspace_audit /absolute/path/to/property-management.sqlite --json
+```
+
+For Docker, use an Operator image containing the CLI and matching migrations. Set `OPERATOR_IMAGE` to that image and `SNAPSHOT` to the absolute path of the restored directory. This starts an isolated audit container. It leaves the running Operator alone.
+
+```bash
+docker run --rm --network none --read-only \
+  --mount "type=bind,src=$SNAPSHOT,dst=/snapshot,readonly" \
+  --entrypoint /opt/epm/venv/bin/python "$OPERATOR_IMAGE" \
+  -B -m app.workspace_audit /snapshot --json
+```
+
+A workspace directory contains `workspace.json`, `files/` and either `database/property-management.sqlite` or a single top-level `property-management.sqlite`. The audit checks SQLite integrity, foreign keys, current schema, metadata and registered module rules including financial and lease consistency. With a directory it also compares the manifest and checks local managed content for missing, orphaned, unsafe or altered objects. A database-only run skips the external manifest and file bytes. Remote S3 content is always offline and appears as skipped when referenced.
+
+| Exit | Meaning | Next step |
+| --- | --- | --- |
+| 0 | All checks that ran passed | Review skipped checks before relying on the result. |
+| 1 | A consistency check failed | Preserve the snapshot and investigate the named check or module. |
+| 2 | Input or execution error | Verify the snapshot, permissions and application version, then rerun. |
+
+JSON reports include an overall `status` and a `checks` array with `name`, `status` and `reason`. A failed foundation check prevents dependent checks from running. Module failures are reported independently. The audit performs no repairs, migrations or uploads.
+
 ## Set a backup destination
 
 Select a separate supported local drive/folder, ideally separate from the live workspace:

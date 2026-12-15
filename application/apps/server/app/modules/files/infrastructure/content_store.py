@@ -66,20 +66,18 @@ class FilesystemContentStore:
     def __init__(self, files_root: Path) -> None:
         self.files_root = files_root
 
-    def _managed_directory(self) -> Path:
-        if self.files_root.exists() and (
-            self.files_root.is_symlink() or not self.files_root.is_dir()
-        ):
-            raise FileError("Managed file root is unsafe.", "file_integrity_failed")
-        self.files_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    def _managed_directory(self, *, create: bool = False) -> Path:
         managed = self.files_root / "managed"
-        if managed.exists() and (managed.is_symlink() or not managed.is_dir()):
-            raise FileError("Managed file directory is unsafe.", "file_integrity_failed")
-        managed.mkdir(mode=0o700, exist_ok=True)
+        for folder in (self.files_root, managed):
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                raise FileError("Managed file directory is unsafe.", "file_integrity_failed")
+        if create:
+            self.files_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            managed.mkdir(mode=0o700, exist_ok=True)
         return managed
 
     def store(self, source: Path) -> _Lease:
-        managed = self._managed_directory()
+        managed = self._managed_directory(create=True)
         temporary = managed / f".{uuid4().hex}.uploading"
         digest = hashlib.sha256()
         size = 0
@@ -99,7 +97,7 @@ class FilesystemContentStore:
             lock = self._acquire_digest_lock(content_hash)
             try:
                 if target.exists():
-                    if _hash_regular_file(target) != (content_hash, size):
+                    if hash_regular_file(target) != (content_hash, size):
                         raise FileError("Stored file content failed its integrity check.")
                     temporary.unlink()
                     return _Lease(self, relative, size, content_hash, False, lock)
@@ -161,7 +159,7 @@ class FilesystemContentStore:
         path = self.files_root / item.local_relative_path
         try:
             self._managed_directory()
-            digest, actual = _hash_regular_file(path, output)
+            digest, actual = hash_regular_file(path, output)
         except FileNotFoundError as error:
             raise FileError(
                 "Stored file content is unavailable.", "file_content_unavailable"
@@ -180,7 +178,7 @@ class FilesystemContentStore:
         found: set[str] = set()
         unverifiable: set[str] = set()
         try:
-            for candidate in managed.iterdir():
+            for candidate in managed.iterdir() if managed.exists() else ():
                 if candidate.is_symlink() or not candidate.is_file():
                     unverifiable.add(candidate.name)
                     continue
@@ -546,7 +544,7 @@ def _hash_bounded(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def _hash_regular_file(path: Path, output=None) -> tuple[str, int]:
+def hash_regular_file(path: Path, output=None) -> tuple[str, int]:
     """Read a managed object through one no-follow descriptor."""
     flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:

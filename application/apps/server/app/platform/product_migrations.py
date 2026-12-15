@@ -82,7 +82,7 @@ from app.modules.portfolio.infrastructure.schema_validation import (
     validate_portfolio_data,
     validate_portfolio_structure,
 )
-from app.modules.portfolio.infrastructure.unit_of_work import SQLitePortfolioLeaseOperations
+from app.modules.portfolio.infrastructure.unit_of_work import SQLiteSourceTimelineReader
 from app.modules.tasks.infrastructure.schema_validation import (
     validate_task_all_data,
     validate_task_structure,
@@ -112,6 +112,10 @@ class ProductSchemaError(MigrationSchemaError):
     """Raised when a workspace is not exactly the supported product schema."""
 
 
+class ForeignKeyIntegrityError(ProductSchemaError):
+    """A retained row references a missing parent."""
+
+
 def _config() -> Config:
     root = Path(__file__).resolve().parents[4]
     config = Config(str(root / "alembic.ini"))
@@ -139,10 +143,10 @@ def initialize_latest_schema(database_path: Path) -> None:
         engine.dispose()
 
 
-def _validate_tier1_structure(connection) -> None:
+def validate_tier1_structure(connection) -> None:
     """Tier 1 hard workspace structural gates (DDL-only + foundational audit/preferences)."""
     if connection.execute(text("PRAGMA foreign_key_check")).first() is not None:
-        raise ProductSchemaError("Workspace database failed foreign-key integrity check.")
+        raise ForeignKeyIntegrityError("Workspace database failed foreign-key integrity check.")
     actual_tables = set(
         connection.execute(
             text("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -296,13 +300,9 @@ def _validate_tier1_structure(connection) -> None:
         validator(connection)
 
 
-def _tier2_validators(connection, database_path: Path) -> list[tuple[str, Callable[[], None]]]:
+def tier2_validators(connection) -> list[tuple[str, Callable[[], None]]]:
     def _validate_leases() -> None:
-        lease_operations = SQLitePortfolioLeaseOperations(database_path)
-        try:
-            validate_lease_data(connection, lease_operations)
-        finally:
-            lease_operations.engine.dispose()
+        validate_lease_data(connection, SQLiteSourceTimelineReader())
 
     def _validate_files() -> None:
         validate_file_commands(connection)
@@ -363,8 +363,8 @@ def validate_latest_schema(database_path: Path) -> None:
     engine = create_sqlite_engine(database_path)
     try:
         with engine.connect() as connection:
-            _validate_tier1_structure(connection)
-            for _module_key, check in _tier2_validators(connection, database_path):
+            validate_tier1_structure(connection)
+            for _module_key, check in tier2_validators(connection):
                 check()
     except ProductSchemaError:
         raise
@@ -383,12 +383,12 @@ def validate_tiered_schema(
     try:
         with engine.connect() as connection:
             try:
-                _validate_tier1_structure(connection)
+                validate_tier1_structure(connection)
             except ProductSchemaError:
                 raise
             except Exception as error:
                 raise ProductSchemaError(f"Unable to validate workspace schema: {error}") from error
-            for module_key, check in _tier2_validators(connection, database_path):
+            for module_key, check in tier2_validators(connection):
                 if modules is not None and module_key not in modules:
                     continue
                 try:

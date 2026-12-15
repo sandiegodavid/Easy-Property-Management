@@ -1,6 +1,6 @@
 """Exact current FIN-001 schema validation."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -604,7 +604,39 @@ def _validate_columns(inspector, model, table):
             raise MigrationSchemaError("Finance column types are incompatible.")
 
 
+def _stored_rent_date(value: str) -> date:
+    try:
+        parsed = date.fromisoformat(value)
+    except (TypeError, ValueError) as error:
+        raise MigrationSchemaError("Rent receipt or application date is invalid.") from error
+    if parsed.isoformat() != value:
+        raise MigrationSchemaError("Rent receipt or application date is not canonical.")
+    return parsed
+
+
 def _validate_receipt_links(connection):
+    for received, applied in connection.exec_driver_sql("""
+        SELECT receipt.received_on, allocation.applied_on
+        FROM rent_receipts receipt
+        LEFT JOIN rent_receipt_allocations allocation ON allocation.receipt_id = receipt.id
+    """):
+        received_on = _stored_rent_date(received)
+        applied_on = received_on if applied is None else _stored_rent_date(applied)
+        if applied_on < received_on:
+            raise MigrationSchemaError("Rent application precedes receipt.")
+
+    # Unapplied credit is valid. Allocations can never spend more than the receipt.
+    if connection.exec_driver_sql("""
+        SELECT 1 FROM rent_receipts receipt
+        JOIN rent_receipt_allocations allocation ON allocation.receipt_id = receipt.id
+        JOIN rent_expectations period ON period.id = allocation.expectation_id
+        GROUP BY receipt.id
+        HAVING SUM(allocation.amount_minor) > receipt.amount_minor
+            OR MAX(period.lease_id != receipt.lease_id OR period.currency_code != receipt.currency_code)
+        LIMIT 1
+    """).first():
+        raise MigrationSchemaError("Rent allocations are inconsistent with their receipt.")
+
     for receipt in connection.execute(
         text(
             "SELECT payment_method_kind, payment_method_label, masked_reference, other_payment_method_note FROM rent_receipts"

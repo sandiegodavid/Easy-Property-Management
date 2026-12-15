@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
+import sqlite3
 from sqlite3 import OperationalError as SQLiteOperationalError
 import unicodedata
 
@@ -19,8 +20,13 @@ def sqlite_url(database: Path) -> URL:
     return URL.create("sqlite", database=str(database.resolve()))
 
 
-def create_sqlite_engine(database: Path) -> Engine:
-    engine = create_engine(sqlite_url(database))
+def create_sqlite_engine(database: Path, *, snapshot: bool = False) -> Engine:
+    if snapshot:
+        # Only for offline snapshots. Immutable SQLite reads never create WAL sidecars.
+        uri = f"{database.resolve().as_uri()}?mode=ro&immutable=1"
+        engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
+    else:
+        engine = create_engine(sqlite_url(database))
 
     event.listen(engine, "handle_error", raise_closed_attempt)
 
@@ -31,6 +37,8 @@ def create_sqlite_engine(database: Path) -> Engine:
         dbapi_connection.isolation_level = None
         cursor = dbapi_connection.cursor()
         try:
+            if snapshot:
+                cursor.execute("PRAGMA query_only = ON")
             cursor.execute("PRAGMA foreign_keys = ON")
             cursor.execute("PRAGMA busy_timeout = 5000")
             dbapi_connection.create_function(

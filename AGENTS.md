@@ -42,6 +42,12 @@ On each turn, continue through checkpoints until complete. Save checkpoint and s
 - When adding or modifying database schemas or migration files under `application/database/`, update the owning store dictionary and index docs in `docs/database/` (`overview.md`, `schema-resources.md`, and the owning store markdown file) in the same change so documented tables, columns, constraints, indexes, triggers, and implementation status match the executable DDL.
 - List adjacent issues separately; do not implement them unless explicitly requested.
 
+### Operator workspace data auditing
+
+- Whenever a database schema or validation rule changes, review its impact on existing Operator workspace data. Update the affected shared integrity checks, workspace audit tool coverage, and focused tests in the same change. Keep the standalone CLI (`python -m app.workspace_audit`) and runtime verification on the same validator registry. Run the focused workspace audit tests and the affected module tests.
+- Test valid and inconsistent stored data. Distinguish rules that must always hold from rules that apply only when entering new data. If no audit change is needed, explain why in the change summary.
+- Keep audits read-only and reuse shared validators. For running hosted or local Docker workspaces, audit a consistent SQLite snapshot or restored backup. Report skipped checks explicitly and exclude sensitive record contents from diagnostics.
+
 ## Implementation lint validation
 
 - Before completing Python implementation changes, run `ruff check` and `ruff format --check` on every changed Python file using the configuration in `application/pyproject.toml`. For changes under `application/apps/server/app/modules/`, also run `.venv/bin/python scripts/check_module_complexity.py` from `application/` to enforce zero `C901`, `PLR0912`, `PLR0913`, and `PLR0915` findings independent of broader module ignores.

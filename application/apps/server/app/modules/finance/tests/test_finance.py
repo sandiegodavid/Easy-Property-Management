@@ -1873,7 +1873,7 @@ class FinanceWorkflowTests(unittest.TestCase):
         self.assertEqual(set(proposed_review["affectedPeriodIds"]), {row["id"] for row in rows[1:]})
         self.assertEqual(self.finance.lease_exit_review(lease_id, [term["id"]]), summary)
 
-    def test_ops_recovery_reader_returns_finance_owned_rent_receipt(self):
+    def _record_first_period_receipt(self, *, extra_credit=0):
         term = self.lease["terms"][0]
         expectation = rent_command(
             self.finance,
@@ -1889,10 +1889,11 @@ class FinanceWorkflowTests(unittest.TestCase):
             self.lease["id"],
             str(uuid4()),
             date.today().isoformat(),
-            expectation["expectedAmountMinor"],
+            expectation["expectedAmountMinor"] + extra_credit,
             "USD",
             (ReceiptAllocationCommand(expectation["id"], expectation["expectedAmountMinor"]),),
             "cash",
+            allow_unapplied_credit=extra_credit > 0,
         )
         result = self.finance.record_receipt(
             command,
@@ -1900,6 +1901,50 @@ class FinanceWorkflowTests(unittest.TestCase):
                 "rentLedgerRevision"
             ],
         )
+        return expectation, command, result
+
+    def test_workspace_validation_allows_unapplied_credit_and_rejects_overspent_receipt(self):
+        _, _, result = self._record_first_period_receipt(extra_credit=100)
+        validate_latest_schema(self.workspace.paths.database)
+        with self.finance.unit_of_work.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE rent_receipt_allocations SET amount_minor=amount_minor+101 WHERE receipt_id=?",
+                (result["id"],),
+            )
+        with self.assertRaisesRegex(ProductSchemaError, "Rent allocations"):
+            validate_latest_schema(self.workspace.paths.database)
+
+    def test_workspace_validation_checks_rent_dates_and_null_fallback(self):
+        _, command, receipt = self._record_first_period_receipt()
+        received = command.received_on
+        earlier = (date.fromisoformat(received) - timedelta(days=1)).isoformat()
+        for received_on, applied_on, error in (
+            ("9999-02-31", None, "invalid"),
+            (received.replace("-", ""), None, "canonical"),
+            (received, "9999-02-31", "invalid"),
+            (received, "99991231", "canonical"),
+            (received, earlier, "precedes"),
+            (received, received, None),
+            (received, None, None),
+        ):
+            with self.subTest(received=received_on, applied=applied_on):
+                with self.finance.unit_of_work.engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        "UPDATE rent_receipts SET received_on=? WHERE id=?",
+                        (received_on, receipt["id"]),
+                    )
+                    connection.exec_driver_sql(
+                        "UPDATE rent_receipt_allocations SET applied_on=? WHERE receipt_id=?",
+                        (applied_on, receipt["id"]),
+                    )
+                if error:
+                    with self.assertRaisesRegex(ProductSchemaError, error):
+                        validate_latest_schema(self.workspace.paths.database)
+                else:
+                    validate_latest_schema(self.workspace.paths.database)
+
+    def test_ops_recovery_reader_returns_finance_owned_rent_receipt(self):
+        expectation, command, result = self._record_first_period_receipt()
         reader = SQLiteFinanceRecoveryReader(SQLiteLeaseRecoveryReader())
         with self.finance.unit_of_work.engine.connect() as connection:
             outcome = reader.outcome(connection, command.idempotency_key, family="finance")
